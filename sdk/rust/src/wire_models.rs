@@ -53274,6 +53274,8 @@ pub struct ErasureExportOutput {
     pub agent_events: Option<ErasureExportSection>,
     #[serde(default = "default_erasure_export_output_audit_log")]
     pub audit_log: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_held_writes")]
+    pub held_writes: Option<ErasureExportSection>,
     #[serde(default = "default_erasure_export_output_read_receipts")]
     pub read_receipts: Option<ErasureExportSection>,
     #[serde(default = "default_erasure_export_output_items")]
