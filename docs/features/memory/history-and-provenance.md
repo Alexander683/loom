@@ -354,8 +354,9 @@ text copied from outside Loom, and only the anonymized revision names the class 
 written under. A revision whose text matches a deletion is listed with
 `withheld: "refused"` and no text.
 
-The first page of a decision key also lists the decision's versions by said time, each
-with its sources, in `decision_versions`, under the same checks
+The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
+lists the decision's versions by said time, each with its sources, in `decision_versions`,
+under the same checks
 ([a decision's history](../tasks-and-decisions.md#a-decisions-history)). The Python
 client returns them as `page.decision_versions`.
 
