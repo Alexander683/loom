@@ -79,7 +79,7 @@ from server.memory.api.models_temporal import (
     _OutlineHub,
     _OutlineSession,
 )
-from server.memory.app import entity_communities, webhooks
+from server.memory.app import decision_history, entity_communities, webhooks
 from server.memory.app import identity as identity_app
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
@@ -569,11 +569,15 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
 
 
 async def _audit_high_history(
-    input: MemoryHistoryInput, rows: list[HistoryVersion], guard: HistoryGuard
+    input: MemoryHistoryInput,
+    rows: list[HistoryVersion],
+    guard: HistoryGuard,
+    decided: decision_history.DecisionHistory,
 ) -> None:
     """Every served version of a row with any 'high' version is audited, as memory.get
     audits the head: the version before a sweep labelled the row holds the same value
-    unlabelled."""
+    unlabelled. So is every decision version of such a row whose statement is served,
+    on the page's rows or not (`decision_history.audit_subjects`)."""
     import server.memory.store as memory_repo
 
     high_ids = {str(r.memory_id) for r in rows if r.sensitivity == "high"}
@@ -581,17 +585,30 @@ async def _audit_high_history(
     high_ids |= await memory_repo.high_memory_ids(
         input.org, input.namespace, input.memory_key, sorted(plain_ids)
     )
-    audited = [
+    served = [
+        r
+        for r in rows
+        # a redacted or withheld version served no value
+        if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
+    ]
+    audited: list[dict[str, Any]] = [
         {
             "memory_key": input.memory_key,
             "memory_id": str(r.memory_id),
             "version": r.version,
             **audit_label.subject_field(r),
         }
-        for r in rows
-        # a redacted or withheld version served no value
-        if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
+        for r in served
     ]
+    if decided.memory_id in high_ids:
+        named = {r.version for r in served if str(r.memory_id) == decided.memory_id}
+        # a version's subject carries the label of the row its versions are served under
+        head = next(r for r in rows if str(r.memory_id) == decided.memory_id)
+        labels = audit_label.subject_field(head)
+        audited += [
+            {**subject, **labels}
+            for subject in decision_history.audit_subjects(input.memory_key, decided, named)
+        ]
     if audited:
         note_budget_shape("audited")
     await _audit.emit_many(
@@ -636,7 +653,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     continues below the last revision the page before covered. Every page passes the
     guards (`history_guard`). A page whose revisions the guards all hide reads on, and
     `next_cursor` is set only by a page that lists a revision, so a key the guards hide
-    answers every page as a key that was never written.
+    answers every page as a key that was never written. The first page of a decision key
+    also lists the decision's versions (`decision_history.versions`).
     """
     from contextlib import nullcontext
 
@@ -699,7 +717,13 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     next_cursor = None
     if more and listed:
         next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
-    await _audit_high_history(input, listed, guard)
+    # A decision's versions come with the first page alone, under the checks its rows passed.
+    decided = (
+        await decision_history.versions(input.org, input.namespace, input.memory_key, listed, guard)
+        if input.cursor is None
+        else decision_history.NO_HISTORY
+    )
+    await _audit_high_history(input, listed, guard, decided)
     # A row a revision names in `conflict_with` that the caller may not read is not named,
     # as conflicts.list leaves it out.
     readable = await conflicts_repo.ids_in_scope(
@@ -713,6 +737,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         rows=[history_row(r, guard, readable) for r in listed],
         next_cursor=next_cursor,
         coverage=present_read_coverage(len(listed)),
+        decision_versions=list(decided.versions),
     )
 
 

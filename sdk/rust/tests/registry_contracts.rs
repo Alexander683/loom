@@ -3514,6 +3514,11 @@ fn memory_history() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.history:coverage"
     );
+    assert_eq!(
+        encoded["decision_versions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.history:decision_versions"
+    );
 }
 #[test]
 fn memory_changes() {

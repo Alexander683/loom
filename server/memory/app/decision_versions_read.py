@@ -65,8 +65,8 @@ def key_versions(
 ) -> list[VersionRead]:
     """One key's versions, oldest first: its writer's `held` records (active and
     superseded, as `records.kind_record_history` reads them), the `edges` of the key, the
-    key's memory `history` of that writer and each record's first version (`first`; its
-    stored one when the history holds none)."""
+    key's memory `history` of that writer, with each version's actor, and each record's
+    first version (`first`; its stored one when the history holds none)."""
     stamps = [
         decision_versions.VersionStamp(
             r.record_id, as_aware_utc(r.valid_at), as_aware_utc(r.created_at)
@@ -83,10 +83,12 @@ def key_versions(
         ],
     )
     by_id = {r.record_id: r for r in held}
+    actors = {v.version: v.actor for v in history}
     out = []
     for stamp in decision_versions.oldest_first(stamps):
         r = by_id[stamp.record_id]
         record = parse_record_json(r.record_json)
+        stated = held_versions.get(r.record_id, ())
         out.append(
             VersionRead(
                 version_id=r.record_id,
@@ -101,7 +103,8 @@ def key_versions(
                     for e in edges
                     if decision_versions.supports(e, r.record_id, active_id=active)
                 ),
-                memory_versions=held_versions.get(r.record_id, ()),
+                memory_versions=stated,
+                changed_by=actors.get(stated[0], "") if stated else "",
                 source_gone=bool(record.get("source_gone")),
                 scrubbed=bool(record.get("scrubbed")),
                 outcome_recorded=has_outcome(record),

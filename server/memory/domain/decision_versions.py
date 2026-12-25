@@ -183,8 +183,10 @@ class VersionRead:
     texts: Mapping[str, str]  # scenario, reasoning, outcome, alternatives
     people: People
     edges: tuple[EdgeRead, ...]
-    # The memory row versions that hold its text; () for a version no row stated.
+    # The memory row versions that hold its text, ascending; () for a version no row stated.
     memory_versions: tuple[int, ...]
+    # The actor of its first memory version; '' for a version no row stated.
+    changed_by: str = ""
     source_gone: bool = False
     scrubbed: bool = False
     proposal: bool = False  # a pending proposal, listed after the versions

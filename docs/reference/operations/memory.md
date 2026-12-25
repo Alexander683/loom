@@ -1709,6 +1709,7 @@ Enumerate the version history of one memory_key.
 | `rows` | `list[_MemoryHistoryRow]` | Every recorded version of the key, newest first, tombstoned and redacted ones included; empty when the key was never written. |
 | `next_cursor` | `str \| None` | Present while older revisions remain: send it back as `cursor`, with the same identity, key, `since` and `until`. |
 | `coverage` | `Coverage \| None` | What the answer covers: the versions read and what the request's audience withheld. |
+| `decision_versions` | `list[DecisionVersionOut]` | A decision's versions, oldest said first, on the first page (no `cursor`) when the page lists a row of the decision's writer; left out otherwise. |
 
 ## `memory.import`
 
