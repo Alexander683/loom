@@ -40799,6 +40799,7 @@ class PersonRemoveInput(TypedDict, total=False):
     org: Required[str]
     subject: Required[str]
     erase_rows: NotRequired[bool]
+    dry_run: NotRequired[bool]
 
 
 class PersonRemoveBody(TypedDict, total=False):
@@ -40807,6 +40808,7 @@ class PersonRemoveBody(TypedDict, total=False):
     org: NotRequired[str]
     subject: Required[str]
     erase_rows: NotRequired[bool]
+    dry_run: NotRequired[bool]
 
 
 class PersonRemoveOutput(TypedDict, total=False):
@@ -40819,6 +40821,7 @@ class PersonRemoveOutput(TypedDict, total=False):
     grants_revoked: Required[int]
     released: Required[list[str]]
     erased_namespaces: Required[list[str]]
+    shared_owned: Required[list[str]]
     erasure_ids: Required[list[str]]
     memories_written_left: NotRequired[Optional[list["MemoriesWrittenLeft"]]]
     memories_written_left_truncated: NotRequired[bool]

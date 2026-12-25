@@ -122165,6 +122165,7 @@ pub struct PersonRemoveOutput {
     pub grants_revoked: Integer,
     pub released: Vec<String>,
     pub erased_namespaces: Vec<String>,
+    pub shared_owned: Vec<String>,
     pub erasure_ids: Vec<String>,
     #[serde(default = "default_person_remove_output_memories_written_left")]
     pub memories_written_left: Option<Vec<MemoriesWrittenLeft>>,
@@ -122188,6 +122189,12 @@ pub struct PersonRemoveInput {
         deserialize_with = "present_value"
     )]
     pub erase_rows: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
 }
 impl PersonRemoveInput {
     pub fn new(subject: impl Into<String>) -> Self {
@@ -122195,6 +122202,7 @@ impl PersonRemoveInput {
             org: None,
             subject: subject.into(),
             erase_rows: None,
+            dry_run: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -122203,6 +122211,10 @@ impl PersonRemoveInput {
     }
     pub fn erase_rows(mut self, erase_rows: bool) -> Self {
         self.erase_rows = Some(erase_rows);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub async fn send(
