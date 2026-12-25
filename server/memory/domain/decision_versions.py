@@ -187,6 +187,8 @@ class VersionRead:
     memory_versions: tuple[int, ...]
     # The actor of its first memory version; '' for a version no row stated.
     changed_by: str = ""
+    # The version as its memory row states it (`stated_value`); '' for a pending proposal.
+    statement: str = ""
     source_gone: bool = False
     scrubbed: bool = False
     proposal: bool = False  # a pending proposal, listed after the versions
