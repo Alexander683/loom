@@ -22703,7 +22703,7 @@ export interface OrgCreateInput {
   name: string;
   /** The name shown for the org; empty shows `name`. */
   display_name?: string;
-  /** The org's owner address, which the org keeps: the owner claim is bound to it and mailed there, and the answer carries none (409 where the server sends no mail). */
+  /** The org's owner address: the claim is bound to it and mailed there, never answered (409 where the server sends no mail); empty answers the claim. */
   owner_email?: string;
 }
 
@@ -22738,7 +22738,7 @@ export interface OrgClaimed {
   deleting_at?: string | null;
   /** When nothing of the org was left and it became `deleted` (ISO 8601); null before. */
   deleted_at?: string | null;
-  /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. Alwa */
+  /** The owner claim to post at `claim_url` to become org admin; empty with `owner_email`, and when the call issued none or replayed a spent or expired one. */
   owner_claim: string;
   /** Where the owner posts the claim. */
   claim_url: string;
@@ -22966,7 +22966,7 @@ export interface OrgOwnerGetInput {
 export interface OrgOwnerGetOutput {
   /** The org. */
   org: string;
-  /** The org's owner address: the email org.create named or a self-service sign-up verified, which the org's owner claim was bound to, or the one an org admin set si */
+  /** The org's owner address: the email org.create named or a sign-up verified, or one an org admin set since; empty when the org has none. */
   owner_email: string;
 }
 
@@ -22980,7 +22980,7 @@ export interface OrgOwnerSetInput {
 export interface OrgOwnerSetOutput {
   /** The org. */
   org: string;
-  /** The org's owner address: the email org.create named or a self-service sign-up verified, which the org's owner claim was bound to, or the one an org admin set si */
+  /** The org's owner address: the email org.create named or a sign-up verified, or one an org admin set since; empty when the org has none. */
   owner_email: string;
   /** Whether the call changed the address: false when it was already the one set, which writes nothing. */
   changed: boolean;
@@ -23168,7 +23168,7 @@ export interface OrgUpdateInput {
   display_name?: string | null;
   /** Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. */
   reissue_owner_claim?: boolean;
-  /** With reissue_owner_claim: the email the new claim is bound to and mailed to, so the answer carries none (409 where the server sends no mail); the org's owner ad */
+  /** With reissue_owner_claim: the email the new claim is bound to and mailed to, never answered (409 without mail); the org's owner address stays as it is. */
   owner_email?: string;
   /** `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. */
   state?: "active" | "suspended" | null;
