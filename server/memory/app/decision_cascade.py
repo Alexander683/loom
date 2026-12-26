@@ -2,7 +2,8 @@
 holding mined decisions, the backfill gives each standing extractor row that has no edge
 of its own one, so a row an older build wrote, or one written while its edge failed, is
 read through its lineage like any other; then the cascade retires, deletes or keeps the
-decisions whose document left every read, and brings back those whose document is back.
+decisions whose document left every read, and brings back those whose document is back;
+a decision its act changed sends its lineage link set (`decision_lineage_links.assert_set`).
 
 A pass visits the namespaces that hold edges and those a discovery read found holding
 extractor rows, in key order from the cursor the worker supervisor stores, so a pass cut
@@ -16,7 +17,9 @@ stops the cascade at the next pass; the backfill goes on.
 Before the ring, the review leg (`decision_review.review_records_leg`) brings each
 org's decision attestations in line with their review records and stores an upgrade
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
-pass."""
+pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties the
+extractor from the decision maker of the records an older build mined, for at most
+MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it."""
 
 from __future__ import annotations
 
@@ -39,12 +42,14 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
-from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.removals import PRIVACY_CAUSES, Removal
 from server.knowledge.domain.sources import json_object
 from server.memory.app import (
+    decision_backfill,
     decision_causes,
     decision_gates,
     decision_lineage,
+    decision_lineage_links,
     decision_purge,
     decision_review,
 )
@@ -55,6 +60,7 @@ from server.memory.app.decision_cascade_acts import (
     retire_for_privacy,
     verdict_of,
 )
+from server.memory.domain import protection
 from server.memory.domain.delete_marks import is_cascade
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
@@ -63,6 +69,7 @@ from server.memory.domain.lineage import (
     MEMORY_RESTORE_WINDOW,
     LineageEdge,
     MemoryKey,
+    Verdict,
     cited_section,
     item_time_of,
     item_type_of,
@@ -93,11 +100,23 @@ NAMESPACE_LEASE_TTL_S: Final = 120  # not a setting: the lease one namespace's p
 SEEN_MAX: Final = 20000  # not a setting: the process memory bound of _SEEN
 CASCADE_BATCH: Final = 500  # not a setting: the keys one cascade batch reads and decides
 ROTATE_EVERY_S: Final = 300  # not a setting: the pass interval; re-seeds the page order
+# The verdicts whose act changes which sources a decision's lineage keeps, or whether it
+# is served, and so its lineage links.
+RELINKED: Final = frozenset({"retire", "keep", "revive", "release", "drop"})
 # The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
 PUBLIC: Final = frozenset(
-    {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+    {
+        "retired",
+        "deleted",
+        "derived_deleted",
+        "kept",
+        "backfilled",
+        "namespaces",
+        "review_records_backfilled",
+    }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
+MAKER_SHARE: Final = 0.2  # not a setting: the share the decision maker backfill may use
 
 Docs = tuple[tuple[str, int, int], ...]  # (doc namespace, newest version, rows), sorted
 
@@ -177,8 +196,9 @@ class Backfill(NamedTuple):
 
 async def run(worker: str = WORKER) -> dict[str, Any]:
     """One pass; its outcome counts the edges backfilled, the decisions retired, deleted
-    and kept, and the namespaces reached. A candidate page cut at its bound or a stop at
-    the deadline share marks the pass behind; purges waiting on a mutation do not."""
+    and kept, the decision makers emptied, and the namespaces reached. A candidate page
+    cut at its bound or a stop at the deadline share marks the pass behind; purges waiting
+    on a mutation do not."""
     from server.workers.registry import pass_deadline_seconds
 
     global _first_pass_at
@@ -195,12 +215,18 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         _PASS_ID.set(uuid.uuid4().hex)
         _UNPARSABLE.set(set())
         # {"discovered_at": epoch, "retry_at": epoch, "after": [org, namespace],
-        # "review_after": org}: under 512 characters, an org and a namespace being at most
+        # "review_after": org, "maker": {"org": org, "after": [namespace, record id]} or
+        # {"done_at": epoch}}: under 1,024 characters, an org and a namespace being at most
         # 128 each.
         cursor = json_object(pass_context.resume_cursor())
         namespaces = await _namespaces(refused, cursor)
         counts: Counter[str] = Counter()
         await _review_leg(refused, namespaces, cursor, counts, started + REVIEW_SHARE * deadline)
+        maker_stop = min(
+            started + (REVIEW_SHARE + MAKER_SHARE) * deadline,
+            time.monotonic() + MAKER_SHARE * deadline,
+        )
+        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         order = sorted(namespaces)
         after = _after(cursor)
         start = bisect.bisect_right(order, after) if after else 0
@@ -663,8 +689,35 @@ async def _decide_batch(
             deletes.append((row, verdict))
         elif not await act(batch, row.memory_key, verdict):
             res.leave([row])
+        elif verdict.action in RELINKED:
+            await _relink(batch, row.memory_key, verdict)
     if not deletes:
         return
+    # What is mined goes with a source its owner took away, whoever stands behind it.
+    with protection.exempt("source_purge"):
+        await _delete_batch(batch, deletes, now, res)
+
+
+async def _relink(batch: Batch, memory_key: str, verdict: Verdict) -> None:
+    """The key's lineage link set once its act changed what its lineage keeps: without a
+    retired source and, when a privacy removal reached one of its sources, with
+    `erase`, so no link row names the removed item. A set not sent (a busy lease, a
+    failure) waits for the key's next lineage event."""
+    edges = batch.edges[memory_key]
+    causes = {verdict.cause, *(e.cause for e in edges)}
+    causes.update(batch.cause_of(memory_key, e) for e in edges)
+    try:
+        await decision_lineage_links.assert_set(
+            batch.org, batch.namespace, memory_key, erase=not causes.isdisjoint(PRIVACY_CAUSES)
+        )
+    except Exception as e:  # noqa: BLE001 — one key's links must not stop the batch
+        log.warning("decision_cascade: lineage links of %s not sent: %s", memory_key, e)
+
+
+async def _delete_batch(
+    batch: Batch, deletes: Sequence[tuple[Candidate, Verdict]], now: datetime, res: SweepResult
+) -> None:
+    """The deletes of `_decide_batch`: out of every read at once, then purged."""
     done = await retire_for_privacy(batch, [(r.memory_key, v) for r, v in deletes])
     res.leave([r for r, _v in deletes if r.memory_key not in done])
     ready = [(r, v) for r, v in deletes if r.memory_key in done]
@@ -806,7 +859,7 @@ async def _backfill_batch(
         return len(edges) + len(rewrites)
     await store.write_edges(edges, version=read_at)
     # One rewritten since the read is left to the next pass.
-    missed = await store.rewrite_edges(rewrites)
+    missed = await store.rewrite_edges(rewrites, form="lineage" if widened else "plain")
     return len(edges) + len(rewrites) - len(missed)
 
 

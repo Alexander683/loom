@@ -1,7 +1,7 @@
 """In-process steps of the decision version tests: the fleet gates opened, a design
 document of one section whose outcome each test words, written with an item time, the
-key's decision records and memory row as ClickHouse holds them, and a model that finds
-chosen stored decisions no longer stated.
+key's decision records, memory row and lineage links as ClickHouse holds them, and a
+model that finds chosen stored decisions no longer stated.
 
 The fake model mines one decision from the section, named by its heading path
 (`Storage > Retries`), and the placement call reads a recorded decision `same` when its
@@ -11,6 +11,7 @@ statement reads as the mined one and `changes` when only the section does
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from datetime import datetime
@@ -78,11 +79,41 @@ async def add(
 
 
 async def mine(
-    org: str, namespace: str, uri: str, content: str, *, at: datetime | None = None
+    org: str,
+    namespace: str,
+    uri: str,
+    content: str,
+    *,
+    at: datetime | None = None,
+    settle: bool = True,
 ) -> Any:
-    """Write the document and mine it as the source sync worker does; the run's report."""
+    """Write the document and mine it as the source sync worker does; the run's report,
+    once the edge deletes the run left running have landed (`edges_settled`) unless
+    `settle` is False, for a test that the run's next reader finds its drops applied."""
     await add(org, namespace, uri, content, at=at)
-    return await lineage.extract(org, namespace, uri)
+    report = await lineage.extract(org, namespace, uri)
+    if settle:
+        await edges_settled(org)
+    return report
+
+
+async def edges_settled(org: str) -> None:
+    """Return once ClickHouse applied every delete of the org's edges: a run that deletes
+    a decision drops its edge without waiting for the delete (`decision_sources.drop_edges`),
+    so a read right after it could still find the edge."""
+    from server.core.ch import get_client
+
+    for _ in range(200):
+        (row,) = await get_client().query_all(
+            "SELECT count() AS n FROM system.mutations WHERE database = 'loom'"
+            " AND table = 'decision_sources' AND NOT is_done"
+            " AND position(command, {org:String}) > 0",
+            {"org": org},
+        )
+        if not int(row["n"]):
+            return
+        await asyncio.sleep(0.05)
+    pytest.fail(f"the edge deletes of {org} did not land")
 
 
 def action(report: Any, memory_key: str) -> str:
@@ -112,6 +143,15 @@ def active(recs: dict[str, dict[str, Any]]) -> str:
     """The one active record's id."""
     (rid,) = [rid for rid, r in recs.items() if r["state"] == "active"]
     return rid
+
+
+def statement(rec: dict[str, Any]) -> str:
+    """What the key's memory row states while the record `rec` (a `records_of` value) is
+    its current version: the record's fields as one statement, a part's closing full stop
+    left out (`memory_value`)."""
+    from server.memory.domain.decision_statement import memory_value
+
+    return memory_value(rec["record"])
 
 
 async def head(org: str, namespace: str, memory_key: str) -> Any:
@@ -150,6 +190,32 @@ async def as_of(
     rows = (await record_app.handle_memory_record_query(query)).rows
     (row,) = [r for r in rows if r.memory_key == memory_key]
     return row
+
+
+async def links_of(org: str, namespace: str, key: str) -> dict[str, list[tuple[str, str]]]:
+    """relation -> (from, to) of each live lineage link the decision owns, sorted."""
+    from server.core.ch import get_client
+    from server.knowledge.domain.addresses import decision_address
+    from server.knowledge.domain.item_links import LINEAGE_ASSERTER
+
+    rows = await get_client().query_all(
+        "SELECT relation, from_address, to_address FROM loom.item_links FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri = {owner:String}"
+        " AND asserter = {asserter:String} AND removed = 0"
+        " ORDER BY relation, from_address, to_address",
+        {
+            "org": org,
+            "ns": namespace,
+            "owner": decision_address(namespace, key),
+            "asserter": LINEAGE_ASSERTER,
+        },
+    )
+    out: dict[str, list[tuple[str, str]]] = {}
+    for r in rows:
+        out.setdefault(str(r["relation"]), []).append(
+            (str(r["from_address"]), str(r["to_address"]))
+        )
+    return out
 
 
 class Model:

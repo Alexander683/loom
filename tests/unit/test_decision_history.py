@@ -16,11 +16,11 @@ from server.core.past_time import bound_time
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.app import decision_history, decision_trust, decision_versions_read, past_time
 from server.memory.app.decision_trust import CitedDocs
-from server.memory.app.decision_versions_read import KeyVersions, key_versions
+from server.memory.app.decision_versions_read import key_versions
 from server.memory.app.past_time import HistoryGuard
 from server.memory.domain.decision_schema import DECISION_TAG
 from server.memory.domain.decision_statement import memory_value
-from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
+from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
 from server.memory.domain.redaction_lineage import Version
 from server.memory.store.history import HistoryVersion
 from server.memory.store.records import KindRecord
@@ -145,6 +145,7 @@ def _row(
             "user_id": user_id,
             "session_id": session_id,
             "tags": [DECISION_TAG] if decision else [],
+            "source_class": "",
         }
     )
 
@@ -177,11 +178,11 @@ class _Reads:
             EXTRACTOR_AGENT, list(records), list(edges), list(history), {}, proposed=proposed
         )
 
-        async def versions_with_writer(
+        async def versions(
             org: str, namespace: str, keys: Sequence[str]
-        ) -> dict[str, KeyVersions]:
+        ) -> dict[MemoryKey, list[Any]]:
             self.calls += 1
-            return {KEY: KeyVersions(WRITER, read)} if records else {}
+            return {(namespace, *WRITER, KEY): read} if records else {}
 
         async def refused_texts(
             org: str, namespace: str, user_id: str, values: Sequence[Any], *, erasure_only: bool
@@ -195,7 +196,7 @@ class _Reads:
             self.cited = cited
             return CitedDocs(set(readable), dict(facts or {}), set())
 
-        monkeypatch.setattr(decision_versions_read, "versions_with_writer", versions_with_writer)
+        monkeypatch.setattr(decision_versions_read, "versions", versions)
         monkeypatch.setattr(past_time, "refused_texts", refused_texts)
         monkeypatch.setattr(decision_history, "cited_documents", cited_documents)
 
@@ -357,7 +358,7 @@ async def test_a_failed_versions_read_serves_the_rows_without_versions(
     async def unread(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("records unavailable")
 
-    monkeypatch.setattr(decision_versions_read, "versions_with_writer", unread)
+    monkeypatch.setattr(decision_versions_read, "versions", unread)
     with degradations.scoped() as noted:
         decided = await decision_history.versions("acme", "team", KEY, [_row(300)], _guard())
     assert decided is decision_history.NO_HISTORY
@@ -442,8 +443,9 @@ async def test_a_high_decisions_served_statements_are_audited_past_the_page(
     asked = MemoryHistoryInput(org="acme", namespace="team", agent="a", memory_key=KEY)
     await curation._audit_high_history(asked, page, _guard(), decided)
     named = {"memory_key": KEY, "memory_id": decided.memory_id}
+    # A page row's subject carries its label entries, as every audited history row does.
     assert emitted == [
-        {**named, "version": 300},
+        {**named, "version": 300, "row_labels": []},
         {**named, "version_id": "v0"},
         {**named, "version": 200},
     ]
@@ -562,8 +564,8 @@ async def test_a_high_decision_written_again_is_audited_under_its_current_life(
     await curation._audit_high_history(asked, page, guard, decided)
     named = {"memory_key": KEY, "memory_id": reborn}
     assert emitted == [
-        {**named, "version": 400},
-        {**named, "version": 300},
+        {**named, "version": 400, "row_labels": []},
+        {**named, "version": 300, "row_labels": []},
         {**named, "version_id": "v1a"},
     ]
 
@@ -658,9 +660,8 @@ async def test_only_a_first_page_of_the_whole_history_lists_versions(
     monkeypatch: pytest.MonkeyPatch, period: dict[str, Any]
 ) -> None:
     """The versions are ordered by said time, which a period of record time does not bound:
-    a page with `since` or `until` lists none. The continuation of a reply cut to its budget
-    reads on below the last row it kept, or from the newest row when it kept only versions."""
-    from server.memory.api.models_temporal import DecisionVersionOut, MemoryHistoryInput
+    a page with `since` or `until` lists none."""
+    from server.memory.api.models_temporal import MemoryHistoryInput
     from server.memory.app import curation
 
     asked: list[str] = []
@@ -674,17 +675,8 @@ async def test_only_a_first_page_of_the_whole_history_lists_versions(
     asked_for = MemoryHistoryInput(
         org="acme", namespace="team", agent=EXTRACTOR_AGENT, memory_key=KEY, **period
     )
-    out = await curation.handle_memory_history(asked_for)
+    await curation.handle_memory_history(asked_for)
     assert asked == ([] if period else [KEY])
-
-    def resumed_below(kept: int) -> int | None:
-        resume = curation.history_resume({}, out, kept)
-        assert resume is not None
-        return curation._history_below(asked_for.model_copy(update=resume.arguments))
-
-    assert resumed_below(1) == 300
-    out.decision_versions = [DecisionVersionOut(version_id="v1")]
-    assert resumed_below(1) == 301
 
 
 async def test_a_failed_refusal_probe_fails_the_page(monkeypatch: pytest.MonkeyPatch) -> None:

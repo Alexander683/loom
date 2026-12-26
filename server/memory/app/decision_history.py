@@ -23,8 +23,8 @@ from server.knowledge.domain.addresses import canonical
 from server.memory.api.models_temporal import DecisionVersionOut, LineageOut
 from server.memory.app import decision_versions_read, past_time
 from server.memory.app.decision_trust import CitedDocs, cited_documents
-from server.memory.app.decision_versions_read import EdgeRead, VersionRead
 from server.memory.domain.decision_schema import DECISION_TAG
+from server.memory.domain.decision_versions import EdgeRead, VersionRead
 from server.memory.domain.lineage import Quote
 from server.memory.domain.quote_turns import quote_link
 from server.memory.store.history import HistoryVersion
@@ -69,13 +69,17 @@ async def versions(
     if not shown:
         return NO_HISTORY
     try:
-        found = (await decision_versions_read.versions_with_writer(org, namespace, [key])).get(key)
+        found = await decision_versions_read.versions(org, namespace, [key])
     except Exception as e:  # noqa: BLE001 — the versions degrade, never fail the history's rows
         degradations.partial("decision_history", "versions_unread", e)
         return NO_HISTORY
-    if found is None or found.writer not in shown:
+    # Each writer holding an active record is a decision of its own: the one served is the
+    # writer's whose newest row the page lists first.
+    writer = next((w for w in shown if (namespace, *w, key) in found), None)
+    if writer is None:
         return NO_HISTORY
-    (agent, user_id, session_id), read = found
+    agent, user_id, session_id = writer
+    read = found[(namespace, *writer, key)]
     began = guard.life_began.get((agent, user_id, session_id, key))
     if began is None:
         return NO_HISTORY
@@ -94,7 +98,7 @@ async def versions(
         for at, v in enumerate(read)
     ]
     return DecisionHistory(
-        str(shown[found.writer]),
+        str(shown[writer]),
         tuple(_version_out(v, statement, docs) for v, statement in served),
         tuple((v.version_id, v.memory_versions) for v, statement in served if statement),
     )
