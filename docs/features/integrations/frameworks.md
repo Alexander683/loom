@@ -53,10 +53,9 @@ Attribution follows the run, the session and the token: a write carries the per-
 that its run, its MCP session's run and its token or sign-in session read, the last within
 `labels_token_run_window_s`
 ([per-item reads and attribution](../../architecture/labels.md#per-item-reads-and-attribution)).
-So a client that splits credentials, reading through its agent's token and saving through
-another, has its saves that share no run or agent session with its agent's reads fall
-outside the technical guarantee: Loom cannot tie them to those reads, and they carry none
-of the items the agent read
+So when a client reads through its agent's token and saves through another, its saves
+that share no run or agent session with those reads fall outside the technical guarantee:
+Loom cannot tie them to those reads, and they carry none of the items the agent read
 ([what per-item protection covers](../../architecture/security.md#what-per-item-protection-covers)).
 A client that saves through its agent's own token keeps those saves attributed.
 

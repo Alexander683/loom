@@ -125,9 +125,6 @@ def _no_such_field(op: str, key: str) -> cli_okf._OpRefused:
 class _FakeLoom:
     """The ops the import calls, storing rows the way memory.set does."""
 
-    # It counts no row left out for per-item items, as a server that answers no count.
-    restricted = None
-
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str, str], dict[str, Any]] = {}  # (agent, session, key)
         # Each author's live row of an edge, as memory.link keeps them: (from_key, to_key,
@@ -401,8 +398,6 @@ class _Deployment:
     namespace the token holds no role on (`unheld`): a member's claimed one (`jwt`), or
     for a token scoped per namespace or delegated, one its subject holds. `note` is a
     degraded note on the listing the caller reaches."""
-
-    restricted = None
 
     def __init__(
         self, *, caller: str = "admin", listing_refused: bool = False, note: str = ""

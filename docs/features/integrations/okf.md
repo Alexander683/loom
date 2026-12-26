@@ -60,8 +60,7 @@ file.
 Every read of the export sends `include_per_item: false`, so the bundle holds no row whose
 label carries a per-item item, no row kept for a person because it drew on one, and none
 of their raw chunks, session digests or typed edges, the export's own rows included. Such
-a row leaves the bundle as a deleted row does, and the summary line counts the rows the
-listing left out when the server counts them
+a row leaves the bundle as a deleted row does
 ([rows that drew on per-item items](../../operations/okf-sync.md#rows-that-drew-on-per-item-items)).
 
 `memory.list` serves no rejected row, so the bundle holds no file for one. A row rejected

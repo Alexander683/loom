@@ -3,13 +3,13 @@
 holds bot w's two notes labelled with the copy `P`, whose list names x and l, and a row
 every reader of `eng` reads; x signs in from the CLI, reads `P` and writes into `eng`.
 
-Every read of the export sends `include_per_item: false`, so under any flag its bundle holds
-none of the labelled notes, x's row kept because it drew on `P` and x's labelled revision of
-a key, the caller's own rows included, and is still marked complete; its output names no
-item. A reader the list leaves out exports the same bundle and its summary counts nothing.
-`loom import --prune` of the bundle into another namespace writes none of those rows and
-withdraws the copy of a key an earlier export carried before its current version was
-labelled.
+Under any flag the bundle holds none of the labelled notes, x's row kept because it drew on
+`P` and x's labelled revision of a key, though x's own login wrote the last two, and is
+still marked complete; its output names no item. A reader the list leaves out exports the
+same bundle and its summary counts nothing. `loom import --prune` of the bundle into another
+namespace writes none of those rows and withdraws the copy of a key an earlier export
+carried before its current version was labelled. That each read of the export sends
+`include_per_item: false` is checked as sent by `tests/unit/test_publication_commands.py`.
 
 The CLI runs in a thread on its own event loop, and each request it sends is answered by
 the server on the test's loop (`_cli_in_process.served_by`).

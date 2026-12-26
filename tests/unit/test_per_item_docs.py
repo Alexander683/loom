@@ -29,11 +29,11 @@ PARAGRAPHS = {
         "architecture/security.md",
         ("A namespace snapshot leaves out every row whose label carries per-item entries",),
     ),
-    "security: earlier publication commands": (
+    "security: publication commands": (
         "architecture/security.md",
         (
-            "A publication command of an earlier release sends no `include_per_item`",
-            "can carry into what it publishes a row its own principal wrote after an admitted read",
+            "Loom's publication commands write what they read where no per-item check runs",
+            "They send `include_per_item: false` on every bulk read they make",
         ),
     ),
     "document sources: attribution": ("features/knowledge.md", (ATTRIBUTION, AUDIT)),
@@ -41,17 +41,13 @@ PARAGRAPHS = {
         "features/integrations/frameworks.md",
         (
             "Attribution follows the run, the session and the token",
-            "a client that splits credentials",
-            "share no run or agent session with its agent's reads",
+            "a client reads through its agent's token and saves through another",
+            "share no run or agent session with those reads",
         ),
     ),
     "export: rows left out": (
         "operations/okf-sync.md",
         ("every read `loom export` makes sends `include_per_item: false`",),
-    ),
-    "export: earlier release": (
-        "operations/okf-sync.md",
-        ("An earlier release's `loom export` sends no `include_per_item`",),
     ),
     "entity export": (
         "features/entity-graph.md",
