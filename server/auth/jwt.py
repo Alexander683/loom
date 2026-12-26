@@ -336,9 +336,9 @@ class AuthorizationClaims:
 
     @property
     def tenant_roles(self) -> tuple[Role, ...]:
-        """The roles a tenant check counts: `wielded_roles` without `platform_admin`, which
-        reaches no namespace, collection, repository or org-level role (`has_role`)."""
-        return tuple(r for r in self.wielded_roles if r is not Role.PLATFORM_ADMIN)
+        """The roles a tenant check counts: `roles` without `platform_admin`, which reaches
+        no namespace, collection, repository or org-level role (`has_role`)."""
+        return tuple(r for r in self.roles if r is not Role.PLATFORM_ADMIN)
 
     @property
     def wields_platform_admin(self) -> bool:

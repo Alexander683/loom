@@ -1155,12 +1155,13 @@ ops are drawn by the transport, as for any op that names a namespace.
 ### Removing an assigned source
 
 `knowledge.source.remove` of an assigned source is accepted from the subject that
-assigned it and from an org admin of its org. Any other caller, the namespace's
-administrator and a platform admin included, is answered 403
-`SOURCE_MANAGED_BY_REGISTRANT`. Its copies always go: restorably, or for good with
-`delete_documents`, which reaches its key range in the namespace and in the namespace's
-mirror whatever its access, so the copies a switch left at the previous home go too
-([removal and retirement](access-lists.md#removal-and-retirement)).
+assigned it and from an org admin of its org on a token it uses itself
+(`authz.org_reach`). Any other caller, the namespace's administrator, a platform admin
+and a scoped or delegated token or third-party session of an org admin included, is
+answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its copies always go: restorably, or for
+good with `delete_documents`, which reaches its key range in the namespace and in the
+namespace's mirror whatever its access, so the copies a switch left at the previous home
+go too ([removal and retirement](access-lists.md#removal-and-retirement)).
 
 A copy lives at `source-doc:<source id>:<sha256 of the host's document id>` and carries
 the sync worker's actor. So what a source owns is one key range of `loom.documents`,
@@ -2314,9 +2315,11 @@ same code for any cause. The exceptions are these:
      tighter bounds. That residual is accepted, not a claim of full noninterference or a
      grant to marked work, models or outcome fields.
    - Its work figures (statements, rows and bytes read, chunks injected, `llm_calls`,
-     `response_tokens`, the stored duration), its `model` and the outcome fields a model
-     call can change (`success`, `error_code`, `status_class`) go to a platform admin
-     only, and the error-rate and model metrics leave marked requests out.
+     `response_tokens`, the stored duration) and the outcome fields a model call can
+     change (`success`, `error_code`, `status_class`) go to a platform admin only, in the
+     deployment's event views. Its `model`, and the unpriced count that tells of it, go
+     only to an org admin of the org on a token it uses itself, in `cost.summary` and
+     `cost.budget_status`. The error-rate and model metrics leave marked requests out.
      The stored argument map keeps only numeric statement/read/injection work fields,
      a closed outcome status, and the MCP listing the request came from (`toolset`): a
      label from a closed set, named by the caller's connection or header and never
@@ -5467,7 +5470,8 @@ Each implementing pull request lists its own; these pin the model:
   - A generation over a mirrored chunk capturing no text.
   - The sync's audit rows, status, pass notes and log lines naming no mirrored file id
     or address.
-  - No reader but a platform admin reading the work figures on a marked row.
+  - No reader but a platform admin reading the work figures on a marked row, and none
+    but an org admin of the org counting it among the unpriced ops.
   - A viewer's cost or insights read showing no per-request token spend of another
     person's marked request.
   - A viewer's `cost.summary` grouped by `user_id` and `operation` showing no single

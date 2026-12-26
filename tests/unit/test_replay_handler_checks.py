@@ -1046,7 +1046,7 @@ _UNNOTED_CALLERS = {
     ("server/insights/app/cost.py", "_org_admin"): _OWN_ROLE,
     ("server/knowledge/app/legal_holds.py", "_org_wide_scope"): _OWN_ROLE,
     ("server/knowledge/app/source_health.py", "handle_knowledge_source_list_org"): _OWN_ROLE,
-    ("server/knowledge/app/sources.py", "_require_registrant_or_operator"): _OWN_ROLE,
+    ("server/knowledge/app/sources.py", "_require_registrant_or_org_admin"): _OWN_ROLE,
     ("server/live/app/sources.py", "_org_admin"): _OWN_ROLE,
 }
 

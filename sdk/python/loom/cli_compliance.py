@@ -8,10 +8,9 @@
 file's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into
 the file through `<file>.partial`, renamed once the stream ended. A date --from starts at
 that day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC
-when it names no zone. --check stops after the plan. Org admin of the org, or platform
-admin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or
-a file that could not be written, 2 when the stream was cut short (the partial file is
-deleted).
+when it names no zone. --check stops after the plan. Org admin of the org. Exit 0 when
+written, 1 on a refusal, a server out of reach or a file that could not be written, 2
+when the stream was cut short (the partial file is deleted).
 
 `verify` needs no login, no configuration and no network: it checks the manifest's
 signature under the pack's key history (or the keys --trusted-key pins), the manifest's
@@ -33,7 +32,7 @@ from typing import Any, Final
 
 from loom.compliance_verify import verify_pack
 
-SECTIONS: Final = ("audit", "reads_summary", "erasures", "canaries")
+SECTIONS: Final = ("audit", "reads_summary", "erasures")
 _UNITS: Final = ("KiB", "MiB", "GiB", "TiB")
 EXIT_OK, EXIT_REFUSED, EXIT_CUT = 0, 1, 2
 

@@ -22,30 +22,23 @@ COMPLIANCE_EXPORTS_MIGRATION: Final = 358
 
 # The sections a caller selects. "reads" is not one: `read_rows` alone adds its file, so the
 # one option is "read-audit rows (off: the summary only)".
-Section = Literal["audit", "reads_summary", "erasures", "canaries"]
+Section = Literal["audit", "reads_summary", "erasures"]
 # File order in the pack: every Section, and "reads" after "reads_summary".
-SECTIONS: Final[tuple[str, ...]] = ("audit", "reads_summary", "reads", "erasures", "canaries")
+SECTIONS: Final[tuple[str, ...]] = ("audit", "reads_summary", "reads", "erasures")
 
-# The role a pack is written for, as its manifest names it.
-PackRole = Literal["org_admin", "platform_admin"]
+# The role a pack is written for, as its manifest names it: compliance.export is an org
+# admin's op, and with auth off the single user's pack is written for it too.
+ROLE: Final = "org_admin"
 
 FORMAT: Final = "loom-evidence-pack/1"
 SCOPE: Final = "caller_reach"
-# One fixed sentence per role of what that role's reads leave out: the same bytes in every
-# pack of the role, whatever the org holds.
-MANIFEST_SENTENCES: Final[Mapping[PackRole, str]] = {
-    "org_admin": (
-        "This pack holds what an org admin's own reads return for the window. Those reads leave "
-        "out restricted namespaces without the admin's direct grant and literal claim, and "
-        "collections the admin holds no grant on."
-    ),
-    "platform_admin": (
-        "This pack holds what a platform admin's own reads return for the window. Those reads "
-        "leave out restricted namespaces other than repositories without the admin's direct "
-        "grant and literal claim, bot ceilings and bot keys' uses aside, which are listed to "
-        "platform admins as the bot registry lists them."
-    ),
-}
+# The fixed sentence of what the role's reads leave out: the same bytes in every pack,
+# whatever the org holds.
+SCOPE_STATEMENT: Final = (
+    "This pack holds what an org admin's own reads return for the window. Those reads leave "
+    "out restricted namespaces without the admin's direct grant and literal claim, and "
+    "collections the admin holds no grant on."
+)
 INTEGRITY_STATEMENT: Final = (
     "The manifest signature proves the files unaltered since export. The integrity of the "
     "audit history before export is Loom's checkpoint chain, checked by the operator's "
@@ -60,7 +53,6 @@ ROW_BYTES: Final[Mapping[str, int]] = {
     "reads_summary": 160,
     "reads": 420,
     "erasures": 2048,
-    "canaries": 300,
 }
 
 _UNITS: Final = ("KiB", "MiB", "GiB", "TiB")
@@ -135,7 +127,6 @@ class PackFile:
 class Manifest:
     org: str
     window: Window
-    role: PackRole
     sections: tuple[str, ...]
     read_rows: bool
     files: tuple[PackFile, ...]
@@ -151,9 +142,9 @@ def manifest_bytes(m: Manifest) -> bytes:
         "format": FORMAT,
         "org": m.org,
         "window": {"since": iso_utc_ms(m.window.since), "until": iso_utc_ms(m.window.until)},
-        "role": m.role,
+        "role": ROLE,
         "scope": SCOPE,
-        "scope_statement": MANIFEST_SENTENCES[m.role],
+        "scope_statement": SCOPE_STATEMENT,
         "integrity_statement": INTEGRITY_STATEMENT,
         "sections": list(m.sections),
         "read_rows": m.read_rows,

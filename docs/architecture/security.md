@@ -5212,15 +5212,14 @@ host allowlist never lists that address, since a webhook could then reach the se
 the client checks its one origin in its place.
 
 Each check is a row of `loom.security_canaries`: its name, its result, and the answer's
-status and refusal code or a word saying why it did not run, never a body, a token, a key
-or a URL. `security_canary_failed` on Health names the checks, `LoomSecurityCanaryFailed`
-fires on any, and the evidence pack's `canaries` section lists the rounds of its window
-to a platform admin. The canary's Health problems are listed to a platform admin alone:
-`/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
-canary does not run, tells an attacker when to try. `loom doctor --security --remove`
-disables the principal and erases the two namespaces the canary made, and deletes them
-once the erasure completed; it holds the round's lease throughout, so no round starts
-meanwhile.
+status and refusal code or a word saying why it did not run, never a body, a token, a key or
+a URL. `security_canary_failed` on Health names the checks, `LoomSecurityCanaryFailed` fires
+on any, and `/v1/admin/security_canary.results` lists a round's checks to a platform admin.
+The canary's Health problems are listed to a platform admin alone: `/v1/health` answers
+anonymous callers, and that a refusal does not hold, or that the canary does not run, tells
+an attacker when to try. `loom doctor --security --remove` disables the principal and erases
+the two namespaces the canary made, and deletes them once the erasure completed; it holds
+the round's lease throughout, so no round starts meanwhile.
 
 ## Invariants
 

@@ -2671,9 +2671,7 @@ in ClickHouse as before.
 
      An unaddressed `all_mine` search from such a token stays on N's default unless the
      same check admits the caller's own namespace among its fan-out, where N-1 moves it
-     there (the page park and the ledger row follow it). Where its claims and grants open
-     nothing in an org this cell holds, N tells it to name a namespace on each call, which
-     the gate admits by name, and N-1 that it reads no namespace of its org here.
+     there (the page park and the ledger row follow it).
 
      N-1 also answers such a token's default with a 503 when the repository registry
      cannot be read for a candidate only platform reach admits; N does not read it for
@@ -17156,8 +17154,9 @@ in ClickHouse as before.
      `owner_claim_opens_at` to `loom.org_directory`; wire change: the op
      `audit.mirror_purges` and the routes `/v1/admin/credentials.list` and
      `/v1/admin/model_calls.set` are new, `audit.list` no longer takes `mirror_purges` and
-     `org.set_model_calls` no longer takes `locked`, both named in `ignored_args`, and
-     `credentials.list` refuses `scope: deployment`; authorization answers change). On N the
+     `org.set_model_calls` no longer takes `locked`, both named in `ignored_args`,
+     `credentials.list` refuses `scope: deployment`, and `compliance.export` answers 422 to
+     `sections` naming `canaries`; authorization answers change). On N the
      role counts only where a check asks for it, so it reaches no namespace, collection,
      repository or org-level role; another org's namespace opens only through a platform
      grant, and a check there that names no namespace admits only the platform ops and

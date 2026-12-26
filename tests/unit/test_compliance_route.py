@@ -91,7 +91,7 @@ class World:
         async def admit_org(info: Any, org: str, doing: str, *, platform: bool) -> None:
             return None
 
-        async def prepare(info: Any, input: Any, *, now: Any) -> Any:
+        async def prepare(input: Any, *, now: Any) -> Any:
             return plan
 
         async def take(name: str, *, ttl_s: float, raise_busy: bool) -> Any:

@@ -4,8 +4,8 @@ digest, the audit file against the `audit.list` pages of the window, the read fi
 org admin who reads a collection only through a viewer grant, the same with the platform
 role beside it, and the refusals of a window too wide, of another org's admin (as for an org
 nobody registered) and of a namespace's admin or viewer. The role cases need a server that
-enforces auth: with auth off the pack route plans for any caller as for a platform admin. CI
-runs the file in its auth-on step."""
+enforces auth: with auth off the pack route plans for any caller. CI runs the file in its
+auth-on step."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 from loom.compliance_verify import verify_pack  # noqa: E402
 
 from server.insights.app.compliance_sections import project  # noqa: E402
+from server.insights.domain.compliance import SCOPE_STATEMENT  # noqa: E402
 from tests.integration import _in_process  # noqa: E402
 from tests.integration._eventually import acl_change_adopted, wait_until  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
@@ -150,12 +151,7 @@ def test_the_default_plan_names_every_section_and_its_pack_verifies(
     planned = _plan(control_plane_url, tokens["org_admin"], {"org": ORG, **_window()})
     assert planned.status_code == 200, planned.text
     plan = planned.json()
-    assert [s["section"] for s in plan["sections"]] == [
-        "audit",
-        "reads_summary",
-        "erasures",
-        "canaries",
-    ]
+    assert [s["section"] for s in plan["sections"]] == ["audit", "reads_summary", "erasures"]
     assert plan["role"] == "org_admin" and plan["scope"] == "caller_reach"
     assert plan["stream"]["path"] == "/v1/compliance/pack"
 
@@ -173,12 +169,9 @@ def test_the_default_plan_names_every_section_and_its_pack_verifies(
             "audit.jsonl",
             "reads_summary.jsonl",
             "erasures.jsonl",
-            "canaries.jsonl",
             "manifest.json",
             "manifest.sig",
         ]
-        # An org admin reads no security canary row.
-        assert z.read("canaries.jsonl") == b""
         manifest_raw = z.read("manifest.json")
     manifest = json.loads(manifest_raw)
     digest = hashlib.sha256(manifest_raw).hexdigest()
@@ -207,13 +200,21 @@ def test_the_default_plan_names_every_section_and_its_pack_verifies(
     assert json.loads(exported["subject"])["manifest_sha256"] == digest
 
 
-def test_a_platform_admins_pack_verifies(
+def test_an_org_admin_who_is_a_platform_admin_exports_an_org_admins_pack(
     control_plane_url: str, tokens: dict[str, str], tmp_path: Path
 ) -> None:
-    body = {"org": ORG, "sections": ["erasures"], **_window(1)}
+    """Their sign-in carries both roles, and the pack is the org admin's: its role and
+    sentence, and no file of the deployment's own."""
+    body = {"org": ORG, **_window(1)}
     manifest, files = _export(control_plane_url, tokens["platform"], body, tmp_path)
-    assert manifest["role"] == "platform_admin"
-    assert list(files) == ["erasures.jsonl", "manifest.json", "manifest.sig"]
+    assert (manifest["role"], manifest["scope_statement"]) == ("org_admin", SCOPE_STATEMENT)
+    assert list(files) == [
+        "audit.jsonl",
+        "reads_summary.jsonl",
+        "erasures.jsonl",
+        "manifest.json",
+        "manifest.sig",
+    ]
 
 
 def _at(row: dict[str, Any]) -> dict[str, Any]:

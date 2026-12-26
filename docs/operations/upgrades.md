@@ -1320,6 +1320,10 @@ what your operators rely on:
   `POST /v1/admin/credentials.list`, which lists the deployment's own credentials and no
   org's), and `org.set_model_calls` no longer takes `locked`
   (use `POST /v1/admin/model_calls.set`). A removed field is named in `ignored_args`.
+- The evidence pack is an org admin's: an org admin who is also a platform admin exports
+  the org admin's pack, and no pack has a `canaries` section (`compliance.export` answers
+  422 to `sections` naming it). A round's checks are on
+  `POST /v1/admin/security_canary.results`.
 - The instance transfers (`instance.export`, `instance.import` and their bundle parts) stay
   platform ops, and a bundle still carries the whole orgs it names, content included.
 

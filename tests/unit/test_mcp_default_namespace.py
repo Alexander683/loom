@@ -1213,11 +1213,12 @@ def test_a_platform_admins_default_places_no_org_its_cell_does_not_hold(
 
 
 @pytest.mark.parametrize("assistant", [False, True])
-def test_a_platform_admin_whose_own_reach_opens_nothing_is_told_to_name_a_namespace(
+def test_a_platform_admin_whose_claims_and_grants_open_nothing_is_told_to_name_the_org(
     _inputs, monkeypatch: pytest.MonkeyPatch, assistant: bool
 ) -> None:
-    """No default and no claim to list, in an org this cell holds, where the gate admits
-    a platform admin to a namespace by name: never that the token reads none there."""
+    """No default and no claim to list, in an org this cell holds: the role opens no
+    namespace there, and another org's only through a platform grant, so the token names
+    the org and the namespace on each call."""
     import dataclasses
 
     from server.transport import mcp_identity
@@ -1227,8 +1228,10 @@ def test_a_platform_admin_whose_own_reach_opens_nothing_is_told_to_name_a_namesp
     token = dataclasses.replace(_platform_admin(), namespaces=("team",))
     defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=assistant))
     assert defaults is not None and (defaults["namespace"], defaults["readable"]) == ("", [])
-    line = mcp_identity.no_default_namespace_line(defaults)
-    assert line == "This token has no default namespace: name a namespace on each call."
+    assert mcp_identity.no_default_namespace_line(defaults) == (
+        "This token has no default namespace and can read no namespace of its own org `o` "
+        "here: name the org and the namespace on each call."
+    )
 
 
 def test_an_assistant_read_in_an_org_another_cell_holds_answers_no_default(
@@ -1491,12 +1494,12 @@ def test_a_collection_is_the_default_only_where_a_share_of_the_persons_lets_them
     [{"session_id": "s-1"}, {"ns_roles": (("team", "admin"),)}],
     ids=["third-party session", "scoped"],
 )
-def test_a_platform_admins_session_or_scoped_token_is_not_told_to_name_any_namespace(
+def test_a_platform_admins_session_or_scoped_token_is_told_it_reads_no_namespace(
     _inputs, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
 ) -> None:
     """A third-party client's sign-in session, or a scoped token, holds the role without
-    wielding it (`AuthorizationClaims.wielded_roles`): the gate refuses a name its claims
-    and grants do not open, so with no default it is not told to name any namespace."""
+    wielding it (`AuthorizationClaims.wielded_roles`), so it acts in no other org: with no
+    default and nothing its claims and grants open, it reads no namespace."""
     import dataclasses
 
     from server.transport import mcp_identity
@@ -1506,21 +1509,25 @@ def test_a_platform_admins_session_or_scoped_token_is_not_told_to_name_any_names
     token = dataclasses.replace(_platform_admin(), namespaces=("team",), **extra)
     defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=False))
     assert defaults is not None and defaults["namespace"] == ""
-    assert "names_any" not in defaults
+    assert "crosses_orgs" not in defaults
+    assert mcp_identity.no_default_namespace_line(defaults) == (
+        "This token has no default namespace and can read no namespace."
+    )
 
 
-def test_a_platform_admins_third_party_session_is_lowered_too(
-    _inputs, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("extra", [{}, {"session_id": "s-1"}], ids=["sign-in", "session"])
+def test_a_platform_admins_saved_collection_no_share_opens_is_passed_over(
+    _inputs, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
 ) -> None:
-    """Such a session does not wield the role (`AuthorizationClaims.wielded_roles`), so
-    every check counts it as writer: a saved collection no share of theirs opens is
-    passed over for their own namespace."""
+    """A platform admin's sign-in, or a third-party client's session of it, counts as the
+    member role it carries, wielded or not (`AuthorizationClaims.has_role`): a saved
+    collection no share of theirs opens is passed over for their own namespace."""
     import dataclasses
 
     _collections(monkeypatch, {})
     _grants(monkeypatch, {}, others={"everyone": {}})
     _inputs["saved"] = "col-x"
-    token = dataclasses.replace(_platform_admin(), session_id="s-1")
+    token = dataclasses.replace(_platform_admin(), **extra)
     assert asyncio.run(home.default_namespace(token, "o")) == "alice"
 
 

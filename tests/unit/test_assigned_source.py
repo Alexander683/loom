@@ -1126,6 +1126,12 @@ def test_a_removal_that_retires_copies_is_priced_as_its_own_shape(registry: _Reg
         principal("admin", subject="sa:other-admin", namespaces=(HOME,)),
         principal("admin", subject=WORKER, namespaces=(HOME,)),
         principal("org_admin", subject="sa:other-org-admin", org="other", namespaces=("*",)),
+        # An org admin's role on a token its principal does not use itself
+        # (`AuthorizationClaims.principal_own`): a third-party client's session, a scoped
+        # token and one made from another.
+        principal("org_admin", subject="sa:org-admin", namespaces=("*",), session_id="fam-1"),
+        principal("org_admin", subject="sa:org-admin", ns_roles=((HOME, "admin"),)),
+        principal("org_admin", subject="sa:org-admin", namespaces=("*",), creator="sa:parent"),
         # An operations role: the source is the org's content.
         principal("platform_admin", subject="sa:operator", namespaces=()),
         principal(
@@ -1136,6 +1142,9 @@ def test_a_removal_that_retires_copies_is_priced_as_its_own_shape(registry: _Reg
         "namespace-admin",
         "worker-subject",
         "another-orgs-admin",
+        "org-admin-third-party-session",
+        "scoped-org-admin",
+        "derived-org-admin",
         "platform-admin",
         "delegated-platform-admin",
     ],

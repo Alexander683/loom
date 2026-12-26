@@ -1,7 +1,6 @@
 """The security canary: how an answer is judged and stored, the problems Health lists, the
 worker pass, one round against a fake server, the principal and namespaces a round
-provisions and `remove` takes away, the routes' refusals, and the evidence pack's
-`canaries` section."""
+provisions and `remove` takes away, and the routes' refusals."""
 
 from __future__ import annotations
 
@@ -28,10 +27,7 @@ from server.core.ch import sequential_reads_active
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.leases import HolderRow
-from server.insights.app import compliance as pack
-from server.insights.app import compliance_sections as sections
 from server.insights.app import security_canary as app
-from server.insights.domain import compliance
 from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer
 from server.insights.workers import security_canary as worker
@@ -1334,89 +1330,3 @@ async def test_the_routes_on_a_cell_without_the_org_answer_409(monkeypatch) -> N
         assert refused.value.status_code == 409
         assert refused.value.to_detail()["reason"] == "canary_org_elsewhere"
         assert "this cell (eu-1)" in refused.value.message
-
-
-# ---------------------------------------------------------------- the evidence pack
-
-
-WINDOW = compliance.Window(datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC))
-
-
-def test_canaries_is_the_last_section_and_keeps_six_fields() -> None:
-    assert compliance.SECTIONS[-1] == "canaries"
-    row = {
-        "org": ORG,
-        "round_id": ROUND,
-        "check": "mirror_name",
-        "result": "fail",
-        "detail": "200",
-        "started_at": "2026-01-02T00:00:00+00:00",
-        "ended_at": "2026-01-02T00:01:00+00:00",
-    }
-    assert set(sections.project("canaries", row)) == {
-        "round_id",
-        "check",
-        "result",
-        "detail",
-        "started_at",
-        "ended_at",
-    }
-
-
-async def test_a_platform_admin_pages_the_canary_rows_by_their_key(monkeypatch) -> None:
-    rows = [
-        {
-            "round_id": ROUND,
-            "check": check,
-            "result": "pass",
-            "detail": "401",
-            "started_at": datetime(2026, 1, 2),
-            "ended_at": datetime(2026, 1, 2, 0, 1),
-        }
-        for check in ("expired_token", "forged_token", "revoked_token")
-    ]
-    asked: list[Any] = []
-
-    async def results_between(org, since, until, *, after, limit):
-        asked.append(after)
-        start = (
-            0
-            if after is None
-            else next(i for i, r in enumerate(rows) if r["check"] == after[2]) + 1
-        )
-        return rows[start : start + limit]
-
-    async def count_between(org, since, until):
-        return len(rows)
-
-    monkeypatch.setattr(sections, "PAGE_CANARIES", 2)
-    monkeypatch.setattr(sections.canary_store, "results_between", results_between)
-    monkeypatch.setattr(sections.canary_store, "count_between", count_between)
-    monkeypatch.setattr(sections, "current_auth", lambda: None)  # auth off: the single user
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
-    reader = sections.READERS["canaries"]
-    pages = [p async for p in reader.pages("any-org", WINDOW)]
-    listed = [r["check"] for p in pages for r in p]
-    assert listed == ["expired_token", "forged_token", "revoked_token"]
-    assert asked == [None, (datetime(2026, 1, 2), ROUND, "forged_token")]
-    # Written as the pack writes every time: milliseconds, UTC, a Z.
-    assert b'"started_at":"2026-01-02T00:00:00.000Z"' in pack.json_line(pages[0][0])
-    assert await reader.estimate("any-org", WINDOW) == 3 * compliance.ROW_BYTES["canaries"]
-
-
-async def test_an_org_admin_reads_one_empty_canary_page(monkeypatch) -> None:
-    class _OrgAdmin:
-        def has_role(self, role: Any) -> bool:
-            return role != sections.Role.PLATFORM_ADMIN
-
-    monkeypatch.setattr(sections, "current_auth", lambda: _OrgAdmin())
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
-
-    async def never(*a, **k):
-        raise AssertionError("an org admin reads no canary row")
-
-    monkeypatch.setattr(sections.canary_store, "results_between", never)
-    monkeypatch.setattr(sections.canary_store, "count_between", never)
-    reader = sections.READERS["canaries"]
-    assert [p async for p in reader.pages(ORG, WINDOW)] == [[]]
-    assert await reader.estimate(ORG, WINDOW) == 0

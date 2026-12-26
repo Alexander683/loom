@@ -2,7 +2,8 @@
 worker budget guard applies (the namespace's own cap, else the server
 default, else uncapped), with the 24 h spend read either way. Ops in the window
 that called a model with no price leave part of the spend out: `partial`, with
-their count in `unpriced_ops`, marked requests counted for a platform admin only."""
+their count in `unpriced_ops`, marked requests counted for an org admin of the org
+only."""
 
 from __future__ import annotations
 

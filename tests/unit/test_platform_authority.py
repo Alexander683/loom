@@ -132,7 +132,7 @@ TENANT_SITES: dict[str, Callable[[AuthInfo], Awaitable[bool | None]]] = {
     "collection filter": _no_collection_filter,
     "erasure org-wide view": lambda a: _ok(authz.org_reach(a, OTHER)),
     "assigned source removal": lambda a: _admits_as(
-        a, lambda: sources._require_registrant_or_operator(_ASSIGNED)
+        a, lambda: sources._require_registrant_or_org_admin(_ASSIGNED)
     ),
 }
 

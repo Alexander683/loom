@@ -4817,11 +4817,11 @@ async def _drop_rules(
 
 async def require_manager(src: KnowledgeSource) -> None:
     """Who removes a source, and who changes its exclusion list: the subject that
-    assigned an assigned source or the deployment's operator; the owner or a namespace
+    assigned an assigned source or an org admin of its org; the owner or a namespace
     administrator for any other worker source and a connected one; a current operator
     for a crawl source; a namespace administrator for the rest."""
     if domain.is_assigned(src):
-        _require_registrant_or_operator(src)
+        _require_registrant_or_org_admin(src)
     elif domain.is_worker_source(src) or src.credential_mode == "connected":
         from server.knowledge.app.connected_sources import require_operator
 
@@ -4834,18 +4834,19 @@ async def require_manager(src: KnowledgeSource) -> None:
         await require_source_admin(src.org, src.namespace)
 
 
-def _require_registrant_or_operator(src: KnowledgeSource, does: str = "removes it") -> None:
+def _require_registrant_or_org_admin(src: KnowledgeSource, does: str = "removes it") -> None:
     """An assigned source is removed only by the subject that assigned it, which
-    `managed_by` shows every reader of the namespace. An org admin of the source's org
-    removes it too, which is how a rollback takes the copies away. Anyone else, a namespace
-    administrator included, is refused. With sign-in off no transport asks for a token, so
-    there is no caller to refuse. The same callers accept a retirement its turn held; `does`
-    ends the refusal with what the two alone do."""
+    `managed_by` shows every reader of the namespace. An org admin of the source's org, on
+    a token it uses itself (`authz.org_reach`), removes it too, which is how a rollback
+    takes the copies away. Anyone else, a namespace administrator included, is refused.
+    With sign-in off no transport asks for a token, so there is no caller to refuse. The
+    same callers accept a retirement its turn held; `does` ends the refusal with what the
+    two alone do."""
     auth = current_auth()
     if auth is None:
         if not settings.auth_actually_required():
             return
-    elif auth.subject == src.registrant_subject or authz.org_admin_of(auth, src.org):
+    elif auth.subject == src.registrant_subject or authz.org_reach(auth, src.org):
         return
     refused = (
         f"source {src.name!r} is managed by {src.registrant_subject}; only that subject "
@@ -5009,15 +5010,15 @@ async def _request_assigned_sync(
     of the namespace: the worker's next claim starts the turn. One request waits at a
     time, so a turn that started with it can tell it from a later one. A paused source
     takes none and refuses by name (SOURCE_PAUSED).
-    With `accept_absent`, from the subject that assigned the source or the deployment's
-    operator alone, the request is a full one that accepts the retirement a turn held.
+    With `accept_absent`, from the subject that assigned the source or an org admin of the
+    org alone, the request is a full one that accepts the retirement a turn held.
     It is always written, with a stamp of its own in place of a request that waits: a
     turn already running started before that stamp, so only a turn claimed after the
     acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         if input.accept_absent:
-            _require_registrant_or_operator(fresh, "accepts its held retirement")
+            _require_registrant_or_org_admin(fresh, "accepts its held retirement")
         try:
             config, _items = decode_assigned_source(fresh)
         except AssignedSourceRefused:

@@ -49,7 +49,7 @@ from server.insights.api.models_compliance import PACK_PATH, CompliancePackBody
 from server.insights.app import audit_signing
 from server.insights.app import compliance as pack
 from server.insights.app.admin_routes import admit_org, require_org_admin
-from server.insights.domain.compliance import Manifest, PackFile, manifest_bytes, note_body
+from server.insights.domain.compliance import ROLE, Manifest, PackFile, manifest_bytes, note_body
 from server.insights.store import compliance as store
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.trust import fold_principal
@@ -248,7 +248,6 @@ async def _body(hold: _Hold) -> AsyncGenerator[bytes, None]:
         Manifest(
             org=plan.org,
             window=plan.window,
-            role=plan.role,
             sections=plan.sections,
             read_rows=plan.read_rows,
             files=tuple(hold.files),
@@ -367,7 +366,7 @@ async def _open(
                 org=plan.org,
                 namespace="-",
                 actor=hold.actor,
-                subject={**hold.subject(), "read_rows": plan.read_rows, "role": plan.role},
+                subject={**hold.subject(), "read_rows": plan.read_rows, "role": ROLE},
                 request_id=request_id,
             )
         )
@@ -413,7 +412,7 @@ async def compliance_pack(
     bind_request("compliance.pack", request_id)
     try:
         async with asyncio.timeout(PREPARE_TIMEOUT_S) as deadline:
-            plan = await pack.prepare(info, input, now=utc_now())
+            plan = await pack.prepare(input, now=utc_now())
             disposition = _disposition(plan)
             lease = await _take(input.org)
             try:
