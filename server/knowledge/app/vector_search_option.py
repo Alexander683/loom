@@ -202,12 +202,22 @@ def _graph_table(cls: VectorClass) -> str:
 
 
 async def _weigh(
-    org: str, namespace: str, cls: VectorClass, scope: str = ""
+    org: str, namespace: str, cls: VectorClass, scope: str = "", rebuilt: tuple[str, ...] = ()
 ) -> budget.Weight | None:
     """The memory budget a change of the scope is weighed against, beside the scope's own
-    graph where its index builds scopes apart; None when unread."""
-    weighing = budget.weigh(org, namespace, _graph_table(cls), specs=INDEX_SPECS, scope=scope)
+    graph where its index builds scopes apart and the graphs it builds again too
+    (`rebuilt`); None when unread."""
+    weighing = budget.weigh(
+        org, namespace, _graph_table(cls), specs=INDEX_SPECS, scope=scope, rebuilt=rebuilt
+    )
     return await _read("vector index budget", weighing)
+
+
+def _rebuilt(change: methods.Switch) -> tuple[str, ...]:
+    """The index tables whose graph of the namespace `change` builds again beside its
+    scope's: the chunk index's, when a memory set queues the chunk graph too
+    (`methods.Switch.followers`)."""
+    return (MEMORY_CHUNK_INDEX.index_table,) if CHUNKS_SCOPE in change.followers else ()
 
 
 async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
@@ -763,10 +773,13 @@ class _AdminReads:
         return self._states
 
 
-async def _admin_reads(org: str, namespace: str, cls: VectorClass, scope: str = "") -> _AdminReads:
-    """The budget a change of `scope` of `cls` is weighed against. The budget's limit
-    and the org's graphs, all the status reads of it, are the same for every class."""
-    return _AdminReads(org, namespace, await _weigh(org, namespace, cls, scope))
+async def _admin_reads(
+    org: str, namespace: str, cls: VectorClass, scope: str = "", rebuilt: tuple[str, ...] = ()
+) -> _AdminReads:
+    """The budget a change of `scope` of `cls` is weighed against, with the graphs it
+    builds again too (`rebuilt`). The budget's limit and the org's graphs, all the
+    status reads of it, are the same for every class."""
+    return _AdminReads(org, namespace, await _weigh(org, namespace, cls, scope, rebuilt))
 
 
 async def _status(
@@ -835,8 +848,9 @@ async def _dry_run(
     graph, its rows written in the last 7 days, its own graph's parts when the graph is
     built again in their place, and the graph table's TTL merge grace when its rows
     expire. A memory graph is priced by the rows the scope's build copies, a value row
-    of each head of the scope and a key row of each key vector of the build's width
-    (`vector_index_build.graph_rows`), and a graph of another class by the live rows of
+    of each head of the scope and a key row of each key vector of the build's width, and
+    the chunk graph's rows when the set builds it again too (`_rebuilt`,
+    `vector_index_build.graph_rows`), and a graph of another class by the live rows of
     the build's width of its base tables, every agent's of a conversation
     (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. A
     cleared override whose class default is a graph or clusters costs the class's scan:
@@ -849,7 +863,9 @@ async def _dry_run(
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
     if method == vi.HNSW and cls == "memory":
-        rows = await memory_vector_index_build.graph_rows(org, namespace, change.scope)
+        rows = await memory_vector_index_build.graph_rows(
+            org, namespace, change.scope, chunks=bool(_rebuilt(change))
+        )
     elif method == vi.HNSW and cls in CLASS_INDEXES:
         rows = await class_index_build.graph_rows(cls, org, namespace)
     if method == vi.HNSW and (graph := _graph_table(cls)):
@@ -955,7 +971,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     change = await methods.plan(
         org, namespace, cls, scope, method, clear=input.method == vi.DEFAULT, spec=spec
     )
-    reads = await _admin_reads(org, namespace, cls, scope)
+    reads = await _admin_reads(org, namespace, cls, scope, _rebuilt(change))
     # A cleared override is never refused: no build reads the word `default`.
     if change.value in _INDEXED:
         facts = await reads.facts()

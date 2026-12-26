@@ -209,9 +209,11 @@ def slot_is(slots: Sequence[str]) -> str:
 def unit_slots(spec: IndexSpec, kind: str) -> tuple[str, ...]:
     """The `kind` rows of every build unit of a namespace (`domain.unit_slot`): the
     namespace's (`IndexSpec.slot`), and each scope's of a spec with scopes; of an index
-    that follows scopes (`IndexSpec.follows`), their `method` and `reset` rows too, which
-    it reads."""
-    scopes = spec.scopes or (spec.follows if kind in (METHOD, RESET) else ())
+    that follows scopes (`IndexSpec.follows`), their `method` rows too, which it reads,
+    and its own `reset` row (`IndexSpec.own_reset`)."""
+    if spec.follows and kind == RESET:
+        return (spec.slot(RESET), spec.own_reset)
+    scopes = spec.scopes or (spec.follows if kind == METHOD else ())
     return (spec.slot(kind), *(unit_slot(spec, kind, scope) for scope in scopes))
 
 
@@ -400,9 +402,9 @@ def _followed_method_sql(spec: IndexSpec) -> str:
 def _following_state_sql(spec: IndexSpec) -> str:
     """`build_state_sql` of an index that follows scopes (`IndexSpec.follows`), one row per
     namespace: its method is `_followed_method_sql`'s, as old as the newest `method` row
-    it reads; its reset is the newest of the namespace's and the followed scopes', an
-    erasure's drop to come being the namespace's; its `build` and purge rows are its own
-    (`IndexSpec.slot`)."""
+    it reads; its reset is the newer of the namespace's and its own
+    (`IndexSpec.own_reset`), an erasure's drop to come being the namespace's; its
+    `build` and purge rows are its own (`IndexSpec.slot`)."""
     t = spec.state_table
     resets, methods = slot_is(unit_slots(spec, RESET)), slot_is(unit_slots(spec, METHOD))
     return (
@@ -639,17 +641,22 @@ async def write_reset(
 
 
 @functools.cache
-def _scope_reset_sql(spec: IndexSpec, scope: str) -> str:
+def _scope_reset_sql(spec: IndexSpec, scope: str, followers: tuple[str, ...] = ()) -> str:
     """A `reset` row of a scope's build unit, newer than both resets the unit reads, the
     namespace's and its own (`build_state_sql`): a namespace-wide reset written with a
-    clock ahead of this replica's would otherwise stay the unit's newest."""
-    t, own = spec.state_table, unit_slot(spec, RESET, scope)
+    clock ahead of this replica's would otherwise stay the unit's newest. With
+    `followers`, the same row in the same statement for each of those scopes, the own
+    `reset` of an index that follows the spec's scopes (`IndexSpec.own_reset`)."""
+    t = spec.state_table
+    own = tuple(unit_slot(spec, RESET, s) for s in (scope, *followers))
+    literals = ", ".join(f"'{slot}'" for slot in own)
+    written = literals if not followers else f"arrayJoin([{literals}])"
     return (
         f"INSERT INTO {t} {_STATE_COLUMNS} "
-        f"SELECT {{org:String}}, {{ns:String}}, '{own}', '', {{detail:String}}, "
+        f"SELECT {{org:String}}, {{ns:String}}, {written}, '', {{detail:String}}, "
         f"{{actor:String}}, {NEXT_VERSION} "
         f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {slot_is((RESET, own))})"
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {slot_is((RESET, *own))})"
     )
 
 
@@ -660,17 +667,20 @@ async def write_scope_reset(
     scope: str,
     reason: str,
     *,
+    followers: Sequence[str] = (),
     actor: str,
     ch: _CHClient | None = None,
 ) -> None:
     """Ask for a scope's build unit (`IndexSpec.scopes`) to be built again from an empty
     partition: a `reset` row of its own, newer than every reset it reads
-    (`_scope_reset_sql`). None for a derived shadow (`_refuse_shadow`)."""
+    (`_scope_reset_sql`); and with `followers` the graph of each of those scopes, whose
+    index follows the spec's scopes (`IndexSpec.own_reset`). None for a derived shadow
+    (`_refuse_shadow`)."""
     _refuse_shadow(namespace)
     if scope not in spec.scopes:
         raise ValueError(f"{spec.index_name} has no build unit of scope {scope!r}")
     await (ch or _default_client()).execute(
-        _scope_reset_sql(spec, scope),
+        _scope_reset_sql(spec, scope, tuple(followers)),
         params={
             "org": org,
             "ns": namespace,

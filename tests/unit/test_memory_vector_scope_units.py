@@ -7,7 +7,8 @@ clickhouse-local against the table as schemas/schema.sql has it.
 A defect these fail on: a scope that serves or copies by the namespace-wide `build` row
 once no process that builds namespaces whole is live, or leaves that process's graph
 without a write's rows while one is, a scope with no row of its own that does not
-follow the namespace's, a reset of one scope that rebuilds the other, a fill wait or a
+follow the namespace's, a reset of one scope that rebuilds the other or the chunk graph,
+a fill wait or a
 graph sum that misses a scope's build, a graph sum that reads the build's ages or the
 whole builds while none is live, a budget that leaves out that process's graphs and
 builds while one is live or counts them once none is, a build statement that reads or
@@ -169,14 +170,34 @@ def test_a_scopes_reset_is_newer_than_every_reset_it_reads(tmp_path: Path) -> No
     private, shared = states[PRIVATE], states[SHARED]
     assert private.reset > shared.reset  # the shared scope reads the namespace's alone
     assert (private.reset_reason, shared.reset_reason) == (vi.RESET_SET, vi.RESET_ERASURE)
+    chunks = index_state.sql(MEMORY_CHUNK_INDEX)
+
+    def chunk_unit() -> vi.IndexState:
+        (row,) = ch.run(chunks.build_state, org="o", ns="n")
+        return vi.index_state(row)
+
+    # No scope's reset moves the chunk graph's; a set that builds it again writes its own
+    # in the same statement, past every reset either unit reads.
+    assert (chunk_unit().reset, chunk_unit().reset_reason) == (shared.reset, vi.RESET_ERASURE)
+    ch.run(
+        index_state._scope_reset_sql(MEMORY_INDEX, SHARED, (methods.CHUNKS_SCOPE,)),
+        org="o",
+        ns="n",
+        detail=reset,
+        actor="a",
+    )
+    states = {s.scope: s for s in map(vi.index_state, ch.run(S.build_state, org="o", ns="n"))}
+    assert states[SHARED].reset > shared.reset and states[PRIVATE].reset == private.reset
+    assert (chunk_unit().reset, chunk_unit().reset_reason) == (states[SHARED].reset, vi.RESET_SET)
 
 
 @needs_clickhouse
-def test_the_chunk_index_follows_both_scopes_methods_and_resets(tmp_path: Path) -> None:
+def test_the_chunk_index_follows_both_scopes_methods_and_its_own_reset(tmp_path: Path) -> None:
     """The chunk index's one unit of a namespace reads `hnsw` while either scope's
-    method, its own row or with none the namespace's, is `hnsw`, and the newest reset of
-    the namespace and of both scopes; its `build` row is its own. With no scope row, as
-    before the scopes' gate, it reads the namespace's rows alone."""
+    method, its own row or with none the namespace's, is `hnsw`, and the newer reset of
+    the namespace's and its own `reset/memory/chunks`: a scope's reset leaves its graph
+    alone. Its `build` row is its own. With no scope row, as before the scopes' gate,
+    it reads the namespace's rows alone."""
     chunks = index_state.sql(MEMORY_CHUNK_INDEX)
     ch = _Local(tmp_path)
 
@@ -208,10 +229,14 @@ def test_the_chunk_index_follows_both_scopes_methods_and_resets(tmp_path: Path) 
     ch.put("n", vi.METHOD, "exact")
     ch.put("n", _slot(vi.METHOD, SHARED), vi.HNSW)
     ch.put("n", _slot(vi.RESET, SHARED), "", json.dumps({"reason": vi.RESET_SET}))
+    kept = unit()
+    assert (kept.method, kept.reset, kept.reset_reason) == (vi.HNSW, before.reset, vi.RESET_ERASURE)
+    assert held(chunks.graph_bytes_held) == 30
+    ch.put("n", MEMORY_CHUNK_INDEX.own_reset, "", json.dumps({"reason": vi.RESET_SET}))
     after = unit()
     assert (after.method, after.reset_reason) == (vi.HNSW, vi.RESET_SET)
     assert after.reset > before.reset and after.build == vi.READY
-    assert held(chunks.graph_bytes_held) == 30
+    assert MEMORY_CHUNK_INDEX.own_reset == _slot(vi.RESET, methods.CHUNKS_SCOPE)
 
 
 @needs_clickhouse

@@ -378,8 +378,9 @@ async def test_the_private_and_shared_scopes_take_a_method_each(
             vi.QUEUED,
         )
         assert (scopes["shared"]["configured"], scopes["shared"]["serving"]) == ("exact", "exact")
-        # The chunk graph follows the private scope's `hnsw`: the set's reset queues it,
-        # and the chunk scan serves until it is built.
+        # The chunk graph follows the private scope's `hnsw`: the set turns the chunk
+        # method to `hnsw`, so it writes the chunk graph's reset too, and the chunk scan
+        # serves until that graph is built.
         chunks = scopes["chunks"]
         assert chunks["configured"] == "hnsw" and chunks["serving"] in ("exact", "codes_first")
         assert chunks["reason"] in ("not_built", "building"), chunks

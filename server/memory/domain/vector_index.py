@@ -68,13 +68,14 @@ CHUNK_INDEX_MIGRATION: Final = 458
 # The graph index of a namespace's memory chunks (`chunk_vector_index`), the memory scope
 # `chunks`. It shares the memory index's state table and follows the two memory scopes
 # (`IndexSpec.follows`): it is built while either scope's method is `hnsw`, its own
-# `method` row or with none the namespace's, and a reset of the namespace or of either
-# scope (an erasure, an embedding rebuild, a set that queues a scope's graph) builds it
-# again. A namespace with no scope row, as every one is while a process below
-# `SCOPE_BUILD_MIGRATION` is live (no memory set is written before then), follows the
-# namespace's `method` and `reset` rows alone, as that process's chunk index does. Its
-# `build` row and its purge requests are its own (`IndexSpec.own_slots`):
-# `<kind>/memory/chunks`.
+# `method` row or with none the namespace's, and a reset of the namespace (an erasure, an
+# embedding rebuild) or its own reset builds it again, which a scope's set writes when
+# it turns the chunk method to `hnsw` or the chunk build failed
+# (`methods.Switch.followers`). A namespace with no scope row, as every one is while a
+# process below `SCOPE_BUILD_MIGRATION` is live (no memory set is written before then),
+# follows the namespace's `method` and `reset` rows alone, as that process's chunk index
+# does. Its `build` and `reset` rows and its purge requests are its own
+# (`IndexSpec.own_slots`, `IndexSpec.own_reset`): `<kind>/memory/chunks`.
 MEMORY_CHUNK_INDEX: Final = IndexSpec(
     index_table="loom.memory_chunk_vectors",
     state_table="loom.memory_vector_state",

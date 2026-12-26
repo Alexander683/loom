@@ -144,6 +144,9 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
 _CHUNKS_TABLE: Final = CLASS_TABLES["memory"][1].base
 # The scopes whose graph indexes a base table other than their class's first.
 _SCOPE_BASES: Final = {("memory", CHUNKS_SCOPE): _CHUNKS_TABLE}
+# The scopes of a class whose index follows the class's scope build units
+# (`IndexSpec.follows`): the chunk index follows the memory scopes.
+_FOLLOWERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType({"memory": (CHUNKS_SCOPE,)})
 # The prefix of a conversation's agent scope, whose partition one build of the namespace
 # fills beside every other agent's (`classes.BaseSpec.agent_scoped`).
 AGENT_SCOPE: Final = "agent:"
@@ -571,6 +574,10 @@ class Switch:
     # What a move away from the graph that serves keeps of it in the queued row, so the
     # graph serves until the move's check passes (`domain.kept_graph`); none otherwise.
     kept: Mapping[str, Any] = field(default_factory=dict)
+    # The scopes whose graph follows the class's scopes (`IndexSpec.follows`) and is
+    # built again by the set's reset too (`_followers_rebuilt`); none for a set that
+    # writes no reset.
+    followers: tuple[str, ...] = ()
 
     @property
     def builds(self) -> bool:
@@ -634,11 +641,32 @@ async def plan(
         built = values.get((ns, slot("method", cls)), "")
     value = vi.DEFAULT if clear else method
     change = Switch(cls, scope, effective, current, stored, value, built)
+    if change.builds and value == vi.HNSW and spec.builds_scope(cls, scope):
+        change = replace(change, followers=_followers_rebuilt(values, ns, cls, spec))
     if not (change.moves and current.serving == vi.HNSW):
         return change
     with own_write_reads():
         held = await state.build_state(spec, org, ns)
     return replace(change, kept=vi.kept_graph(held))
+
+
+def _followers_rebuilt(
+    values: Mapping[tuple[str, str], str], ns: str, cls: VectorClass, spec: vi.IndexSpec
+) -> tuple[str, ...]:
+    """The scopes whose index follows the class's scopes (`_FOLLOWERS`) that a set of
+    `hnsw` on one scope builds again: each one's method, `hnsw` while a followed scope's
+    is (`domain.follows_method`), turns to `hnsw` from another, so its graph holds none of
+    the rows written meanwhile; or its build failed, which only a reset begins again. A
+    graph that serves before the set and after it holds every row and keeps serving."""
+    bare = values.get((ns, slot("method", cls)), "")
+    before = vi.follows_method(
+        [values.get((ns, slot("method", cls, s)), "") or bare for s in spec.scopes]
+    )
+    return tuple(
+        scope
+        for scope in _FOLLOWERS.get(cls, ())
+        if before != vi.HNSW or values.get((ns, slot("build", cls, scope)), "") == vi.FAILED
+    )
 
 
 async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> bool:
@@ -653,8 +681,9 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
     both: a pass that read the graph `ready` before the change may still stamp it `ready`
     over the queued row, and that row then names an older reset, which vouches for
     nothing. A scope that is a build unit of its own (`IndexSpec.scopes`: a memory
-    scope) writes its own reset, for the same reason. Whether a row was written. Its
-    caller waits for `METHOD_SLOTS_MIGRATION` first."""
+    scope) writes its own reset, for the same reason, and the reset of each graph that
+    follows the scopes which the set builds again (`Switch.followers`). Whether a row
+    was written. Its caller waits for `METHOD_SLOTS_MIGRATION` first."""
     try:
         await _write(org, ns, change, spec=spec, actor=actor)
     finally:
@@ -683,7 +712,9 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
             )
         else:
             if change.value == vi.HNSW and spec.builds_scope(cls, scope):
-                await state.write_scope_reset(spec, org, ns, scope, vi.RESET_SET, actor=actor)
+                await state.write_scope_reset(
+                    spec, org, ns, scope, vi.RESET_SET, followers=change.followers, actor=actor
+                )
             await state.write_slot(
                 spec,
                 org,

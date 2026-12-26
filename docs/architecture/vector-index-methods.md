@@ -131,7 +131,9 @@ scope without one, for its search and for its build. No set writes the namespace
 memory rows, and no build reads the namespace-wide `build` row. A scope whose method is
 not `hnsw` holds no graph, and its partitions are dropped while the other scope's graph
 serves. A dry run prices a scope's graph by that scope's rows, and the budget weighs it
-beside the graph the scope already holds ([setting a method](#setting-a-method)).
+beside the graph the scope already holds; a set that builds the chunk graph again too
+(below) adds the chunk graph's rows, and the chunk graph it replaces counts as its own
+([setting a method](#setting-a-method)).
 
 A scope builds again from an empty partition after the newer of its own
 `reset/memory/<scope>` row, which a set of `hnsw` on it writes, and the namespace-wide
@@ -161,9 +163,14 @@ configured with, and its `source` that scope's (`private`'s where both are). Its
 is the memory chunk index's ([the memory chunk index](clickhouse.md#the-memory-chunk-index)),
 which follows the two scopes (`IndexSpec.follows`): it is built while either scope's
 method, its own row or with none the namespace-wide one, is `hnsw`, and built again
-after the newest of the namespace-wide `reset` and both scopes' own, so a set that
-queues a scope's graph queues the chunk graph too. Its `build/memory/chunks`,
-`purge/memory/chunks` and `purge_due/memory/chunks` rows are its own. It serves `hnsw`
+after the newer of the namespace-wide `reset` and its own `reset/memory/chunks`. A set
+of `hnsw` on a scope writes that row beside the scope's reset when the set turns the
+chunk method to `hnsw` from another, so the chunk graph holds none of the rows written
+meanwhile, or when the chunk build failed (`Switch.followers`). A set that leaves the
+chunk method `hnsw`, such as `hnsw` on the second scope or a retry of a scope's failed
+build, leaves the chunk graph serving: it holds every chunk row. Its
+`build/memory/chunks`, `reset/memory/chunks`, `purge/memory/chunks` and
+`purge_due/memory/chunks` rows are its own. It serves `hnsw`
 once that `build` row is `ready`, or while a build keeps the graph it replaces serving,
 and its table's scan otherwise. Its `reason` is `follows_memory_scopes`, unless its
 graph is configured and not serving yet, which names the build's (`not_built`,
@@ -272,9 +279,10 @@ consistency, so a row another replica wrote a moment ago is in them, then
 
 A memory scope's set writes that scope's rows alone: a queued `hnsw` writes its
 `reset/memory/<scope>` row first, for the same reason as the documents scope's reset,
-then its queued `build/memory/<scope>` row, and the set then writes its `method` row
-([memory scopes](#memory-scopes)). A scope with no `method` row of its own whose build
-already reads `hnsw` through the namespace-wide row queues no build when it is set to
+with the chunk graph's `reset/memory/chunks` in the same statement when the set builds
+that graph again too, then its queued `build/memory/<scope>` row, and the set then
+writes its `method` row ([memory scopes](#memory-scopes)). A scope with no `method`
+row of its own whose build already reads `hnsw` through the namespace-wide row queues no build when it is set to
 `hnsw`: the graph its build keeps vouches for those rows.
 
 Setting the method a scope holds writes nothing and answers `changed: false`. The

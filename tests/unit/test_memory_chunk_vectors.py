@@ -5,8 +5,8 @@ state, the graph read and ClickHouse.
 
 A defect these fail on: the spec's migration that is not the file creating both tables;
 a chunk index that reads or writes the memory index's `build` or purge rows, that
-follows one memory scope's method alone, or a memory index that reads the chunk
-index's; a `build` row of the chunk index whose kept
+follows one memory scope's method alone or a scope's reset, or a memory index that reads
+the chunk index's; a `build` row of the chunk index whose kept
 graph is not seen, or one of the memory index's that counts a namespace as the chunk
 index's; a copied row that is tombstoned, of another model or width, or that carries
 the text; a relabelled chunk's second row left out of `worn`; a pass that does not
@@ -91,10 +91,13 @@ def test_the_chunk_index_owns_its_build_and_purge_rows_and_follows_the_scopes() 
     memory_sql = index_state.sql(MEMORY_INDEX)
     assert f"slot = '{CHUNK_BUILD}'" in chunk_sql.build_states
     assert "slot = 'purge/memory/chunks'" in chunk_sql.build_states
-    # The namespace's method and reset rows, and each memory scope's own.
-    for kind in (vi.METHOD, vi.RESET):
-        for slot in (kind, f"{kind}/memory/private", f"{kind}/memory/shared"):
-            assert f"'{slot}'" in chunk_sql.build_states, slot
+    # The namespace's method row and each memory scope's own; the namespace's reset row
+    # and its own, never a scope's, whose set may leave the chunk graph serving.
+    for slot in (vi.METHOD, "method/memory/private", "method/memory/shared"):
+        assert f"'{slot}'" in chunk_sql.build_states, slot
+    assert MEMORY_CHUNK_INDEX.own_reset == "reset/memory/chunks"
+    assert f"slot IN ('reset', '{MEMORY_CHUNK_INDEX.own_reset}')" in chunk_sql.build_states
+    assert "reset/memory/private" not in chunk_sql.build_states
     assert "'purge/memory/chunks'" in chunk_sql.write_purge
     assert "'purge_due/memory/chunks'" in chunk_sql.write_purge_due
     assert "memory/chunks" not in memory_sql.build_states + memory_sql.write_purge

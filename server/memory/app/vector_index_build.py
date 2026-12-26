@@ -125,12 +125,15 @@ async def run_once() -> dict[str, int]:
     return out
 
 
-async def graph_rows(org: str, namespace: str, scope: str) -> int:
-    """The rows the scope's graph and the namespace's chunk graph hold once built, at
-    the model and the width a build takes (the embedder's model, the width the index
-    table declares): what `knowledge.vector_search_set` prices a memory scope's graph
-    by, since a set that queues it builds the chunk graph again too."""
+async def graph_rows(org: str, namespace: str, scope: str, *, chunks: bool) -> int:
+    """The rows the scope's graph holds once built, and with `chunks` the namespace's
+    chunk graph too, at the model and the width a build takes (the embedder's model, the
+    width the index table declares): what `knowledge.vector_search_set` prices a memory
+    scope's graph by, the chunk graph's when the set builds it again too
+    (`methods.Switch.followers`)."""
     dim = await index_state.declared_width(MEMORY_INDEX) or settings.embedding_dim
     model = _model()
     memories = await repo.graph_rows(org, namespace, scope=scope, model=model, dim=dim)
+    if not chunks:
+        return memories
     return memories + await chunk_repo.graph_rows(org, namespace, model=model, dim=dim)

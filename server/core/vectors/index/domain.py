@@ -118,10 +118,12 @@ class IndexSpec:
     # the other index's writers write. '' for an index whose slots are the bare names.
     own_slots: str = ""
     # The scopes of `scope_class`, built by another index of the state table, that an
-    # index with its own slots follows in place of the namespace's rows (`follows_method`):
-    # its method is `hnsw` while any of theirs is, each one's own `method` row unless it
-    # is empty, else the namespace's, and its reset is the newest of the namespace's and
-    # theirs. () for an index that follows the namespace's rows alone.
+    # index with its own slots follows in place of the namespace's `method` row
+    # (`follows_method`): its method is `hnsw` while any of theirs is, each one's own
+    # `method` row unless it is empty, else the namespace's. Its reset is the newer of
+    # the namespace's and its own (`own_reset`), which a set of a followed scope writes
+    # when it builds this index's graph again too. () for an index that follows the
+    # namespace's rows alone.
     follows: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -141,6 +143,15 @@ class IndexSpec:
         if not self.own_slots or kind in (METHOD, RESET):
             return kind
         return f"{kind}/{self.own_slots}"
+
+    @property
+    def own_reset(self) -> str:
+        """The `reset` row of its own that an index which follows scopes (`follows`)
+        reads beside the namespace's: `reset/<own_slots>`. No scope's reset moves it, so
+        a set that leaves this index's method `hnsw`, such as `hnsw` on a second scope or
+        the retry of a scope's failed build, keeps its graph serving
+        (`methods.Switch.followers`)."""
+        return f"{RESET}/{self.own_slots}"
 
     @property
     def index_name(self) -> str:

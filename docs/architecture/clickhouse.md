@@ -2140,7 +2140,10 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   `memory_vectors.drop`, by the two-reset drop of `chunk_vectors.drop`. A user erasure
   drops every namespace that holds a row of the user in the index or in `memory`: a
   summary or a shared copy of the user's memories is a search document of another
-  identity in those namespaces.
+  identity in those namespaces. With the partitions it deletes each such namespace's
+  `build` row that a build below migration 461 wrote for the whole namespace: no
+  scope's build rewrites it, and its cursor and recall sample may be keys of the erased
+  rows.
 - A redaction and the refusal cleanup of an orphan vector delete rows and then write a
   `purge` row. The build's next audit builds the index again when a purge row is newer
   than the build's start, so a deleted version leaves the index within one audit
@@ -2208,9 +2211,13 @@ The chunk index keeps its own `build/memory/chunks`, `purge/memory/chunks` and
 `purge_due/memory/chunks` rows (`IndexSpec.own_slots`) and follows the two memory scopes
 (`IndexSpec.follows`): its method is `hnsw` while either scope's is, the scope's own
 `method/memory/<scope>` row or with none the namespace's bare `method`, and its reset is
-the newest of the bare `reset`, which an erasure and a provider rebuild write, and both
-scopes' `reset/memory/<scope>`, which a set that queues a scope's graph writes. With no
-scope row, as before migration 461, it reads the bare rows alone. Its gate is migration 458: no chunk build begins or vouches
+the newer of the bare `reset`, which an erasure and a provider rebuild write, and its own
+`reset/memory/chunks` (`IndexSpec.own_reset`). A set of `hnsw` on a scope writes that
+row in the statement of the scope's own reset when the set turns the chunk method to
+`hnsw` from another, so the chunk graph holds none of the rows written meanwhile, or
+when the chunk build failed (`methods.Switch.followers`); a set that leaves the chunk
+method `hnsw` leaves its graph serving. With no scope row, as before migration 461, it
+reads the bare rows alone. Its gate is migration 458: no chunk build begins or vouches
 while a process below it is live. The worker `memory_vector_index` runs the chunk
 index's turns and the memory index's in one pass and budget, each pass the other one
 first, so neither waits behind the other's builds for more than a pass. The chunk

@@ -22542,7 +22542,7 @@ in ClickHouse as before.
      `reset/memory/<scope>` rows, and its `knowledge.vector_search_set` takes the memory
      class with the scope `private` or `shared` and writes that scope's rows alone. N-1
      builds a namespace whole under the namespace-wide `build` row, which no build of N
-     reads, and takes the memory class with the scope `''` alone. So 460 is the memory
+     reads, and takes the memory class with the scope `''` alone. So 461 is the memory
      index's migration and its staging gate (`MEMORY_INDEX.migration`,
      `MEMORY_INDEX.staging_migration`): while a process below it is live, N begins and
      moves no memory build, turns no scope off and sweeps none, since a scope's build
@@ -22572,10 +22572,11 @@ in ClickHouse as before.
      no row of its own follows on N, so it can turn such a scope's graph on or off there.
      N's memory chunk index (rule 922) follows the two scopes (`IndexSpec.follows`): it
      builds while either scope's method, its own row or with none the namespace-wide
-     one, is `hnsw`, and again after the newest of the namespace-wide `reset` and both
-     scopes' `reset/memory/<scope>` rows. N-1's follows the namespace-wide `method` and
-     `reset` rows alone; with no scope row while N-1 is live, both read the same rows
-     and build the same chunk graph.
+     one, is `hnsw`, and again after the newer of the namespace-wide `reset` and its own
+     `reset/memory/chunks`, which a scope's set writes when it builds the chunk graph
+     again too. N-1's follows the namespace-wide `method` and `reset` rows alone; with
+     no scope row and no `reset/memory/chunks` while N-1 is live, both read the same
+     rows and build the same chunk graph.
      An operator therefore sets memory scopes once N-1 has stopped serving
      ([upgrades](../operations/upgrades.md#memory-graphs-build-per-scope)). N's status
      lists the memory scopes `private`, `shared` and `chunks`, which an N-1 client reads
@@ -22588,13 +22589,13 @@ in ClickHouse as before.
      again after a roll forward
      ([rollback](../operations/upgrades.md#rollback)).
      `tests/unit/test_memory_vector_writes.py` checks that the index's migration is
-     460's and the copy into N-1's graph, `tests/unit/test_vector_staging_structure.py`
+     461's and the copy into N-1's graph, `tests/unit/test_vector_staging_structure.py`
      that the staging gate is no earlier, `tests/unit/test_memory_vector_scope_units.py`
      the hold, the deletion of the namespace-wide `build` row once N-1 is gone, the
      budget's count of N-1's builds, that each statement of a scope's build reads that
-     scope alone and that the chunk index follows both scopes' rows, or the
-     namespace-wide ones alone with no scope row,
-     `tests/unit/test_vector_search_option.py` that every memory set waits for 460, and
+     scope alone and that the chunk index follows both scopes' `method` rows, or the
+     namespace-wide one alone with no scope row, and its own reset,
+     `tests/unit/test_vector_search_option.py` that every memory set waits for 461, and
      `tests/unit/test_schema_baseline.py` ties the constant to the file. The
      mixed-version gate does not check this rule: it runs every build with its workers
      off, so no build of N-1 runs beside N's.

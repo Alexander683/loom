@@ -2031,12 +2031,14 @@ The chunk leg follows the two scopes. Its stage 1 reads the namespace's chunk gr
 [`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when either memory
 scope's method is `hnsw`, its own row or with none the namespace-wide one, and that
 graph is ready and vouched for (`memory_vector_leg.chunk_candidates`): the graph is built
-of the namespace's chunks under a `build` row of its own, and a set of `hnsw` on either
-scope queues it too ([memory scopes](vector-index-methods.md#memory-scopes)). Its
-candidates are the graph's nearest rows, `vector_hnsw_rescore_multiplier`
-per row of stage 1 and 60 at least, at most `vector_index_candidate_ceiling`, folded into
-one candidate per chunk row key `(session_id, chunk_index, content_sha256)` at its
-nearest distance. Stage 1 then reads the rows of `memory_chunks` with those keys under
+of the namespace's chunks under a `build` row of its own, and a set of `hnsw` on a
+scope builds it again when the set turns it on or its build failed, never while it
+serves `hnsw` before the set and after
+([memory scopes](vector-index-methods.md#memory-scopes)). Its candidates are the graph's
+nearest rows, `vector_hnsw_rescore_multiplier` per row of stage 1 and 60 at least, at
+most `vector_index_candidate_ceiling`, folded into one candidate per chunk row key
+`(session_id, chunk_index, content_sha256)` at its nearest distance.
+Stage 1 then reads the rows of `memory_chunks` with those keys under
 every term of its scan (no tombstone, the model, the read's identity and the parent
 tests), each ranked by the distance the graph measured on its own text, and stage 2 is
 unchanged. A chunk revised since its index row was written has a new key, so the dead

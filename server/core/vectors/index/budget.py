@@ -301,7 +301,7 @@ class BuildRequest:
 class Weight:
     """What a change of one namespace's graph is weighed against: the budget in bytes,
     and the loaded bytes of the graphs a search may load, of the deployment, of the
-    namespace's org and of the namespace's own graph, which the change replaces."""
+    namespace's org and of the namespace's own graphs, which the change replaces."""
 
     limit: int
     deployment: int
@@ -325,14 +325,17 @@ async def weigh(
     *,
     specs: Sequence[IndexSpec],
     scope: str = "",
+    rebuilt: Collection[str] = (),
     ch: _CHClient | None = None,
 ) -> Weight:
     """The budget and the graphs of every index of the deployment (`specs`, as the
     planes hand them: core imports no plane) a change of the graph in `own_table` of
     `namespace`, or of its `scope` where that index builds its scopes apart, is weighed
-    against. Each spec's statement (`state.graph_bytes_held`) answers a fixed-size
-    result, three sums of the graphs a search may load, of the deployment, the org and
-    the build unit, and no namespace's row. Raises when the budget cannot be read."""
+    against. The namespace's graphs in the `rebuilt` index tables, which the change
+    builds again too, count as its own beside the scope's: the change replaces them.
+    Each spec's statement (`state.graph_bytes_held`) answers a fixed-size result, three
+    sums of the graphs a search may load, of the deployment, the org and the build unit,
+    and no namespace's row. Raises when the budget cannot be read."""
     from server.core.vectors.index import state as index_state  # it imports this module
 
     limit = await limit_bytes(ch=ch)
@@ -343,8 +346,8 @@ async def weigh(
             held = await index_state.graph_bytes_held(spec, org, namespace, scope=unit, ch=ch)
             deployment += held.deployment
             mine += held.org
-            if spec.index_table == own_table:
-                own = held.namespace
+            if spec.index_table == own_table or spec.index_table in rebuilt:
+                own += held.namespace
     return Weight(limit, deployment, mine, own)
 
 

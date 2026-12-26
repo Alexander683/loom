@@ -249,7 +249,7 @@ async def test_brute_force_is_the_classs_scan_named_in_applied(
 
 _PRIVATE, _SHARED = (methods.slot("method", "memory", s) for s in ("private", "shared"))
 _BUILDS = {s: methods.slot("build", "memory", s) for s in ("private", "shared")}
-_RESETS = {s: methods.slot("reset", "memory", s) for s in ("private", "shared")}
+_RESETS = {s: methods.slot("reset", "memory", s) for s in ("private", "shared", "chunks")}
 
 
 async def test_a_memory_scan_writes_the_scopes_own_rows(world: World) -> None:
@@ -273,19 +273,24 @@ async def test_a_memory_scan_writes_the_scopes_own_rows(world: World) -> None:
 async def test_hnsw_on_a_memory_scope_queues_its_own_graph(world: World) -> None:
     """A memory scope's `hnsw` builds that scope's graph, of its own partitions: the set
     writes the scope's own reset, its queued build row and its `method` row, and leaves
-    the other scope's rows and the namespace-wide rows as they were. The dry run prices
-    the scope's rows. The chunks scope follows it: the scope's reset queues the chunk
-    graph too, and the chunk scan serves until that is built."""
+    the other scope's rows and the namespace-wide rows as they were. The chunks scope
+    follows it: the set turns the chunk method to `hnsw`, so it writes the chunk graph's
+    reset beside the scope's, and the chunk scan serves until that graph is built. The
+    dry run prices the scope's rows and the chunk graph's, which the budget weighs in
+    place of the chunk graph the namespace holds."""
     answer = await _set(vi.HNSW, vector_class="memory", scope="private")
 
     assert [(w[0], w[2], w[3]) for w in world.written] == [
         (MEMORY_INDEX.state_table, _RESETS["private"], ""),
+        (MEMORY_INDEX.state_table, _RESETS["chunks"], ""),
         (MEMORY_INDEX.state_table, _BUILDS["private"], vi.QUEUED),
         (MEMORY_INDEX.state_table, _PRIVATE, vi.HNSW),
     ]
-    assert world.written[0][4] == {"reason": vi.RESET_SET}
-    assert world.written[1][4] == {"method": "hnsw", "serving": "codes_first"}
-    assert world.priced == ["private"]
+    assert world.written[0][4] == world.written[1][4] == {"reason": vi.RESET_SET}
+    assert world.written[2][4] == {"method": "hnsw", "serving": "codes_first"}
+    assert world.priced == [("private", True)]
+    assert world.weighed == [(MEMORY_CHUNK_INDEX.index_table,)]
+    assert _RESETS["chunks"] == index_state.unit_slots(MEMORY_CHUNK_INDEX, vi.RESET)[1]
     assert answer.changed is True
     assert _memory(answer) == {
         "private": ("hnsw", "codes_first", "queued", "override"),
@@ -307,7 +312,7 @@ async def test_each_memory_scope_queues_and_weighs_its_own_graph(world: World) -
     roomy = world.weight
     world.weight = budget.Weight(limit=1, deployment=MIB, org=0, own=0)
     await _refused(world, ValidationError, "budget_exceeded", vector_class="memory", scope="shared")
-    assert set(world.priced) == {"shared"}
+    assert set(world.priced) == {("shared", False)}
 
     world.weight = roomy
     answer = await _set(vi.HNSW, vector_class="memory", scope="shared")
@@ -358,6 +363,7 @@ async def test_a_namespace_wide_memory_row_stays_the_override_of_a_scope_without
     answer = await _set(vi.HNSW, vector_class="memory", scope="private")
     assert world.wrote() == [
         (NS, _RESETS["private"], ""),
+        (NS, _RESETS["chunks"], ""),
         (NS, _BUILDS["private"], vi.QUEUED),
         (NS, _PRIVATE, vi.HNSW),
     ]
@@ -392,6 +398,47 @@ async def test_a_namespace_wide_hnsw_row_is_read_by_each_scope_through_its_own_b
     assert world.wrote() == [(NS, _RESETS["private"], ""), (NS, _BUILDS["private"], vi.QUEUED)]
 
 
+async def test_hnsw_on_the_second_memory_scope_keeps_the_chunk_graph_serving(
+    world: World,
+) -> None:
+    """With `shared`'s graph and the chunk graph ready, `hnsw` on `private` leaves the
+    chunk method `hnsw`: the set writes no chunk reset, so the chunk graph keeps serving,
+    and the dry run prices `private`'s rows alone against a budget that holds the chunk
+    graph. A retry of `private`'s failed build leaves it too; a failed chunk build is
+    built again by the next set's reset."""
+    chunk_build = MEMORY_CHUNK_INDEX.slot(vi.BUILD)
+    world.memory_slots.update(
+        {(NS, _SHARED): vi.HNSW, (NS, _BUILDS["shared"]): vi.READY, (NS, chunk_build): vi.READY}
+    )
+    world.memory_rows = 600_000
+    answer = await _set(vi.HNSW, vector_class="memory", scope="private")
+    assert world.wrote() == [
+        (NS, _RESETS["private"], ""),
+        (NS, _BUILDS["private"], vi.QUEUED),
+        (NS, _PRIVATE, vi.HNSW),
+    ]
+    assert world.priced == [("private", False)] and world.weighed == [()]
+    assert _memory(answer)["chunks"] == ("hnsw", "hnsw", "ready", "override")
+
+    world.memory_slots[(NS, _BUILDS["private"])] = vi.FAILED
+    world.written.clear()
+    await _set(vi.HNSW, vector_class="memory", scope="private")
+    assert world.wrote() == [(NS, _RESETS["private"], ""), (NS, _BUILDS["private"], vi.QUEUED)]
+
+    world.memory_slots.update({(NS, _BUILDS["private"]): vi.FAILED, (NS, chunk_build): vi.FAILED})
+    world.written.clear()
+    world.priced.clear()
+    world.weighed.clear()
+    await _set(vi.HNSW, vector_class="memory", scope="private")
+    assert world.wrote() == [
+        (NS, _RESETS["private"], ""),
+        (NS, _RESETS["chunks"], ""),
+        (NS, _BUILDS["private"], vi.QUEUED),
+    ]
+    assert world.priced == [("private", True)]
+    assert world.weighed == [(MEMORY_CHUNK_INDEX.index_table,)]
+
+
 async def test_a_memory_graph_is_priced_by_the_rows_its_build_copies(world: World) -> None:
     """A dry run states the bytes of the value and key rows the scope's graph would hold,
     read for that scope, and a graph past the budget is refused as a documents graph
@@ -401,7 +448,7 @@ async def test_a_memory_graph_is_priced_by_the_rows_its_build_copies(world: Worl
     dry = (await _set(vi.HNSW, **asked, dry_run=True)).dry_run
     assert dry is not None and dry.memory_bytes > 0 and dry.storage_bytes > 0
     assert dry.build_seconds > 0
-    assert world.priced == ["shared"]
+    assert world.priced == [("shared", True)]
     world.weight = budget.Weight(limit=dry.memory_bytes, deployment=MIB, org=0, own=0)
     refused = await _refused(world, ValidationError, "budget_exceeded", **asked)
     assert rules.size(dry.memory_bytes) in refused.message

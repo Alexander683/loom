@@ -1725,7 +1725,9 @@ async def _drop_and_rebuild(
     that makes an overlapping build one no search uses (`_drop_index_by_user`). A class
     index's `build` row leaves with the partitions, before that request: its cursor and
     recall sample may be keys of the erased rows, and the build the request starts
-    begins with no row."""
+    begins with no row. So does the namespace-wide `build` row of an index whose scopes
+    build apart (`IndexSpec.scopes_migration`), which a build below that migration wrote
+    and no build of its scopes rewrites."""
     if not namespaces:
         return 0
     await index_state.request_reset(
@@ -1735,7 +1737,7 @@ async def _drop_and_rebuild(
     dropped = await index_vector_steps.drop_index_by_namespace(
         org, namespaces, table=spec.index_table
     )
-    if spec.state_table in _CLASS_STATE_TABLES:
+    if spec.state_table in _CLASS_STATE_TABLES or spec.scopes_migration:
         await ledger_steps.delete_index_build_row(org, namespaces, table=spec.state_table)
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
