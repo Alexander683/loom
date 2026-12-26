@@ -135,6 +135,28 @@ class Writes:
         return {ItemRef(str(r["mirror"]), str(r["source_uri"])) for r in rows}
 
 
+async def around_a_read(writes: Writes) -> None:
+    """Writes into `eng` around x's read of `P`. Before it, x's plain `revised` and
+    `beside`. After it, x's `labelled-note` asked labelled, `kept-note` kept for x, a
+    labelled revision of `revised`, stored in the shadow, which tombstones its version in
+    `eng`, and `beside` kept for x, which leaves the shared row live; then bot w's plain
+    `office`, which declares no read."""
+    w = writes.w
+    for key in ("revised", "beside"):
+        await writes.ok(key, f"The {key} note.")
+    await writes.read(w.item_p)
+    text = "The list price rises four percent next quarter."
+    await writes.ok("labelled-note", text, per_item_outcome="labelled")
+    await writes.ok("kept-note", text)
+    await writes.ok("revised", text, per_item_outcome="labelled")
+    assert (await writes.ok("beside", text))["withheld"]["kept_in"] == {
+        "namespace": ENG,
+        "user_id": "x",
+    }
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "office", "labels": []}
+    await w.ok("w", "memory.set", {**body, "value": "The office opens at eight."})
+
+
 def detail(r: httpx.Response) -> dict[str, Any]:
     return dict(r.json()["detail"])
 
