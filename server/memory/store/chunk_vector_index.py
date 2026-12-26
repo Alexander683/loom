@@ -39,7 +39,6 @@ from server.core.vectors.index.domain import (
     COUNT_NAMES,
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
-    FILTER_COUNT_SECONDS,
     INDEX_INSERT_SETTINGS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
@@ -49,6 +48,7 @@ from server.core.vectors.index.domain import (
 )
 from server.memory.domain.chunk_vector_index import COPIED_COLUMNS, Key, index_rows, partition
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
+from server.memory.store import index_counts
 
 _INDEX = MEMORY_CHUNK_INDEX.index_table
 _STAGING = MEMORY_CHUNK_INDEX.staging_table
@@ -222,29 +222,27 @@ LOAD_PROBE_STAGING = (
 WARM_EACH = warm_replicas.each_warmed(_every_partition(_INDEX))
 
 # The candidates of a memory search's chunk leg through the namespace's graph: the rows
-# nearest to the query, one per chunk identity (agent, user_id, session_id, chunk_index),
-# with the nearer of its rows' distances and how many rows the graph gave of it. The
-# graph's own `WHERE` holds partition-key columns only, so ClickHouse filters nothing
-# after the graph. The distance is exact: the graph's candidates are rescored from the
-# table's own full-precision column. A chunk may be proposed by a row that is no longer
-# its live one: the keyed reads of `loom.memory_chunks` that rank the candidates decide.
+# nearest to the query, one per chunk row key (session_id, chunk_index, content_sha256),
+# with the nearer of its rows' distances and how many rows the graph gave of it. A key is
+# one text, so its rows hold one vector whatever their version or writer, and a
+# distance stays with the text it was measured on: a revised chunk's dead row proposes
+# its old key, which no live chunk row holds. The graph's own `WHERE` holds
+# partition-key columns only, so ClickHouse filters nothing after the graph. The
+# distance is exact: the graph's candidates are rescored from the table's own
+# full-precision column. The keyed reads of `loom.memory_chunks` that rank the
+# candidates decide which are live.
 CANDIDATES = (
-    "SELECT agent, user_id, session_id, chunk_index, min(distance) AS distance, count() AS n "
-    "FROM (SELECT agent, user_id, session_id, chunk_index, "
+    "SELECT session_id, chunk_index, toString(content_sha256) AS sha, "
+    "min(distance) AS distance, count() AS n "
+    "FROM (SELECT session_id, chunk_index, content_sha256, "
     "cosineDistance(embedding, {q:Array(Float32)}) AS distance "
     f"FROM {_INDEX} WHERE {_OF_INDEX} ORDER BY distance ASC LIMIT {{c:UInt32}}) "
-    "GROUP BY agent, user_id, session_id, chunk_index "
-    "ORDER BY distance ASC, agent, user_id, session_id, chunk_index"
+    "GROUP BY session_id, chunk_index, content_sha256 "
+    "ORDER BY distance ASC, session_id, chunk_index, sha"
 )
 
-# The time limit of a search's counts (`index_rows_count`, `kept_count`), past which a
-# count fails rather than stop where it is. It goes in the statement's text: a search's
-# client sends no settings of its own.
-_COUNT_TIME: dict[str, Any] = {
-    "max_execution_time": FILTER_COUNT_SECONDS,
-    "timeout_overflow_mode": "throw",
-}
-_COUNT_SETTINGS = "SETTINGS " + ", ".join(f"{k} = {v!r}" for k, v in _COUNT_TIME.items())
+# The time limit of a search's counts (`index_rows_count`, `kept_count`).
+_COUNT_SETTINGS = index_counts.settings_clause(index_counts.COUNT_TIME)
 # The rows of the namespace's partition, dead ones included until the audit: the rows its
 # graph proposes chunks from, which a search weighs the share its identity bounds keep
 # against.
@@ -554,7 +552,7 @@ async def candidates(
     seconds: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The chunk identities of the namespace's `count` index rows nearest to `vector`,
+    """The chunk row keys of the namespace's `count` index rows nearest to `vector`,
     nearest first, each with its exact distance and its rows among them (`n`): a
     search's read through the namespace's chunk graph. The read has `seconds`, in
     ClickHouse and in this process, and allows its own `LIMIT` as
@@ -567,18 +565,11 @@ async def candidates(
         )
 
 
-async def _count(sql: str, params: dict[str, Any], ch: _Reads | None) -> int:
-    """The `n` of a count statement; 0 when it returned no row."""
-    with statement_timeout(1):
-        rows = await (ch or _default_client()).query_all(sql, params)
-    return int(rows[0].get("n") or 0) if rows else 0
-
-
 async def index_rows_count(
     org: str, namespace: str, *, model: str, ch: _Reads | None = None
 ) -> int:
     """The rows of the namespace's partition of the index table (`INDEX_ROWS`)."""
-    return await _count(INDEX_ROWS, {"org": org, "ns": namespace, "model": model}, ch)
+    return await index_counts.count(INDEX_ROWS, {"org": org, "ns": namespace, "model": model}, ch)
 
 
 async def kept_count(
@@ -593,7 +584,9 @@ async def kept_count(
     """The rows of the namespace's partition of the index table that every one of a
     search's identity `terms` keeps, with the `params` they name (`kept_sql`)."""
     sql = kept_sql(terms)
-    return await _count(sql, {**params, "org": org, "ns": namespace, "model": model}, ch)
+    return await index_counts.count(
+        sql, {**params, "org": org, "ns": namespace, "model": model}, ch
+    )
 
 
 def kept_sql(terms: Sequence[str]) -> str:

@@ -70,8 +70,6 @@ async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _chunk_graph(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Stage 1 over the chunks a namespace's chunk graph proposed, under the read's
     identity and parent terms, the chunks named to the reads of their parents."""
-    from server.core.vectors.index import domain as vi
-    from server.knowledge.app.vector_index_read import LegPlan
     from server.memory.app.retrieval import chunks
     from server.memory.app.retrieval.memory_vector_leg import ChunkPlan
 
@@ -83,7 +81,7 @@ async def _chunk_graph(ch: RecordingCH, c: dict[str, Any]) -> None:
     params: dict[str, Any] = {"q": q.query_vec, "org": ORG, "ns": NS, "model": MODEL}
     identity = chunks._chunk_identity_pred(q, params)
     pred = f"{identity}\n{chunks._chunk_parent_pred(q, params, chunks._GRAPH_CHUNKS)}"
-    plan = ChunkPlan(LegPlan(NS, "hnsw", count=vi.CANDIDATE_FLOOR), (("s1", 3, 0.1),))
+    plan = ChunkPlan((("s1", 3, "a" * 64, 0.1),))
     await chunks._stage_one(ch, None, "", {**params, "chunk_limit": 30}, (plan, pred))
 
 

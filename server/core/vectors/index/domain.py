@@ -951,15 +951,16 @@ def recall(hits: int, wanted: int) -> float:
     return hits / wanted if wanted else 1.0
 
 
-def indexed_namespaces(rows: Iterable[Mapping[str, Any]]) -> frozenset[str]:
+def indexed_namespaces(rows: Iterable[Mapping[str, Any]], build: str = BUILD) -> frozenset[str]:
     """The namespaces whose index takes rows, from an org's state rows (the newest row of
     each slot, as a `FINAL` read returns them): those whose `method` row says `hnsw`,
-    and those whose `build` row keeps a graph serving (`keeps_old_graph`), as a move to
-    another method does until its check passes."""
+    and those whose `build` row (the slot `build` names, `IndexSpec.slot`) keeps a graph
+    serving (`keeps_old_graph`), as a move to another method does until its check
+    passes."""
     return frozenset(
         str(r["namespace"])
         for r in rows
-        if (r.get("slot") == METHOD and r.get("value") == HNSW) or keeps_old_graph(r)
+        if (r.get("slot") == METHOD and r.get("value") == HNSW) or keeps_old_graph(r, build)
     )
 
 

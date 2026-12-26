@@ -85,26 +85,30 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
 
 
 def _chunk_graph_sql(agent_pred: str, *, with_writer: bool = False) -> str:
-    """Stage 1 over the chunks a graph proposed (`memory_vector_leg.chunk_candidates`):
+    """Stage 1 over the chunk rows a graph proposed (`memory_vector_leg.chunk_candidates`):
     the scan's rows, terms and order (`_chunk_candidates_sql`), keyed to the proposed
-    chunks' identities (`{g_sess}`, `{g_idx}`), each ranked by the distance the graph
-    gave it, rescored there at full precision. It reads no vector. `agent_pred` names
-    those chunks (`_GRAPH_CHUNKS`) to the reads of their parents."""
+    rows' keys (`{g_sess}`, `{g_idx}`, `{g_sha}`), each ranked by the distance the graph
+    measured on the text its key names, rescored there at full precision. A chunk revised
+    since its index row was written has a new key, so the old row's distance names no
+    live row. It reads no vector. `agent_pred` names those chunks (`_GRAPH_CHUNKS`) to
+    the reads of their parents."""
     writer = "c.agent AS agent, c.user_id AS user_id, " if with_writer else ""
     return f"""
         SELECT
             {writer}c.session_id AS session_id,
             c.chunk_index AS chunk_index,
             c.parent_memory_key AS parent_memory_key,
-            transform(concat(toString(c.session_id), '\\x1f', toString(c.chunk_index)),
+            transform(concat(toString(c.session_id), '\\x1f', toString(c.chunk_index),
+                             '\\x1f', toString(c.content_sha256)),
                       {{g_ident:Array(String)}}, {{g_dist:Array(Float32)}}, 1.0) AS distance
         FROM loom.memory_chunks AS c
         WHERE c.org = {{org:String}}
           AND c.embedding_model = {{model:String}}
           AND c.embedding_dim > 0
           AND c.tombstoned_at IS NULL
-          AND (c.session_id, c.chunk_index)
-              IN arrayZip({{g_sess:Array(String)}}, {{g_idx:Array(UInt32)}})
+          AND (c.session_id, c.chunk_index, c.content_sha256)
+              IN arrayZip({{g_sess:Array(String)}}, {{g_idx:Array(UInt32)}},
+                          {{g_sha:Array(FixedString(64))}})
           {agent_pred}
         ORDER BY distance ASC, session_id, chunk_index
         LIMIT {{chunk_limit:UInt32}}
@@ -763,13 +767,15 @@ async def _graph_stage_one(
     if not chunks:
         return []
     want = int(params["chunk_limit"])
+    sessions, indexes, shas, distances = zip(*chunks, strict=True)
     keyed = {
         **params,
         "chunk_limit": want if heads is None else 8 * want,
-        "g_sess": [session for session, _i, _d in chunks],
-        "g_idx": [index for _s, index, _d in chunks],
-        "g_ident": [f"{session}\x1f{index}" for session, index, _d in chunks],
-        "g_dist": [d for _s, _i, d in chunks],
+        "g_sess": list(sessions),
+        "g_idx": list(indexes),
+        "g_sha": list(shas),
+        "g_ident": [f"{s}\x1f{i}\x1f{sha}" for s, i, sha, _d in chunks],
+        "g_dist": list(distances),
     }
     rows = await _chunk_query(ch, _chunk_graph_sql(pred, with_writer=heads is not None), keyed)
     if heads is not None:

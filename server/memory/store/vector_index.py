@@ -52,7 +52,6 @@ from server.core.vectors.index.domain import (
     COUNT_NAMES,
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
-    FILTER_COUNT_SECONDS,
     INDEX_INSERT_SETTINGS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
@@ -74,6 +73,7 @@ from server.memory.domain.vector_index import (
     index_rows,
     partition,
 )
+from server.memory.store import index_counts
 
 _INDEX = MEMORY_INDEX.index_table
 _STAGING = MEMORY_INDEX.staging_table
@@ -356,26 +356,15 @@ CANDIDATES = (
     "ORDER BY distance ASC, agent, user_id, session_id, memory_key"
 )
 
-# The time limit of a search's counts (`scope_rows`, `kept_count`), past which a count
-# fails rather than stop where it is.
-_COUNT_TIME: dict[str, Any] = {
-    "max_execution_time": FILTER_COUNT_SECONDS,
-    "timeout_overflow_mode": "throw",
-}
 # The settings of a search's filter count (`kept_count`): the source's, the text index's
 # direct read off as on the fact statement, whose identity `PREWHERE` it shares, and the
-# time limit. They go in the statement's text, as `scope_rows`'s do: a search's client
-# sends no settings of its own.
+# time limit of a search's counts (`scope_rows`, `kept_count`). They go in the
+# statement's text, as `scope_rows`'s do.
 FILTER_COUNT_SETTINGS: dict[str, Any] = {
     **SOURCE_SETTINGS,
     "query_plan_direct_read_from_text_index": 0,
-    **_COUNT_TIME,
+    **index_counts.COUNT_TIME,
 }
-
-
-def _settings_clause(values: Mapping[str, Any]) -> str:
-    return "SETTINGS " + ", ".join(f"{name} = {value!r}" for name, value in values.items())
-
 
 # The value rows of one scope's partition of the index table, dead ones included until
 # the audit: one a version, the rows its graph proposes keys from, which a search weighs
@@ -383,7 +372,7 @@ def _settings_clause(values: Mapping[str, Any]) -> str:
 # alone, where a count of the scope's heads would read the scope's rows through FINAL.
 SCOPE_ROWS = (
     f"SELECT count() AS n FROM {_INDEX} WHERE {_OF_INDEX} AND scope = {{scope:String}} "
-    f"AND leg = 'value' {_settings_clause(_COUNT_TIME)}"
+    f"AND leg = 'value' {index_counts.settings_clause(index_counts.COUNT_TIME)}"
 )
 # The rows a namespace's graph of a model and width holds once built: a value row for
 # each servable head, and a key row beside it for a key vector of that width, in both
@@ -780,19 +769,12 @@ async def candidates(
         )
 
 
-async def _count(sql: str, params: dict[str, Any], ch: _Reads | None) -> int:
-    """The `n` of a count statement; 0 when it returned no row."""
-    with statement_timeout(1):
-        rows = await (ch or _default_client()).query_all(sql, params)
-    return int(rows[0].get("n") or 0) if rows else 0
-
-
 async def scope_rows(
     org: str, namespace: str, *, model: str, scope: str, ch: _Reads | None = None
 ) -> int:
     """The value rows of the scope's partition of the index table (`SCOPE_ROWS`)."""
     params = {"org": org, "ns": namespace, "model": model, "scope": scope}
-    return await _count(SCOPE_ROWS, params, ch)
+    return await index_counts.count(SCOPE_ROWS, params, ch)
 
 
 async def kept_count(
@@ -818,9 +800,9 @@ async def kept_count(
     sql = (
         "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL "
         f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "
-        f"WHERE {where} {_settings_clause(FILTER_COUNT_SETTINGS)}"
+        f"WHERE {where} {index_counts.settings_clause(FILTER_COUNT_SETTINGS)}"
     )
-    return await _count(sql, {**params, "org": org, "scope": scope, "model": model}, ch)
+    return await index_counts.count(sql, {**params, "org": org, "scope": scope, "model": model}, ch)
 
 
 async def graph_rows(

@@ -2027,9 +2027,12 @@ The chunk leg follows the same method. Its stage 1 reads the namespace's chunk g
 memory method is `hnsw` and that graph is ready and vouched for
 (`memory_vector_leg.chunk_candidates`): the graph's nearest rows, `vector_hnsw_rescore_multiplier`
 per row of stage 1 and 60 at least, at most `vector_index_candidate_ceiling`, folded into
-one candidate per chunk at its nearest distance. Stage 1 then reads those chunks' rows of
-`memory_chunks` under every term of its scan (no tombstone, the model, the read's identity
-and the parent tests), ranked by the graph's distance, and stage 2 is unchanged. A page
+one candidate per chunk row key `(session_id, chunk_index, content_sha256)` at its
+nearest distance. Stage 1 then reads the rows of `memory_chunks` with those keys under
+every term of its scan (no tombstone, the model, the read's identity and the parent
+tests), each ranked by the distance the graph measured on its own text, and stage 2 is
+unchanged. A chunk revised since its index row was written has a new key, so the dead
+row of its old text proposes no live row. A page
 shorter than stage 1's limit, from a graph that gave every candidate it was asked for,
 is read again by the scan. The scan serves stage 1 when the request reads a readable
 shadow or names a run, a required tag, a pack's repositories or a private note, when its

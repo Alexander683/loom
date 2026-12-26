@@ -6,7 +6,8 @@ another model or width, or a chunk row under a newer one; a fill that copies a r
 a walk whose cursor skips or repeats a chunk; a dead row (a chunk row written again, a
 tombstoned chunk, a key the source no longer holds) counted live, or a live row counted
 dead; a recall check that compares the vector's own chunk; a search's candidates that
-return a chunk once per row; a search's identity count that reads past the namespace.
+return a chunk once per row, or a stage 1 over them that ranks a revised chunk by the text
+it replaced; a search's identity count that reads past the namespace.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from typing import Any
 import pytest
 
 from server.core.vectors.index import warm
+from server.core.vectors.index.domain import graph_read_settings
+from server.memory.app.retrieval import chunks
 from server.memory.store import chunk_vector_index as repo
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -201,8 +204,8 @@ def test_the_recall_check_leaves_the_vectors_own_chunk_out(tmp_path: Path) -> No
 
 @needs_clickhouse
 def test_a_searchs_candidates_are_chunks_once_each(tmp_path: Path) -> None:
-    """The candidates of a query fold a chunk's rows into one, at the nearer distance,
-    with how many rows the graph gave of it."""
+    """The candidates of a query fold a chunk row key's rows into one, at the nearer
+    distance, with how many rows the graph gave of it."""
     ch = _Local(tmp_path)
     ch.row("s", 0)
     ch.row("s", 1, turn=0.5)
@@ -215,6 +218,44 @@ def test_a_searchs_candidates_are_chunks_once_each(tmp_path: Path) -> None:
     query = [1.0] + [0.0] * (WIDTH - 1)
     rows = ch.run(repo.CANDIDATES, org="o", ns="n", model="m", q=query, c=3)
     assert [(int(r["chunk_index"]), int(r["n"])) for r in rows] == [(0, 2), (1, 1)]
+
+
+@needs_clickhouse
+def test_a_revised_chunk_is_ranked_by_its_own_text_while_its_old_row_stays(
+    tmp_path: Path,
+) -> None:
+    """A chunk written again with another text at its index, as a long memory set again
+    writes it, leaves the old text's index row until the audit. The candidates keep the
+    two keys apart, each at the distance of its own text, and stage 1 over them, once the
+    chunk rows' parts merged, ranks the live row by its own text: far from a query of
+    the text it replaced."""
+    ch = _Local(tmp_path)
+    ch.row("s", 0, sha="a")
+    ch.run(repo.FILL, **_params("", _all()["upto"]), rows=9)
+    ch.row("s", 0, sha="a", age=1, tomb=True)
+    ch.row("s", 0, sha="b", axis=3, age=1)
+    ch.run(repo.FILL, **_params("", _all()["upto"]), rows=9)
+    assert len(ch.run(_INDEXED)) == 2  # the old text's row stays
+    query = [1.0] + [0.0] * (WIDTH - 1)
+    found = run(
+        _USE,
+        repo.CANDIDATES,
+        {"org": "o", "ns": "n", "model": "m", "q": query, "c": 3},
+        path=tmp_path,
+        settings=graph_read_settings(3, 3, 60),  # rescored, as a search reads it
+    )
+    assert [(r["sha"], float(r["distance"])) for r in found] == [(_sha("a"), 0.0), (_sha("b"), 1.0)]
+
+    run([*_USE, "OPTIMIZE TABLE loom.memory_chunks FINAL"], "SELECT 1", path=tmp_path)
+    keyed = {
+        "g_sess": [r["session_id"] for r in found],
+        "g_idx": [int(r["chunk_index"]) for r in found],
+        "g_sha": [r["sha"] for r in found],
+        "g_ident": [f"{r['session_id']}\x1f{r['chunk_index']}\x1f{r['sha']}" for r in found],
+        "g_dist": [float(r["distance"]) for r in found],
+    }
+    ranked = ch.run(chunks._chunk_graph_sql(""), org="o", model="m", chunk_limit=10, **keyed)
+    assert [(int(r["chunk_index"]), float(r["distance"])) for r in ranked] == [(0, 1.0)]
 
 
 @needs_clickhouse

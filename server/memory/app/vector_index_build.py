@@ -11,15 +11,17 @@ counts include the document builds. The index holds a value row and a key row pe
 version, and the recall check scores the two legs apart.
 
 The namespace's memory chunks take an index of their own, `loom.memory_chunk_vectors`
-(`MEMORY_CHUNKS`), built by the same worker pass after the memory index's turns, in what
-is left of the pass's budget. It follows the namespace's memory `method` row and its
-`reset` rows, and keeps its own `build` and purge rows (`IndexSpec.own_slots`).
+(`MEMORY_CHUNKS`), built by the same worker pass in the same budget. It follows the
+namespace's memory `method` row and its `reset` rows, and keeps its own `build` and purge
+rows (`IndexSpec.own_slots`).
 """
 
 from __future__ import annotations
 
+import itertools
 import time
 from collections.abc import Collection
+from typing import Final
 
 from server.core.vectors.index import build
 from server.core.vectors.index import state as index_state
@@ -98,14 +100,23 @@ MEMORY_CHUNKS = build.Plane(
 )
 
 
+# The order of the two indexes' turns in a pass, the other one each pass: the index that
+# goes second has what is left of the pass's budget, so neither waits behind the other's
+# builds for more than one pass.
+_ORDERS: Final = itertools.cycle(((MEMORY, MEMORY_CHUNKS), (MEMORY_CHUNKS, MEMORY)))
+
+
 async def run_once() -> dict[str, int]:
     """One pass of the build over every namespace that holds a state row: the memory
-    index's turns, then the chunk index's in the same pass's budget, its outcomes named
-    `chunks.<outcome>`."""
+    index's turns and the chunk index's in one pass's budget, in the order `_ORDERS`
+    gives, the chunk index's outcomes named `chunks.<outcome>`."""
     started = time.monotonic()
-    outcome = await build.run_once(MEMORY)
-    chunks = await build.run_once(MEMORY_CHUNKS, started=started)
-    return {**outcome, **{f"chunks.{name}": n for name, n in chunks.items()}}
+    out: dict[str, int] = {}
+    for plane in next(_ORDERS):
+        prefix = "chunks." if plane is MEMORY_CHUNKS else ""
+        outcome = await build.run_once(plane, started=started)
+        out.update({f"{prefix}{name}": n for name, n in outcome.items()})
+    return out
 
 
 async def graph_rows(org: str, namespace: str) -> int:

@@ -903,9 +903,10 @@ async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
     # A fresh read is of rows another replica may just have written or deleted.
     with own_write_reads() if fresh else nullcontext():
         rows = await read_state(spec, org)
-    indexed = indexed_in(rows)
+    build = spec.slot(BUILD)
+    indexed = indexed_in(rows, build)
     width = await declared_width(spec) if indexed else 0
-    state = _State(rows, indexed, width, spec.slot(BUILD))
+    state = _State(rows, indexed, width, build)
     if _forgets.get((spec, org)) == forgets:
         _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
     return state

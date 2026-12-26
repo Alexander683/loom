@@ -65,7 +65,11 @@ def index_rows(
         if target is None or r.get("tombstoned_at") is not None or r.get("created_at") is None:
             continue
         model, width = target
-        if r["embedding_model"] != model or not r["embedding_dim"] == width == len(r["embedding"]):
+        if (
+            r["embedding_model"] != model
+            or r["embedding_dim"] != width
+            or len(r["embedding"]) != width
+        ):
             continue
         out.append({column: r[column] for column in COPIED_COLUMNS})
     return out

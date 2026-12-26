@@ -6,16 +6,18 @@ state, the graph read and ClickHouse.
 A defect these fail on: the spec's migration that is not the file creating both tables;
 a chunk index that reads or writes the memory index's `build` or purge rows, or a
 memory index that reads the chunk index's; a `build` row of the chunk index whose kept
-graph is not seen; a copied row that is tombstoned, of another model or width, or that
-carries the text; a relabelled chunk's second row left out of `worn`; a pass that does
-not build both indexes in one budget, or that names the chunk plane's outcomes as the
-memory plane's; a chunk write whose index rows are sent after its chunks; a chunk graph
-that serves a namespace whose memory method is not `hnsw`, whose chunk build is not
-ready or vouched for, a request whose terms keep few of a chunk's parents, label
-removals, a page past the ceiling, a read that failed, or identity bounds that keep a
-small share of the index; a chunk proposed twice; a stage 1 over the graph's chunks
-that reads the vectors, loses the scan's terms, or serves a short page while the graph
-had more to give.
+graph is not seen, or one of the memory index's that counts a namespace as the chunk
+index's; a copied row that is tombstoned, of another model or width, or that carries
+the text; a relabelled chunk's second row left out of `worn`; a pass that does not
+build both indexes in one budget, that always runs one index first, or that names the
+chunk plane's outcomes as the memory plane's; a chunk write whose index rows are sent
+after its chunks; a chunk graph that serves a namespace whose memory method is not
+`hnsw`, whose chunk build is not ready or vouched for, a request whose terms keep few
+of a chunk's parents, label removals, a page past the ceiling, a read that failed, or
+identity bounds that keep a small share of the index; a chunk's revised text proposed
+at the distance of the text it replaced; a stage 1 over the graph's chunks that reads
+the vectors, keys a row by less than its text, loses the scan's terms, or serves a
+short page while the graph had more to give.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import contextlib
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -111,6 +114,39 @@ def test_a_chunk_build_that_keeps_its_old_graph_is_seen_by_the_chunk_index_alone
     assert not vi.keeps_old_graph({**kept, "value": vi.READY}, CHUNK_BUILD)
     assert index_state.SlotValues.of_rows([kept], CHUNK_BUILD).serving_graphs == {(NS, CHUNK_BUILD)}
     assert index_state.SlotValues.of_rows([kept]).serving_graphs == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_each_index_counts_a_namespace_indexed_by_its_own_build_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no `hnsw` method row, a namespace is indexed while its build keeps an old
+    graph serving: the memory index's by its bare `build` row, the chunk index's by its
+    own, whatever the other's says."""
+    rows = [
+        {"namespace": "memory-kept", "slot": vi.BUILD, "value": "filling", "keeps_old_graph": 1},
+        {"namespace": "chunks-kept", "slot": CHUNK_BUILD, "value": "filling", "keeps_old_graph": 1},
+    ]
+    assert vi.indexed_namespaces(rows) == {"memory-kept"}
+    assert vi.indexed_namespaces(rows, CHUNK_BUILD) == {"chunks-kept"}
+
+    async def read_state(spec: Any, org: str) -> list[dict[str, Any]]:
+        return rows
+
+    async def declared_width(spec: Any, **_kw: Any) -> int:
+        return 8
+
+    monkeypatch.setattr(index_state, "read_state", read_state)
+    monkeypatch.setattr(index_state, "declared_width", declared_width)
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    # A connected client, as the state cache checks before it reads.
+    monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(_client=object()))
+    index_state.reset_cache()
+    try:
+        for spec, indexed in ((MEMORY_INDEX, "memory-kept"), (MEMORY_CHUNK_INDEX, "chunks-kept")):
+            assert await index_state.indexed_namespaces(spec, ORG) == {indexed}
+    finally:
+        index_state.reset_cache()
 
 
 # --- The rows a write copies ---
@@ -215,9 +251,11 @@ def test_each_saga_drops_the_chunk_index_after_the_chunks_it_copies() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_pass_builds_the_memory_index_then_the_chunk_index_in_one_budget(
+async def test_a_pass_builds_both_indexes_in_one_budget_each_first_in_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The index that goes second has what is left of the pass's budget: the two take
+    turns going first, so neither waits behind the other's builds for more than a pass."""
     ran: list[tuple[Any, float | None]] = []
 
     async def run_once(plane: Any, *, started: float | None = None) -> dict[str, int]:
@@ -225,16 +263,19 @@ async def test_a_pass_builds_the_memory_index_then_the_chunk_index_in_one_budget
         return {"ready": 1} if plane is vector_index_build.MEMORY else {"ready": 2, "waiting": 1}
 
     monkeypatch.setattr(vector_index_build.build, "run_once", run_once)
-    outcome = await vector_index_build.run_once()
-    assert [plane for plane, _ in ran] == [
-        vector_index_build.MEMORY,
-        vector_index_build.MEMORY_CHUNKS,
-    ]
-    assert ran[0][1] is None and isinstance(ran[1][1], float)
-    assert outcome == {"ready": 1, "chunks.ready": 2, "chunks.waiting": 1}
-    plane = vector_index_build.MEMORY_CHUNKS
-    assert plane.spec is MEMORY_CHUNK_INDEX and plane.store is chunk_repo
-    assert plane.indexes == INDEX_SPECS
+    memory, chunks_plane = vector_index_build.MEMORY, vector_index_build.MEMORY_CHUNKS
+    orders = []
+    for _ in range(3):
+        ran.clear()
+        outcome = await vector_index_build.run_once()
+        assert outcome == {"ready": 1, "chunks.ready": 2, "chunks.waiting": 1}
+        (_, first), (_, second) = ran
+        assert isinstance(first, float) and first == second  # one pass's budget
+        orders.append(tuple(plane for plane, _ in ran))
+    assert set(orders[:2]) == {(memory, chunks_plane), (chunks_plane, memory)}
+    assert orders[2] == orders[0]
+    assert chunks_plane.spec is MEMORY_CHUNK_INDEX and chunks_plane.store is chunk_repo
+    assert chunks_plane.indexes == INDEX_SPECS
 
 
 # --- A search's chunk graph ---
@@ -286,11 +327,14 @@ class _CountCH:
         return [{"n": self.kept if BOUNDED in sql else self.n}]
 
 
-# Two chunks the graph proposes, the first from two rows (a relabelled chunk).
+# A chunk row key's content hash: one per text.
+OLD, NEW = "a" * 64, "b" * 64
+# The chunk row keys the graph proposes, as its read folds them: the first from two rows
+# (a relabelled chunk), and two keys of one chunk, its text before a revision and after.
 GRAPH_ROWS = [
-    {"agent": "a", "user_id": "u", "session_id": "s1", "chunk_index": 0, "distance": 0.1, "n": 2},
-    {"agent": "b", "user_id": "u", "session_id": "s2", "chunk_index": 3, "distance": 0.2, "n": 1},
-    {"agent": "c", "user_id": "u", "session_id": "s1", "chunk_index": 0, "distance": 0.3, "n": 1},
+    {"session_id": "s1", "chunk_index": 0, "sha": OLD, "distance": 0.1, "n": 2},
+    {"session_id": "s2", "chunk_index": 3, "sha": OLD, "distance": 0.2, "n": 1},
+    {"session_id": "s1", "chunk_index": 0, "sha": NEW, "distance": 0.3, "n": 1},
 ]
 
 
@@ -335,12 +379,13 @@ async def _chunk_plan(q: SearchQuery, limit: int = 40, ch: Any = None) -> leg.Ch
 
 
 @pytest.mark.asyncio
-async def test_a_ready_chunk_graph_proposes_each_chunk_once_nearest_first(
+async def test_a_ready_chunk_graph_proposes_each_key_at_its_own_distance_nearest_first(
     world: dict[str, Any],
 ) -> None:
+    """A chunk's two texts are two keys: the revised one keeps its own distance, not the
+    nearer one of the text it replaced."""
     plan = await _chunk_plan(_q())
-    assert plan.chunks == (("s1", 0, 0.1), ("s2", 3, 0.2))
-    assert (plan.leg.method, plan.leg.skipped, plan.leg.fallback) == ("hnsw", None, None)
+    assert plan.chunks == (("s1", 0, OLD, 0.1), ("s2", 3, OLD, 0.2), ("s1", 0, NEW, 0.3))
     (read,) = world["reads"]
     count = min(
         vi.candidate_count(40, settings.vector_hnsw_rescore_multiplier),
@@ -361,48 +406,45 @@ async def test_a_graph_that_gave_every_candidate_asked_for_is_full(
 
 
 @pytest.mark.parametrize(
-    ("values", "skipped"),
+    "values",
     [
-        ({}, None),
-        ({(NS, vi.METHOD): "exact"}, None),
-        ({(NS, vi.METHOD): vi.HNSW}, vi.SKIP_BUILDING),
+        {},
+        {(NS, vi.METHOD): "exact"},
+        {(NS, vi.METHOD): vi.HNSW},
         # The memory index's build row is not the chunk index's.
-        ({(NS, vi.METHOD): vi.HNSW, (NS, vi.BUILD): vi.READY}, vi.SKIP_BUILDING),
-        ({(NS, vi.METHOD): vi.HNSW, (NS, CHUNK_BUILD): "filling"}, vi.SKIP_BUILDING),
+        {(NS, vi.METHOD): vi.HNSW, (NS, vi.BUILD): vi.READY},
+        {(NS, vi.METHOD): vi.HNSW, (NS, CHUNK_BUILD): "filling"},
     ],
     ids=["default", "exact", "unbuilt", "memory-build-only", "building"],
 )
 @pytest.mark.asyncio
 async def test_a_namespace_no_chunk_graph_serves_is_scanned(
-    world: dict[str, Any], values: dict, skipped: str | None
+    world: dict[str, Any], values: dict
 ) -> None:
     world["values"] = values
-    plan = await _chunk_plan(_q())
-    assert plan.chunks is None and world["reads"] == []
-    assert (plan.leg.method, plan.leg.skipped) == (leg._chunk_scan(), skipped)
+    assert await _chunk_plan(_q()) == leg.ChunkPlan() and world["reads"] == []
 
 
 REMOVALS = label_scope.LabelScope(targets=(NS,), unheld={NS: ("restricted",)})
 
 
 @pytest.mark.parametrize(
-    ("over", "skipped"),
+    "over",
     [
-        ({"run_id": "r1"}, vi.SKIP_FILTERED),
-        ({"repo_tags": ("repo:acme/app",)}, vi.SKIP_FILTERED),
-        ({"private_tag": "private:notes"}, vi.SKIP_FILTERED),
-        ({"tags": ["deploy"]}, vi.SKIP_FILTERED),
-        ({"label": REMOVALS}, vi.SKIP_PERMISSION),
+        {"run_id": "r1"},
+        {"repo_tags": ("repo:acme/app",)},
+        {"private_tag": "private:notes"},
+        {"tags": ["deploy"]},
+        {"label": REMOVALS},
     ],
     ids=["run", "repositories", "private-note", "required-tag", "removals"],
 )
 @pytest.mark.asyncio
 async def test_a_request_whose_terms_the_graph_cannot_weigh_is_scanned(
-    world: dict[str, Any], over: dict[str, Any], skipped: str
+    world: dict[str, Any], over: dict[str, Any]
 ) -> None:
     plan = await _chunk_plan(_q(**over))
     assert plan.chunks is None and world["reads"] == []
-    assert plan.leg.skipped == skipped
 
 
 @pytest.mark.asyncio
@@ -410,25 +452,21 @@ async def test_an_excluded_tag_leaves_the_graph_serving(world: dict[str, Any]) -
     """Stage 1 applies the exclusion to the graph's chunks: a page it leaves short falls to
     the scan."""
     plan = await _chunk_plan(_q(exclude_tags=["draft"]))
-    assert plan.chunks is not None and plan.leg.skipped is None
+    assert plan.chunks is not None and len(world["reads"]) == 1
 
 
 @pytest.mark.parametrize(
-    ("verified", "skipped"),
-    [
-        (None, vi.SKIP_UNVERIFIED),
-        (_Verified(why=vi.SKIP_BUILDING), vi.SKIP_BUILDING),
-        (_Verified(rescored=10**12), vi.SKIP_MERGING),
-    ],
+    "verified",
+    [None, _Verified(why=vi.SKIP_BUILDING), _Verified(rescored=10**12)],
     ids=["unverified", "refused", "merging"],
 )
 @pytest.mark.asyncio
 async def test_a_chunk_graph_no_check_vouches_for_is_scanned(
-    world: dict[str, Any], verified: Any, skipped: str
+    world: dict[str, Any], verified: Any
 ) -> None:
     world["verified"] = verified
     plan = await _chunk_plan(_q())
-    assert plan.chunks is None and plan.leg.skipped == skipped
+    assert plan.chunks is None and world["reads"] == []
 
 
 @pytest.mark.asyncio
@@ -437,9 +475,10 @@ async def test_a_page_past_the_ceiling_is_scanned(
 ) -> None:
     monkeypatch.setattr(settings, "vector_index_candidate_ceiling", 100)
     plan = await _chunk_plan(_q(), limit=101)
-    assert plan.chunks is None and plan.leg.skipped == vi.SKIP_PAGE_SIZE
+    assert plan.chunks is None and world["reads"] == []
     plan = await _chunk_plan(_q(), limit=100)
-    assert plan.leg.count == 100  # clamped, and served
+    assert plan.chunks is not None
+    assert [read["count"] for read in world["reads"]] == [100]  # clamped, and served
 
 
 @pytest.mark.asyncio
@@ -447,29 +486,31 @@ async def test_a_failed_graph_read_is_scanned_and_skipped_for_a_while(
     world: dict[str, Any],
 ) -> None:
     world["fail"] = RuntimeError("graph read failed")
-    plan = await _chunk_plan(_q())
-    assert plan.chunks is None and plan.leg.skipped == vi.SKIP_FAILED
+    assert (await _chunk_plan(_q())).chunks is None
     world["fail"] = None
-    plan = await _chunk_plan(_q())
-    assert plan.leg.skipped == vi.SKIP_FAILED and len(world["reads"]) == 1
+    assert (await _chunk_plan(_q())).chunks is None and len(world["reads"]) == 1
 
 
 @pytest.mark.parametrize(
-    ("kept", "skipped", "fallback"),
-    [(100, None, None), (50, None, vi.SKIP_FILTERED), (1, vi.SKIP_FILTERED, None)],
+    ("kept", "asked"),
+    [(100, "base"), (50, "more"), (1, None)],
     ids=["all", "half", "few"],
 )
 @pytest.mark.asyncio
 async def test_identity_bounds_are_weighed_by_their_share_of_the_index(
-    world: dict[str, Any], kept: int, skipped: str | None, fallback: str | None
+    world: dict[str, Any], kept: int, asked: str | None
 ) -> None:
+    """A share below one asks the graph for more candidates, and one below the floor
+    reads no graph."""
     ch = _CountCH(n=100, kept=kept)
     plan = await _chunk_plan(_q(user_id="u"), ch=ch)
-    assert (plan.leg.skipped, plan.leg.fallback) == (skipped, fallback)
     assert any(ROWS in sql and BOUNDED in sql for sql in ch.calls)
     assert all(sql.startswith(ROWS) for sql in ch.calls)  # the index's own rows
-    if fallback:  # a share below one asks the graph for more candidates
-        assert world["reads"][0]["count"] > leg._chunk_count(40)
+    counts = [read["count"] for read in world["reads"]]
+    if asked is None:
+        assert plan.chunks is None and counts == []
+    else:
+        assert (counts[0] > leg._chunk_count(40)) == (asked == "more"), counts
 
 
 @pytest.mark.parametrize("n", [0, None], ids=["no-row", "failed"])
@@ -479,7 +520,7 @@ async def test_a_count_that_found_no_row_or_failed_scans(
 ) -> None:
     ch = _CountCH(n=0) if n == 0 else _CountCH(fail=RuntimeError("count failed"))
     plan = await _chunk_plan(_q(user_id="u"), ch=ch)
-    assert plan.chunks is None and plan.leg.skipped == vi.SKIP_FILTERED
+    assert plan.chunks is None and world["reads"] == []
 
 
 def test_a_private_read_bounds_its_agent() -> None:
@@ -504,10 +545,8 @@ class _StageCH:
         return self.returns.pop(0) if self.returns else []
 
 
-def _planned(full: bool, *proposed: tuple[str, int, float]) -> leg.ChunkPlan:
-    from server.knowledge.app.vector_index_read import LegPlan
-
-    return leg.ChunkPlan(LegPlan(NS, "hnsw", count=100), tuple(proposed), full)
+def _planned(full: bool, *proposed: leg.GraphChunk) -> leg.ChunkPlan:
+    return leg.ChunkPlan(proposed, full)
 
 
 def _rows(*pairs: tuple[str, int]) -> list[dict[str, Any]]:
@@ -531,17 +570,25 @@ async def test_stage_one_ranks_the_graphs_chunks_by_their_distance_without_the_v
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _StageCH(_rows(("s1", 0)), [])
-    await _search(monkeypatch, _planned(False, ("s1", 0, 0.1), ("s2", 3, 0.2)), ch)
+    await _search(monkeypatch, _planned(False, ("s1", 0, NEW, 0.1), ("s2", 3, OLD, 0.2)), ch)
     (stage1, p1), (stage2, p2) = ch.calls
     assert "cosineDistance" not in stage1 and "c.embedding" not in stage1.split("FROM", 1)[0]
-    keyed = r"\(c\.session_id, c\.chunk_index\)\s+IN arrayZip\(\{g_sess:Array\(String\)\}"
+    # Each row is keyed, and ranked, by its text: a chunk's revised row takes no distance
+    # of the text it replaced.
+    keyed = (
+        r"\(c\.session_id, c\.chunk_index, c\.content_sha256\)\s+IN arrayZip\("
+        r"\{g_sess:Array\(String\)\}, \{g_idx:Array\(UInt32\)\},\s+"
+        r"\{g_sha:Array\(FixedString\(64\)\)\}\)"
+    )
     assert re.search(keyed, stage1)
+    assert "toString(c.content_sha256))," in stage1  # the distance's key ends in the hash
     # The parents' reads are bound to the graph's chunks, and stage 1 keeps the scan's terms.
     assert "{g_sess:Array(String)}" in stage1.split("FROM loom.memory FINAL", 1)[1]
     for term in ("c.org = {org:String}", "c.tombstoned_at IS NULL", "c.agent = {agent:String}"):
         assert term in stage1
-    assert (p1["g_sess"], p1["g_idx"]) == (["s1", "s2"], [0, 3])
-    assert p1["g_ident"] == ["s1\x1f0", "s2\x1f3"] and p1["g_dist"] == [0.1, 0.2]
+    assert (p1["g_sess"], p1["g_idx"], p1["g_sha"]) == (["s1", "s2"], [0, 3], [NEW, OLD])
+    assert p1["g_ident"] == [f"s1\x1f0\x1f{NEW}", f"s2\x1f3\x1f{OLD}"]
+    assert p1["g_dist"] == [0.1, 0.2]
     # Stage 2 is the keyed read of the candidates stage 1 kept, as for the scan.
     assert "FROM loom.memory_chunks AS c FINAL" in stage2
     assert (p2["cand_sess"], p2["cand_idx"]) == (["s1"], [0])
@@ -552,7 +599,7 @@ async def test_a_short_page_of_a_full_graph_falls_to_the_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _StageCH(_rows(("s1", 0)), _rows(("s1", 0), ("s3", 1)), [])
-    await _search(monkeypatch, _planned(True, ("s1", 0, 0.1)), ch)
+    await _search(monkeypatch, _planned(True, ("s1", 0, OLD, 0.1)), ch)
     (graph, _), (scan, _), (stage2, p2) = ch.calls
     assert "{g_sess:Array(String)}" in graph
     assert "cosineDistance" in scan and "{g_sess" not in scan

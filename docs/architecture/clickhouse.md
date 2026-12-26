@@ -2205,8 +2205,9 @@ the chunk index reads the namespace's bare `method` and `reset` rows, which
 its own `build/memory/chunks`, `purge/memory/chunks` and `purge_due/memory/chunks` rows
 (`IndexSpec.own_slots`). Its gate is migration 456: no chunk build begins or vouches
 while a process below it is live. The worker `memory_vector_index` runs the chunk
-index's turns after the memory index's in the same pass and budget, with outcomes
-named `chunks.<outcome>`.
+index's turns and the memory index's in one pass and budget, each pass the other one
+first, so neither waits behind the other's builds for more than a pass. The chunk
+index's outcomes are named `chunks.<outcome>`.
 
 **The row predicate.** A row goes in for a `memory_chunks` row with no tombstone and a
 vector of the model and the width the namespace's chunk `build` row names. Every chunk
