@@ -4191,6 +4191,48 @@ request's org, and its `internal` reads `members` with an audience or without on
 audience. A row stored for one user reads `personal` after the refinement, so a person's
 own row never reads as a group.
 
+## What per-item protection covers
+
+A row drawn from a mirrored copy carries the copy as a per-item item, and only a reader
+every item's access list admits is served it, or only its writer when it was kept
+([per-item labels](per-item-labels.md)). Loom attributes a write to the items its writer
+read from the records it keeps of those reads: the write's run and the runs it continues,
+the MCP session's run, and the writer identity of the token or sign-in session within
+`labels_token_run_window_s`
+([per-item reads and attribution](labels.md#per-item-reads-and-attribution)). Content
+carried where Loom cannot attribute it is outside the technical guarantee by design: what
+a person remembers of a copy or retypes from it, a write made through another credential
+than the one that read the copy, and a write from another run or session once that window
+has passed since the read. The read audit records who read which item: each copy served
+leaves a [read receipt](read-receipts.md) that names the request, the run and the reader,
+and each item read is kept under the reader's run and writer identity.
+
+Whoever holds the deployment's store credentials reads beneath every per-item check. The
+check runs in the server for each request, and a database login, a backup or the document
+bucket's bytes hold the rows as stored, as the [threat model](#threat-model) leaves an
+operator of the database out of scope. The commands that write files from the stores keep
+those rows out: `loom export` sends `include_per_item: false` on every read
+([rows that drew on per-item items](../operations/okf-sync.md#rows-that-drew-on-per-item-items)),
+`loom instance export` leaves behind every row whose label carries items
+([snapshots, restores and transfers](labels.md#snapshots-restores-and-transfers)), and
+`loom entity-export` holds nothing drawn from such a row, since the entity graph takes no
+labelled row ([entity graph](../features/entity-graph.md)).
+
+A namespace snapshot leaves out every row whose label carries per-item entries, whatever
+the call sends: its payload carries a label as its entries alone, it is a file in its
+caller's hands, and a restore would serve each row by those entries alone. Its rows are
+read under `per_item_ceiling(Rows.NONE)`
+([snapshots, restores and transfers](labels.md#snapshots-restores-and-transfers)).
+
+A publication command of an earlier release sends no `include_per_item`, and a bulk read
+that does not send it serves its caller's own per-item rows
+([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
+Such a command can carry into what it publishes a row its own principal wrote after an
+admitted read of an item, as an earlier release's `loom export` carries one into its
+bundle. This release's publication commands send `false` on every bulk read they make,
+or read a rendered block, which holds no per-item row (`decision.pr_block`,
+`memory.instructions_plan`), and a unit test pins each command and the reads it posts.
+
 ## Prompt safety
 
 Everything an agent stores is untrusted input to later prompts. Two mechanisms bound it:

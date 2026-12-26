@@ -1,0 +1,97 @@
+# Per-item labels
+
+A mirrored copy is read through its own access list, so a row written from what a copy
+said can tell a reader of its namespace what that reader may not open. A per-item label
+carries the copies a row was drawn from, and Loom serves the row only to the readers every
+copy's current list admits. This page states the design, what it covers and the
+alternatives not taken; [labels](labels.md) holds the mechanism.
+
+## The design
+
+- **The label.** A row's label carries per-item entries beside its namespace entries:
+  each copy it was drawn from, named by its mirror and source URI, stored once per
+  distinct set. A read admits the row only when the request's check admits every item,
+  the check a fetch of the copy runs: the copy is still served, its source's listing is
+  current and its list admits the reader. A check that fails admits nothing
+  ([per-item entries](labels.md#per-item-entries)).
+- **Attribution.** Every read that serves a copy, or a row carrying items, records the
+  items under the reader's run, the MCP session's run and the reader's writer identity
+  (the sign-in session, the bot or the token). A write reads those records, the writer
+  identity's within `labels_token_run_window_s`, and carries the items they hold. A read
+  whose record cannot be written, and whose marker of the missing record fails too, is
+  refused, since a later write could carry what it read
+  ([per-item reads and attribution](labels.md#per-item-reads-and-attribution)).
+- **Outcomes.** An attributed write is labelled when every reader of its target is on
+  every item's list, or when the target labels people's writes; otherwise it is kept for
+  its person, served to that person alone, or withheld for a writer with no person. A
+  label past its item bound is kept or refused. The answer says how each row was stored
+  ([outcomes](labels.md#outcomes)).
+- **Reads.** Each content op is in one of four classes. A read by key, address or question
+  serves what the caller's check admits; a bulk read serves no item and only the caller's
+  own rows unless it asks; a recall read serves none unless it asks; a rendered block
+  serves none whatever it asks
+  ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
+- **Surfaces with no reader to check.** A surface whose output reaches readers Loom cannot
+  check one by one serves no row carrying items: the SQL views and memory webhooks by the
+  row's shadow namespace, the pull request block and the instructions plan by their
+  ceiling, a namespace snapshot and `loom instance export` by leaving such rows behind,
+  `loom export` by sending `include_per_item: false` on every read, and the entity export
+  because the entity graph takes no labelled row.
+- **Disclosure.** `governance.declassify` never selects a row whose label carries items: a
+  narrowed label holds entries alone and would serve the row to readers its items refuse
+  ([declassify](labels.md#declassify)).
+
+## What it covers
+
+The guarantee holds for what Loom can attribute. Content carried where it cannot, such as
+what a person retypes, a write through another credential or a write from another run or
+session after the window, is outside it by design, and the read audit records who read
+which item. A holder of the store credentials reads beneath every check. The [security
+page](security.md#what-per-item-protection-covers) states each case.
+
+## Rejected alternatives
+
+- **Namespace-only labels.** Labelling a row with the mirror's namespace would admit every
+  reader of the mirror, though each copy in it has its own list, or refuse each of them.
+  A mirror's namespace never joins a label, and a label that names one is refused.
+- **Refusing every write after a mirror read.** A session that read one copy could save
+  nothing, the parts unrelated to the copy included, and a client would route its saves
+  through another credential, which Loom cannot attribute. Labelling keeps the write and
+  narrows who reads it, and a kept row stays its writer's.
+- **The list copied into the row at write time.** The row would keep serving readers a
+  share later removed. The check reads each item's list at every read, so a row follows
+  its copies' lists as they change.
+- **Matching a write's text against the copies.** A paraphrase would pass and unrelated
+  text that shares words would not, and every write would read the copies' text. The
+  records of what the writer read are the evidence a label is built from.
+
+## Invariants
+
+- A row whose label carries items is served only to a request every item's current list
+  admits; a check that fails or cannot be verified admits nothing.
+- A surface that cannot run the check for each of its readers serves no such row.
+- No disclosure narrows a label that carries items.
+- A count of left-out rows reaches an answer only from rows the caller's own check admits,
+  and names no item.
+
+## Source entry points
+
+- `server/core/label_scope.py` (`ItemRef`, `item_set_id`, `per_item_ceiling`)
+- `server/core/per_item_scope.py`: how a call resolves which items and rows it serves
+- `server/auth/namespace_labels.py` (`item_sets`, `items_admitted`)
+- `server/knowledge/app/item_check.py`: the check of each item's list
+- `server/core/request_work.py` (`note_served_item`), `server/memory/app/run_reads.py`
+  (`writer_key`): the record of item reads
+- `server/memory/domain/labels.py` (`decide`), `server/memory/app/labels.py`
+  (`resolve_outcome`): a write's outcome
+- `server/memory/app/declassify.py` (`_carries_items`)
+- `server/memory/app/graph_holders.py` (`derives_graph`)
+- `server/cli/okf.py` (`_EXPORT_READ`)
+
+## Related
+
+- [Labels](labels.md)
+- [Access lists on worker uploads](access-lists.md)
+- [Security](security.md)
+- [Read receipts](read-receipts.md)
+- [Copying a namespace to another Loom](../operations/okf-sync.md)

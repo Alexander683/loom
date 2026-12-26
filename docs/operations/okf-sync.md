@@ -303,6 +303,35 @@ refuses it. Pruning retains version history and does not refuse the removed valu
 later bundle that holds it is written again. Content that must leave the public Loom
 goes through [erasure](../features/memory/retention-and-erasure.md).
 
+## Rows that drew on per-item items
+
+A row whose label carries a [per-item item](../architecture/labels.md#per-item-entries),
+or that was kept for a person because it drew on one, is served only to the readers every
+item's access list admits. A bundle is a file its readers open without that check, so
+every read `loom export` makes sends `include_per_item: false`: the bundle holds no such
+row, none of its raw chunks or session digests and no typed edge to it, and a row the
+export's own token or login wrote is no exception. The bundle is still marked complete, so
+the next `loom import --prune` withdraws the copy of a key whose current version came to
+carry an item since an earlier run, as it withdraws the copy of a deleted row.
+
+When the server counts them, the summary line says how many rows the listing left out
+this way:
+
+```text
+wrote 498 concepts, 12 typed edges read to /tmp/bundle (0 new files, 2 changed, 503 unchanged, 0 removed), 2 rows left out as restricted (drew on items only some readers may open)
+```
+
+It counts only the rows every item's list lets the caller read, so for a caller the lists
+leave out the line reads the same whether or not the namespace holds any, and it names no
+item. No file of the bundle holds the count.
+
+An earlier release's `loom export` sends no `include_per_item`, and a bulk read that does
+not send it serves its caller's own rows
+([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
+Such an export can carry into the bundle a row its own token or login wrote after reading
+an item. The job runs the `loom export` of the image `deploy/okf-sync/cronjob.yaml` pins,
+so pin one whose export sends the field.
+
 ## Network
 
 The NetworkPolicy allows no ingress. Egress is limited to DNS, the private Loom's web pods
