@@ -2041,8 +2041,13 @@ for or readable, when stage 1's limit passes the ceiling, and when the request's
 user and session bounds keep less than `vector_filter_postfilter_min_share` of the
 graph's rows: a count of the partition's rows under those bounds over its rows, kept
 and sent as the fact leg's counts are. A share below 1 asks for
-`vector_filter_fetch_multiplier` times the candidates. The chunk leg records nothing in
-coverage: the fact leg names the namespace's method.
+`vector_filter_fetch_multiplier` times the candidates. A chunk graph whose state, or the
+fleet's beat, cannot be read (`unverified`), or whose read failed in the last 30 seconds
+(`failed`), is noted in `degraded` as `memory.search: chunk_index_fallback (<reason>)`, by the request's
+own leg alone, as the fact leg's skips are. Coverage names no entry for the chunk plan:
+`coverage.legs[].vector` holds one entry for each namespace searched, which the fact
+statement's plan fills, and a second entry of the same namespace for the chunk leg would
+need a new field on that wire model, and in both SDKs, to tell the two apart.
 
 ### Raw turns beside memories
 

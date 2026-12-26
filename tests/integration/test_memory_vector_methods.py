@@ -390,13 +390,6 @@ _CHUNKS = (
     "SELECT count() AS n FROM loom.memory_chunks FINAL WHERE org = {org:String} "
     "AND namespace = {ns:String} AND tombstoned_at IS NULL AND embedding_dim > 0"
 )
-# The partitions of `loom.memory_chunks` that hold the namespace's chunks, each merged
-# whole, so a version under a later one, or under its tombstone, is gone from the scan.
-_CHUNK_PARTITIONS = (
-    "SELECT DISTINCT _partition_id AS partition_id FROM loom.memory_chunks "
-    "WHERE org = {org:String} AND namespace = {ns:String}"
-)
-_MERGE_CHUNKS = "OPTIMIZE TABLE loom.memory_chunks PARTITION ID {partition_id:String} FINAL"
 # The chunk index rows of one session of the namespace whose key no live chunk row holds.
 _DEAD_OF_SESSION = (
     f"SELECT count() AS n FROM loom.memory_chunk_vectors WHERE {_OF_NS} "
@@ -506,17 +499,18 @@ async def test_a_chunk_graph_serves_the_scans_chunk_page(
             description=f"note {i} through the chunk graph",
         )
         assert _page(answer) == _page(exact), (i, _page(answer), _page(exact))
-        assert "vector_index" not in str(answer.get("degraded")), answer["degraded"]
+        assert "index_fallback" not in str(answer.get("degraded")), answer["degraded"]
 
 
 async def test_a_long_memory_set_again_is_ranked_by_its_new_chunks(
     client: httpx.AsyncClient, me: dict[str, str], ch_client: Any
 ) -> None:
     """A long memory set again with other text, its chunks at the same indexes under the
-    same session: the chunk graph keeps the old text's rows until its audit, and each
-    proposes a chunk key no live row holds. A search of the new text finds the memory
-    through the graph, and one of the old passage ranks another memory first: the new
-    chunks take no distance of the text they replaced."""
+    same session: a search of the new text finds the memory through the graph, and the
+    graph keeps the old text's rows until its audit, each a chunk key no live row holds.
+    The case merges no part of `loom.memory_chunks`, whose partitions every test's chunks
+    share: that stage 1 then ranks the new chunks by their own text is checked over
+    merged parts in `tests/unit/test_memory_chunk_vector_store.py`."""
     ns = _Memories(client, me)
     await _chunk_graphs_ready(ns)
     i = QUERIED_LONG[0]
@@ -529,17 +523,9 @@ async def test_a_long_memory_set_again_is_ranked_by_its_new_chunks(
         description="the revised note through the chunk graph",
     )
     assert _page(answer)[0][0] == _long_key(i), answer["results"]
-    # The old text's chunk rows merged under their tombstones, as a scan of the chunks
-    # reads them once their parts merge: the graph's old rows still propose them.
     async with _in_process.stores() as ch:
-        held = await ch.query_all(_CHUNK_PARTITIONS, {"org": ns.org, "ns": ns.ns})
-        for row in held:
-            await ch.execute(_MERGE_CHUNKS, {"partition_id": row["partition_id"]})
         dead = await ch.query_one(
             _DEAD_OF_SESSION,
             {"org": ns.org, "ns": ns.ns, "sid": f"memory.set:{_long_key(i)}"},
         )
     assert int(dead["n"]) > 0, "the graph holds no row of the old text"
-    answer = await _through_chunk_graph(ns, ch_client, _passage(i))
-    assert answer is not None
-    assert _page(answer)[0][0] != _long_key(i), answer["results"]

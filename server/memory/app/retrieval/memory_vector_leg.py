@@ -60,9 +60,13 @@ names a run, a required tag, a pack's repositories or a private note, its label 
 hide rows of the namespace, the graph is not built, vouched for or readable, its limit
 passes the ceiling, or the share of the graph's rows its agent, user and session bounds
 keep is below `vector_filter_postfilter_min_share`. A page the graph's chunks leave
-short while the graph had more to give is read again by the scan. The chunk plan records
-nothing in the request's report: the fact leg names the namespace's method, and a failed
-read of the chunk graph is logged.
+short while the graph had more to give is read again by the scan. A chunk graph whose
+state, or the fleet's beat, cannot be read (`unverified`), or whose read failed in the
+last 30 s (`failed`), is noted in `degraded` as
+`memory.search: chunk_index_fallback (<reason>)`, for the request's own leg alone, as
+the fact leg's skips are. The chunk plan names no entry of `coverage.legs[].vector`:
+that list holds one entry for each namespace, which the fact leg's plan fills, and a
+second of the chunk leg's would need a field of the wire model to tell the two apart.
 """
 
 from __future__ import annotations
@@ -103,6 +107,7 @@ from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import chunk_vector_index as chunk_repo
 from server.memory.store import vector_index as repo
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -142,7 +147,7 @@ _PLACEHOLDER: Final = re.compile(r"\{(\w+):")
 _CountKey = tuple[str, str, str, str, str]
 # The memory scope the chunk index's slots and this process's caches name it by
 # (`IndexSpec.own_slots`): its counts and skips are apart from the memory scopes'.
-CHUNK_SCOPE: Final = "chunks"
+CHUNK_SCOPE: Final = methods.MEMORY_CHUNK_SCOPE
 
 
 @dataclasses.dataclass(frozen=True)
@@ -540,6 +545,15 @@ class ChunkPlan:
 _CHUNK_SCAN: Final = ChunkPlan()
 
 
+def _noted_scan(q: SearchQuery, reason: str) -> ChunkPlan:
+    """The scan of a namespace whose chunk graph does not serve for a reason that is no
+    part of how the method works (`vi.NOTED_SKIPS`), noted in `degraded` for the request's
+    own leg, as `record` notes the fact leg's."""
+    if q.reports_vector_leg:
+        degradations.partial("memory.search", "chunk_index_fallback", reason)
+    return _CHUNK_SCAN
+
+
 def _scans_chunks(q: SearchQuery) -> bool:
     """Whether no chunk graph serves this request, whatever its state. The graph's rows
     hold the namespace's own chunks and their identity alone: a readable shadow's
@@ -588,12 +602,16 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
     if budget.switched_off() or state.serving != "hnsw" or _scans_chunks(q):
         return _CHUNK_SCAN
     verified = await index_state.verified_states(MEMORY_CHUNK_INDEX, q.org)
-    if verified is None or q.namespace not in verified.states:
+    if verified is None:
+        return _noted_scan(q, vi.SKIP_UNVERIFIED)
+    if q.namespace not in verified.states:
         return _CHUNK_SCAN
     if verified.refusal(q.namespace, model=q.embedding_model, width=len(q.query_vec)):
         return _CHUNK_SCAN
+    if (q.org, q.namespace, CHUNK_SCOPE) in _skips:
+        return _noted_scan(q, vi.SKIP_FAILED)
     count = _chunk_count(limit)
-    if (q.org, q.namespace, CHUNK_SCOPE) in _skips or count is None:
+    if count is None:
         return _CHUNK_SCAN
     terms, params = _chunk_identity(q)
     if terms:
@@ -655,8 +673,8 @@ async def _chunk_share(
 
 async def _chunk_graph(q: SearchQuery, count: int) -> ChunkPlan:
     """The plan of a namespace whose chunk graph serves: the chunk rows its read
-    proposes, or the scan when the read fails, which this process then skips for
-    `INDEX_SKIP_SECONDS`."""
+    proposes, or the scan, noted `failed`, when the read fails, which this process then
+    skips for `INDEX_SKIP_SECONDS`."""
     try:
         rows = await _spanned(
             "ch.query.memory_chunk_vectors",
@@ -677,7 +695,7 @@ async def _chunk_graph(q: SearchQuery, count: int) -> ChunkPlan:
             error_summary(e),
         )
         _skips.put((q.org, q.namespace, CHUNK_SCOPE), True)
-        return _CHUNK_SCAN
+        return _noted_scan(q, vi.SKIP_FAILED)
     chunks = tuple(
         (str(r["session_id"]), int(r["chunk_index"]), str(r["sha"]), float(r["distance"]))
         for r in rows

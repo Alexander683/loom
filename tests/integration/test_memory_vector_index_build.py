@@ -19,9 +19,9 @@ the documents and keeps their copies, a worker's own `hnsw` row left on a graph 
 admin's turned back, a chunk index or staging row of an erased user, or one the census
 does not count, and a statement ClickHouse refuses.
 
-The method row is written with the selection's own writer and the documents straight
-into `loom.memory_embeddings`, the chunks into `loom.memory_chunks`. Each test drives its own namespace's turns, so no other
-namespace of the ClickHouse is read or dropped.
+The method row is written with the selection's own writer, the documents straight into
+`loom.memory_embeddings` and the chunks into `loom.memory_chunks`. Each test drives its
+own namespace's turns, so no other namespace of the ClickHouse is read or dropped.
 """
 
 from __future__ import annotations

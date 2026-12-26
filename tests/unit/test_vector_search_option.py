@@ -18,8 +18,9 @@ failed one that does not name its recall; a dry run that prices a build no chang
 parts; a set that reads the budget again for its answer, or a failed write that leaves the
 cached state; a graph that follows the class default reported as coming; a status field
 left outside its one home; a scope listed for the memory chunk index, which no setting
-names; a reason without its sentence, or a sentence that names a method by its id; a status whose `serving` disagrees with what a search does; and a copy
-whose progress is another figure than the one the CLI and the dashboard print.
+names; a reason without its sentence, or a sentence that names a method by its id; a
+status whose `serving` disagrees with what a search does; and a copy whose progress is
+another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations

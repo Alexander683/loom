@@ -27,28 +27,19 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from server.core.ch import statement_timeout
-from server.core.ch_class_settings import traffic_class_settings
-from server.core.ch_writes import partition_blocks
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.vectors.index import staging
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index import warm as warm_replicas
 from server.core.vectors.index.budget import switched_off
 from server.core.vectors.index.domain import (
-    COUNT_NAMES,
-    FILL_SECONDS,
-    FILL_TIME_LIMIT_SECONDS,
-    INDEX_INSERT_SETTINGS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
-    SOURCE_SETTINGS,
     count_columns,
-    graph_read_settings,
 )
 from server.memory.domain.chunk_vector_index import COPIED_COLUMNS, Key, index_rows, partition
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
-from server.memory.store import index_counts
+from server.memory.store import index_store
 
 _INDEX = MEMORY_CHUNK_INDEX.index_table
 _STAGING = MEMORY_CHUNK_INDEX.staging_table
@@ -111,11 +102,6 @@ MISSING = f"SELECT count() AS n {_missing_rows(_INDEX)}"
 FILL = _fill(_INDEX)
 MISSING_STAGING = f"SELECT count() AS n {_missing_rows(_STAGING)}"
 FILL_STAGING = _fill(_STAGING)
-FILL_SETTINGS: dict[str, Any] = {
-    **INDEX_INSERT_SETTINGS,
-    **SOURCE_SETTINGS,
-    "max_execution_time": FILL_SECONDS,
-}
 
 
 def _counts(span: str) -> str:
@@ -130,7 +116,6 @@ def _counts(span: str) -> str:
 
 # A walk's count of one batch of the cursor, and of every cursor past the last.
 COUNTS, COUNTS_TAIL = _counts(_RANGE), _counts(_AFTER)
-COUNTS_SETTINGS: dict[str, Any] = {**SOURCE_SETTINGS, "max_execution_time": FILL_TIME_LIMIT_SECONDS}
 
 
 def _partition_ids(table: str) -> str:
@@ -242,7 +227,7 @@ CANDIDATES = (
 )
 
 # The time limit of a search's counts (`index_rows_count`, `kept_count`).
-_COUNT_SETTINGS = index_counts.settings_clause(index_counts.COUNT_TIME)
+_COUNT_SETTINGS = index_store.settings_clause(index_store.COUNT_TIME)
 # The rows of the namespace's partition, dead ones included until the audit: the rows its
 # graph proposes chunks from, which a search weighs the share its identity bounds keep
 # against.
@@ -261,8 +246,8 @@ def _reads(staged: bool) -> staging.BuildReads:
     return _STAGING_READS if staged else _INDEX_READS
 
 
-# The namespaces that hold a row of the index table and no `method` row: the chunk index
-# follows the namespace-wide memory method.
+# Every namespace that holds a row of the index table, each with whether a `method` row
+# names it: the chunk index follows the namespace-wide memory method.
 INDEXED_NAMED = (
     "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
     f"loom.memory_vector_state FINAL WHERE slot = '{METHOD}') AS named FROM "
@@ -276,9 +261,7 @@ INDEXED_NAMED = (
 
 async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """Index rows, in blocks of at most 100 index partitions."""
-    client = ch or _default_client()
-    for block in partition_blocks(rows, partition):
-        await client.insert("loom.memory_chunk_vectors", block, settings=INDEX_INSERT_SETTINGS)
+    await index_store.insert(_INDEX, rows, partition, ch)
 
 
 # The model and width each namespace of an org takes index rows of, by org.
@@ -328,12 +311,8 @@ async def batch_end(
 ) -> tuple[str, bool]:
     """The cursor a batch of about `rows` chunk rows after `after` ends at, and whether
     it is the namespace's last. ('', True) when no row follows `after`."""
-    row = await (ch or _default_client()).query_one(
-        BATCH_END,
-        {"org": org, "ns": namespace, "model": model, "after": _cursor(after), "n": rows},
-    )
-    n = int((row or {}).get("n") or 0)
-    return (json.dumps(list(row["upto"])) if row and n else "", n < rows)
+    params = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    return await index_store.batch_end(BATCH_END, params, rows, ch)
 
 
 def _range_params(
@@ -363,12 +342,8 @@ async def missing(
 ) -> int:
     """The index rows a range lacks, or rows of the staging table with `staged`: one for
     each servable chunk row of the width. `days` is always 0: no chunk row expires."""
-    rows = await (ch or _default_client()).query_all(
-        _reads(staged).missing,
-        _range_params(org, namespace, model, dim, after, upto),
-        settings=SOURCE_SETTINGS,
-    )
-    return int(rows[0]["n"] or 0) if rows else 0
+    params = _range_params(org, namespace, model, dim, after, upto)
+    return await index_store.source_count(_reads(staged).missing, params, ch)
 
 
 async def fill(
@@ -388,12 +363,7 @@ async def fill(
     table with `staged`, inside ClickHouse, at the `background` traffic class's
     priority."""
     params = _range_params(org, namespace, model, dim, after, upto)
-    with statement_timeout(FILL_SECONDS):
-        await (ch or _default_client()).execute(
-            _reads(staged).fill,
-            params={**params, "rows": rows},
-            settings={**traffic_class_settings("background"), **FILL_SETTINGS},
-        )
+    await index_store.fill(_reads(staged).fill, {**params, "rows": rows}, ch)
 
 
 async def counts(
@@ -413,11 +383,7 @@ async def counts(
     params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
     if upto is not None:
         params["upto"] = _cursor(upto)
-    with statement_timeout(FILL_TIME_LIMIT_SECONDS):
-        rows = await (ch or _default_client()).query_all(
-            COUNTS_TAIL if upto is None else COUNTS, params=params, settings=COUNTS_SETTINGS
-        )
-    return {name: int(rows[0][name]) for name in COUNT_NAMES}
+    return await index_store.walk_counts(COUNTS_TAIL if upto is None else COUNTS, params, ch)
 
 
 async def partition_ids(
@@ -473,10 +439,8 @@ async def stored_key(
 ) -> Key | None:
     """The key of one stored vector of the index, or of the staging table with
     `staged`; None when it holds none."""
-    row = await (ch or _default_client()).query_one(
-        _reads(staged).sample_one, {"org": org, "ns": namespace, "model": model}
-    )
-    return _key(row) if row else None
+    params = {"org": org, "ns": namespace, "model": model}
+    return await index_store.first_key(_reads(staged).sample_one, params, _key, ch)
 
 
 async def staging_sample(
@@ -484,25 +448,16 @@ async def staging_sample(
 ) -> list[Key]:
     """The keys of up to `vectors` stored vectors of the staging table, each once,
     spread by the hash of the key."""
-    rows = await (ch or _default_client()).query_all(
-        SAMPLE_STAGING, params={"org": org, "ns": namespace, "model": model, "n": vectors}
-    )
-    return [_key(r) for r in rows]
+    params = {"org": org, "ns": namespace, "model": model, "n": vectors}
+    return await index_store.keys(SAMPLE_STAGING, params, _key, ch)
 
 
 async def staging_held_keys(
     org: str, namespace: str, *, model: str, keys: Sequence[Key], ch: _CHClient | None = None
 ) -> int:
     """How many of `keys` the staging table holds."""
-    row = await (ch or _default_client()).query_one(
-        HELD_KEYS_STAGING, {"org": org, "ns": namespace, "model": model, "keys": list(keys)}
-    )
-    return int((row or {}).get("n") or 0)
-
-
-def _distances(rows: list[dict[str, Any]]) -> dict[Key, float]:
-    """Each row's key with its distance, in the rows' order."""
-    return {_key(r): float(r["distance"]) for r in rows}
+    params = {"org": org, "ns": namespace, "model": model, "keys": list(keys)}
+    return await index_store.held_keys(HELD_KEYS_STAGING, params, ch)
 
 
 def _stored_params(org: str, namespace: str, model: str, of: Key) -> dict[str, Any]:
@@ -532,13 +487,14 @@ async def warm(
     """Load the namespace's graph on every replica with a candidate read of the stored
     vector of the key `of`; each replica that returned candidates, with its clock's time
     then. The read has `seconds`."""
-    with statement_timeout(seconds):
-        return await warm_replicas.warm_up(
-            ch or _default_client(),
-            WARM_EACH,
-            {**_stored_params(org, namespace, model, of), "c": count},
-            read_settings=graph_read_settings(count, candidate_list, seconds),
-        )
+    return await index_store.warm(
+        WARM_EACH,
+        {**_stored_params(org, namespace, model, of), "c": count},
+        count=count,
+        candidate_list=candidate_list,
+        seconds=seconds,
+        ch=ch,
+    )
 
 
 async def candidates(
@@ -554,22 +510,22 @@ async def candidates(
 ) -> list[dict[str, Any]]:
     """The chunk row keys of the namespace's `count` index rows nearest to `vector`,
     nearest first, each with its exact distance and its rows among them (`n`): a
-    search's read through the namespace's chunk graph. The read has `seconds`, in
-    ClickHouse and in this process, and allows its own `LIMIT` as
-    `max_limit_for_vector_search_queries`, above which ClickHouse reads no graph."""
-    with statement_timeout(seconds):
-        return await (ch or _default_client()).query_all(
-            CANDIDATES,
-            params={"org": org, "ns": namespace, "model": model, "q": list(vector), "c": count},
-            settings=graph_read_settings(count, candidate_list, seconds),
-        )
+    search's read through the namespace's chunk graph (`index_store.graph_read`)."""
+    return await index_store.graph_read(
+        CANDIDATES,
+        {"org": org, "ns": namespace, "model": model, "q": list(vector), "c": count},
+        count=count,
+        candidate_list=candidate_list,
+        seconds=seconds,
+        ch=ch,
+    )
 
 
 async def index_rows_count(
     org: str, namespace: str, *, model: str, ch: _Reads | None = None
 ) -> int:
     """The rows of the namespace's partition of the index table (`INDEX_ROWS`)."""
-    return await index_counts.count(INDEX_ROWS, {"org": org, "ns": namespace, "model": model}, ch)
+    return await index_store.count(INDEX_ROWS, {"org": org, "ns": namespace, "model": model}, ch)
 
 
 async def kept_count(
@@ -584,9 +540,7 @@ async def kept_count(
     """The rows of the namespace's partition of the index table that every one of a
     search's identity `terms` keeps, with the `params` they name (`kept_sql`)."""
     sql = kept_sql(terms)
-    return await index_counts.count(
-        sql, {**params, "org": org, "ns": namespace, "model": model}, ch
-    )
+    return await index_store.count(sql, {**params, "org": org, "ns": namespace, "model": model}, ch)
 
 
 def kept_sql(terms: Sequence[str]) -> str:
@@ -604,12 +558,8 @@ async def graph_rows(
 ) -> int:
     """The rows the namespace's chunk graph of `model` at `dim` holds once built
     (`GRAPH_ROWS`)."""
-    rows = await (ch or _default_client()).query_all(
-        GRAPH_ROWS,
-        {"org": org, "ns": namespace, "model": model, "dim": dim},
-        settings=SOURCE_SETTINGS,
-    )
-    return int(rows[0]["n"] or 0) if rows else 0
+    params = {"org": org, "ns": namespace, "model": model, "dim": dim}
+    return await index_store.source_count(GRAPH_ROWS, params, ch)
 
 
 async def staging_load_probe(
@@ -625,12 +575,14 @@ async def staging_load_probe(
 ) -> str:
     """Load the namespace's staging graph with a candidate read of the stored vector of
     the key `of`; the replica that ran it. The read has `seconds`."""
-    with statement_timeout(seconds):
-        rows = await (ch or _default_client()).query_all(
-            LOAD_PROBE_STAGING,
-            params={**_stored_params(org, namespace, model, of), "c": count},
-            settings=graph_read_settings(count, candidate_list, seconds),
-        )
+    rows = await index_store.graph_read(
+        LOAD_PROBE_STAGING,
+        {**_stored_params(org, namespace, model, of), "c": count},
+        count=count,
+        candidate_list=candidate_list,
+        seconds=seconds,
+        ch=ch,
+    )
     return str(rows[0]["replica"]) if rows else ""
 
 
@@ -648,13 +600,15 @@ async def staging_nearest_keys(
 ) -> dict[Key, float]:
     """The nearest `keys` rows among the `count` candidates of the stored vector of `of`
     in the staging table, without the rows of its own chunk."""
-    with statement_timeout(seconds):
-        rows = await (ch or _default_client()).query_all(
-            NEAREST_KEYS_STAGING,
-            params={**_stored_params(org, namespace, model, of), "c": count, "k": keys},
-            settings=graph_read_settings(count, candidate_list, seconds),
-        )
-    return _distances(rows)
+    rows = await index_store.graph_read(
+        NEAREST_KEYS_STAGING,
+        {**_stored_params(org, namespace, model, of), "c": count, "k": keys},
+        count=count,
+        candidate_list=candidate_list,
+        seconds=seconds,
+        ch=ch,
+    )
+    return index_store.distances(rows, _key)
 
 
 async def staging_exact_neighbours(
@@ -670,16 +624,11 @@ async def staging_exact_neighbours(
     """The keys of the `count` servable chunk rows the staging table holds a row of,
     nearest to the stored vector of `of` by the exact scan of the source, without its
     own chunk."""
-    rows = await (ch or _default_client()).query_all(
-        EXACT_NEIGHBOURS_STAGING,
-        params={**_stored_params(org, namespace, model, of), "dim": dim, "k": count},
-        settings=SOURCE_SETTINGS,
-    )
-    return _distances(rows)
+    params = {**_stored_params(org, namespace, model, of), "dim": dim, "k": count}
+    return await index_store.exact_read(EXACT_NEIGHBOURS_STAGING, params, _key, ch)
 
 
 async def indexed(*, ch: _CHClient | None = None) -> dict[tuple[str, str], bool]:
     """Every (org, namespace) that holds a row of the index table, in order, and whether
-    it holds a `method` row."""
-    rows = await (ch or _default_client()).query_all(INDEXED_NAMED)
-    return {(str(r["org"]), str(r["namespace"])): bool(r["named"]) for r in rows}
+    a `method` row names it."""
+    return await index_store.indexed(INDEXED_NAMED, ch)

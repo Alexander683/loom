@@ -33,6 +33,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
 from server.memory.app import vector_index_build
@@ -50,6 +51,7 @@ from server.memory.domain.vector_index import (
 )
 from server.memory.store import chunk_vector_index as chunk_repo
 from server.memory.store import refusals
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.clickhouse_local import ddl
 
@@ -91,6 +93,15 @@ def test_the_chunk_index_owns_its_build_and_purge_rows_and_follows_the_method() 
     assert "'purge/memory/chunks'" in chunk_sql.write_purge
     assert "'purge_due/memory/chunks'" in chunk_sql.write_purge_due
     assert "memory/chunks" not in memory_sql.build_states + memory_sql.write_purge
+
+
+def test_the_chunk_scope_serving_hnsw_names_the_chunk_graph_table() -> None:
+    values = index_state.SlotValues(
+        {(NS, vi.METHOD): vi.HNSW, (NS, vi.BUILD): vi.READY, (NS, CHUNK_BUILD): vi.READY}
+    )
+    chunk = methods.method_from(values, NS, "memory", leg.CHUNK_SCOPE)
+    assert (chunk.serving, chunk.table) == (vi.HNSW, MEMORY_CHUNK_INDEX.index_table)
+    assert methods.method_from(values, NS, "memory").table == MEMORY_INDEX.index_table
 
 
 def _state_row(slot: str, value: str, **detail: Any) -> dict[str, Any]:
@@ -422,7 +433,9 @@ async def test_a_namespace_no_chunk_graph_serves_is_scanned(
     world: dict[str, Any], values: dict
 ) -> None:
     world["values"] = values
-    assert await _chunk_plan(_q()) == leg.ChunkPlan() and world["reads"] == []
+    with degradations.scoped() as notes:
+        assert await _chunk_plan(_q()) == leg.ChunkPlan() and world["reads"] == []
+    assert notes == []  # how the method works, never a fallback
 
 
 REMOVALS = label_scope.LabelScope(targets=(NS,), unheld={NS: ("restricted",)})
@@ -455,18 +468,29 @@ async def test_an_excluded_tag_leaves_the_graph_serving(world: dict[str, Any]) -
     assert plan.chunks is not None and len(world["reads"]) == 1
 
 
+# The note a chunk graph that does not serve for a reason outside how the method works
+# leaves in `degraded`.
+NOTE = "memory.search: chunk_index_fallback ({})"
+
+
 @pytest.mark.parametrize(
-    "verified",
-    [None, _Verified(why=vi.SKIP_BUILDING), _Verified(rescored=10**12)],
+    ("verified", "noted"),
+    [
+        (None, [NOTE.format(vi.SKIP_UNVERIFIED)]),
+        (_Verified(why=vi.SKIP_BUILDING), []),
+        (_Verified(rescored=10**12), []),
+    ],
     ids=["unverified", "refused", "merging"],
 )
 @pytest.mark.asyncio
 async def test_a_chunk_graph_no_check_vouches_for_is_scanned(
-    world: dict[str, Any], verified: Any
+    world: dict[str, Any], verified: Any, noted: list[str]
 ) -> None:
     world["verified"] = verified
-    plan = await _chunk_plan(_q())
+    with degradations.scoped() as notes:
+        plan = await _chunk_plan(_q())
     assert plan.chunks is None and world["reads"] == []
+    assert notes == noted
 
 
 @pytest.mark.asyncio
@@ -486,9 +510,17 @@ async def test_a_failed_graph_read_is_scanned_and_skipped_for_a_while(
     world: dict[str, Any],
 ) -> None:
     world["fail"] = RuntimeError("graph read failed")
-    assert (await _chunk_plan(_q())).chunks is None
+    with degradations.scoped() as notes:
+        assert (await _chunk_plan(_q())).chunks is None
+    assert notes == [NOTE.format(vi.SKIP_FAILED)]
     world["fail"] = None
-    assert (await _chunk_plan(_q())).chunks is None and len(world["reads"]) == 1
+    with degradations.scoped() as notes:
+        assert (await _chunk_plan(_q())).chunks is None and len(world["reads"]) == 1
+    assert notes == [NOTE.format(vi.SKIP_FAILED)]
+    # A supplemental leg's plan, as its fact statement's, notes nothing.
+    with degradations.scoped() as notes:
+        assert (await _chunk_plan(_q(reports_vector_leg=False))).chunks is None
+    assert notes == []
 
 
 @pytest.mark.parametrize(
