@@ -116,8 +116,10 @@ class World:
         self.busy: set[str] = set()
         self.fleet = True
         # Whether every live process purges confirmed decisions under the terms; None for
-        # heartbeats that cannot be read.
+        # heartbeats that cannot be read. The newest beat of a process that does not, which
+        # the heartbeats keep once it stopped; None for none ever.
         self.terms: bool | None = False
+        self.older_beat: datetime | None = None
         self.edges: list[LineageEdge] = []
         self.short = 0
         self.calls: dict[str, list[Any]] = defaultdict(list)
@@ -130,7 +132,7 @@ class World:
         m.setattr(rolling_sweep, "utc_now", lambda: self.now)
         m.setattr(rolling_sweep, "get_client", lambda: None)
         m.setattr(rolling_sweep.machines, "fleet_at", self._fleet_at)
-        m.setattr(rolling_sweep.machines, "fleet_state_cached", self._fleet_state_cached)
+        m.setattr(rolling_sweep.instances, "read_below", self._read_below)
         m.setattr(store, "removed_sources", self._removed_sources)
         m.setattr(store, "read_states_across", self._read_states_across)
         m.setattr(store, "read_states", self._read_states)
@@ -208,9 +210,15 @@ class World:
     async def _fleet_at(self, ch: Any, migration: int) -> bool:
         return self.fleet
 
-    async def _fleet_state_cached(self, migration: int) -> bool | None:
+    async def _read_below(self, ch: Any, migration: int) -> tuple[int, bool]:
         assert migration == ROLLING_MINING_MIGRATION
-        return self.terms
+        if self.terms is None:
+            raise RuntimeError("heartbeats unread")
+        if self.terms is False:
+            self.older_beat = self.now  # live: its beat is kept once it stops
+            return 0, True
+        beat = self.older_beat or datetime(1970, 1, 1, tzinfo=UTC)
+        return int((self.now - beat).total_seconds() * 1000), False
 
     async def _removed_sources(self, kinds: Sequence[str]) -> list[KnowledgeSource]:
         self.calls["removed_sources"].append(list(kinds))
@@ -818,7 +826,10 @@ def _mining(world: World) -> KnowledgeSource:
 
 
 def _ranges(**by_uri: list[tuple[int, int, datetime]]) -> dict[str, Any]:
-    return {{"a": A_URI, "b": B_URI}[k]: rolling.stored_ranges(v) for k, v in by_uri.items()}
+    return {
+        {"a": A_URI, "b": B_URI}[k]: rolling.stored_ranges([rolling.Mined(*m) for m in v])
+        for k, v in by_uri.items()
+    }
 
 
 def _stamped(world: World) -> list[str]:
@@ -962,6 +973,88 @@ async def test_a_whole_read_resumes_only_at_a_position_it_wrote(
     assert world.calls["edges_of_source"][0] == ("decision:1", "https://example.com/1")
     assert _stamped(world) == ["decision:2", "decision:3", "decision:4"]
     assert world.state(src)[rolling.TERMS_SWEPT_KEY] is True
+
+
+@pytest.mark.parametrize("change", ["comes_due", "merged"])
+async def test_a_whole_read_finished_in_a_later_sweep_drops_no_range(
+    world: World, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Fails when a read of every edge that a cut carried into a later sweep drops the
+    ranges due at that sweep: an edge its first page judged before its range came due, or
+    before that range merged into an older one, would never be read again."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _mining(world)
+    window = rolling.Rolling(28, True)
+
+    def derived(due: datetime) -> datetime:  # a copy whose decisions come due at `due`
+        return due - window.expire_age + rolling.DECISION_LEAD
+
+    hour = timedelta(hours=1)
+    b_ranges = (
+        [(1, 1, derived(NOW + hour / 2))]
+        if change == "comes_due"
+        else [(0, 0, derived(NOW - 2 * hour)), (1, 1, derived(NOW + timedelta(days=9)))]
+    )
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, derived(NOW - hour))], b=b_ranges)
+    c_uri = "https://example.com/c"
+    world.edges = [
+        _edge("decision:0", B_URI),  # first page: not yet due
+        _edge("decision:1", A_URI),  # first page: due
+        _edge("decision:2", c_uri),  # second page: no range, at once
+    ]
+    world.cut_after = ("set_edge_state", 1)
+    assert (await world.sweep()).behind and _stamped(world) == ["decision:1"]
+    state = world.state(src)
+    assert state[rolling.TERMS_READ_AT_KEY] == NOW.isoformat()
+    assert state[rolling.TERMS_SWEPT_KEY] is False
+    # Before the next sweep, the first page's edge comes due: its range's time passes, or
+    # a fifth range merges it into the older one.
+    if change == "merged":
+        merged = rolling.Mined(0, 1, derived(NOW - 2 * hour))
+        state[rolling.MINED_KEY][B_URI] = rolling.stored_ranges([merged])
+    ranges = state[rolling.MINED_KEY]
+    world.now = NOW + hour
+    world.cut_after = None
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("decision:1", A_URI)
+    assert _stamped(world) == ["decision:2"]
+    state = world.state(src)
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.MINED_KEY] == ranges
+    # The next sweep reads every edge again, judged at one time, then drops the ranges.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("", "")
+    assert _stamped(world) == ["decision:0"]
+    assert world.state(src)[rolling.MINED_KEY] == {}
+
+
+async def test_an_older_process_between_two_sweeps_has_every_edge_read_again(
+    world: World,
+) -> None:
+    """Fails when an older process that ran only between two sweeps goes unseen: its
+    cascade may have kept a stamped decision for a person, and with the source read whole,
+    mining off and no range, the kept edge would never be turned live."""
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.terms = True
+    world.edges = [_edge("decision:a")]
+    await world.sweep()
+    assert _stamped(world) == ["decision:a"]
+    # Between the two sweeps an older build runs, and its cascade keeps the decision.
+    world.older_beat = NOW + timedelta(minutes=30)
+    world.edges = [replace(e, state="kept", kept_by="pinned") for e in world.edges]
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:a"] and tally.decisions_restated == 1
+    # Read whole since that process last wrote: the next sweep reads nothing.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
 
 
 async def test_a_held_address_is_left_and_read_alone_once_the_read_is_whole(

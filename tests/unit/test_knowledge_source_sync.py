@@ -6154,6 +6154,29 @@ def test_a_mined_rolling_copy_records_its_revision_before_it_is_mined(
     assert _detail(world)[rolling.MINED_KEY] == ranges
 
 
+def test_a_rolling_copy_derived_again_after_the_leg_read_it_records_the_live_revision(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the leg records the revision it read before it took the source's lease:
+    a turn that derived the copy again in between leaves the decisions mined from the live
+    revision with no range, which the governance pass stamps at once."""
+    _Rolling(world, monkeypatch, _source(mining_enabled_at=T0.isoformat()))
+    world.files = [_file("doc1", DOCS, REV1)]
+    again = T0 + timedelta(hours=1)
+    extract_source = source_sync._extract_source
+
+    async def _derived_again_first(src: KnowledgeSource, docs: Any, run: Any, res: Any) -> str:
+        doc = world.docs[DOC1]
+        doc["revision"] += 1
+        doc["metadata"]["derived_at"] = again.isoformat()
+        return await extract_source(src, docs, run, res)
+
+    monkeypatch.setattr(source_sync, "_extract_source", _derived_again_first)
+    asyncio.run(source_sync.run_sync())
+    assert [u for u, *_ in world.mined] == [DOC1]
+    assert _detail(world)[rolling.MINED_KEY] == {DOC1: [[2, 2, again.isoformat()]]}
+
+
 def test_a_rolling_source_not_mined_records_no_revision(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

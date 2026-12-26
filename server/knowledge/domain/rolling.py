@@ -97,10 +97,11 @@ REMOVED_DONE_KEY: Final = "rolling_removed_done"
 # The copy revisions the sync worker mined, a document map: address -> [[first revision,
 # last revision, derived at], ...], oldest first (`record_mined`).
 MINED_KEY: Final = "rolling_mined"
-# Whether, once every live process keeps no confirmed decision under a provider's terms,
-# a stamping read every edge citing the source in its window; False while one is under
-# way, so `DECISIONS_AFTER_KEY` is its position, and None (or absent) until the first one
-# in the window starts.
+# Once every live process keeps no confirmed decision under a provider's terms, when the
+# latest stamping that reads every edge citing the source began (ISO UTC; '' none in the
+# window), and whether it read them all; while it has not, `DECISIONS_AFTER_KEY` is its
+# position.
+TERMS_READ_AT_KEY: Final = "rolling_terms_read_at"
 TERMS_SWEPT_KEY: Final = "rolling_terms_swept"
 
 # Why a store outside the two purge maps (`document_purge.PURGED_TABLES`, the decision
@@ -192,7 +193,8 @@ def cleared() -> dict[str, Any]:
         DECISIONS_AFTER_KEY: [],
         REMOVED_DONE_KEY: False,
         MINED_KEY: {},
-        TERMS_SWEPT_KEY: None,
+        TERMS_READ_AT_KEY: "",
+        TERMS_SWEPT_KEY: False,
     }
 
 
@@ -460,6 +462,7 @@ __all__ = [
     "SINCE_KEY",
     "SWEPT_KEY",
     "TERMS",
+    "TERMS_READ_AT_KEY",
     "TERMS_SWEPT_KEY",
     "Clock",
     "Due",
@@ -475,8 +478,8 @@ __all__ = [
     "may_be_rolling",
     "mined_at",
     "mined_ranges",
-    "rolling_kind",
     "record_mined",
+    "rolling_kind",
     "rolling_of",
     "rung_of",
     "spread",

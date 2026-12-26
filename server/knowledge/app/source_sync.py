@@ -5591,18 +5591,22 @@ async def _record_mined(
     src: KnowledgeSource, todo: list[dict[str, str]], detail: dict[str, Any]
 ) -> None:
     """Before a rolling source's copies are mined, record each one's revision and
-    derivation time (`rolling.MINED_KEY`, `rolling.record_mined`) in one state write, under
-    the namespace's sources lease: the governance pass stamps the decisions mined from a
-    copy by its range before the copy's window ends, and an edge whose revision no range
-    holds at once. A revision recorded and then not mined adds nothing it could stamp.
-    Nothing for a source that is not rolling, or with every revision recorded."""
-    if rolling.rolling_of(src) is None:
+    derivation time (`rolling.MINED_KEY`, `rolling.record_mined`) in one state write: the
+    governance pass stamps the decisions mined from a copy by its range before the copy's
+    window ends, and an edge whose revision no range holds at once. The copies are read
+    again under the turn lease the caller holds, since a turn that ran after the leg read
+    them may have derived one again, and the extractor mines the revision live now. A
+    revision recorded and then not mined adds nothing the pass could stamp. Nothing for a
+    source that is not rolling, or with every revision recorded."""
+    if rolling.rolling_of(src) is None or not todo:
         return
+    with sequential_reads():
+        live = await store.revisions_at(src.org, *home(src), [d["source_uri"] for d in todo])
     since = parse_iso_aware(detail.get(rolling.SINCE_KEY))
     stored = detail.get(rolling.MINED_KEY)
     stored = stored if isinstance(stored, dict) else {}
     added: dict[str, list[list[Any]]] = {}
-    for d in todo:
+    for d in live:
         # The leg mines no copy with no derivation time in a source with no clock
         # (`_ripe_of`).
         if (at := rolling.mined_at(parse_iso_aware(d["derived_at"]), since)) is None:
@@ -5612,24 +5616,12 @@ async def _record_mined(
             added[d["source_uri"]] = rolling.stored_ranges(more)
     if not added:
         return
-    async with source_ops.sources_lease(src.org, src.namespace):
-        with sequential_reads():
-            if await source_ops.current_native_source(src) is None:
-                return
-            states = await store.read_states(
-                src.org, src.namespace, {src.name: src.source_id}, maps=True
-            )
-        current = states.get(src.name) or {}
-        latest = json_object(current.get("detail", ""))
-        held = latest.get(rolling.MINED_KEY)
-        await store.write_state(
-            src.org,
-            src.namespace,
-            src.name,
-            source_id=src.source_id,
-            state_value=current.get("state_value", ""),
-            detail=latest | {rolling.MINED_KEY: (held if isinstance(held, dict) else {}) | added},
-        )
+
+    def record(latest: dict[str, Any]) -> None:
+        recorded = latest.get(rolling.MINED_KEY)
+        latest[rolling.MINED_KEY] = (recorded if isinstance(recorded, dict) else {}) | added
+
+    await _update_state(src, record)
 
 
 async def _extract_all(
@@ -5803,10 +5795,41 @@ async def _write_mined(
     pending: int,
     waiting: str = "",
 ) -> None:
-    """Record the leg's turn in the source's sync state, under the namespace's sources
-    lease: the revisions it settled, the waits, the pending count, the counts of a turn
-    that tried a document, and why documents wait (`waiting`, or the turn's own reason)
-    as `extract_error`. Nothing is written when none of it changed."""
+    """Record the leg's turn in the source's sync state (`_update_state`): the revisions it
+    settled, the waits, the pending count, the counts of a turn that tried a document, and
+    why documents wait (`waiting`, or the turn's own reason) as `extract_error`."""
+
+    def record(detail: dict[str, Any]) -> None:
+        detail["pending_extract"] = pending
+        if waiting == "nothing":
+            detail["extract_error"] = ""  # nothing waits: no reason stands
+        elif waiting:
+            detail["extract_error"] = waiting
+        if mined is None:
+            return
+        live = {d["source_uri"] for d in docs}
+        # Documents no longer the source's are dropped, so the map stays its size.
+        known = {u: r for u, r in {**_mined_of(detail), **mined.settled}.items() if u in live}
+        detail["mined"] = known
+        detail["extract_waits"] = {u: w for u, w in mined.waits.items() if u in live}
+        if mined.tries:
+            detail.update(
+                last_extracted_at=_now_iso(),
+                extracted=mined.extracted,
+                flagged_pinned=mined.flagged,
+                unextracted=mined.unextracted,
+                extract_error=mined.error,
+            )
+        if mined.deferred:
+            detail["extract_error"] = mined.error or mined.deferred
+
+    await _update_state(src, record)
+
+
+async def _update_state(src: KnowledgeSource, update: Callable[[dict[str, Any]], None]) -> None:
+    """Apply `update`, which sets keys of the detail rather than changing their values in
+    place, to the source's sync state read again under the namespace's sources lease, and
+    write it when that changed anything; nothing once the source is gone."""
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
             if await source_ops.current_native_source(src) is None:
@@ -5817,27 +5840,7 @@ async def _write_mined(
         current = states.get(src.name) or {}
         detail = json_object(current.get("detail", ""))
         before = dict(detail)
-        detail["pending_extract"] = pending
-        if waiting == "nothing":
-            detail["extract_error"] = ""  # nothing waits: no reason stands
-        elif waiting:
-            detail["extract_error"] = waiting
-        if mined is not None:
-            live = {d["source_uri"] for d in docs}
-            # Documents no longer the source's are dropped, so the map stays its size.
-            known = {u: r for u, r in {**_mined_of(detail), **mined.settled}.items() if u in live}
-            detail["mined"] = known
-            detail["extract_waits"] = {u: w for u, w in mined.waits.items() if u in live}
-            if mined.tries:
-                detail.update(
-                    last_extracted_at=_now_iso(),
-                    extracted=mined.extracted,
-                    flagged_pinned=mined.flagged,
-                    unextracted=mined.unextracted,
-                    extract_error=mined.error,
-                )
-            if mined.deferred:
-                detail["extract_error"] = mined.error or mined.deferred
+        update(detail)
         if detail == before:
             return
         await store.write_state(

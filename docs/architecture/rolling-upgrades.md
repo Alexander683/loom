@@ -21538,24 +21538,27 @@ in ClickHouse as before.
      `rolling_expired` (`lineage.decide`), and N's sync worker passes a rolling copy's
      revision to the extractor once it recorded it. N-1's cascade still keeps such a
      decision and releases it once its documents are live, and N-1 reads neither the
-     `mining_enabled_at` option nor the `rolling_mined` and `rolling_terms_swept` state
-     keys. So `mine_decisions: true` on a rolling source, which stamps
-     `mining_enabled_at`, is taken on `knowledge.source.add` and `.update` only once
-     `machines.fleet_at` says every live process runs the gate (503 `OVERLOADED`,
-     `reason: "rollout_incomplete"`), and only then does N's governance pass stamp each
-     decision edge by its mined revision at every sweep and write `live` an edge an
-     earlier cascade kept under the cause; before it the pass stamps every edge once a
-     window, as N-1 does, so no decision is kept again at each sweep. A fleet whose
-     heartbeats cannot be read (`machines.fleet_state` None) stamps nothing, and with an
-     N-1 process back beside N, N stamps no source that mines, holds a mined range or was
-     stamped by revision in its window, and reads its every edge again once the fleet is
-     back. N-1's `mines` is
-     false for every rolling source, so it mines none during the roll; N-1's rewrite of
-     the row drops `mining_enabled_at`, which stops mining until an admin turns it on
-     again, and its turn keeps the state keys. A rollback leaves the option and the keys
-     stored, which N-1 ignores, and a decision N mined stays until the cascade decides it:
-     an N-1 cascade keeps it once a person confirmed it. `tests/unit/test_knowledge_sources.py`
-     and `tests/unit/test_rolling_sweep.py` check the gate, and the mixed-version gate does
+     `mining_enabled_at` option nor the `rolling_mined`, `rolling_terms_read_at` and
+     `rolling_terms_swept` state keys. So `mine_decisions: true` on a rolling source,
+     which stamps `mining_enabled_at`, is taken on `knowledge.source.add` and `.update`
+     only once `machines.fleet_at` says every live process runs the gate (503
+     `OVERLOADED`, `reason: "rollout_incomplete"`). N's governance pass stamps each
+     decision edge by its mined revision at every sweep, and writes `live` an edge an
+     earlier cascade kept under the cause, only once no process below the gate may still
+     write: `instances.read_below` names none live, and its newest beat, which the
+     heartbeats keep after it stops, is a live window and the shutdown drain behind.
+     Before that the pass stamps every edge once a window, as N-1 does, so no decision is
+     kept again at each sweep. Heartbeats that cannot be read stamp nothing. With an N-1
+     process back beside N, N stamps no source that mines, holds a mined range or was
+     stamped by revision in its window, and an N-1 process that may have written after a
+     read of every edge began, even one live only between two sweeps, has the next sweep
+     read every edge again. N-1's `mines` is false for every rolling source, so it mines
+     none during the roll; N-1's rewrite of the row drops `mining_enabled_at`, which stops
+     mining until an admin turns it on again, and its turn keeps the state keys. A
+     rollback leaves the option and the keys stored, which N-1 ignores, and a decision N
+     mined stays until the cascade decides it: an N-1 cascade keeps it once a person
+     confirmed it. `tests/unit/test_knowledge_sources.py` and
+     `tests/unit/test_rolling_sweep.py` check the gate, and the mixed-version gate does
      not check this rule.
 
 ## What checks them

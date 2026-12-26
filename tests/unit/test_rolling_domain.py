@@ -275,7 +275,8 @@ def test_a_source_that_stops_rolling_clears_every_rolling_key() -> None:
     assert keys[rolling.SINCE_KEY] == "" and keys[rolling.EXPIRY_SWEPT_KEY] == ""
     assert keys[rolling.DECISIONS_DONE_KEY] is False and keys[rolling.DECISIONS_HELD_KEY] == []
     assert keys[rolling.DECISIONS_AFTER_KEY] == []
-    assert keys[rolling.MINED_KEY] == {} and keys[rolling.TERMS_SWEPT_KEY] is None
+    assert keys[rolling.MINED_KEY] == {} and keys[rolling.TERMS_READ_AT_KEY] == ""
+    assert keys[rolling.TERMS_SWEPT_KEY] is False
     assert keys[rolling.EXPIRED_KEY] == {} and keys[rolling.REMOVED_DONE_KEY] is False
     assert (keys[rolling.MAX_AGE_KEY], keys[rolling.PURGED_KEY]) == (0, 0)
     assert (keys[rolling.REDERIVED_KEY], keys[rolling.REDERIVE_QUEUED_KEY]) == (0, 0)
