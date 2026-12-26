@@ -2107,7 +2107,7 @@ rows would, clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`, and a statement of
 rows than half the ceiling, which a read of half key rows could not fill, is scanned
 (`page_size`: a pool above 125 at the defaults). Writes send key rows once every live
 process runs migration 450 (`instances.fleet_at_cached`,
-[rolling upgrades](rolling-upgrades.md)). The index's migration is no earlier (it is 460,
+[rolling upgrades](rolling-upgrades.md)). The index's migration is no earlier (it is 461,
 from which each scope builds apart): no build begins while a process below it is live,
 so a build's walk always copies both legs. The
 recall check samples both legs, at least ten rows of each the staging table holds,
@@ -2210,7 +2210,7 @@ The chunk index keeps its own `build/memory/chunks`, `purge/memory/chunks` and
 `method/memory/<scope>` row or with none the namespace's bare `method`, and its reset is
 the newest of the bare `reset`, which an erasure and a provider rebuild write, and both
 scopes' `reset/memory/<scope>`, which a set that queues a scope's graph writes. With no
-scope row, as before migration 460, it reads the bare rows alone. Its gate is migration 458: no chunk build begins or vouches
+scope row, as before migration 461, it reads the bare rows alone. Its gate is migration 458: no chunk build begins or vouches
 while a process below it is live. The worker `memory_vector_index` runs the chunk
 index's turns and the memory index's in one pass and budget, each pass the other one
 first, so neither waits behind the other's builds for more than a pass. The chunk

@@ -570,7 +570,7 @@ def test_the_journal_files() -> None:
         "458_memory_chunk_vectors.sql",
         "459_decision_versions_gate.sql",
         "460_unspaced_word_split.sql",
-        "460_memory_scope_builds.sql",
+        "461_memory_scope_builds.sql",
     ]
 
 
