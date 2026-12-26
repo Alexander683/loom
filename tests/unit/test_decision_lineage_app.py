@@ -749,8 +749,9 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an edge not yet due is stamped, when a `kept` edge under a provider's
-    terms stays kept (a keep made before the terms kept nothing), or when one under
-    another cause, or at a held address, is turned live."""
+    terms stays kept (a keep made before the terms kept nothing), when a due one kept for
+    another cause stays kept past its window, or when one not yet due, or at a held
+    address, is turned live."""
     marks = _Marks(
         monkeypatch,
         [
@@ -759,6 +760,7 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
             _cited("decision:3", state="kept", cause="rolling_expired", kept_by="pinned"),
             _cited("decision:4", state="kept", cause="retention", kept_by="pinned"),
             _cited("decision:5", "held.md", state="kept", cause="rolling_expired"),
+            _cited("decision:6", "later.md", state="kept", cause="optout", kept_by="pinned"),
         ],
     )
     out = await decision_lineage.mark_source(
@@ -771,11 +773,11 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
         due=lambda e: e.source_uri != "later.md",
         restate_kept=True,
     )
-    assert (out.marked, out.restated, out.held, out.complete) == (1, 1, ["held.md"], True)
+    assert (out.marked, out.restated, out.held, out.complete) == (1, 2, ["held.md"], True)
     groups = [([e.key[4] for e in edges], kw) for edges, kw in marks.sets]
     assert groups == [
         (["decision:1"], dict(state="live", cause="rolling_expired", kept_by="", pass_id="p1")),
-        (["decision:3"], dict(state="live", cause="rolling_expired", pass_id="p1")),
+        (["decision:3", "decision:4"], dict(state="live", cause="rolling_expired", pass_id="p1")),
     ]
     # Without `restate_kept`, a kept edge stays as it is.
     marks.sets.clear()

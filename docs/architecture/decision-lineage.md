@@ -319,7 +319,8 @@ PR's description reads live), and selects a key when:
   own phase 1 stamped, an erasure's, or the governance pass's rolling leg's, which stamps
   `rolling_expired` on each markable edge citing a rolling source once the copy revision
   it cites comes due, state and keeper kept, and turns `live` an edge kept under that
-  cause ([rolling sources](source-governance.md#rolling-sources));
+  cause, and with that cause a due edge kept for another one
+  ([rolling sources](source-governance.md#rolling-sources));
 - a `kept` edge's document is live again, or the row changed since it was judged;
 - an own `retired` edge's row is standing again, or its document is live again within
   14 days while the row is tombstoned.
@@ -429,10 +430,14 @@ keeping every decision a person stood behind; they hold for these causes alone.
 - **A confirmation keeps nothing.** A person's confirmation, pin or restore is not the
   content owner's permission, so under a terms cause the keeps R7 and R8 do not apply
   (`lineage.decide` passes `terms` to `_served`): a decision a person confirmed, pinned or
-  restored is deleted like any other (R9). Every other privacy cause, a person's own
-  removal included, still lets a confirmation keep the row. A rolling source is mined only
-  once an admin turned mining on for it, and its admin is told that its decisions purge
-  with its window, confirmed or not ([rolling sources](source-governance.md#rolling-sources)).
+  restored is deleted like any other (R9). A terms cause on any of a key's edges decides
+  it, whatever other privacy cause an edge before it names (`lineage.privacy_cause`), and
+  the delete is the terms cause's, so the derived rows go first. Every other privacy
+  cause, a person's own removal included, still lets a confirmation keep the row, but only
+  until the terms reach it: once the copy revision a kept edge cites comes due, the rolling
+  leg writes the edge `live` with `rolling_expired`. A rolling source is mined only once
+  an admin turned mining on for it, and its admin is told that its decisions purge with
+  its window, confirmed or not ([rolling sources](source-governance.md#rolling-sources)).
   A source with an org admin's terms attestation is not rolling, so its decisions follow
   every other source's rules.
 - **One hop of derived rows.** Before phase 2 purges a decision deleted for such a cause,

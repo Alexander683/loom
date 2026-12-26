@@ -313,7 +313,9 @@ rolling source is mined only once an admin turns mining on for it, and its decis
 confirmed or not, and the rows derived from them are purged with its window (below). A
 stored `mine_decisions` never turns mining on for one: an add that does not send it
 stores false, and only an explicit `mine_decisions: true` on add or update mines it,
-which the server records as `mining_enabled_at`; `false` drops that time. The window
+which the server records as `mining_enabled_at`; `false` drops that time, and so does an
+update that leaves the source with no window (a terms attestation), so a later
+withdrawal leaves it unmined until an admin turns mining on again. The window
 must then be at least 4 days (`BAD_CONFIG`, reason `mine_decisions`, otherwise), so each
 decision's stamp falls well after its copy was derived. `loom decisions extract` still
 refuses a copy of a rolling source before any model call: only the sync worker, which
@@ -343,11 +345,13 @@ names none); only erasing the namespace does.
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
 copy removed at the end of its window.
 
-**A rolling source's decisions.** Before the sync worker mines a rolling copy, it records
-the copy's revision and derivation time (a copy derived before the source began rolling
-counts from `rolling_since`) in `rolling_mined`, one write for every copy the pass will
-try, at most four revision ranges an address: past that the two oldest merge at the
-earlier time, so a revision comes due early, never late. The leg stamps the markable
+**A rolling source's decisions.** The sync worker mines a rolling copy only while the
+decisions mined from it would come due later (a copy near its expire age, or one derived
+before the source began rolling, which counts from `rolling_since`, waits for its next
+derivation). Before it mines one, it records the copy's revision and derivation time in
+`rolling_mined`, one write for every copy the pass will try, at most four revision ranges
+an address: past that the two oldest merge at the earlier time, so a revision comes due
+early, never late. The leg stamps the markable
 edges of the extractor's decisions in the source's namespace that cite its documents with
 the privacy cause `rolling_expired`, state and keeper unchanged
 ([decision lineage](decision-lineage.md)), each once the revision it cites is due: 30
@@ -358,18 +362,19 @@ turned on, or its range was dropped once due, so it is stamped at once; a decisi
 mining moved to a fresher copy's revision is not. The cascade keeps no decision for this
 cause, confirmed, pinned or restored ones included, and purges the rows derived from it
 first ([terms causes](decision-lineage.md#terms-causes)). The leg also writes `live`, with
-its cause, an edge an earlier build's cascade kept under it, which the cascade then
-purges. With a 4-day window a copy's decisions are stamped 42 hours after it was derived
+its cause, an edge an earlier build's cascade kept under it, and with `rolling_expired`
+each due edge a person's confirmation kept for another cause (the copy's removal by a
+person, say), which the cascade then purges. With a 4-day window a copy's decisions are stamped 42 hours after it was derived
 and gone by 70 hours, inside its 72-hour expire age.
 
 The step starts at the first sweep at least 6 hours after `rolling_since` (the decision
 cascade's backfill gives an edge to any decision mined before then whose edge write
-failed), and reads every edge citing the source at each sweep while the source mines,
-holds a mined range or has not been read whole in its window (`rolling_terms_swept`);
-otherwise only the addresses a document hold left (`rolling_decisions_held`), while one
-does; otherwise nothing, since with mining off no new edge can cite the source and no
-stamped edge is kept and released again. After a complete read the ranges past due are
-dropped. A hold on the source defers the step; an address a document hold covers is left,
+failed), and reads every edge citing the source at each sweep until it has been read
+whole in its window (`rolling_terms_swept`), and again at a sweep where a mined range is
+due; otherwise only the addresses a document hold left (`rolling_decisions_held`), while
+one does; otherwise nothing: every edge mined after a whole read cites a recorded range
+that is not yet due, and under the terms no stamped edge is kept and released again.
+After a complete read the ranges past due are dropped. A hold on the source defers the step; an address a document hold covers is left,
 for the stamp and for the kept edge alike, and done by the first sweep after the release.
 A sweep the deadline cuts between two pages of edges leaves the rest to the next sweep,
 which resumes past the last page written whole (`rolling_decisions_after`); a page with
@@ -378,10 +383,14 @@ back is read whole in its new window. No extractor mines a mirrored source, so i
 is done at once: the edges citing its name in its namespace are another source's.
 
 Until every live process runs the build that keeps no decision under the terms (rule
-925), no rolling source mines, and the step stamps every edge once a window
+887), no rolling source mines, and the step stamps every edge once a window
 (`rolling_decisions_done`): an older build's cascade keeps a decision a person stood
 behind and releases it once its documents are live, so a stamp at every sweep would keep
-it again each time.
+it again each time. While the heartbeats cannot be read, the step stamps nothing. With an
+older process beside this build again (a rollback or a canary), a source that mines,
+holds a mined range or was stamped by revision in its window is not stamped at all, since
+once a window would stamp the decisions of fresh copies; the first sweep once the fleet
+is back reads every edge again.
 
 ## Recording links
 

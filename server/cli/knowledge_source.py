@@ -4268,8 +4268,6 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
     def show(out: dict[str, Any]) -> None:
         check(out)
-        if args.mining and out.get("mining_enabled_at"):
-            print(_ROLLING_MINED, file=sys.stderr)
         for line in _mining_lines(args, out):
             print(line, file=sys.stderr)
 
@@ -4286,17 +4284,20 @@ def _channel_label(channel: Mapping[str, Any]) -> str:
 
 
 def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """After an update that turned a Slack source's mining on while read channels wait for
-    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
-    those channels and how many more, the notice and the command that confirms them,
-    pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
+    """After an update that turned mining on: for a rolling source (the answer's
+    `mining_enabled_at`), that its decisions are purged with its window; for a Slack source
+    while read channels wait for a notice that names it (the answer's `hint`), the hint,
+    the first CONFIRM_CHANNELS of those channels and how many more, the notice and the
+    command that confirms them, pinned to that notice; `inspect` prints the command for
+    the rest. Nothing otherwise."""
+    rolling = [_ROLLING_MINED] if args.mining and out.get("mining_enabled_at") else []
     hint = str(out.get("hint") or "")
     channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
     waiting = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
     if not hint or not waiting:
-        return []
+        return rolling
     shown = waiting[:CONFIRM_CHANNELS]
-    lines = [hint, *(_channel_label(c) for c in shown)]
+    lines = [*rolling, hint, *(_channel_label(c) for c in shown)]
     if len(waiting) > CONFIRM_CHANNELS:
         lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more: inspect prints their command")
     notice = str(out.get("notice") or "")

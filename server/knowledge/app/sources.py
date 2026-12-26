@@ -4465,7 +4465,7 @@ async def _update(
         sent,
         config.config if config is not None else None,
         completed,
-        mining_at,
+        mining_at=mining_at,
     )
     if window := mode_advice.applied_window(src, updated):
         await mode_advice.clear(updated, window)  # a rolling source's window is its mode
@@ -5156,14 +5156,16 @@ async def _commit_update(
     sent: Mapping[str, Any],
     config: dict[str, Any] | None = None,
     completed: Mapping[str, Any] | None = None,
-    mining_at: str = "",
+    *,
+    mining_at: str,
 ) -> tuple[KnowledgeSource, _Change]:
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, a recording source's `config` when given, and its
     switches, the `sent` kind options among them, each one the handler `completed` after
     its probe as completed (an attestation with the hash of what it covers), and a sent
     mining switch with `mining_at` (`_mining_enabled_at`), a tracker source's lifecycle
-    options refused on items that read no team. Returns the source as written and the
+    options refused on items that read no team. A source the written options leave
+    without a window keeps no `mining_enabled_at`. Returns the source as written and the
     items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
@@ -5209,6 +5211,13 @@ async def _commit_update(
             updated = dataclasses.replace(updated, kind_options=options | dict(completed or {}))
         if config is not None:
             updated = dataclasses.replace(updated, config=config)
+        if (
+            updated.mining_enabled_at
+            and rolling.window_of(updated.kind, updated.kind_options) is None
+        ):
+            # The time is a rolling source's alone: once an attestation lifts the window, a
+            # later withdrawal leaves the source unmined until an admin turns mining on.
+            updated = dataclasses.replace(updated, mining_enabled_at="")
         # The probe can name an added folder as a drive the source already holds. A changed
         # recording config starts a full listing of its own (`recording_discovery`).
         if (
@@ -5408,16 +5417,16 @@ async def _mining_enabled_at(
 ) -> str:
     """The `mining_enabled_at` a source keeps after a call that sends `mine_decisions` as
     `sent` (None: not sent), under `window`, its window after the call (None: not
-    rolling), from the `stored` one: '' once mining is turned off; for an explicit `true`
-    on a rolling source that holds none, now, once every live process keeps none of its
-    decisions past the window (ROLLING_MINING_MIGRATION; a dry run writes nothing, so it
-    does not wait); else `stored`. A rolling source that mines needs a window of at least
-    `rolling.MINING_MIN_DAYS`, so each decision's stamp falls well after its copy was
-    derived."""
-    if sent is False:
+    rolling), from the `stored` one: '' once mining is turned off or the source is not
+    rolling; for an explicit `true` on a rolling source that holds none, now, once every
+    live process keeps none of its decisions past the window (ROLLING_MINING_MIGRATION; a
+    dry run writes nothing, so it does not wait); else `stored`. A rolling source that
+    mines needs a window of at least `rolling.MINING_MIN_DAYS`, so each decision's stamp
+    falls well after its copy was derived."""
+    if sent is False or window is None:
         return ""
-    turning_on = bool(sent) and window is not None and not stored
-    if window is not None and (turning_on or stored) and window.days < rolling.MINING_MIN_DAYS:
+    turning_on = bool(sent) and not stored
+    if (turning_on or stored) and window.days < rolling.MINING_MIN_DAYS:
         raise BadConfigError(
             "mine_decisions: a rolling source mines only with a window of at least "
             f"{rolling.MINING_MIN_DAYS} days; this source keeps copies {window.days} days",

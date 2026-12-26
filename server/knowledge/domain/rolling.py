@@ -33,7 +33,7 @@ import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain.modes import Rung
@@ -99,7 +99,8 @@ REMOVED_DONE_KEY: Final = "rolling_removed_done"
 MINED_KEY: Final = "rolling_mined"
 # Whether, once every live process keeps no confirmed decision under a provider's terms,
 # a stamping read every edge citing the source in its window; False while one is under
-# way, so `DECISIONS_AFTER_KEY` is its position.
+# way, so `DECISIONS_AFTER_KEY` is its position, and None (or absent) until the first one
+# in the window starts.
 TERMS_SWEPT_KEY: Final = "rolling_terms_swept"
 
 # Why a store outside the two purge maps (`document_purge.PURGED_TABLES`, the decision
@@ -191,7 +192,7 @@ def cleared() -> dict[str, Any]:
         DECISIONS_AFTER_KEY: [],
         REMOVED_DONE_KEY: False,
         MINED_KEY: {},
-        TERMS_SWEPT_KEY: False,
+        TERMS_SWEPT_KEY: None,
     }
 
 
@@ -354,20 +355,25 @@ def mined_at(derived_at: datetime | None, since: datetime | None) -> datetime | 
     )
 
 
-Mined = tuple[int, int, datetime]
+class Mined(NamedTuple):
+    """One `MINED_KEY` range of an address: the copy revisions from `first` to `last`,
+    mined from copies derived no earlier than `derived_at`."""
+
+    first: int
+    last: int
+    derived_at: datetime
 
 
 def mined_ranges(stored: object) -> list[Mined]:
-    """An address's well-formed `MINED_KEY` entries as (first revision, last revision,
-    derived at), oldest first."""
+    """An address's well-formed `MINED_KEY` entries, oldest first."""
     found: list[Mined] = []
     for entry in stored if isinstance(stored, list) else ():
         if not (isinstance(entry, list) and len(entry) == 3):
             continue
         first, last, at = entry[0], entry[1], parse_iso_aware(entry[2])
         if type(first) is int and type(last) is int and first <= last and at is not None:
-            found.append((first, last, at))
-    return sorted(found, key=lambda m: m[0])
+            found.append(Mined(first, last, at))
+    return sorted(found, key=lambda m: m.first)
 
 
 def stored_ranges(ranges: Sequence[Mined]) -> list[list[Any]]:
@@ -382,10 +388,10 @@ def record_mined(ranges: Sequence[Mined], revision: int, derived_at: datetime) -
     revision they held comes due no later than its own time."""
     if any(first <= revision <= last for first, last, _at in ranges):
         return list(ranges)
-    out = sorted([*ranges, (revision, revision, derived_at)], key=lambda m: m[0])
+    out = sorted([*ranges, Mined(revision, revision, derived_at)], key=lambda m: m.first)
     while len(out) > MINED_MAX:
-        (first, _, at0), (_, last, at1) = out[0], out[1]
-        out[:2] = [(first, last, min(at0, at1))]
+        older, newer = out[0], out[1]
+        out[:2] = [Mined(older.first, newer.last, min(older.derived_at, newer.derived_at))]
     return out
 
 

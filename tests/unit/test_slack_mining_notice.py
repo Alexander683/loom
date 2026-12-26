@@ -93,7 +93,7 @@ def _docs_of(*channels: str) -> list[dict[str, str]]:
 def _held(src: KnowledgeSource, detail: dict[str, Any], docs: list[dict[str, str]]) -> Any:
     """How many of `docs` the mining leg holds back, by why, and the ones it mines now."""
     held = source_sync._held_of(src, docs, detail)
-    ripe = source_sync._ripe_of(src, datetime.now(UTC), held)
+    ripe = source_sync._ripe_of(src, detail, datetime.now(UTC), held)
     mined = [d["source_uri"] for d in source_sync._unmined(docs, detail, ripe=ripe)]
     why = list(held.values())
     return (why.count("notice"), why.count("no_entry")), mined

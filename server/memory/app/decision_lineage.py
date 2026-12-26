@@ -454,8 +454,10 @@ async def mark_source(
     and the judged version stay, and the cascade then decides each decision by its rules,
     purging an unfrozen one and keeping one a person stood behind, except under a
     provider's terms (`TERMS_CAUSES`), which keep nothing. With `restate_kept`, a `kept`
-    edge whose cause is a provider's terms, a keep made before that rule, is written
-    `live` with its cause, under the same `held` test, so the cascade purges its decision.
+    edge is written `live` under the same `held` test, so the cascade purges its decision:
+    at once with its cause when that is a provider's terms (a keep made before that rule),
+    and once `due` with `cause` when `cause` is one, whatever kept it (a person's removal
+    of the document, or any other cause, keeps a row only until the terms reach it).
     ValueError for a cause that is no privacy cause."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
@@ -468,7 +470,9 @@ async def mark_source(
         )
 
     def restated(e: LineageEdge) -> bool:
-        return restate_kept and e.state == "kept" and e.cause in TERMS_CAUSES
+        if not restate_kept or e.state != "kept":
+            return False
+        return e.cause in TERMS_CAUSES or (cause in TERMS_CAUSES and (due is None or due(e)))
 
     async def stamp(edges: Sequence[LineageEdge]) -> None:
         groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
@@ -479,7 +483,7 @@ async def mark_source(
             if held(e.source_uri):
                 kept.add(e.source_uri)
             elif e.state == "kept":
-                turned[e.cause].append(e)
+                turned[e.cause if e.cause in TERMS_CAUSES else cause].append(e)
             else:
                 groups[(e.state, e.kept_by)].append(e)
         for (state, kept_by), group in sorted(groups.items()):

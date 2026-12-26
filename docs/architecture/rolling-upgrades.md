@@ -21545,7 +21545,11 @@ in ClickHouse as before.
      `reason: "rollout_incomplete"`), and only then does N's governance pass stamp each
      decision edge by its mined revision at every sweep and write `live` an edge an
      earlier cascade kept under the cause; before it the pass stamps every edge once a
-     window, as N-1 does, so no decision is kept again at each sweep. N-1's `mines` is
+     window, as N-1 does, so no decision is kept again at each sweep. A fleet whose
+     heartbeats cannot be read (`machines.fleet_state` None) stamps nothing, and with an
+     N-1 process back beside N, N stamps no source that mines, holds a mined range or was
+     stamped by revision in its window, and reads its every edge again once the fleet is
+     back. N-1's `mines` is
      false for every rolling source, so it mines none during the roll; N-1's rewrite of
      the row drops `mining_enabled_at`, which stops mining until an admin turns it on
      again, and its turn keeps the state keys. A rollback leaves the option and the keys

@@ -5394,14 +5394,40 @@ def test_a_slack_document_is_mined_once_its_last_message_is_six_hours_old() -> N
     young = {"source_uri": "u1", "source_revision": "2026-12-14T07:00:00.000Z"}
     old = {"source_uri": "u2", "source_revision": "2026-12-14T05:00:00.000Z"}
     slack_src = KnowledgeSource(ORG, NS, "chat", "slack", "id-chat")
-    ripe = source_sync._ripe_of(slack_src, now)
+    ripe = source_sync._ripe_of(slack_src, {}, now)
     assert [d["source_uri"] for d in source_sync._unmined([young, old], {}, ripe=ripe)] == ["u2"]
     assert len(source_sync._unmined([young, old], {})) == 2
     # A document its channel's notice holds back is not mined, however quiet.
-    held = source_sync._ripe_of(slack_src, now, {"u2"})
+    held = source_sync._ripe_of(slack_src, {}, now, {"u2"})
     assert source_sync._unmined([young, old], {}, ripe=held) == []
+    notion = KnowledgeSource(ORG, NS, "docs", "notion", "id-docs")
+    assert source_sync._ripe_of(notion, {}, now) is None
+
+
+def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live() -> None:
+    """Fails when the leg spends model calls on a rolling copy whose decisions the
+    governance pass would stamp at once: one near its expire age, a legacy one counted from
+    a clock that started long ago, or one with no derivation time and no clock."""
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    window = rolling.Rolling(28, True)
     gdrive = KnowledgeSource(ORG, NS, "docs", "gdrive", "id-docs")
-    assert source_sync._ripe_of(gdrive, now) is None
+    since = now - timedelta(days=40)
+    fresh_at = now - timedelta(days=1)
+    old_at = now - window.expire_age + rolling.DECISION_LEAD
+    docs = [
+        {"source_uri": "fresh", "source_revision": "r", "derived_at": fresh_at.isoformat()},
+        {"source_uri": "old", "source_revision": "r", "derived_at": old_at.isoformat()},
+        {"source_uri": "legacy", "source_revision": "r", "derived_at": ""},
+    ]
+    ripe = source_sync._ripe_of(gdrive, {rolling.SINCE_KEY: since.isoformat()}, now)
+    assert [d["source_uri"] for d in source_sync._unmined(docs, {}, ripe=ripe)] == ["fresh"]
+    # A copy derived before a clock that started lately counts from it.
+    lately = {rolling.SINCE_KEY: fresh_at.isoformat()}
+    ripe = source_sync._ripe_of(gdrive, lately, now)
+    mined = source_sync._unmined(docs, {}, ripe=ripe)
+    assert [d["source_uri"] for d in mined] == ["fresh", "legacy", "old"]
+    no_clock = source_sync._ripe_of(gdrive, {}, now)
+    assert [d["source_uri"] for d in source_sync._unmined(docs, {}, ripe=no_clock)] == ["fresh"]
 
 
 class _QueuedLease:

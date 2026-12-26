@@ -5240,7 +5240,7 @@ sync worker mines it. From the command line it is `loom knowledge source update
 so per source; the dashboard's mining switch on a rolling source says it too. During a
 rolling upgrade turning mining on for a rolling source answers 503 `OVERLOADED` until
 every Loom process runs the build that keeps none of its decisions past the window
-(rule 925). A `memory.ask` over a Drive passage is never answered from the
+(rule 887). A `memory.ask` over a Drive passage is never answered from the
 response cache and stores no precedent, and the curator drafts no answer from a Drive
 copy. A connected or crawl Drive source takes the defaults, 28 days with re-derivation
 on, and no `kind_options`. From the command line it is

@@ -255,8 +255,10 @@ def test_mining_is_judged_on_the_options_the_update_leaves(
     fake: _Store, fleet: dict[str, Any], no_grant_reads: None
 ) -> None:
     """Fails when turning mining on beside the attestation that lifts the window is gated
-    or stamped as for a rolling source, when one beside a withdrawal is not, or when a
-    withdrawal alone leaves the source mined with no stamp to purge its decisions by."""
+    or stamped as for a rolling source, when one beside a withdrawal is not, when a
+    withdrawal alone leaves the source mined with no stamp to purge its decisions by, or
+    when an attestation keeps the stamp of a source it leaves without a window: the entry
+    would answer it as rolling, and a later withdrawal would mine it with no fresh act."""
     _added(fake)
     _run(app.handle_knowledge_source_update(_mined(REFERENCE)))
     attested = _stored(fake)
@@ -277,6 +279,13 @@ def test_mining_is_judged_on_the_options_the_update_leaves(
     _run(app.handle_knowledge_source_update(_mined("")))
     assert rolling.rolling_of(_stored(fake)) is not None
     assert is_mined(_stored(fake)) and _stored(fake).mining_enabled_at
+    assert _listed().mining_enabled_at == _stored(fake).mining_enabled_at
+    # An attestation alone lifts the window and drops the stamp: the source mines as any.
+    _run(app.handle_knowledge_source_update(_attest()))
+    assert _stored(fake).mining_enabled_at == "" and is_mined(_stored(fake))
+    assert _listed().mining_enabled_at == _inspected().mining_enabled_at == ""
+    _run(app.handle_knowledge_source_update(_attest("")))
+    assert _stored(fake).mine_decisions is True and not is_mined(_stored(fake))
 
 
 def test_an_attestation_waits_for_every_replica_and_writes_nothing(

@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol
@@ -545,20 +545,27 @@ def _earlier_marked(e: EdgeView) -> bool:
     return e.cause in PRIVACY_CAUSES or _gone_privacy(e)
 
 
-def privacy_cause(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> str:
-    """The privacy cause behind P or M: an own gone document's, an own edge's mark, then
-    an earlier edge's mark or its document's; '' when none."""
+def _privacy_causes(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> Iterator[str]:
+    """Every privacy cause behind P or M: each own gone document's and own edge's mark,
+    then each earlier edge's mark and its document's."""
     for e in own:
         if _gone_privacy(e):
-            return e.doc_cause
+            yield e.doc_cause
         if privacy_marked(e):
-            return e.cause
+            yield e.cause
     for e in earlier:
         if e.cause in PRIVACY_CAUSES:
-            return e.cause
+            yield e.cause
         if _gone_privacy(e):
-            return e.doc_cause
-    return ""
+            yield e.doc_cause
+
+
+def privacy_cause(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> str:
+    """The privacy cause behind P or M: a provider's terms (`TERMS_CAUSES`) when any edge
+    carries one, which keep no row and purge what was derived from it first, whatever
+    other cause stands beside it; else the first of `_privacy_causes`; '' when none."""
+    causes = list(_privacy_causes(own, earlier))
+    return ([c for c in causes if c in TERMS_CAUSES] or causes or [""])[0]
 
 
 def decide(

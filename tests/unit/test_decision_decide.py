@@ -242,6 +242,14 @@ def test_decidable_statuses_are_the_served_ones() -> None:
             "restored",
             Verdict("delete", TERMS),
         ),
+        # The terms decide whatever other privacy cause an edge before them names.
+        (
+            "R9 under the terms behind another privacy cause",
+            head(),
+            [edge(doc_live=False, doc_cause="optout"), edge(cause=TERMS)],
+            "pinned",
+            Verdict("delete", TERMS),
+        ),
         ("R13", head(), [edge()], "", Verdict("none")),
         ("R13 unjudged", head(), [edge(judged_version=0)], "", Verdict("none")),
         # A proposed head is served: R7-R10 decide it.
@@ -423,6 +431,9 @@ def test_the_privacy_cause_reads_own_edges_first() -> None:
     assert lineage.privacy_cause(own, earlier) == "retention"
     assert lineage.privacy_cause([edge(**GONE)], earlier) == "erasure"
     assert lineage.privacy_cause([edge(**GONE)], []) == ""
+    # A provider's terms come first, wherever they stand: they keep no row.
+    assert lineage.privacy_cause([*own, edge(cause=TERMS)], earlier) == TERMS
+    assert lineage.privacy_cause(own, [edge(cause=TERMS, memory_id=EARLIER)]) == TERMS
 
 
 def test_a_verdict_names_the_first_gone_document_when_no_privacy() -> None:

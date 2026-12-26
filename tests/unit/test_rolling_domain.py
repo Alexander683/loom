@@ -275,7 +275,7 @@ def test_a_source_that_stops_rolling_clears_every_rolling_key() -> None:
     assert keys[rolling.SINCE_KEY] == "" and keys[rolling.EXPIRY_SWEPT_KEY] == ""
     assert keys[rolling.DECISIONS_DONE_KEY] is False and keys[rolling.DECISIONS_HELD_KEY] == []
     assert keys[rolling.DECISIONS_AFTER_KEY] == []
-    assert keys[rolling.MINED_KEY] == {} and keys[rolling.TERMS_SWEPT_KEY] is False
+    assert keys[rolling.MINED_KEY] == {} and keys[rolling.TERMS_SWEPT_KEY] is None
     assert keys[rolling.EXPIRED_KEY] == {} and keys[rolling.REMOVED_DONE_KEY] is False
     assert (keys[rolling.MAX_AGE_KEY], keys[rolling.PURGED_KEY]) == (0, 0)
     assert (keys[rolling.REDERIVED_KEY], keys[rolling.REDERIVE_QUEUED_KEY]) == (0, 0)
@@ -297,6 +297,21 @@ def test_a_mined_decision_comes_due_well_before_its_copy_expires() -> None:
     assert rolling.decision_due(NOW, rolling.Rolling(rolling.MINING_MIN_DAYS - 1, True)) - NOW < (
         timedelta(hours=24)
     )
+
+
+def test_the_decision_lead_covers_the_cascade_the_purge_and_a_sweep() -> None:
+    """Fails when the cascade's forced sweep, the purge's bound or the governance sweep's
+    interval grows past what `DECISION_LEAD` holds: a decision stamped at its revision's
+    due time could then outlive its copy's window."""
+    from server.knowledge.app import rolling_sweep
+    from server.memory.app import decision_cascade, decision_cascade_acts
+
+    needed = (
+        decision_cascade.FORCED_SWEEP_EVERY
+        + decision_cascade_acts.PURGE_DUE_BY
+        + rolling_sweep.SWEEP_EVERY
+    )
+    assert rolling.DECISION_LEAD >= needed
 
 
 def test_a_mined_copy_is_recorded_at_its_derivation_time_or_the_clock_start() -> None:

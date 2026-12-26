@@ -5325,12 +5325,24 @@ def _unmined(
 
 
 def _ripe_of(
-    src: KnowledgeSource, now: datetime, held: Collection[str] = ()
+    src: KnowledgeSource, detail: Mapping[str, Any], now: datetime, held: Collection[str] = ()
 ) -> Callable[[dict[str, str]], bool] | None:
     """Which of a source's documents may be mined now: a Slack thread or channel-day only
     once its last message is six hours old, so a conversation still going is mined once
-    it settles, and none whose address is `held` (`_held_of`). None for every other kind:
-    all of them."""
+    it settles, and none whose address is `held` (`_held_of`); a rolling source's copy only
+    while the decisions mined from it come due later (`rolling.decision_due` of its
+    `rolling.mined_at`, from the clock's start in the sync state's `detail`), since the
+    governance pass would stamp them at once: a copy near its expire age, or a legacy one
+    counted from the clock's start, waits for its next derivation. None for every other
+    kind: all of them."""
+    if (window := rolling.rolling_of(src)) is not None:
+        since = parse_iso_aware(detail.get(rolling.SINCE_KEY))
+
+        def lives(d: dict[str, str]) -> bool:
+            at = rolling.mined_at(parse_iso_aware(d.get("derived_at")), since)
+            return at is not None and rolling.decision_due(at, window) > now
+
+        return lives
     if src.kind != "slack":
         return None
     return lambda d: (
@@ -5415,7 +5427,7 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
             reasons = Counter(held.values())
             result.mining_held_notice += reasons["notice"]
             result.mining_held_no_entry += reasons["no_entry"]
-            todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC), held))
+            todo = _unmined(docs, detail, ripe=_ripe_of(src, detail, utc_now(), held))
             # A source with nothing to mine and no stale count to clear needs no write.
             if todo or detail.get("pending_extract"):
                 queues.append((src, docs, todo))
@@ -5529,7 +5541,7 @@ async def _extract_source(
                 detail = json_object((states.get(src.name) or {}).get("detail", ""))
                 mined.waits = _extract_waits(detail)
                 held = _held_of(src, docs, detail)
-                todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC), held))
+                todo = _unmined(docs, detail, ripe=_ripe_of(src, detail, utc_now(), held))
 
                 def may_write() -> bool:
                     return lease.held and not pass_context.stop_requested()
@@ -5591,8 +5603,8 @@ async def _record_mined(
     stored = stored if isinstance(stored, dict) else {}
     added: dict[str, list[list[Any]]] = {}
     for d in todo:
-        # A copy with no derivation time in a source with no clock is left out: its
-        # decisions are stamped at once.
+        # The leg mines no copy with no derivation time in a source with no clock
+        # (`_ripe_of`).
         if (at := rolling.mined_at(parse_iso_aware(d["derived_at"]), since)) is None:
             continue
         ranges = rolling.mined_ranges(stored.get(d["source_uri"]))
