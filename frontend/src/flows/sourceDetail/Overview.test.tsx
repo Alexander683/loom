@@ -347,3 +347,23 @@ describe("the Overview's unfurl row", () => {
     expect(screen.queryByRole("button", { name: "Edit unfurl links" })).toBeNull();
   });
 });
+
+describe("the Overview's decision mining row", () => {
+  /** The row's value: the <dd> after its label. */
+  const miningRow = () => screen.getByText("Decision mining").nextElementSibling;
+  const rolling = { ...DETAIL, kind_options: { rolling_days: 14, rolling_rederive: true } };
+
+  // Fails when a rolling source an admin turned mining on for does not say that its
+  // decisions, confirmed ones too, are purged with the window, or one not mined reads as
+  // mined.
+  it("says a rolling source's mining purges its decisions with the window", async () => {
+    const mined = { ...rolling, mine_decisions: true, mining_enabled_at: "2026-12-01T09:30:00+00:00" };
+    const { rerender } = render(overview(mined));
+    await screen.findByText(/^Content:/, {}, { timeout: 5000 });
+    expect(miningRow()).toHaveTextContent("On: decisions purged with the window, even when confirmed");
+    rerender(overview({ ...rolling, mine_decisions: false, mining_enabled_at: "" }));
+    expect(miningRow()).toHaveTextContent(/^Off$/);
+    rerender(overview({ ...rolling, mine_decisions: false }));
+    expect(miningRow()).toHaveTextContent(/^Off$/);
+  });
+});

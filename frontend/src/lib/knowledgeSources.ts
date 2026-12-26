@@ -925,9 +925,14 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored,
-   *  assigned or rolling Drive source, which is never mined. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored or
+   *  assigned source, which is never mined, and on a rolling Drive source until an admin
+   *  turns mining on for it. Absent from an older server. */
   mine_decisions?: boolean;
+  /** When an admin turned mining on for the source while it was rolling (ISO UTC): its
+   *  decisions, confirmed or not, are purged with its window. "" otherwise, absent from an
+   *  older server. */
+  mining_enabled_at?: string;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -1137,11 +1142,9 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored, assigned or rolling source is never mined. */
-export function hasMiningSwitch(
-  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
-): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
+ *  that states the value. A mirrored or assigned source is never mined. */
+export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "access" | "mine_decisions">): boolean {
+  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined;
 }
 
 /** The least and most days of a rolling Drive source's window, and the window of one that
@@ -1155,8 +1158,11 @@ export const ROLLING_DAYS_PROBLEM = `Rolling window: ${ROLLING_DAYS_MIN} to ${RO
 export const ROLLING_REDERIVE_LABEL = "Re-derive copies within the window";
 export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
-/** Why a rolling source has no mining switch. */
-export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
+/** What the mining switch of a rolling source does, under it. */
+export const ROLLING_MINING_HELP =
+  "On: decisions and what is derived from them are purged with the window, even when confirmed";
+/** A rolling source's mining, in its details. */
+export const ROLLING_MINED_LINE = "On: decisions purged with the window, even when confirmed";
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
@@ -1211,6 +1217,14 @@ export function rollingDaysValid(text: string, attested = false): boolean {
 /** Whether a source holds a terms attestation, as its entry says. */
 export function termsAttested(s: Pick<KnowledgeSource, "terms_attested_at">): boolean {
   return !!s.terms_attested_at;
+}
+
+/** Whether a source's copies are under a rolling window, as the server's `rolling_of`
+ *  reads it: a rolling source that sets `rolling_days`, or holds no terms attestation. */
+export function underWindow(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "terms_attested_at">,
+): boolean {
+  return isRolling(s) && (typeof s.kind_options?.rolling_days === "number" || !termsAttested(s));
 }
 
 /** A Drive source's terms, as its details say them: the limit on how long a derived copy
@@ -4047,6 +4061,9 @@ export interface SourceForm {
   clientSecret: string;
   /** Shared credential only: whether decisions are mined from the documents. */
   mineDecisions: boolean;
+  /** Shared rolling source only: whether an admin turned mining on, which is off for a new
+   *  source: a rolling source is mined only when sent on. */
+  mineRolling: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
   /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
@@ -4255,6 +4272,7 @@ export function emptySourceForm(): SourceForm {
     clientId: "",
     clientSecret: "",
     mineDecisions: true,
+    mineRolling: false,
     repo: "",
     authorTags: "default",
     comments: false,
@@ -5357,6 +5375,13 @@ function slackKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOp
   return Object.keys(options).length ? { kind_options: options } : {};
 }
 
+/** The `mine_decisions` a shared add sends: only a value off the server's default, which
+ *  is on, except for a rolling source, mined only when sent on. */
+function sentMining(f: SourceForm): { mine_decisions?: boolean } {
+  if (isRolling({ kind: f.kind })) return f.mineRolling ? { mine_decisions: true } : {};
+  return f.mineDecisions ? {} : { mine_decisions: false };
+}
+
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
   // Only attendees takes none of the controls that need the copies in the namespace.
   const retention = attendeesOnly(f) ? null : addRetention(f);
@@ -5401,10 +5426,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
             : { config: sentConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : // On is the server's default, so only off is sent; no repository is its default too.
+      : // No repository is the server's default.
         {
           credential: sourceCredential(f),
-          ...(f.mineDecisions ? {} : { mine_decisions: false }),
+          ...sentMining(f),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),

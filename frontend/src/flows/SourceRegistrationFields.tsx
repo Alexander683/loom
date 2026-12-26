@@ -53,7 +53,7 @@ import {
   RECORDING_LINKS_LABEL,
   RECORDING_SCOPE_OPTIONS,
   retentionNotReady,
-  ROLLING_NOT_MINED,
+  ROLLING_MINING_HELP,
   sharedOnlyKind,
   STORE_WORDS,
   SUMMARIES_LABEL,
@@ -672,18 +672,17 @@ export function SourceRegistrationFields({
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no switch.
-                A rolling source is never mined either: the switch stays off. */}
+                A rolling source has its own switch, off until turned on. */}
             {form.credentialMode === "shared" && (
               <div>
                 <Switch
                   label={MINE_DECISIONS_LABEL}
-                  checked={!rolling && form.mineDecisions}
-                  disabled={rolling}
-                  onCheckedChange={(on) => set("mineDecisions", on === true)}
+                  checked={rolling ? form.mineRolling : form.mineDecisions}
+                  onCheckedChange={(on) => set(rolling ? "mineRolling" : "mineDecisions", on === true)}
                   aria-describedby="ksrc-mining-help"
                 />
                 <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
-                  {rolling ? ROLLING_NOT_MINED : MINE_DECISIONS_HELP}
+                  {rolling ? ROLLING_MINING_HELP : MINE_DECISIONS_HELP}
                 </p>
               </div>
             )}

@@ -365,10 +365,14 @@ describe("EditSourceItemsDialog", () => {
     const days = screen.getByRole("spinbutton", { name: "Rolling window (days)" });
     expect(days).toHaveAttribute("max", "30");
     expect(screen.getByText(/^2 to 30 days\./)).toBeInTheDocument();
-    // A rolling source is not mined: its switch stays off.
+    // A rolling source is mined once an admin turns it on, which purges its decisions
+    // with the window: the switch says so.
     const mining = screen.getByRole("switch", { name: /decisions/i });
-    expect(mining).toBeDisabled();
-    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
+    expect(mining).not.toBeChecked();
+    expect(mining).toBeEnabled();
+    expect(
+      screen.getByText(/^On: decisions and what is derived from them are purged with the window/),
+    ).toBeInTheDocument();
     fireEvent.input(days, { target: { value: "31" } });
     expect(screen.getByText(/Rolling window: 2 to 30 days\./)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
@@ -381,6 +385,17 @@ describe("EditSourceItemsDialog", () => {
     expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
       kind_options: { rolling_days: 14, rolling_rederive: false },
     });
+    cleanup();
+
+    // Turning mining on says what the window then purges, and sends it.
+    open(shared);
+    await userEvent.click(screen.getByRole("switch", { name: /decisions/i }));
+    await review();
+    expect(
+      await screen.findByText(/decision mining turned on \(decisions purged with the window, even when confirmed\)/),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenLastCalledWith(NS, "notes", { mine_decisions: true });
     cleanup();
 
     // A connected or crawl source keeps the defaults: neither control.
@@ -787,7 +802,11 @@ describe("a GitHub source's edit", () => {
     await review();
     await userEvent.click(await screen.findByRole("button", { name: "Save changes" }));
     const checks = await screen.findByRole("list", { name: "Checks" });
-    expect(within(checks).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    expect(
+      within(checks)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
       "Credential: Passed. The installation reads acme.",
       "Private repositories: Refused. acme/secret is private.",
     ]);

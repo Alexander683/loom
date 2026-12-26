@@ -26,7 +26,7 @@ import {
   RETIREMENT_HELD,
   rollingAgeLine,
   rollingLine,
-  ROLLING_NOT_MINED,
+  ROLLING_MINED_LINE,
   rpsWords,
   SHOW_ITS_DOCUMENTS,
   recordingReadsRows,
@@ -124,7 +124,8 @@ export function Overview({
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
   const tier = tierLine(detail.tier_check);
-  // A Drive source derives each copy again within its window, and is never mined.
+  // A Drive source derives each copy again within its window, and is mined only once an
+  // admin turns mining on, which purges its decisions with the window.
   const rolling = hidden ? "" : rollingLine(detail);
   // What the governance pass removes of it at each window's end.
   const copyAge = rolling ? rollingAgeLine(detail) : "";
@@ -293,7 +294,7 @@ export function Overview({
           </MetaRow>
         )}
         {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (
-          <MetaRow label="Decision mining">{ROLLING_NOT_MINED}</MetaRow>
+          <MetaRow label="Decision mining">{detail.mining_enabled_at ? ROLLING_MINED_LINE : "Off"}</MetaRow>
         )}
         {/* The person whose account reads the source, and who alone reconnects it:
             answered to them and to the place's administrators. */}

@@ -15,7 +15,7 @@ from typing import Any, Final, Literal, Protocol
 
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.knowledge.domain.discussion import discussion_kind
-from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
@@ -584,7 +584,9 @@ def decide(
         return _tombstoned(head, own, gone=gone, live=live, p=p, m=m, cause=removed, now=now)
     if not head.served:  # a standing superseded or duplicate row
         return _standing(head, own, gone=gone, live=live, p=p, m=m, cause=removed)
-    return _served(own, frozen, gone=gone, live=live, p=p, m=m, cause=removed)
+    return _served(
+        own, frozen, gone=gone, live=live, p=p, m=m, cause=removed, terms=private in TERMS_CAUSES
+    )
 
 
 def _judge(head: HeadView | None, own: Sequence[EdgeView]) -> Verdict:
@@ -668,17 +670,20 @@ def _served(
     p: bool,
     m: bool,
     cause: str,
+    terms: bool = False,
 ) -> Verdict:
     """R7-R13: a served head. A person's restore freezes the row only while an own
     document is gone: once every one is live the row answers to them again, so R11
-    releases its edges, or under the mark R9 purges it."""
-    if gone and any(e.state == "retired" for e in own):
+    releases its edges, or under the mark R9 purges it. Under a provider's terms
+    (`terms`) neither keep applies: the terms bound every row the source's text produced,
+    so a row a person restored, confirmed or pinned is purged too."""
+    if not terms and gone and any(e.state == "retired" for e in own):
         return Verdict("keep", cause, "restored")  # R7: a person restored the row
     if frozen == "restored" and live:
         frozen = ""
-    if frozen and (gone or m):
+    if not terms and frozen and (gone or m):
         return Verdict("keep", cause, frozen)  # R8
-    if not frozen and ((gone and p) or m):
+    if (not frozen or terms) and ((gone and p) or m):
         return Verdict("delete", cause)  # R9
     if gone:
         return Verdict("retire", cause)  # R10

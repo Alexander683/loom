@@ -2777,6 +2777,11 @@ _AUTHOR_TAG_TYPES = (
     "The document item types (metadata `source_item_type`, '' for a kind's plain "
     "documents) the stored `author_tags` choice covers; None when `kind_options` is."
 )
+_MINING_ENABLED_AT = (
+    "When an admin turned decision mining on for the source while it was rolling, ISO UTC: "
+    "its decisions, confirmed or not, and the rows derived from them are purged with its "
+    "window. '' for a source that is not mined, and for one mined without a window."
+)
 _TERMS_ATTESTED_AT = (
     "When an org admin recorded the content owner's written permission for the source "
     "(kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not shown "
@@ -3044,9 +3049,11 @@ class KnowledgeSourceEntry(BaseModel):
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
     # Whether the sync worker mines the source's documents for decisions; false for a
-    # shared source with mining turned off, and for a mirrored source, a rolling Drive
-    # source and one assigned to a worker subject, which are never mined.
+    # shared source with mining turned off, a rolling Drive source until an admin turns
+    # mining on for it, and a mirrored source and one assigned to a worker subject, which
+    # are never mined.
     mine_decisions: bool = False
+    mining_enabled_at: str = Field(default="", description=_MINING_ENABLED_AT)
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.
@@ -3487,9 +3494,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         True,
         description="Shared credential only: whether the sync worker mines the source's "
         "documents for decisions; false writes the documents and mines none. Default true, "
-        "and false for a gdrive source, whose copies are derived again within its "
-        "rolling_days window: true is refused (BAD_CONFIG) for one. A connected or crawl source is "
-        "mirrored and never mined.",
+        "and false for a rolling gdrive source, which is mined only when sent true: its "
+        "decisions, confirmed or not, and the rows derived from them are then purged with "
+        "its rolling_days window, which must be at least 4 days (BAD_CONFIG otherwise). A "
+        "connected or crawl source is mirrored and never mined.",
     )
     repo: RepoReference = Field(
         "",
@@ -3862,8 +3870,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         description="Shared source only: whether the sync worker mines the source's "
         "documents for decisions; default unchanged. false stops mining from the next "
         "document and leaves the decisions already mined; true is refused (BAD_CONFIG) for "
-        "a mirrored source, a rolling gdrive source and one assigned to a worker subject, "
-        "which are never mined.",
+        "a mirrored source and one assigned to a worker subject, which are never mined. A "
+        "rolling gdrive source is mined only once true is sent for it, with a rolling_days "
+        "window of at least 4 days: its decisions, confirmed or not, and the rows derived "
+        "from them are purged with the window.",
     )
     paused: bool | None = Field(
         None,
@@ -4148,6 +4158,7 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     proposed_channels: list[str] = Field(default_factory=list)
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    mining_enabled_at: str = Field(default="", description=_MINING_ENABLED_AT)
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # What the probe of the added items found, or with none added, of the kept file items
@@ -4574,9 +4585,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
     # Whether the sync worker mines the source's documents for decisions; false for a
-    # shared source with mining turned off, and for a mirrored source, a rolling Drive
-    # source and one assigned to a worker subject, which are never mined.
+    # shared source with mining turned off, a rolling Drive source until an admin turns
+    # mining on for it, and a mirrored source and one assigned to a worker subject, which
+    # are never mined.
     mine_decisions: bool = False
+    mining_enabled_at: str = Field(default="", description=_MINING_ENABLED_AT)
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.

@@ -14077,6 +14077,7 @@ type KnowledgeSourceEntry struct {
 	MaxDocuments            *int64                                 `json:"max_documents,omitempty"`
 	URIPrefix               *string                                `json:"uri_prefix,omitempty"`
 	MineDecisions           *bool                                  `json:"mine_decisions,omitempty"`
+	MiningEnabledAt         *string                                `json:"mining_enabled_at,omitempty"`
 	DiscoverOrgWide         *bool                                  `json:"discover_org_wide,omitempty"`
 	Repo                    *string                                `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions]   `json:"kind_options,omitempty"`
@@ -14327,6 +14328,7 @@ type KnowledgeSourceInspectOutput struct {
 	MaxDocuments            *int64                                      `json:"max_documents,omitempty"`
 	URIPrefix               *string                                     `json:"uri_prefix,omitempty"`
 	MineDecisions           *bool                                       `json:"mine_decisions,omitempty"`
+	MiningEnabledAt         *string                                     `json:"mining_enabled_at,omitempty"`
 	DiscoverOrgWide         *bool                                       `json:"discover_org_wide,omitempty"`
 	ReadsAs                 Optional[map[string][]string]               `json:"reads_as,omitempty"`
 	ReadsAsPerson           Optional[[]string]                          `json:"reads_as_person,omitempty"`
@@ -15191,6 +15193,7 @@ type KnowledgeSourceUpdateOutput struct {
 	Confirmed        *[]string                                     `json:"confirmed,omitempty"`
 	ProposedChannels *[]string                                     `json:"proposed_channels,omitempty"`
 	Repo             *string                                       `json:"repo,omitempty"`
+	MiningEnabledAt  *string                                       `json:"mining_enabled_at,omitempty"`
 	KindOptions      Optional[KnowledgeSourceKindOptions]          `json:"kind_options,omitempty"`
 	AuthorTagTypes   Optional[[]string]                            `json:"author_tag_types,omitempty"`
 	Probe            *KnowledgeSourceProbe                         `json:"probe,omitempty"`

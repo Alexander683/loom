@@ -1,8 +1,9 @@
 """A shared source's `mine_decisions` switch: what add and update store, what list and
 inspect answer, and which documents the sync pass's extraction leg mines, over the
 in-memory registries of the source ops' and the sync pass's tests. A plain Drive source
-is rolling and never mined, so the Drive sources whose mining a case asserts hold a terms
-attestation (`rolling.rolling_of`): their switch alone decides it."""
+is rolling and mined only once an admin turns mining on, so the Drive sources whose
+mining a case asserts hold a terms attestation (`rolling.rolling_of`): their switch alone
+decides it."""
 
 from __future__ import annotations
 
@@ -122,10 +123,10 @@ def test_off_leaves_mined_decisions_in_place(world: _World) -> None:
 def test_the_default_is_on_for_the_four_kinds(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """A source added without the field, and a row written before the key existed, mine:
     a default of off, or a read that takes a missing key for off, fails here. A plain
-    Drive source is the exception: it is rolling, and a decision would outlive its
-    copies, so its row is not mined (an add storing it off:
-    `test_knowledge_sources.test_a_rolling_drive_source_is_never_mined`); one holding a
-    terms attestation is not rolling, so the default mines it."""
+    Drive source is the exception: it is rolling, mined only once an admin turns mining
+    on (an add storing it off:
+    `test_knowledge_sources.test_a_rolling_drive_source_is_mined_only_once_an_admin_turns_it_on`);
+    one holding a terms attestation is not rolling, so the default mines it."""
     body = {"org": ORG, "namespace": NS, "name": "d", "kind": kind, "credential": "c"}
     added = KnowledgeSourceAddInput(**body)
     assert added.mine_decisions is True

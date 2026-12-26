@@ -48,7 +48,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import access_list, convert, failures, section_split
+from server.knowledge.domain import access_list, convert, failures, rolling, section_split
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
 from server.knowledge.domain.removals import listing_digest
@@ -562,10 +562,12 @@ def _mock_mining(monkeypatch: pytest.MonkeyPatch, w: _World) -> None:
         may_write: Any,
         writes: Any,
         notice_checked: bool,
+        rolling_ok: bool,
     ) -> Any:
         assert (org, ns, dry_run) == (ORG, NS, False) and read_deadline > 0
-        # The leg left out the Slack documents a channel's notice holds back.
-        assert may_write() and notice_checked
+        # The leg left out the Slack documents a channel's notice holds back, and recorded
+        # each rolling copy's revision before mining it.
+        assert may_write() and notice_checked and rolling_ok
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
         cost_accumulator.report_llm("m", 10, 5)
         answer = w.mine_answer
@@ -607,9 +609,10 @@ ATTESTED = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "
 
 @pytest.fixture
 def mined(world: _World) -> None:
-    """The world's source mined for decisions, which only a source that is not rolling is
-    (`sources.mines`): one holding a terms attestation and no `rolling_days`. Every Drive
-    source a test adds through `_second_source` follows it."""
+    """The world's source mined for decisions as any source is: one holding a terms
+    attestation and no `rolling_days`, so not rolling (a rolling one is mined only once an
+    admin turned mining on, `sources.mines`). Every Drive source a test adds through
+    `_second_source` follows it."""
     world.sources[0] = dataclasses.replace(world.sources[0], kind_options=ATTESTED)
 
 
@@ -6087,6 +6090,54 @@ def test_a_rolling_copy_is_derived_again_the_margin_setting_before_its_window_en
     assert r.revisions == {DOC1: 2, DOC2: 1}
     derived = {uri: world.docs[uri]["metadata"]["derived_at"] for uri in (DOC1, DOC2)}
     assert derived == {DOC1: r.now.isoformat(), DOC2: (T0 + timedelta(seconds=1)).isoformat()}
+
+
+def test_a_mined_rolling_copy_records_its_revision_before_it_is_mined(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rolling source an admin turned mining on for mines a copy before the
+    copy's revision and derivation time are kept, which the governance pass stamps the
+    decisions mined from it by; when they are written once per copy; or when a source
+    that does not mine records any."""
+    r = _Rolling(world, monkeypatch, _source(mining_enabled_at=T0.isoformat()))
+    world.files = [_file("doc1", DOCS, REV1), _file("doc2", DOCS, REV1)]
+    write = source_sync.store.write_state
+    recorded: list[tuple[Any, list[str]]] = []
+
+    async def _write(*a: Any, **kw: Any) -> None:
+        if rolling.MINED_KEY in kw["detail"]:
+            recorded.append((kw["detail"][rolling.MINED_KEY], [u for u, *_ in world.mined]))
+        await write(*a, **kw)
+
+    monkeypatch.setattr(source_sync.store, "write_state", _write)
+    asyncio.run(source_sync.run_sync())
+    assert sorted(u for u, *_ in world.mined) == [DOC1, DOC2]
+    ranges = {DOC1: [[1, 1, T0.isoformat()]], DOC2: [[1, 1, T0.isoformat()]]}
+    # One write before the first copy is mined holds both.
+    assert recorded[0] == (ranges, [])
+    assert _detail(world)[rolling.MINED_KEY] == ranges
+    # A copy written again at a new revision is recorded at its own time before it is
+    # mined, beside the revision before it.
+    r.now = T0 + timedelta(hours=1)
+    world.files = [_file("doc1", DOCS, REV2), _file("doc2", DOCS, REV1)]
+    recorded.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert [u for u, *_ in world.mined] == [DOC1, DOC2, DOC1]
+    ranges[DOC1] = [[1, 1, T0.isoformat()], [2, 2, r.now.isoformat()]]
+    assert next(m for m in recorded if m[0] == ranges) == (ranges, [DOC1, DOC2])
+    assert _detail(world)[rolling.MINED_KEY] == ranges
+
+
+def test_a_rolling_source_not_mined_records_no_revision(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rolling source no admin turned mining on for is mined, or keeps a
+    record of revisions it never mines."""
+    _Rolling(world, monkeypatch, _source(mine_decisions=True))
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    assert world.mined == []
+    assert not _detail(world).get(rolling.MINED_KEY)
 
 
 def _found_doc1(request: httpx.Request) -> httpx.Response:

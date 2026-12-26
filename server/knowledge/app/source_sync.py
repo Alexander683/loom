@@ -5534,6 +5534,7 @@ async def _extract_source(
                 def may_write() -> bool:
                     return lease.held and not pass_context.stop_requested()
 
+                await _record_mined(src, todo, detail)
                 try:
                     await _extract_all(src, todo, run, result, mined, may_write)
                 except Exception:
@@ -5572,6 +5573,51 @@ async def _extract_source(
     if mined.deferred.startswith("held:"):
         result.errors.append(f"{_cursor_of(src)}: extraction {mined.deferred}")
     return mined.stop
+
+
+async def _record_mined(
+    src: KnowledgeSource, todo: list[dict[str, str]], detail: dict[str, Any]
+) -> None:
+    """Before a rolling source's copies are mined, record each one's revision and
+    derivation time (`rolling.MINED_KEY`, `rolling.record_mined`) in one state write, under
+    the namespace's sources lease: the governance pass stamps the decisions mined from a
+    copy by its range before the copy's window ends, and an edge whose revision no range
+    holds at once. A revision recorded and then not mined adds nothing it could stamp.
+    Nothing for a source that is not rolling, or with every revision recorded."""
+    if rolling.rolling_of(src) is None:
+        return
+    since = parse_iso_aware(detail.get(rolling.SINCE_KEY))
+    stored = detail.get(rolling.MINED_KEY)
+    stored = stored if isinstance(stored, dict) else {}
+    added: dict[str, list[list[Any]]] = {}
+    for d in todo:
+        # A copy with no derivation time in a source with no clock is left out: its
+        # decisions are stamped at once.
+        if (at := rolling.mined_at(parse_iso_aware(d["derived_at"]), since)) is None:
+            continue
+        ranges = rolling.mined_ranges(stored.get(d["source_uri"]))
+        if (more := rolling.record_mined(ranges, int(d["revision"]), at)) != ranges:
+            added[d["source_uri"]] = rolling.stored_ranges(more)
+    if not added:
+        return
+    async with source_ops.sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            if await source_ops.current_native_source(src) is None:
+                return
+            states = await store.read_states(
+                src.org, src.namespace, {src.name: src.source_id}, maps=True
+            )
+        current = states.get(src.name) or {}
+        latest = json_object(current.get("detail", ""))
+        held = latest.get(rolling.MINED_KEY)
+        await store.write_state(
+            src.org,
+            src.namespace,
+            src.name,
+            source_id=src.source_id,
+            state_value=current.get("state_value", ""),
+            detail=latest | {rolling.MINED_KEY: (held if isinstance(held, dict) else {}) | added},
+        )
 
 
 async def _extract_all(
@@ -5695,6 +5741,8 @@ async def _mine(
             writes=writes,
             # `_extract_source` left out the documents the channels' notices hold back.
             notice_checked=True,
+            # A rolling copy's revision is recorded before it is mined (`_record_mined`).
+            rolling_ok=True,
         )
     finally:
         try:

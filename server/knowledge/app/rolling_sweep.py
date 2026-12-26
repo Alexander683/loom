@@ -11,10 +11,13 @@ retired one once the copies derived before the source began rolling are past the
 go to its sync state (`rolling.EXPIRED_KEY`), which no turn fetches again.
 
 The leg also sweeps each removed rolling source, which no turn reaches again, until one
-complete sweep past the removal's expire age found every copy it left due. Once a window,
-it stamps the extractor's decisions citing the source with the privacy cause, which the
-decision cascade then decides by its own rules: no rolling copy is mined, so each was mined
-before the window.
+complete sweep past the removal's expire age found every copy it left due. It stamps the
+extractor's decisions citing the source with the privacy cause, which the decision cascade
+then decides by its own rules. Once every live process keeps no decision under a
+provider's terms (`ROLLING_MINING_MIGRATION`), each edge is stamped when the copy revision
+it cites comes due (`rolling.due_at`), so a decision mined from a rolling copy, confirmed
+or not, is purged before the copy's window ends; before that, every decision citing the
+source was mined before the window and is stamped once a window.
 
 Each source is swept at most every `SWEEP_EVERY`, under its turn lease, so no turn rewrites
 a copy the leg removes; with its legal holds unread nothing is removed, and a held document
@@ -46,6 +49,7 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import new_pass_id
 from server.knowledge.domain.sources import (
     GDRIVE_ROLLING_MIGRATION,
+    ROLLING_MINING_MIGRATION,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
     KnowledgeSource,
@@ -53,6 +57,7 @@ from server.knowledge.domain.sources import (
     home,
     is_worker_source,
     json_object,
+    mines,
     turn_lease_name,
 )
 from server.knowledge.store import document_purge, documents
@@ -61,6 +66,7 @@ from server.knowledge.store import sources as store
 from server.llm import customer
 from server.memory.app import decision_lineage
 from server.memory.app.decision_cascade import FORCED_SWEEP_EVERY
+from server.memory.domain.lineage import LineageEdge
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import metrics, metrics_gauges
 from server.settings import settings
@@ -83,8 +89,9 @@ ROLLING_KINDS: Final = tuple(sorted(k for k in kinds.SPECS if rolling.rolling_ki
 class Tally:
     """What the leg did: the active and removed sources it swept, the live copies it
     removed with none derived again, the retired copies and the versions it removed, the
-    documents a hold kept, the decision edges it stamped and the addresses a hold left
-    unstamped, and the active sources counted overdue (`Clock.overdue`)."""
+    documents a hold kept, the decision edges it stamped, the kept ones it turned live and
+    the addresses a hold left unstamped, and the active sources counted overdue
+    (`Clock.overdue`)."""
 
     sources: int = 0
     removed_sources: int = 0
@@ -93,6 +100,7 @@ class Tally:
     versions_purged: int = 0
     deferred: int = 0
     decisions_marked: int = 0
+    decisions_restated: int = 0
     decisions_held: int = 0
     overdue: int = 0
     # The leg, or a sweep, stopped at its deadline with sources or copies left. Not a count.
@@ -342,6 +350,7 @@ def _report(src: KnowledgeSource, clock: rolling.Clock, max_age: int, out: Tally
         expired_retired=out.expired_retired,
         versions_purged=out.versions_purged,
     )
+    metrics.record_rolling_decisions_stamped(out.decisions_marked)
     if out.deferred:
         log.warning(
             "rolling copies of %s/%s kept past their window by a legal hold: %d",
@@ -526,22 +535,21 @@ async def _decisions(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp the extractor's decisions citing the source with the privacy cause, once a
-    window (`rolling.DECISIONS_DONE_KEY`), once the decision cascade's backfill could have
-    given each decision mined before the window its edge (`FORCED_SWEEP_EVERY` after the
-    clock's start). A mirrored source, whose `ns` (where `held` was read) is its mirror,
-    has nothing mined: its step is done at once. A hold on the source defers the step with
-    no read; an address a hold covers is left and kept for the next sweeps
-    (`rolling.DECISIONS_HELD_KEY`), which read only those once every page is stamped. A
-    stamp that lost a race to another write, or that the deadline cut between two pages,
-    leaves the rest of the step for the next sweep, which resumes past the last page
-    stamped whole (`rolling.DECISIONS_AFTER_KEY`). Whether the step is done."""
-    if detail.get(rolling.DECISIONS_DONE_KEY) is True:
-        return True
+    """Stamp the extractor's decisions citing the source with the privacy cause, once the
+    decision cascade's backfill could have given each decision mined before the window its
+    edge (`FORCED_SWEEP_EVERY` after the clock's start): once a window before every live
+    process keeps no decision under a provider's terms (`_stamp_once`), at each sweep that
+    needs it after (`_stamp_due`). A mirrored source, whose `ns` (where `held` was read) is
+    its mirror, has nothing mined: its step is done at once. A hold on the source defers
+    the step with no read. Whether the step is done."""
     if ns != src.namespace:
         # No extractor mines a mirrored source (`mines`): an edge citing its name in its
         # namespace is another source's, under holds this sweep did not read.
-        changes[rolling.DECISIONS_DONE_KEY] = True
+        if detail.get(rolling.DECISIONS_DONE_KEY) is not True:
+            changes[rolling.DECISIONS_DONE_KEY] = True
+        return True
+    terms = await machines.fleet_at_cached(ROLLING_MINING_MIGRATION)
+    if not terms and detail.get(rolling.DECISIONS_DONE_KEY) is True:
         return True
     if (
         clock.now < clock.since + FORCED_SWEEP_EVERY
@@ -549,8 +557,29 @@ async def _decisions(
         or _cut(budget, out)
     ):
         return False
-    stored = detail.get(rolling.DECISIONS_HELD_KEY)
-    kept = [u for u in stored if isinstance(u, str)] if isinstance(stored, list) else []
+    if terms:
+        return await _stamp_due(src, detail, clock, held, pass_id, budget, changes, out)
+    return await _stamp_once(src, detail, held, pass_id, budget, changes, out)
+
+
+async def _stamp_once(
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    held: HeldSet,
+    pass_id: str,
+    budget: PassBudget,
+    changes: dict[str, Any],
+    out: Tally,
+) -> bool:
+    """Stamp every edge once a window (`rolling.DECISIONS_DONE_KEY`): an older build's
+    cascade keeps a decision a person stood behind and releases it once its documents
+    are live, so a stamp at every sweep would keep it again each time. An address a hold
+    covers is left and kept for the next sweeps (`rolling.DECISIONS_HELD_KEY`), which read
+    only those once every page is stamped. A stamp that lost a race to another write, or
+    that the deadline cut between two pages, leaves the rest of the step for the next
+    sweep, which resumes past the last page stamped whole (`rolling.DECISIONS_AFTER_KEY`).
+    Whether the step is done."""
+    kept = _held_addresses(detail)
     after = _position(detail.get(rolling.DECISIONS_AFTER_KEY))
     # With no stamping under way, the addresses a hold left are read alone.
     narrow = after is None and bool(kept)
@@ -572,10 +601,100 @@ async def _decisions(
             changes[rolling.DECISIONS_AFTER_KEY] = list(marked.after)
             changes[rolling.DECISIONS_HELD_KEY] = still
         return False
-    out.decisions_held = len(still)
+    _held_left(src, still, changes, out)
     changes[rolling.DECISIONS_AFTER_KEY] = []
-    changes[rolling.DECISIONS_HELD_KEY] = still
     changes[rolling.DECISIONS_DONE_KEY] = not still
+    return not still
+
+
+async def _stamp_due(
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    clock: rolling.Clock,
+    held: HeldSet,
+    pass_id: str,
+    budget: PassBudget,
+    changes: dict[str, Any],
+    out: Tally,
+) -> bool:
+    """Stamp each edge once the copy revision it cites is due (`rolling.due_at` of the
+    mined range holding it, else at once: a decision mined before mining was turned on, or
+    one an older build's cascade kept and then released), and turn live each edge kept
+    under a provider's terms, which the cascade then purges. It reads every edge while the
+    source mines, holds a mined range or was not read whole in this window
+    (`rolling.TERMS_SWEPT_KEY`), else only the addresses a hold left
+    (`rolling.DECISIONS_HELD_KEY`) while there are any, else nothing: with mining off and
+    no range left, no new edge can cite the source, and under the terms no stamped edge is
+    kept and released again. A whole read cut between two pages resumes at
+    `rolling.DECISIONS_AFTER_KEY` only when this step wrote it (`TERMS_SWEPT_KEY` False):
+    the once-a-window step's position covers pages whose kept edges it never turned live.
+    Once a whole read is complete, the ranges past due are dropped: an edge at their
+    revisions reads as due at once, the same answer. Whether the step is done: nothing
+    held and no range left."""
+    stored = detail.get(rolling.MINED_KEY)
+    ranges = {
+        uri: found
+        for uri, raw in (stored.items() if isinstance(stored, Mapping) else ())
+        if (found := rolling.mined_ranges(raw))
+    }
+    kept = _held_addresses(detail)
+    swept = detail.get(rolling.TERMS_SWEPT_KEY)
+    whole = mines(src) or bool(ranges) or swept is not True
+    if not whole and not kept:
+        return True
+    after = _position(detail.get(rolling.DECISIONS_AFTER_KEY)) if whole and swept is False else None
+    window, now = clock.rolling, clock.now
+
+    def due(e: LineageEdge) -> bool:
+        return rolling.due_at(ranges.get(e.source_uri, ()), e.doc_revision, window, now) <= now
+
+    marked = await decision_lineage.mark_source(
+        src.org,
+        src.namespace,
+        src.name,
+        cause=CAUSE,
+        pass_id=pass_id,
+        held=lambda uri: bool(held.covers(src.name, uri)),
+        uris=None if whole else kept,
+        after=after or ("", ""),
+        stop=lambda: _cut(budget, out),
+        due=due,
+        restate_kept=True,
+    )
+    out.decisions_marked, out.decisions_restated = marked.marked, marked.restated
+    # A whole read holds what its earlier pages left in this window, and no older list.
+    still = sorted({*(kept if after else ()), *marked.held}) if whole else marked.held
+    if not marked.complete:
+        if whole:
+            changes[rolling.DECISIONS_AFTER_KEY] = list(marked.after)
+            changes[rolling.DECISIONS_HELD_KEY] = still
+            changes[rolling.TERMS_SWEPT_KEY] = False
+        return False
+    _held_left(src, still, changes, out)
+    if not whole:
+        return not still
+    left = {
+        uri: pending
+        for uri, found in ranges.items()
+        if (pending := [m for m in found if rolling.decision_due(m[2], window) > now])
+    }
+    if left != ranges:
+        changes[rolling.MINED_KEY] = {u: rolling.stored_ranges(m) for u, m in left.items()}
+    changes[rolling.DECISIONS_AFTER_KEY] = []
+    changes[rolling.TERMS_SWEPT_KEY] = True
+    return not still and not left
+
+
+def _held_addresses(detail: Mapping[str, Any]) -> list[str]:
+    """The addresses a hold left unstamped (`rolling.DECISIONS_HELD_KEY`)."""
+    stored = detail.get(rolling.DECISIONS_HELD_KEY)
+    return [u for u in stored if isinstance(u, str)] if isinstance(stored, list) else []
+
+
+def _held_left(src: KnowledgeSource, still: list[str], changes: dict[str, Any], out: Tally) -> None:
+    """Record, count and log the addresses a hold left after a complete stamping."""
+    out.decisions_held = len(still)
+    changes[rolling.DECISIONS_HELD_KEY] = still
     if still:
         log.warning(
             "decisions of %s/%s kept past the window by a legal hold: %d",
@@ -583,7 +702,6 @@ async def _decisions(
             src.name,
             len(still),
         )
-    return not still
 
 
 def _position(stored: object) -> tuple[str, str] | None:

@@ -40,7 +40,6 @@ import {
   hasMiningSwitch,
   hoursMinutes,
   isNotionExclusion,
-  isRolling,
   isTrackerItem,
   MAX_BACKFILL_DAYS,
   MINE_DECISIONS_HELP,
@@ -64,7 +63,7 @@ import {
   rollingDaysValid,
   ROLLING_DAYS_LABEL,
   ROLLING_DAYS_MIN,
-  ROLLING_NOT_MINED,
+  ROLLING_MINING_HELP,
   ROLLING_REDERIVE_HELP,
   ROLLING_REDERIVE_LABEL,
   slackChannelsOf,
@@ -81,6 +80,7 @@ import {
   trackerOptions,
   trackerSetChanges,
   unattestedRepositories,
+  underWindow,
   UNSHARE_BOUND_HELP,
   UNSHARE_BOUND_LABEL,
   UNSHARE_BOUND_MAX_S,
@@ -364,7 +364,8 @@ function EditSourceItems({
   const switchedWords = [
     followChanged && (following ? "channels followed by name" : "channels no longer followed by name"),
     proposeChanged && (proposing ? "channels proposed by name" : "channels no longer proposed by name"),
-    miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
+    miningChanged &&
+      `decision mining turned ${mining ? "on" : "off"}${mining && underWindow(source) ? " (decisions purged with the window, even when confirmed)" : ""}`,
     daysChanged && `threads read back ${fmtInt(days)} ${days === 1 ? "day" : "days"}`,
     tagsChanged && `author tags turned ${tags}`,
     commentsChanged && `comments turned ${comments ? "on" : "off"}`,
@@ -1090,7 +1091,7 @@ function EditSourceItems({
               aria-describedby="source-mining-help"
             />
             <p id="source-mining-help" className="mt-1 text-xs text-text-muted">
-              {MINE_DECISIONS_HELP}
+              {underWindow(source) ? ROLLING_MINING_HELP : MINE_DECISIONS_HELP}
             </p>
           </div>
         )}
@@ -1105,17 +1106,6 @@ function EditSourceItems({
         )}
         {archived !== null && <LinearArchived value={archived} onChange={setArchived} />}
         {lifecycle && <LinearPrivateTeamsFixed access={lifecycle.privateTeams} />}
-        {mining === null &&
-          source.credential_mode === "shared" &&
-          source.access === "namespace" &&
-          isRolling(source) && (
-            <div>
-              <Switch label={MINE_DECISIONS_LABEL} checked={false} disabled aria-describedby="source-mining-help" />
-              <p id="source-mining-help" className="mt-1 text-xs text-text-muted">
-                {ROLLING_NOT_MINED}
-              </p>
-            </div>
-          )}
         {comments !== null && <SourceComments checked={comments} onChange={setComments} id="source-comments" />}
         {storedRolling !== null && (
           <div>

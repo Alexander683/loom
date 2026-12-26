@@ -743,3 +743,44 @@ async def test_a_short_stamp_is_incomplete_and_a_cause_must_be_a_privacy_one(
         await decision_lineage.mark_source(
             "o", "docs", "drive", cause="source_retired", pass_id="p1", held=lambda u: False
         )
+
+
+async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_terms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an edge not yet due is stamped, when a `kept` edge under a provider's
+    terms stays kept (a keep made before the terms kept nothing), or when one under
+    another cause, or at a held address, is turned live."""
+    marks = _Marks(
+        monkeypatch,
+        [
+            _cited("decision:1"),
+            _cited("decision:2", "later.md"),  # not due yet
+            _cited("decision:3", state="kept", cause="rolling_expired", kept_by="pinned"),
+            _cited("decision:4", state="kept", cause="retention", kept_by="pinned"),
+            _cited("decision:5", "held.md", state="kept", cause="rolling_expired"),
+        ],
+    )
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=lambda u: u == "held.md",
+        due=lambda e: e.source_uri != "later.md",
+        restate_kept=True,
+    )
+    assert (out.marked, out.restated, out.held, out.complete) == (1, 1, ["held.md"], True)
+    groups = [([e.key[4] for e in edges], kw) for edges, kw in marks.sets]
+    assert groups == [
+        (["decision:1"], dict(state="live", cause="rolling_expired", kept_by="", pass_id="p1")),
+        (["decision:3"], dict(state="live", cause="rolling_expired", pass_id="p1")),
+    ]
+    # Without `restate_kept`, a kept edge stays as it is.
+    marks.sets.clear()
+    out = await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p2", held=lambda u: False
+    )
+    assert out.restated == 0
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1", "decision:2"]]

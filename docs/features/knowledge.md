@@ -426,6 +426,13 @@ operation.
   with the same flags or `--remove-item`; `loom call knowledge.source.add`. Its traversal
   shows in `knowledge.source.inspect`'s `sync.traversal`
   ([a page store's workspace](#a-page-stores-workspace)).
+- Mining a rolling Drive source (`mine_decisions: true` on `knowledge.source.add` and
+  `.update`, answered as `mining_enabled_at` by `knowledge.source.list`): in the
+  dashboard, the **Mine decisions from these documents** switch of Add a source and Edit
+  items, whose line says that the decisions, confirmed or not, and what is derived from
+  them are purged with the window; `loom knowledge source update --mining`;
+  `loom call knowledge.source.update`; over MCP, through `loom_op`
+  ([rolling Drive sources](#rolling-drive-sources)).
 - A `notion` source's unshare bound (`kind_options.unshare_bound_s` on
   `knowledge.source.add` and `.update`): in the dashboard, its Edit items' **Unshare bound**
   in hours and minutes; `loom knowledge source add` or `update` with
@@ -5221,11 +5228,19 @@ change. A legal hold keeps what it covers, with a `deferred` record. Each copy c
 the copies derived again, `sync.purged_unrederived` those removed with none derived
 again, and `sync.max_derived_age_s` is the age of the oldest copy within its window. A
 shared source in its namespace shows the three; a connected, crawl or mirrored source
-shows none. A rolling source is never mined for decisions: `mine_decisions: true` is
-refused for one, an add that sends none stores false, and `loom decisions extract`
-refuses a copy of one. The
-decisions mined from it before its window are purged early in the window, except one a
-person stood behind. A `memory.ask` over a Drive passage is never answered from the
+shows none. A rolling source is mined for decisions only once an admin turns mining on
+for it with an explicit `mine_decisions: true` on add or update, with a window of at
+least 4 days; an add that sends none stores false, and the entry answers when mining
+was turned on as `mining_enabled_at`. Its decisions, confirmed, pinned or restored ones
+included, and the rows derived from them are then purged with the window: each decision
+before its copy is a day short of the window's end, and one mined before mining was
+turned on early in the window. `loom decisions extract` refuses a copy of one: only the
+sync worker mines it. From the command line it is `loom knowledge source update
+--mining`, which prints that the decisions are purged with the window, and `list` says
+so per source; the dashboard's mining switch on a rolling source says it too. During a
+rolling upgrade turning mining on for a rolling source answers 503 `OVERLOADED` until
+every Loom process runs the build that keeps none of its decisions past the window
+(rule 925). A `memory.ask` over a Drive passage is never answered from the
 response cache and stores no precedent, and the curator drafts no answer from a Drive
 copy. A connected or crawl Drive source takes the defaults, 28 days with re-derivation
 on, and no `kind_options`. From the command line it is

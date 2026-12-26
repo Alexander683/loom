@@ -240,6 +240,13 @@ GITHUB_BOARDS_MIGRATION = 438
 # source's entry `not_rolling` and skips a removal's, and it shows a running clock as a
 # chat source's deletion date.
 TERMS_ATTESTATION_MIGRATION = 454
+# The migration whose build first mines a rolling source and keeps none of its decisions
+# under the provider's terms: the decision cascade keeps no confirmed, pinned or restored
+# decision for `rolling_expired`, and the governance pass stamps each decision mined from
+# a rolling copy before the copy's window ends. Mining is turned on for a rolling source
+# only once every live process runs it, since an older build's cascade keeps a confirmed
+# decision past the window.
+ROLLING_MINING_MIGRATION = 460
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -377,6 +384,7 @@ DOCUMENT_MAPS = frozenset(
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
+        "rolling_mined",
         "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
         "slack_bot_threads_left_out",  # a chat source's (`source_sync_slack.BOT_THREADS_SEEN`)
     }
@@ -476,6 +484,10 @@ class KnowledgeSource:
     # Whether the sync worker mines the source's documents for decisions (`mines`);
     # stored only when off, so a row without the key reads on.
     mine_decisions: bool = True
+    # When an admin turned mining on for the source while it was rolling (ISO UTC), the
+    # one act that mines a rolling source; '' none, and once mining is turned off. Stored
+    # under MINING_ENABLED_AT in a native row's options only when set.
+    mining_enabled_at: str = ""
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
     repo: str = ""
@@ -1602,14 +1614,17 @@ def retention_governed(src: KnowledgeSource) -> bool:
 
 def mines(src: KnowledgeSource) -> bool:
     """Whether the sync worker mines `src`'s documents for decisions: a source this
-    build serves, with `mine_decisions` on, that is not rolling. A mirrored document is
-    shown only to the readers its list admits and a decision row to every reader of the
-    namespace, a source assigned to a worker subject is written by that subject's
-    uploads, and a decision would outlive a rolling source's copy: none is mined, whatever
-    the row holds."""
+    build serves, with `mine_decisions` on, and when rolling only once an admin turned
+    mining on for it (`mining_enabled_at`): a stored `mine_decisions` alone never mines a
+    rolling source, whose decisions, confirmed or not, purge with its window. A mirrored
+    document is shown only to the readers its list admits and a decision row to every
+    reader of the namespace, and a source assigned to a worker subject is written by that
+    subject's uploads: neither is mined, whatever the row holds."""
+    if not (served(src) and src.mine_decisions):
+        return False
     from server.knowledge.domain import rolling  # rolling imports this module
 
-    return served(src) and src.mine_decisions and rolling.rolling_of(src) is None
+    return rolling.rolling_of(src) is None or bool(src.mining_enabled_at)
 
 
 def mirror_synced(src: KnowledgeSource) -> bool:
@@ -2042,6 +2057,18 @@ def paused_option(options: Mapping[str, Any]) -> bool:
     """Whether a native row's stored options pause its sync: true alone does, so options
     that do not read pause nothing."""
     return options.get(PAUSED) is True
+
+
+# The key of a native source's stored options that records when an admin turned mining on
+# for it while it was rolling (`KnowledgeSource.mining_enabled_at`); written only when set,
+# and only once every live process runs ROLLING_MINING_MIGRATION.
+MINING_ENABLED_AT = "mining_enabled_at"
+
+
+def mining_enabled_option(options: Mapping[str, Any]) -> str:
+    """A native row's stored `MINING_ENABLED_AT`: an ISO time, else ''."""
+    value = options.get(MINING_ENABLED_AT)
+    return value if isinstance(value, str) else ""
 
 
 def takes_recheck(src: KnowledgeSource) -> bool:
@@ -2690,6 +2717,7 @@ __all__ = [
     "MAX_TEAMS",
     "MAX_WALK_FOLDERS",
     "MAX_WORKSPACES",
+    "MINING_ENABLED_AT",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "NOTION_EXCLUSIONS",
@@ -2718,6 +2746,7 @@ __all__ = [
     "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
+    "ROLLING_MINING_MIGRATION",
     "ROW_KINDS",
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
@@ -2790,6 +2819,7 @@ __all__ = [
     "meeting_id_of",
     "max_items",
     "mines",
+    "mining_enabled_option",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",

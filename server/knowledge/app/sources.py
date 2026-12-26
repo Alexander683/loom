@@ -2131,6 +2131,7 @@ async def handle_knowledge_source_list(
                     assignment=assignment,
                 ),
                 mine_decisions=domain.mines(s),
+                mining_enabled_at=_mining_shown(s),
                 discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
@@ -2737,6 +2738,7 @@ async def handle_knowledge_source_inspect(
                 assignment=assignment,
             ),
             mine_decisions=domain.mines(src),
+            mining_enabled_at=_mining_shown(src),
             discover_org_wide=src.discover_org_wide,
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
@@ -3325,6 +3327,12 @@ async def _add_shared(
 
     await require_source_admin(input.org, input.namespace)
     mine = _mined_on_add(input, kind, options)
+    mining_at = await _mining_enabled_at(
+        rolling.window_of(kind, options),
+        input.mine_decisions if "mine_decisions" in input.model_fields_set else None,
+        "",
+        dry_run=input.dry_run,
+    )
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
     if kind == "linear":
@@ -3385,6 +3393,7 @@ async def _add_shared(
         config=config,
         items=items,
         mine_decisions=mine,
+        mining_enabled_at=mining_at,
         repo=repo,
         kind_options=_options_probed(input, kind, options, probe),
         rate_budget=budget,
@@ -4400,10 +4409,11 @@ async def _update(
     sent = _update_sent(src, input.kind_options)
     config = await _config_change(src, input.config) if input.config is not None else None
     options = _update_options(src, sent)
-    if input.mine_decisions and rolling.window_of(src.kind, options) is not None:
-        # On the options the update leaves: a terms attestation sent beside it can lift
-        # the window.
-        raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
+    # On the options the update leaves: a terms attestation sent beside it can lift the
+    # window, and a shorter window can fall below a mined source's least.
+    mining_at = await _mining_enabled_at(
+        rolling.window_of(src.kind, options), input.mine_decisions, src.mining_enabled_at
+    )
     if sent:
         await _require_kind_options_settable(src, sent, options)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
@@ -4440,6 +4450,7 @@ async def _update(
         plan is None
         and not links.write
         and input.mine_decisions in (None, src.mine_decisions)
+        and mining_at == src.mining_enabled_at
         and repo in (None, src.repo)
         and options == src.kind_options
         and config is None
@@ -4454,6 +4465,7 @@ async def _update(
         sent,
         config.config if config is not None else None,
         completed,
+        mining_at,
     )
     if window := mode_advice.applied_window(src, updated):
         await mode_advice.clear(updated, window)  # a rolling source's window is its mode
@@ -5040,6 +5052,7 @@ def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[st
         "include": _answered_include(src),
         "config": domain.answered_config(src),
         "repo": src.repo,
+        "mining_enabled_at": _mining_shown(src),
         **options_shown(src),
         "recording_links": recording_links,
     }
@@ -5143,13 +5156,15 @@ async def _commit_update(
     sent: Mapping[str, Any],
     config: dict[str, Any] | None = None,
     completed: Mapping[str, Any] | None = None,
+    mining_at: str = "",
 ) -> tuple[KnowledgeSource, _Change]:
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, a recording source's `config` when given, and its
     switches, the `sent` kind options among them, each one the handler `completed` after
-    its probe as completed (an attestation with the hash of what it covers), a tracker
-    source's lifecycle options refused on items that read no team. Returns the source as
-    written and the items added and removed."""
+    its probe as completed (an attestation with the hash of what it covers), and a sent
+    mining switch with `mining_at` (`_mining_enabled_at`), a tracker source's lifecycle
+    options refused on items that read no team. Returns the source as written and the
+    items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -5183,7 +5198,9 @@ async def _commit_update(
         if links.write:
             await _write_recording_links(fresh, links.value)
         if input.mine_decisions is not None:
-            updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
+            updated = dataclasses.replace(
+                updated, mine_decisions=input.mine_decisions, mining_enabled_at=mining_at
+            )
         if repo is not None:
             updated = dataclasses.replace(updated, repo=repo)
         if sent:
@@ -5228,7 +5245,7 @@ async def _commit_update(
 
 def _switches(src: KnowledgeSource) -> tuple[Any, ...]:
     """The columns an update sets with no item change."""
-    return (src.mine_decisions, src.repo, src.kind_options)
+    return (src.mine_decisions, src.mining_enabled_at, src.repo, src.kind_options)
 
 
 async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSource:
@@ -5377,27 +5394,52 @@ def _registered(
         raise
 
 
-# Why a rolling source is not mined: a decision outlives the copy it was mined from.
-_ROLLING_MINED = (
-    "mine_decisions: a rolling Drive source's copies are derived again within its "
-    "rolling_days window and a decision would outlive them, so its documents are not mined"
-)
-
-
 def _mined_on_add(input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any]) -> bool:
     """Whether a source added with `options` is mined, as the add stores it and its audit
-    row records it: as sent, and off for a rolling source, which refuses it sent on."""
+    row records it: as sent, and for a rolling source only when sent on, since the default
+    never turns mining on for one."""
     if rolling.window_of(kind, options) is None:
         return input.mine_decisions
-    if input.mine_decisions and "mine_decisions" in input.model_fields_set:
-        raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
-    return False
+    return input.mine_decisions and "mine_decisions" in input.model_fields_set
+
+
+async def _mining_enabled_at(
+    window: rolling.Rolling | None, sent: bool | None, stored: str, *, dry_run: bool = False
+) -> str:
+    """The `mining_enabled_at` a source keeps after a call that sends `mine_decisions` as
+    `sent` (None: not sent), under `window`, its window after the call (None: not
+    rolling), from the `stored` one: '' once mining is turned off; for an explicit `true`
+    on a rolling source that holds none, now, once every live process keeps none of its
+    decisions past the window (ROLLING_MINING_MIGRATION; a dry run writes nothing, so it
+    does not wait); else `stored`. A rolling source that mines needs a window of at least
+    `rolling.MINING_MIN_DAYS`, so each decision's stamp falls well after its copy was
+    derived."""
+    if sent is False:
+        return ""
+    turning_on = bool(sent) and window is not None and not stored
+    if window is not None and (turning_on or stored) and window.days < rolling.MINING_MIN_DAYS:
+        raise BadConfigError(
+            "mine_decisions: a rolling source mines only with a window of at least "
+            f"{rolling.MINING_MIN_DAYS} days; this source keeps copies {window.days} days",
+            reason="mine_decisions",
+        )
+    if not turning_on:
+        return stored
+    if not dry_run:
+        await machines.require_fleet(ch.get_client(), domain.ROLLING_MINING_MIGRATION)
+    return utc_now().isoformat()
+
+
+def _mining_shown(src: KnowledgeSource) -> str:
+    """An entry's `mining_enabled_at`: when mining was turned on for a source that mines
+    (`domain.mines`), else ''."""
+    return src.mining_enabled_at if domain.mines(src) else ""
 
 
 def _require_mined(src: KnowledgeSource, mine_decisions: bool | None) -> None:
     """Refuse turning mining on for a source this build never mines (`domain.mines`): one
-    not shown to every reader of its namespace. A rolling one is refused on the kind
-    options the update leaves it with, once they are parsed (`_update`)."""
+    not shown to every reader of its namespace. A rolling one is judged on the kind
+    options the update leaves it with, once they are parsed (`_mining_enabled_at`)."""
     if not mine_decisions or domain.served(src):
         return
     if domain.is_assigned(src):

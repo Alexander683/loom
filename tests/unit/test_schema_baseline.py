@@ -549,6 +549,7 @@ def test_the_journal_files() -> None:
         "442_memory_vector_key_leg.sql",
         "443_answer_feedback.sql",
         "454_terms_attestation_gate.sql",
+        "460_rolling_mining_gate.sql",
     ]
 
 

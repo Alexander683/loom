@@ -124,6 +124,7 @@ import {
   unshareFields,
   unshareLine,
   unshareSeconds,
+  underWindow,
   transcriptionLines,
   type KnowledgeSourceTranscription,
   windowDaysProblem,
@@ -1258,12 +1259,35 @@ describe("the comments choice", () => {
 describe("a rolling Drive source", () => {
   const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace", mine_decisions: true } as const;
 
-  it("is every Drive source but one assigned to a worker subject, and has no mining switch", () => {
+  it("is every Drive source but one assigned to a worker subject, and has a mining switch", () => {
     expect(isRolling({ kind: "gdrive" })).toBe(true);
     expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
     expect(isRolling({ kind: "notion" })).toBe(false);
-    expect(hasMiningSwitch(shared)).toBe(false);
-    expect(hasMiningSwitch({ ...shared, kind: "notion" })).toBe(true);
+    expect(hasMiningSwitch(shared)).toBe(true);
+    expect(hasMiningSwitch({ ...shared, mine_decisions: false })).toBe(true);
+    expect(hasMiningSwitch({ ...shared, access: "owner" })).toBe(false);
+  });
+
+  it("is under its window unless an attested source sets none", () => {
+    const attested = "2026-01-05T00:00:00+00:00";
+    expect(underWindow({ kind: "gdrive" })).toBe(true);
+    expect(underWindow({ kind: "gdrive", terms_attested_at: attested })).toBe(false);
+    expect(underWindow({ kind: "gdrive", terms_attested_at: attested, kind_options: { rolling_days: 90 } })).toBe(true);
+    expect(underWindow({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
+    expect(underWindow({ kind: "notion" })).toBe(false);
+  });
+
+  // The server mines a rolling source only when the add sends mining on, and any other
+  // source unless it sends mining off.
+  it("sends mining on an add only when it differs from the server's default", () => {
+    const drive = { ...emptySourceForm(), name: "decks", folders: FOLDER, credential: "{}" };
+    expect(sourceAddBody("o", "n", drive, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...drive, mineDecisions: false }, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...drive, mineRolling: true }, true)).toMatchObject({ mine_decisions: true });
+    const notion = { ...drive, kind: "notion" as const, pages: PAGE };
+    expect(sourceAddBody("o", "n", notion, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...notion, mineRolling: true }, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...notion, mineDecisions: false }, true)).toMatchObject({ mine_decisions: false });
   });
 
   it("answers its window only where the server states it", () => {

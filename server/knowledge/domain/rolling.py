@@ -13,6 +13,12 @@ rolling (`rolling_since`): a copy derived before that is due at a point of the f
 derived again over that span rather than at once. A change of window applies to every
 copy from its own derivation, so a shorter one never makes a copy due or expire later.
 
+A rolling source is mined for decisions only once an admin turns mining on for it
+(`sources.mines`). Before it mines a copy, the sync worker records the copy's revision and
+derivation time (`MINED_KEY`, `record_mined`), and the governance pass stamps each
+decision edge citing that revision once it is due (`decision_due`), so the decision
+cascade has purged the decision, confirmed or not, before the copy's window ends.
+
 The governance pass removes every copy, retired copy and older version that reached its
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
@@ -24,7 +30,7 @@ says what those rows keep and what removes them.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
@@ -47,6 +53,14 @@ MAX_ATTESTED_DAYS: Final = 365  # not a setting: wire contract with a terms atte
 # not a setting: how long past its re-derive age a copy may wait for its turn before its
 # source counts as overdue
 ALERT_GRACE: Final = timedelta(hours=2)
+# not a setting: how long before a copy's expire age the decisions mined from it are
+# stamped, so the decision cascade deletes them and their vectors before then: its forced
+# sweep (6 h), the purge's bound (22 h) and a governance sweep's interval
+DECISION_LEAD: Final = timedelta(hours=30)
+# not a setting: the shortest window a mined source may keep, so a decision's stamp falls
+# well after its copy was derived (the expire age less DECISION_LEAD is 42 h or more)
+MINING_MIN_DAYS: Final = 4
+MINED_MAX: Final = 4  # not a setting: the mined revision ranges kept per address
 # The `source_terms` stamp of a copy derived under a rolling window.
 TERMS: Final = "rolling"
 # The source's options, in its `kind_options`.
@@ -80,6 +94,13 @@ DECISIONS_DONE_KEY: Final = "rolling_decisions_done"
 DECISIONS_HELD_KEY: Final = "rolling_decisions_held"
 DECISIONS_AFTER_KEY: Final = "rolling_decisions_after"
 REMOVED_DONE_KEY: Final = "rolling_removed_done"
+# The copy revisions the sync worker mined, a document map: address -> [[first revision,
+# last revision, derived at], ...], oldest first (`record_mined`).
+MINED_KEY: Final = "rolling_mined"
+# Whether, once every live process keeps no confirmed decision under a provider's terms,
+# a stamping read every edge citing the source in its window; False while one is under
+# way, so `DECISIONS_AFTER_KEY` is its position.
+TERMS_SWEPT_KEY: Final = "rolling_terms_swept"
 
 # Why a store outside the two purge maps (`document_purge.PURGED_TABLES`, the decision
 # purge's tables) needs no step to keep text derived from a rolling copy within the window.
@@ -169,6 +190,8 @@ def cleared() -> dict[str, Any]:
         DECISIONS_HELD_KEY: [],
         DECISIONS_AFTER_KEY: [],
         REMOVED_DONE_KEY: False,
+        MINED_KEY: {},
+        TERMS_SWEPT_KEY: False,
     }
 
 
@@ -315,6 +338,67 @@ def expired_map(detail: Mapping[str, Any], window: Rolling) -> dict[str, str]:
     return {str(k): v for k, v in stored.items() if isinstance(v, str)}
 
 
+def decision_due(derived_at: datetime, window: Rolling) -> datetime:
+    """When the extractor's edges citing a copy derived at `derived_at` are stamped:
+    `DECISION_LEAD` before its expire age, so the cascade has deleted the decisions mined
+    from it and their vectors before the copy's window ends."""
+    return derived_at + window.expire_age - DECISION_LEAD
+
+
+def mined_at(derived_at: datetime | None, since: datetime | None) -> datetime | None:
+    """The derivation time a mined copy is recorded at: its own (`derived_at`), or for a
+    legacy copy, derived before the source began rolling at `since` or naming no time,
+    `since`, from which `Clock.due` counts its age; None when neither is known."""
+    return (
+        derived_at if derived_at is not None and (since is None or derived_at >= since) else since
+    )
+
+
+Mined = tuple[int, int, datetime]
+
+
+def mined_ranges(stored: object) -> list[Mined]:
+    """An address's well-formed `MINED_KEY` entries as (first revision, last revision,
+    derived at), oldest first."""
+    found: list[Mined] = []
+    for entry in stored if isinstance(stored, list) else ():
+        if not (isinstance(entry, list) and len(entry) == 3):
+            continue
+        first, last, at = entry[0], entry[1], parse_iso_aware(entry[2])
+        if type(first) is int and type(last) is int and first <= last and at is not None:
+            found.append((first, last, at))
+    return sorted(found, key=lambda m: m[0])
+
+
+def stored_ranges(ranges: Sequence[Mined]) -> list[list[Any]]:
+    """`ranges` as `MINED_KEY` stores them."""
+    return [[first, last, at.isoformat()] for first, last, at in ranges]
+
+
+def record_mined(ranges: Sequence[Mined], revision: int, derived_at: datetime) -> list[Mined]:
+    """`ranges` with the copy at `revision`, derived at `derived_at`, added, unless a range
+    holds it already. Past `MINED_MAX` the two oldest merge into one from the first
+    revision of the older to the last of the newer, at the earlier derivation time, so each
+    revision they held comes due no later than its own time."""
+    if any(first <= revision <= last for first, last, _at in ranges):
+        return list(ranges)
+    out = sorted([*ranges, (revision, revision, derived_at)], key=lambda m: m[0])
+    while len(out) > MINED_MAX:
+        (first, _, at0), (_, last, at1) = out[0], out[1]
+        out[:2] = [(first, last, min(at0, at1))]
+    return out
+
+
+def due_at(ranges: Sequence[Mined], revision: int, window: Rolling, now: datetime) -> datetime:
+    """When an edge citing the copy at `revision` is stamped: `decision_due` of the range
+    holding it, else `now`: an edge mined before mining was turned on, or whose range was
+    dropped once due."""
+    for first, last, at in ranges:
+        if first <= revision <= last:
+            return decision_due(at, window)
+    return now
+
+
 def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
     """Whether a document may be a copy of a rolling source: one stamped `source_terms:
     rolling`, or any copy of a rolling kind (`rolling_kind`), since one derived before the
@@ -344,6 +428,7 @@ __all__ = [
     "ATTESTATION_KEY",
     "CEILING_DAYS",
     "DAYS_KEY",
+    "DECISION_LEAD",
     "DECISIONS_AFTER_KEY",
     "DECISIONS_DONE_KEY",
     "DECISIONS_HELD_KEY",
@@ -353,6 +438,9 @@ __all__ = [
     "EXPIRY_SWEPT_KEY",
     "MAX_AGE_KEY",
     "MAX_ATTESTED_DAYS",
+    "MINED_KEY",
+    "MINED_MAX",
+    "MINING_MIN_DAYS",
     "MIN_DAYS",
     "NEVER_WRITTEN",
     "NO_COPY_TEXT",
@@ -366,18 +454,26 @@ __all__ = [
     "SINCE_KEY",
     "SWEPT_KEY",
     "TERMS",
+    "TERMS_SWEPT_KEY",
     "Clock",
     "Due",
+    "Mined",
     "Rolling",
     "attested",
     "cleared",
     "clock",
+    "decision_due",
     "document_rolling",
+    "due_at",
     "expired_map",
     "may_be_rolling",
+    "mined_at",
+    "mined_ranges",
     "rolling_kind",
+    "record_mined",
     "rolling_of",
     "rung_of",
     "spread",
+    "stored_ranges",
     "window_of",
 ]
