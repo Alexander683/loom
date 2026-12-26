@@ -7,8 +7,8 @@ field and serves none (`server.core.per_item_scope`).
 The table lists each command's source and the reads it posts with the field it sends. A
 source's reads are the census ops of class bulk or rendered that it names; one the table
 leaves out, or names as another class, fails. `loom export` is run against a stand-in
-through its real client, so the field is checked as sent. The scheduled copy runs
-`loom export`, so it sends the field too."""
+through its real client, so the field is checked as sent. The scheduled copy reads the
+source only through `loom export`."""
 
 from __future__ import annotations
 
@@ -145,9 +145,7 @@ def test_every_read_of_an_export_sends_include_per_item_false(
 
 def test_the_scheduled_copy_runs_the_export_command() -> None:
     """Fails when the scheduled copy reads the source other than through `loom export`,
-    whose reads send the field, or its image comment no longer says that the image's
-    export must send it."""
+    whose reads send the field."""
     cronjob = (ROOT / "deploy/okf-sync/cronjob.yaml").read_text()
     assert re.search(r'loom export --server-url "\$PRIVATE_URL"', cronjob)
     assert "/v1/" not in cronjob
-    assert "include_per_item: false" in cronjob

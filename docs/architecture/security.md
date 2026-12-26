@@ -4225,14 +4225,14 @@ caller's hands, and a restore would serve each row by those entries alone. Its r
 read under `per_item_ceiling(Rows.NONE)`
 ([snapshots, restores and transfers](labels.md#snapshots-restores-and-transfers)).
 
-A publication command of an earlier release sends no `include_per_item`, and a bulk read
-that does not send it serves its caller's own per-item rows
-([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
-Such a command can carry into what it publishes a row its own principal wrote after an
-admitted read of an item, as an earlier release's `loom export` carries one into its
-bundle. This release's publication commands send `false` on every bulk read they make,
-or read a rendered block, which holds no per-item row (`decision.pr_block`,
-`memory.instructions_plan`), and a unit test pins each command and the reads it posts.
+Loom's publication commands write what they read where no per-item check runs: a bundle,
+a pull request's description, a repository's instruction files. They send
+`include_per_item: false` on every bulk read they make, or read a rendered block, which
+holds no per-item row whatever the call sends
+([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)):
+`loom export` posts bulk reads, `loom pr decisions` and the plugins' `loom-pr-decisions`
+read `decision.pr_block`, and the plugins' `loom-instructions` reads
+`memory.instructions_plan`. A unit test pins each command and the reads it posts.
 
 ## Prompt safety
 

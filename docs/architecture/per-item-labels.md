@@ -26,11 +26,13 @@ alternatives not taken; [labels](labels.md) holds the mechanism.
   its person, served to that person alone, or withheld for a writer with no person. A
   label past its item bound is kept or refused. The answer says how each row was stored
   ([outcomes](labels.md#outcomes)).
-- **Reads.** Each content op is in one of four classes. A read by key, address or question
-  serves what the caller's check admits; a bulk read serves no item and only the caller's
-  own rows unless it asks; a recall read serves none unless it asks; a rendered block
+- **Reads.** Each content op is in one of four classes, which decide the items a call
+  serves when it does not ask: a read by key, address or question serves every item the
+  caller's check admits, a bulk read and a recall read serve none, and a rendered block
   serves none whatever it asks
   ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
+  A row carrying items is served only by a read that serves its items, so a read that
+  serves no item serves no such row, its writer's included.
 - **Surfaces with no reader to check.** A surface whose output reaches readers Loom cannot
   check one by one serves no row carrying items: the SQL views and memory webhooks by the
   row's shadow namespace, the pull request block and the instructions plan by their

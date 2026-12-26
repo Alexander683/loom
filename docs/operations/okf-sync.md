@@ -314,24 +314,6 @@ export's own token or login wrote is no exception. The bundle is still marked co
 the next `loom import --prune` withdraws the copy of a key whose current version came to
 carry an item since an earlier run, as it withdraws the copy of a deleted row.
 
-When the server counts them, the summary line says how many rows the listing left out
-this way:
-
-```text
-wrote 498 concepts, 12 typed edges read to /tmp/bundle (0 new files, 2 changed, 503 unchanged, 0 removed), 2 rows left out as restricted (drew on items only some readers may open)
-```
-
-It counts only the rows every item's list lets the caller read, so for a caller the lists
-leave out the line reads the same whether or not the namespace holds any, and it names no
-item. No file of the bundle holds the count.
-
-An earlier release's `loom export` sends no `include_per_item`, and a bulk read that does
-not send it serves its caller's own rows
-([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
-Such an export can carry into the bundle a row its own token or login wrote after reading
-an item. The job runs the `loom export` of the image `deploy/okf-sync/cronjob.yaml` pins,
-so pin one whose export sends the field.
-
 ## Network
 
 The NetworkPolicy allows no ingress. Egress is limited to DNS, the private Loom's web pods
