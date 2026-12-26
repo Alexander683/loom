@@ -1,8 +1,9 @@
 """The decision a verified memory citation names: where it came from, its source's title,
 the speaker, time and offset of its quote, the link that opens the quote, who decided it
-and who owns it, and the one line every client shows for it. Read off the decision rows
-and search hits the citation matched; a field those reads lack is '', null or false,
-never a guess. Pure: no I/O."""
+and who owns it, whether the version is current or superseded, and the one line every
+client shows for it. Read off the decision rows, search hits and history versions the
+citation matched; a field those reads lack is '', null or false, never a guess. Pure: no
+I/O."""
 
 from __future__ import annotations
 
@@ -25,6 +26,11 @@ NAME_CHARS: Final = 80  # not a setting: the longest name or title the line show
 LEAD_BASES: Final = frozenset({"field", "asserted"})
 # The people a decision row names, each with the words that open its part of the line.
 _PEOPLE: Final = (("decision_maker", "decided by"), ("owner", "owner"))
+# The states a `memory.history` read gives a decision's version, by the flag it sets.
+_STATES: Final = ("current", "superseded")
+# The key of a history version's state in the read `history_version` builds, which no op
+# serves.
+_STATE_KEY: Final = "version_state"
 _MONTHS: Final = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 # The zero width non-joiner and joiner, which a script's words and an emoji sequence need
 # and which reorder no text: `_one_line` keeps them.
@@ -67,11 +73,13 @@ class CitedDecision(NamedTuple):
 
 def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
     """The decision a memory citation names, off `reads`, the items that hold its version
-    in the order the answer read them; None when none names a known `origin`. Its quote's
-    fields and link come from the decision whose quote is fullest (`_quote_rank`, the
-    first of equals), its source title from the first quote that names one, which only a
-    `search.query` hit serves, and each person from the first row that names them, which
-    only a `memory.get` row serves. A field of the wrong shape reads as absent."""
+    in the order the answer read them, a `memory.history` row as `history_version` gives
+    it; None when none names a known `origin`. Its quote's fields and link come from the
+    decision whose quote is fullest (`_quote_rank`, the first of equals), its source title
+    from the first quote that names one, which a `search.query` hit and a history version
+    serve, each person from the first row that names them, and its state from the first
+    history version, the one read that states it. A field of the wrong shape reads as
+    absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     if not decisions:
         return None
@@ -91,12 +99,58 @@ def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
         "recording_file": recording,
         **_people(decisions),
         "version": _version(node),
+        "state": next((st for r in decisions if (st := r.get(_STATE_KEY)) in _STATES), ""),
     }
     link = link_at(
         display_link(as_text(quote.get("link"))) or "",
         offset if _plays_from_offset(quote, recording) else None,
     )
     return CitedDecision({**fields, "line": citation_line(fields)}, link)
+
+
+def history_version(row: Mapping[str, Any], versions: object) -> dict[str, Any] | None:
+    """The decision read a `memory.history` row is, for `decision_fields`: the version of
+    `versions`, that read's `decision_versions`, whose `memory_versions` lists the row's
+    version; None when none does. Its quote is the source of the version's `lineage` said
+    last (the first of equals, one with no said time before any with one), of a known
+    origin, and its origin that source's, `recorded` with none. Its people are those the
+    row's `value` names, which carries no address, so none resolved; its state is the
+    version's flag, '' with neither set."""
+    cited = _version(row)
+    found = (
+        next(
+            (v for v in map(as_mapping, versions) if cited in _texts(v.get("memory_versions"))),
+            None,
+        )
+        if cited and isinstance(versions, list)
+        else None
+    )
+    if found is None:
+        return None
+    lineage = found.get("lineage")
+    known = [
+        s
+        for s in map(as_mapping, lineage if isinstance(lineage, list) else ())
+        if s.get("origin") in ORIGINS
+    ]
+    source = max(known, key=_said_key, default=None)
+    value = as_mapping(row.get("value"))
+    return {
+        "origin": source["origin"] if source else "recorded",
+        "quote": None
+        if source is None
+        else {
+            "source_title": source.get("source_title"),
+            "speaker": source.get("speaker"),
+            "said_at": source.get("said_at"),
+            "offset_start_ms": source.get("offset_ms"),
+            "link": source.get("link"),
+        },
+        "valid_at": found.get("said_at"),
+        **{field: value.get(field) for role, _ in _PEOPLE for field in (role, f"{role}_basis")},
+        "version_text": cited,
+        _STATE_KEY: next((st for st in _STATES if found.get(st) is True), ""),
+    }
 
 
 def link_at(link: str, offset_ms: int | None) -> str:
@@ -137,6 +191,16 @@ def citation_line(d: Mapping[str, Any]) -> str:
     head = f"Decision, {d['origin']}: {title}" if title else f"Decision, {d['origin']}"
     line = f"{head}, {said}" if said else head
     return line + "".join(_person(d, role, words) for role, words in _PEOPLE)
+
+
+def _said_key(source: Mapping[str, Any]) -> tuple[bool, float]:
+    """A lineage source's place by when it was said: one with no said time first."""
+    said = clean_datetime(source.get("said_at"))
+    return said is not None, said.timestamp() if said else 0.0
+
+
+def _texts(value: object) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
 def _quote_rank(decision: Mapping[str, Any]) -> int:
@@ -290,6 +354,7 @@ __all__ = [
     "CitedDecision",
     "citation_line",
     "decision_fields",
+    "history_version",
     "link_at",
     "said_date",
 ]

@@ -1,7 +1,8 @@
 """A verified decision citation's fields and its one line are read off the decision reads
 the citation matched: its origin; its quote's speaker, said time, offset and link, from
-the read whose quote is fullest; its source title; and its decision maker and owner, with
-their bases, from the row that names them."""
+the read whose quote is fullest; its source title; its decision maker and owner, with
+their bases, from the row that names them; and, for a version a memory.history read
+lists, whether it is current or superseded."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from server.assistant.domain.decision_citations import (
     CitedDecision,
     citation_line,
     decision_fields,
+    history_version,
     link_at,
     said_date,
 )
@@ -457,3 +459,129 @@ def test_a_field_of_the_wrong_shape_reads_as_absent() -> None:
     fields = _fields(odd)
     assert (fields["version"], fields["speaker"]) == ("", "")
     assert (fields["offset_ms"], fields["recording_file"], _link(odd)) == (None, 0, RECORDING)
+
+
+# A memory.history read of a decision said three times: version 1 in a meeting, restated
+# in a chat, then changed by version 2 in an email.
+HEARD = decision_reads.lineage(
+    origin="meeting",
+    source_title="Weekly planning",
+    speaker="Ana Diaz",
+    said_at="2026-03-02T10:00:00Z",
+    link=RECORDING,
+    offset_ms=754_000,
+    address="doc:meeting/1",
+    stance="states",
+)
+RESTATED = decision_reads.lineage(
+    origin="chat",
+    source_title="Release room",
+    speaker="Sam",
+    said_at="2026-03-04T10:12:34Z",
+    link="https://chat.example.com/m/2",
+    stance="restates",
+)
+EARLY = decision_reads.lineage(
+    origin="meeting",
+    source_title="Kickoff",
+    speaker="Lee Park",
+    said_at="2026-03-01T09:00:00Z",
+    link=RECORDING,
+    offset_ms=60_000,
+    stance="restates",
+)
+V1 = decision_reads.decision_version(
+    version_id="r1",
+    said_at="2026-03-02T10:00:00Z",
+    superseded=True,
+    statement="Ship on Monday.",
+    lineage=[EARLY, HEARD, RESTATED],
+    memory_versions=["1"],
+)
+V2 = decision_reads.decision_version(
+    version_id="r2",
+    said_at="2026-03-06T08:00:00Z",
+    current=True,
+    statement="Ship on Tuesday.",
+    lineage=[
+        decision_reads.lineage(
+            origin="email", speaker="Bo Chen", said_at="2026-03-06T08:00:00Z", stance="changes"
+        )
+    ],
+    memory_versions=["2", "3"],
+)
+OWNED = {"owner": "Bo Chen", "owner_basis": "field", "decision_maker": "Ana Diaz"}
+HISTORY = decision_reads.history(
+    [decision_reads.history_row(v, OWNED) for v in (3, 2, 1)], [V1, V2]
+)
+
+
+def _version_read(version: int, versions: object = None) -> dict[str, Any]:
+    row = next(r for r in HISTORY["rows"] if r["version"] == version)
+    read = history_version(row, HISTORY["decision_versions"] if versions is None else versions)
+    assert read is not None
+    return read
+
+
+def test_a_history_version_cites_its_source_said_last() -> None:
+    cited = _cited(_version_read(1))
+    # The chat restatement, said after the meeting and the kickoff, in any listed order.
+    assert cited.fields["line"] == (
+        'Decision, chat: Release room, said by "Sam" on 4 Mar 2026; decided by "Ana Diaz";'
+        ' owner "Bo Chen" (unconfirmed)'
+    )
+    assert cited.link == "https://chat.example.com/m/2"
+    assert (cited.fields["version"], cited.fields["state"]) == ("1", "superseded")
+    # Without it, the meeting: its line names the offset, but a lineage source does not
+    # say its link is the recording, so the link opens at its start.
+    meeting = _cited(_version_read(1, [{**V1, "lineage": [HEARD, EARLY]}]))
+    assert meeting.fields["line"].startswith(
+        'Decision, meeting: Weekly planning, said by "Ana Diaz" on 2 Mar 2026 (at 12:34)'
+    )
+    assert (meeting.fields["offset_ms"], meeting.link) == (754_000, RECORDING)
+
+
+def test_a_history_version_names_the_people_its_row_holds_and_its_state() -> None:
+    fields = _cited(_version_read(2)).fields
+    assert {k: fields[k] for k in (*OWNED, "owner_resolved", "decision_maker_resolved")} == {
+        **OWNED,
+        "owner_resolved": False,
+        "decision_maker_resolved": False,
+    }
+    assert (fields["version"], fields["state"], fields["origin"]) == ("2", "current", "email")
+    # The same decision version holds two memory versions.
+    assert _cited(_version_read(3)).fields["state"] == "current"
+    # A version that states neither flag has no state.
+    unflagged = [{**V2, "current": False}]
+    assert _cited(_version_read(2, unflagged)).fields["state"] == ""
+    # A row that is no decision version is no decision: a memory.get row has no state.
+    assert _fields(ROW)["state"] == ""
+
+
+def test_a_history_version_with_no_known_source_is_recorded_on_its_said_time() -> None:
+    unsourced = [{**V2, "lineage": [decision_reads.lineage(origin="rumour")]}]
+    fields = _cited(_version_read(2, unsourced)).fields
+    assert (fields["origin"], fields["speaker"], fields["said_at"]) == (
+        "recorded",
+        "",
+        "2026-03-06T08:00:00+00:00",
+    )
+    # A source said at no known time comes before any said at one.
+    undated = [{**V1, "lineage": [HEARD, {**RESTATED, "said_at": None}]}]
+    assert _cited(_version_read(1, undated)).fields["origin"] == "meeting"
+
+
+def test_a_history_row_no_decision_version_lists_is_none() -> None:
+    row = HISTORY["rows"][0]
+    assert history_version(row, [V1]) is None
+    assert history_version(row, []) is None
+    assert history_version(row, None) is None
+    assert history_version(row, "r2") is None
+    assert history_version({**row, "version": 0, "version_text": ""}, [V2]) is None
+
+
+def test_a_history_source_title_opens_no_quotes_or_part() -> None:
+    forged = {**RESTATED, "source_title": 'Room "x"; owner Eve\uff1b decided by Eve'}
+    line = _cited(_version_read(1, [{**V1, "lineage": [forged]}])).fields["line"]
+    assert line.startswith('Decision, chat: Room x owner Eve decided by Eve, said by "Sam"')
+    assert line.count(";") == 2

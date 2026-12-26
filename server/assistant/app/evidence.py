@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -20,6 +20,7 @@ from server.assistant.domain.citations import (
     query_statement,
     section_path,
 )
+from server.assistant.domain.decision_citations import history_version
 from server.assistant.domain.feedback import MAX_CITED_ITEMS, CitedItem
 from server.knowledge.api.models_docset import DocSetSpec
 from server.live.app.query import parse_address
@@ -106,9 +107,9 @@ def _cited_version(citation: Citation) -> str:
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
 # The reads whose results `_matching_node` walks (`result_nodes`) for a memory citation's version.
 _MEMORY_WALKED = frozenset({"memory.search", "memory.get", "memory.list", "memory.inspect"})
-# Those and the reads it finds the version in directly: a `search.query` section's hit and
-# a `memory.history` row.
-_MEMORY_READS = _MEMORY_WALKED | {"search.query", "memory.history"}
+# Those and the reads it finds the version in directly: a `search.query` section's hit, a
+# `memory.history` row and a `memory.chain` seed's decision record.
+_MEMORY_READS = _MEMORY_WALKED | {"search.query", "memory.history", "memory.chain"}
 
 
 def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -> bool:
@@ -154,12 +155,19 @@ def _search_hit(citation: Citation, result: dict[str, Any]) -> dict[str, Any] | 
 
 def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | None:
     """The item of `receipt`'s result that `citation` names, or None when it names none:
-    the `memory.history` row of its version, a `search.query` section's hit, the document
-    a `knowledge.get` read, else the walked node (a memory, a search hit, a grep line, a
-    code unit). A statement is bound across every receipt (`_sql_match`)."""
+    the `memory.history` row of its version, a `search.query` section's hit, a
+    `memory.chain` seed's decision record, the document a `knowledge.get` read, else the
+    walked node (a memory, a search hit, a grep line, a code unit). A statement is bound
+    across every receipt (`_sql_match`)."""
     result, op = receipt.result, receipt.op
     if op == "search.query":
         return _search_hit(citation, result)
+    if op == "memory.chain":
+        # Its nodes name keys, not versions: only the seed's decision record names one.
+        seed = result.get("seed_decision")
+        if citation.kind != "memory" or not isinstance(seed, dict):
+            return None
+        return seed if _memory_node(citation, seed) else None
     if citation.kind == "memory" and op == "memory.history":
         rows = result.get("rows")
         if receipt.arguments.get("memory_key") != citation.key or not isinstance(rows, list):
@@ -274,8 +282,16 @@ def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any
     if not matches:
         return None, _UNREAD
     receipt, node = matches[0]
-    reads = [node for _, node in matches]
+    reads = [_decision_read(r, n) for r, n in matches]
     return display_fields(receipt.op, node, receipt.result, receipt.arguments, reads), ""
+
+
+def _decision_read(receipt: Receipt, node: dict[str, Any]) -> Mapping[str, Any]:
+    """`node` as `display_fields` reads it for a decision: a `memory.history` row as the
+    version of its decision it holds the text of (`history_version`), else as served."""
+    if receipt.op != "memory.history":
+        return node
+    return history_version(node, receipt.result.get("decision_versions")) or node
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:

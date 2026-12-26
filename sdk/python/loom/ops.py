@@ -10531,6 +10531,7 @@ class AssistantAskOutput(TypedDict, total=False):
     history_used: NotRequired["AssistantHistoryUsed"]
     charts: NotRequired[list["AssistantChart"]]
     charts_dropped: NotRequired[list["ChartDropped"]]
+    decision_history: NotRequired[list["DecisionHistory"]]
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
@@ -10620,6 +10621,7 @@ class CitationDecision(TypedDict, total=False):
     owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     owner_resolved: NotRequired[bool]
     version: NotRequired[str]
+    state: NotRequired[Literal["current", "superseded", ""]]
     line: NotRequired[str]
 
 
@@ -10846,6 +10848,24 @@ class ChartDropped(TypedDict, total=False):
             "screened",
         ]
     ]
+
+
+class DecisionHistory(TypedDict, total=False):
+    "The cited versions of one decision, which the answer's citations name by one memory"
+
+    versions: NotRequired[list["HistoryVersion"]]
+
+
+class HistoryVersion(TypedDict, total=False):
+    "One cited version of a decision in its change history."
+
+    citation: Required[int]
+    memory_key: Required[str]
+    namespace: NotRequired[str]
+    version: NotRequired[str]
+    said_at: NotRequired[str]
+    state: NotRequired[Literal["current", "superseded", ""]]
+    line: NotRequired[str]
 
 
 class AssistantCompletion(TypedDict, total=False):

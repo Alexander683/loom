@@ -47,6 +47,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `history_used` | `AssistantHistoryUsed` | How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. |
 | `charts` | `list[AssistantChart]` | The charts the answer declared over its query results, in order. |
 | `charts_dropped` | `list[ChartDropped]` | The charts it declared and left out, each once, with why. |
+| `decision_history` | `list[DecisionHistory]` | The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default. |
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |

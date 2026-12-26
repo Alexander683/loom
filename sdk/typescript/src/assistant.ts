@@ -149,9 +149,39 @@ export interface CitationDecision {
   ownerResolved: boolean;
   /** The memory version the citation names, as a decimal string. */
   version: string;
+  /** Whether the version is the decision's current one or a later one superseded it, as a
+   *  history read gave it; '' when no read the citation matched says. */
+  state: VersionState;
   /** The line every client shows; each name and title in it is folded to NFKC, without
    *  double quotes, semicolons or their look-alikes, and cut to 80 characters. */
   line: string;
+}
+
+/** Whether a decision's version is its current one or a later one superseded it; '' when
+ *  the read did not say. */
+export type VersionState = "current" | "superseded" | "";
+
+/** One cited version of a decision in its change history. */
+export interface HistoryVersion {
+  /** The 1-based number of the citation it rests on in `citations`. */
+  citation: number;
+  /** The decision's memory key. */
+  memoryKey: string;
+  /** The namespace the version was read in. */
+  namespace: string;
+  /** The memory version cited, as a decimal string. */
+  version: string;
+  /** When the version's quote was said, ISO UTC; '' when unknown. */
+  saidAt: string;
+  /** `current` or `superseded`, as its read gave it; '' when it did not. */
+  state: VersionState;
+  /** The line every client shows: `Version <n>[, <state>]: <decision line>`. */
+  line: string;
+}
+
+/** The cited versions of one decision, in the order they were said. */
+export interface DecisionHistory {
+  versions: HistoryVersion[];
 }
 
 /** One document set a sql citation's statement read: every filter of the set as the op
@@ -356,6 +386,9 @@ export interface AssistantAnswer {
    *  shared conversations) or `unavailable` (the screen could not run); '' when it did
    *  not, and from an older server. */
   screenWithheld: string;
+  /** The change history of each decision it cites two or more versions of, in the order of
+   *  its first citation; [] from an older server. */
+  decisionHistory: DecisionHistory[];
 }
 
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
@@ -537,6 +570,7 @@ export function assistantChat(transport: Transport): AssistantChat {
         charts: [],
         chartsDropped: [],
         screenWithheld: "",
+        decisionHistory: [],
       };
       // What the answer echoed of what it read, as the server sent it.
       const echo: Record<string, unknown> = {};
@@ -781,8 +815,34 @@ function decisionOf(d: Record<string, unknown>): CitationDecision {
     ownerBasis: text(d.owner_basis),
     ownerResolved: d.owner_resolved === true,
     version: text(d.version),
+    state: stateOf(d.state),
     line: text(d.line),
   };
+}
+
+/** A version's state as the server sent it; '' for one this SDK does not know. */
+function stateOf(v: unknown): VersionState {
+  return v === "current" || v === "superseded" ? v : "";
+}
+
+/** A change history as the server sent it; a version that names no citation is skipped. */
+function historyOf(h: Record<string, unknown>): DecisionHistory {
+  const versions = (Array.isArray(h.versions) ? h.versions : []).filter(isObject).flatMap((v) =>
+    typeof v.citation === "number" && Number.isInteger(v.citation) && v.citation >= 1
+      ? [
+          {
+            citation: v.citation,
+            memoryKey: text(v.memory_key),
+            namespace: text(v.namespace),
+            version: text(v.version),
+            saidAt: text(v.said_at),
+            state: stateOf(v.state),
+            line: text(v.line),
+          },
+        ]
+      : [],
+  );
+  return { versions };
 }
 
 /** A chart as the server sent it; null when it is malformed. */
@@ -887,6 +947,9 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
       .flatMap((d) =>
         typeof d.title === "string" && typeof d.reason === "string" ? [{ title: d.title, reason: d.reason }] : [],
       );
+    answer.decisionHistory = (Array.isArray(event.decision_history) ? event.decision_history : [])
+      .filter(isObject)
+      .map(historyOf);
     return "";
   }
   // One chart per event, in the order the answer declared them; a malformed one is skipped.

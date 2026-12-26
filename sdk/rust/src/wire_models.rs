@@ -16311,6 +16311,17 @@ pub enum CitationDecisionOwnerBasis {
     VSelf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDecisionState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "")]
+    Empty,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CitationDecision {
@@ -16339,6 +16350,8 @@ pub struct CitationDecision {
     pub owner_resolved: bool,
     #[serde(default = "default_citation_decision_version")]
     pub version: String,
+    #[serde(default = "default_citation_decision_state")]
+    pub state: CitationDecisionState,
     #[serde(default = "default_citation_decision_line")]
     pub line: String,
 }
@@ -16488,6 +16501,41 @@ pub struct ChartDropped {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum HistoryVersionState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HistoryVersion {
+    pub citation: Integer,
+    pub memory_key: String,
+    #[serde(default = "default_history_version_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_history_version_version")]
+    pub version: String,
+    #[serde(default = "default_history_version_said_at")]
+    pub said_at: String,
+    #[serde(default = "default_history_version_state")]
+    pub state: HistoryVersionState,
+    #[serde(default = "default_history_version_line")]
+    pub line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionHistory {
+    #[serde(default = "default_decision_history_versions")]
+    pub versions: Vec<HistoryVersion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum AssistantCompletionCostStatus {
     #[serde(rename = "reported")]
     Reported,
@@ -16594,6 +16642,8 @@ pub struct AssistantAskOutput {
     pub charts: Vec<AssistantChart>,
     #[serde(default = "default_assistant_ask_output_charts_dropped")]
     pub charts_dropped: Vec<ChartDropped>,
+    #[serde(default = "default_assistant_ask_output_decision_history")]
+    pub decision_history: Vec<DecisionHistory>,
     #[serde(default = "default_assistant_ask_output_completion")]
     pub completion: Option<AssistantCompletion>,
     #[serde(default = "default_assistant_ask_output_namespaces_read")]
@@ -165700,6 +165750,9 @@ fn default_citation_decision_owner_resolved() -> bool {
 fn default_citation_decision_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_citation_decision_state() -> CitationDecisionState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_citation_decision_line() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -165746,6 +165799,27 @@ fn default_assistant_ask_output_charts() -> Vec<AssistantChart> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_assistant_ask_output_charts_dropped() -> Vec<ChartDropped> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_history_version_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_history_version_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_history_version_said_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_history_version_state() -> HistoryVersionState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_history_version_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_history_versions() -> Vec<HistoryVersion> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_assistant_ask_output_decision_history() -> Vec<DecisionHistory> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_assistant_usage_reasoning() -> Option<Integer> {

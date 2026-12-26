@@ -75,8 +75,9 @@ class AssistantCitation:
 
     A verified citation of a decision carries `decision`, the server's dict: `origin`,
     `source_title`, `speaker`, `said_at`, `offset_ms`, `recording_file`, the
-    `decision_maker` and `owner` with their `_basis` and `_resolved` fields, `version` and
-    `line`, the one line to show for it; its `title` is the title of the source the
+    `decision_maker` and `owner` with their `_basis` and `_resolved` fields, `version`,
+    `state` (`current`, `superseded` or '' when its read did not say) and `line`, the one
+    line to show for it; its `title` is the title of the source the
     decision's quote is from, its `link` the quote's link at the quote's offset, and its
     `modified_at`, and so its `date` (`date_kind` `modified`), the decision's `said_at`.
     None for any other citation, and from an older server.
@@ -307,7 +308,13 @@ class AssistantAnswer:
     `screen_withheld`: why the outbound screen withheld an answer written for an audience
     wider than its asker, `block` (it held what the org keeps out of shared conversations)
     or `unavailable` (the screen could not run), with no text, citation or chart; '' when
-    it did not, and from an older server."""
+    it did not, and from an older server.
+
+    `decision_history`: the change history of each decision it cites two or more
+    versions of, as the server's dicts, each with `versions`, in the order they were
+    said: each version's `citation` (its 1-based number in `citations`), `memory_key`,
+    `namespace`, `version`, `said_at`, `state` and `line`, the one line to show for it.
+    Empty from an older server."""
 
     text: str
     run_id: str
@@ -333,6 +340,7 @@ class AssistantAnswer:
     charts: tuple[AssistantChart, ...] = ()
     charts_dropped: tuple[ChartDropped, ...] = ()
     screen_withheld: str = ""
+    decision_history: tuple[dict[str, Any], ...] = field(default=(), hash=False)
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -364,6 +372,7 @@ class _Reading:
     # What the answer echoed of what it read, as the server sent it.
     echo: dict[str, Any] = field(default_factory=dict)
     screen_withheld: str = ""
+    decision_history: tuple[dict[str, Any], ...] = ()
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -392,6 +401,7 @@ class _Reading:
             self.charts,
             self.charts_dropped,
             self.screen_withheld,
+            self.decision_history,
         )
 
 
@@ -804,6 +814,12 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.not_checked = _not_checked(event.get("not_checked"))
         reading.history_used = _history_used(event.get("history_used"))
         reading.charts_dropped = _charts_dropped(event.get("charts_dropped"))
+        histories = event.get("decision_history")
+        reading.decision_history = (
+            tuple(h for h in histories if isinstance(h, dict))
+            if isinstance(histories, list)
+            else ()
+        )
         reading.echo = {k: event[k] for k in _ECHO if k in event}
         return ""
     if kind == "loom.chart":
