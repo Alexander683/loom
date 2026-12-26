@@ -428,7 +428,6 @@ class WrongCell(PreconditionFailed):
     org: str = ""
     cell: str = ""
     host: str = ""
-    reason: str = ""
 
 
 class OrgMoving(BackendUnavailable):
@@ -455,7 +454,8 @@ class AnswerAlreadyStarted(PreconditionFailed):
 
 #: The `detail` fields `from_response` copies onto each of these errors as text.
 _TEXT_FIELDS: dict[type[LoomError], tuple[str, ...]] = {
-    WrongCell: ("org", "cell", "host", "reason"),
+    Locked: _LOCKED_FIELDS,
+    WrongCell: ("org", "cell", "host"),
     OrgMoving: ("org", "state"),
     AnswerAlreadyStarted: ("run_id",),
     DelegationRequired: ("consent_link",),
@@ -585,8 +585,6 @@ def from_response(
         listed = err.detail.get("namespaces")
         err.namespaces = tuple(str(n) for n in listed) if isinstance(listed, list) else ()
     if isinstance(err, Locked):
-        for name in _LOCKED_FIELDS:
-            setattr(err, name, str(err.detail.get(name) or ""))
         err.version = int(err.detail.get("version") or 0)
     if isinstance(err, Locked | PreconditionFailed):
         err.rejected_on = str(err.detail.get("rejected_on") or "")

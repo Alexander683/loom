@@ -619,6 +619,10 @@ def test_a_wrong_cell_error_names_the_org_and_its_cell() -> None:
     err = from_response({"detail": moved.to_detail()}, 409)
     assert isinstance(err, WrongCell)
     assert (err.org, err.cell, err.host, err.reason) == ("acme", "eu-2", "eu-2.example", "moved")
+    # `.reason` is the base property over `detail`, so an error built by hand reads it too.
+    built = WrongCell("acme")
+    built.detail = {"reason": "incoming"}
+    assert built.reason == "incoming"
 
 
 def test_an_org_moving_error_is_retried_after_its_hint() -> None:
