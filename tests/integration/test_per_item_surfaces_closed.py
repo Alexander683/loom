@@ -28,7 +28,11 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     per_item,
     served,
 )
-from tests.integration.per_item_writes import Writes, around_a_read, writes  # noqa: F401
+from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
+    Writes,
+    around_a_read,
+    writes,
+)
 
 pytestmark = pytest.mark.asyncio
 

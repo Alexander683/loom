@@ -138,17 +138,18 @@ namespaces, which the run ledger stores next to each other, with the rows that s
 granule with them, never the whole ledger. The history also reads the live heads in the
 derived shadows of the granted namespaces. Under a `*` grant it reads every head of the org
 to find them, and under `--all` every head. Those heads count toward
-`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ` with the versions. These grow with what the scope
-stores, and a wide scope can exceed the read caps below. Each read of a ledger view reads
-the grant's whole scope over the window: at most from the start of the month the window
-opens in, usually close to the window itself. A wider grant (`*` namespaces, `--all`) reads more. The SQL user's read caps
-apply to that read (`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ`, `_MAX_EXECUTION_S`,
-`_MAX_MEMORY_BYTES`, `_MAX_THREADS`), so a busy scope can exceed them: narrow the grant, or
-raise those settings, which `insights.query` shares, and run `loom sql-access grant` again,
-which writes them into the SQL users' profiles. A read past the row cap answers ClickHouse's
-row-limit error, never a count of the rows read by then. Events older than the window are not on the
-surface; the [analytics export](../operations/analytics-export.md) writes daily usage totals,
-under hashed names, to the operator's bucket. `loom.agent_events` itself has no TTL unless
+`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ` with the versions. Each of these reads grows with what
+the scope stores, and a wide scope can exceed the read caps below. Each read of a ledger
+view reads the grant's whole scope over the window: at most from the start of the month the
+window opens in, usually close to the window itself. A wider grant (`*` namespaces, `--all`)
+reads more. The SQL user's read caps apply to that read
+(`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ`, `_MAX_EXECUTION_S`, `_MAX_MEMORY_BYTES`,
+`_MAX_THREADS`), so a busy scope can exceed them: narrow the grant, or raise those settings,
+which `insights.query` shares, and run `loom sql-access grant` again, which writes them into
+the SQL users' profiles. A read past the row cap answers ClickHouse's row-limit error, never
+a count of the rows read by then. Events older than the window are not on the surface; the
+[analytics export](../operations/analytics-export.md) writes daily usage totals, under
+hashed names, to the operator's bucket. `loom.agent_events` itself has no TTL unless
 `LOOM_RETENTION_AGENT_EVENTS_DAYS` sets one.
 
 ## What the views never show

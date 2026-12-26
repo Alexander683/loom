@@ -11,10 +11,9 @@ from server.core import pg
 from server.core.schema import migrate as mig
 from server.core.schema import mode_views
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, VIEWER, ddl, schema_view
+from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, SURFACE_SOURCES, VIEWER, ddl, schema_view
 
 NAME = "sql_v1_conversations"
-SOURCES = ("sql_surface_scope", "sql_surface_restricted")
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 
@@ -25,9 +24,9 @@ def _clickhouse_only_view() -> str:
 # What the variant reads: its two tables, and the SQL surface's sources with the
 # ClickHouse-only tables they read.
 TABLES = [
-    *(ddl(t) for t in mode_views.MODE_VIEWS[NAME].reads if t not in SOURCES),
+    *(ddl(t) for t in mode_views.MODE_VIEWS[NAME].reads if t not in SURFACE_SOURCES),
     *(ddl(t) for t in ("sql_access", "namespaces", "code_repos")),
-    *(schema_view(v) for v in SOURCES),
+    *(schema_view(v) for v in SURFACE_SOURCES),
 ]
 
 

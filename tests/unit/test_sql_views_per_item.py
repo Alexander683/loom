@@ -16,12 +16,19 @@ from typing import Any, NamedTuple
 import pytest
 
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import CLICKHOUSE, VIEWER, ddl, migration, schema_view, view
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    SURFACE_SOURCES,
+    VIEWER,
+    ddl,
+    migration,
+    schema_view,
+    view,
+)
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 HISTORY = "sql_v1_memory_history"
-SOURCES = ("sql_surface_scope", "sql_surface_restricted")
 SHADOW = "eng~derived"
 
 
@@ -37,7 +44,7 @@ KEY_RULE = _migration_view("459_sql_history_shadowed_keys.sql")
 TABLES = [
     *(ddl(t) for t in ("memory", "memory_versions", "sql_access", "namespaces", "code_repos")),
     view("memory_versions_mv"),
-    *(schema_view(v) for v in SOURCES),
+    *(schema_view(v) for v in SURFACE_SOURCES),
     VIEWER,
 ]
 
@@ -148,8 +155,8 @@ def test_a_key_whose_head_is_in_the_shadow_shows_no_version(
 
 @needs_clickhouse
 def test_the_view_before_shows_the_moved_keys_versions() -> None:
-    """The view as the migration before left it, on the same rows: the case above tells
-    the rule's absence."""
+    """The view as migration 360 left it, on the same rows, shows the moved key's versions:
+    without the rule the case above fails."""
     before = _migration_view("360_sql_views_leave_out_shadows.sql")
     moved = [("a", "-", "-", "moved", 1), ("a", "-", "-", "moved", 3)]
     in_order = sorted([*SHOWN, *moved], key=lambda r: (r[3], r[0], r[1], r[2], r[4]))

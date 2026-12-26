@@ -69,6 +69,10 @@ def schema_view(name: str) -> str:
     return definer_rewrite(head + schema.split(head, 1)[1].split(";\n", 1)[0])
 
 
+# The views every SQL surface view reads its scope from: the grant and the restricted
+# namespaces.
+SURFACE_SOURCES = ("sql_surface_scope", "sql_surface_restricted")
+
 # `loom.viewer`, the user that `currentUser()` names inside a definer view, for an access
 # row that grants the views' reader: '' on some clickhouse-local releases, the definer on
 # others.
