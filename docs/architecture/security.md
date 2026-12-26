@@ -979,13 +979,18 @@ org-wide view; a platform admin, another org's admin and a scoped or delegated t
 names, as the holder of a verified alias or the account it is verified for, or a name that
 holds an active row or a live grant in the org; an email verified for two accounts answers
 409, since either may be the person. A service account, an end user, a group, an operator,
-`everyone` and `public` are refused, since none is a person whose place the steps end, and
-so is a trusted caller, whose token acts in every org. The org's last org admin is refused
-before any step, as `org.admin.remove` refuses it, so a removal never leaves an org without
-one. A person's own namespace that an org-wide read hides from the caller, a restricted one
-without its grant, is refused before any step too: the erasure would cover a namespace the
-org admin may not read, and its receipt would answer the org admin as for an unknown id. The
-org admin grants itself access in the open, then removes the person.
+`everyone` and `public` are refused in any letter case, since none is a person whose place
+the steps end, and so are a subject the directory resolves to a service account or a
+principal, and a trusted caller, whose token acts in every org (`person_remove.member`,
+which the org admin's `revoke_subject` shares). The org's last org admin is refused before
+any step, as `org.admin.remove` refuses it, so a removal never leaves an org without one. A
+person's own namespace that an org-wide read hides from the caller, a restricted one without
+its grant, is refused before any step too: the erasure would cover a namespace the org admin
+may not read, and its receipt would answer the org admin as for an unknown id. The org admin
+grants itself access in the open, then removes the person, and each release of a restricted
+own namespace writes a `namespace.restricted_access` row, as `/v1/admin/claim_release` does.
+The account named after the person is released last: its release clears the contact email
+that ties their other spellings, which a retry reads to find their other namespaces.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
@@ -2607,11 +2612,16 @@ alone, with no spelling of the directory. An org admin of the org writes a revoc
 too, on a token its principal uses itself (`authz.org_reach`), whatever platform role the
 token also wields, for a person of its org alone: the account or live grant in the org the
 subject names, or the person an email names as their verified alias or verified email
-(`person_remove.person_of`), under the spellings a verified email or alias ties to them,
-never one only an unverified email ties, and never an `sa:` subject or a trusted caller
-(`LOOM_TRUSTED_CALLERS`), whose revocation would refuse a token that acts in every org. Any
-other org admin answers 403, a name nobody in the org holds 404 and an email verified for
-two accounts 409, with nothing written in any of these cases. The revocation's author is the
+(`person_remove.member`), under the spellings a verified email or alias ties to them, never
+one only an unverified email ties. A trusted caller (`LOOM_TRUSTED_CALLERS`), whose
+revocation would refuse a token that acts in every org, answers 403, as does any other org
+admin. A subject that is an `sa:` name in any letter case, or that the directory resolves to
+one, answers 422, since a service account's revocation holds in every org: the check runs on
+the input and again on every spelling resolved, as the directory reads match a name in any
+case. A name nobody in the org holds answers 404 and an email verified for two accounts 409,
+with nothing written in any of these cases. The org admin's revocation always has a cutoff,
+`issued_before` or the current time, so the member's next sign-in works: no request lifts a
+revocation, and an outright one is an operator's alone. The revocation's author is the
 actor the org admin writes as in its org (`human:<subject>` on a sign-in). A token of no one
 org whose holder it names is refused too: a trusted caller's is out of its reach as above,
 and any other is one minted before `--org '*'` took only platform-admin service accounts,
@@ -3055,6 +3065,7 @@ host on the server, such as one whose name is reserved or is not a DNS label
 revocations of an org whose name is not a DNS label. Each request reads its row, so a revoked
 token stops at once on every process. With ClickHouse alone there is no table, both ops answer
 503 `ORG_REGISTRY_UNAVAILABLE`, and SCIM takes the cell's token alone.
+
 A request with an org's token reads and writes only that org's SCIM users: rows of
 `loom.scim_users` under the org, each id a UUIDv5 of the email under a namespace of the
 org's, so one email has another id in each org and in the cell. A find, a page, a read, a

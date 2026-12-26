@@ -237,9 +237,8 @@ async def revoke_in_org(
 async def revoke_spellings(
     org: str, subjects: list[str], *, by: str, reason: str = "", at: datetime | None = None
 ) -> list[tuple[str, Revoked]]:
-    """`revoke_subject` in `org` for each of `subjects`, every revocation recorded before
-    any is finished, so a failure part way leaves none of them unwritten that a retry would
-    not write."""
+    """`revoke_subject` in `org` for each of `subjects`: every revocation is recorded
+    before any is finished, and the first error is raised once each was tried."""
     recorded = []
     errors = []
     for s in subjects:

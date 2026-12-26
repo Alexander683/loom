@@ -1229,12 +1229,15 @@ An org admin of the org sends the same request on its own token, never a delegat
 one, to end a member's tokens and sessions there, for example after a leaked token, without
 removing the person. It revokes the person the subject names under each spelling a verified
 email or alias ties to them, never an address only a self-signup typed, and is recorded as
-the org admin's (`human:<you>` on a sign-in). It answers 403 for another org, for an `sa:`
-subject and for a trusted caller, whose revocations hold in every org and so are a platform
-admin's alone, 404 for a name nobody in the org holds, and 409 for an email verified for two
-accounts, where the login handle names the one; a member's service accounts end with the
-member's revocation. To take a person out of the org, their grants, own namespaces and
-account included, the org admin sends `person.remove`
+the org admin's (`human:<you>` on a sign-in). Its revocation always has a cutoff:
+`issued_before`, or the current time when the body leaves it out, so the member's next
+sign-in works. An outright revocation, which no request lifts, is a platform admin's alone.
+It answers 403 for another org and for a trusted caller, whose token acts in every org, 422
+for an `sa:` subject in any letter case and for a name that resolves to one, since a
+service account's revocation holds in every org, 404 for a name nobody in the org holds, and
+409 for an email verified for two accounts, where the login handle names the one; a
+member's service accounts end with the member's revocation. To take a person out of the
+org, their grants, own namespaces and account included, the org admin sends `person.remove`
 ([removing a person](../features/memory/retention-and-erasure.md#removing-a-person)).
 
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was
@@ -1245,10 +1248,10 @@ second, plus the 5 s replica clocks may differ by, so nothing issued before it o
 any replica survives; a token issued in those few seconds after it is refused too.
 An instant ahead of the server's clock counts as now, so a caller's clock running
 ahead never sets a cutoff that refuses sign-ins still to come. Without
-`issued_before` the revocation is outright, as `loom revoke-token --subject`
-writes it: every token of the subject, issued before or after, is refused for
-good, which is the form for a permanent ban. A request never weakens what the
-subject already has. A cutoff is recorded beside the subject's own revocation (as
+`issued_before` a platform admin's revocation is outright, as `loom revoke-token
+--subject` writes it: every token of the subject, issued before or after, is
+refused for good, which is the form for a permanent ban. A request never weakens
+what the subject already has. A cutoff is recorded beside the subject's own revocation (as
 an operator cutoff, `kind: cutoff` in the list below) and only ever moves later,
 so an outright revocation stays in force, a time-boxed one
 (`loom revoke-token --expires-at`) until it lapses, and the cutoff holds after

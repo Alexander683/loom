@@ -54,7 +54,8 @@ _OWNED = [
     ("team-docs", "kim"),
 ]
 _KIM = ["kim", "kim@acme.example"]
-_OWN = ["kim", "personal-kim"]
+# The account last: its release clears the contact email a retry ties kim's address with.
+_OWN = ["personal-kim", "kim"]
 
 
 class _Steps:
@@ -163,6 +164,11 @@ class _Steps:
             steps.calls.append(("release", namespace))
             return object()
 
+        async def note_restricted_access(auth: Any, *, op: str, namespace: str, **kw: Any) -> bool:
+            assert auth is not None and kw == {"org": "acme", "transport": "op"}
+            steps.calls.append(("note", op, namespace))
+            return True
+
         monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
         monkeypatch.setattr(aliases, "_rows", rows)
         monkeypatch.setattr(alias_rows, "admitted", admitted)
@@ -178,9 +184,10 @@ class _Steps:
         monkeypatch.setattr(subject_revocation, "revoke_spellings", revoke_spellings)
         monkeypatch.setattr(grants, "revoke_subject", revoke_subject)
         monkeypatch.setattr(namespace_purge, "erase_namespaces", erase_namespaces)
-        monkeypatch.setattr(namespace_purge, "erase_user", erase_user)
+        monkeypatch.setattr(erasure, "erase_user", erase_user)
         monkeypatch.setattr(erasure, "written_left", written_left)
         monkeypatch.setattr(person_remove, "release_claim", release_claim)
+        monkeypatch.setattr(person_remove, "note_restricted_access", note_restricted_access)
 
     def names(self) -> list[str]:
         return [c[0] for c in self.calls]
@@ -215,9 +222,11 @@ def _remove(subject: str = "kim", **kw: Any) -> Any:
 
 def test_each_step_runs_in_order(steps: _Steps) -> None:
     """The org admin row, the revocation, the grants under each spelling in any case, the
-    erasure of the person's own namespaces, the release, then what they left in shared ones.
-    Fails when a step is missing, runs out of order, or the release comes before the
-    erasure, whose namespaces it would no longer find on a retry."""
+    erasure of the person's own namespaces, the release, each noted as an access to a
+    restricted namespace where it is one, then what they left in shared ones. Fails when a
+    step is missing or runs out of order: a release before the erasure, or kim's account
+    released before her provisioned namespace, leaves a retry unable to find what is left
+    (the release clears the owner and the contact email that tie it to her)."""
     _remove()
     assert steps.calls == [
         ("owned_by", tuple(_KIM)),
@@ -227,7 +236,10 @@ def test_each_step_runs_in_order(steps: _Steps) -> None:
         ("grants.revoke", "Kim"),
         ("grants.revoke", "kim"),
         ("erase_namespaces", tuple(_OWN)),
-        *[("release", ns) for ns in _OWN],
+        ("note", "person.remove", "personal-kim"),
+        ("release", "personal-kim"),
+        ("note", "person.remove", "kim"),
+        ("release", "kim"),
         ("written_left", "person.remove", "kim", tuple(_KIM)),
     ]
 
@@ -485,10 +497,14 @@ def test_a_restricted_own_namespace_the_caller_cannot_read_refuses_first(steps) 
 
 
 def test_a_trusted_caller_is_refused_before_any_step(steps, monkeypatch) -> None:
-    """Its token acts in every org, which a revocation in one org would refuse in all."""
-    monkeypatch.setattr(type(settings), "trusted_callers_set", property(lambda self: {"Kim"}))
-    with pytest.raises(AuthInsufficientError, match="trusted caller"):
-        _remove()
+    """Its token acts in every org, which a revocation in one org would refuse in all: 403
+    whether or not the name holds anything in the org."""
+    monkeypatch.setattr(
+        type(settings), "trusted_callers_set", property(lambda self: {"Kim", "gateway"})
+    )
+    for name in ("kim", "Gateway"):
+        with pytest.raises(AuthInsufficientError, match="trusted caller"):
+            _remove(name)
     assert steps.changes() == []
 
 
@@ -524,8 +540,33 @@ def test_only_an_org_admin_of_the_org_on_its_own_token_removes(steps, token) -> 
     ],
 )
 def test_a_subject_no_person_spells_is_refused(steps, subject, said) -> None:
-    with pytest.raises(ValidationError, match=said):
-        _remove(subject)
+    for sent in (subject, subject.upper()):
+        with pytest.raises(ValidationError, match=said):
+            _remove(sent)
+    assert steps.calls == []
+
+
+def test_a_service_account_named_in_capitals_is_refused(steps) -> None:
+    """acme granted globex's `sa:globex-ci` a role, and the grant read matches it in any
+    case. A revocation of an `sa:` name holds in every org, so it is refused however it is
+    spelled. Fails when `SA:globex-ci` reaches the stored grant and revokes the bot in
+    every org."""
+    steps.grants.append("sa:globex-ci")
+    for name in ("sa:globex-ci", "SA:globex-ci", "Sa:Globex-CI"):
+        with pytest.raises(ValidationError, match="service account"):
+            _remove(name)
+    assert steps.calls == []
+
+
+def test_a_name_that_resolves_to_a_service_account_is_refused(steps) -> None:
+    """An address verified for an account whose handle is an `sa:` name: refused on what
+    the address resolves to, not only on what was sent. Fails when the check reads the
+    input alone."""
+    steps.accounts.append(
+        {"owner_email": "sa:acme-ci", "contact_email": "ci@acme.example", "verified": True}
+    )
+    with pytest.raises(ValidationError, match="'sa:acme-ci'"):
+        _remove("ci@acme.example")
     assert steps.calls == []
 
 
