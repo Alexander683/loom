@@ -38,9 +38,9 @@ SAGA_ENTRIES = frozenset(
         saga.run_saga,
         saga.run_erasure_detached,
         handlers.erase_namespace,
+        handlers.erase_user,
         namespace_purge.erase_namespaces,
         namespace_purge.erase_namespaces_detached,
-        namespace_purge.erase_user,
         speaker_saga.prepare,
     }
 )

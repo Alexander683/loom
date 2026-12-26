@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg, pg_grants, pg_registry
+from server.core.ascii_case import ascii_lower
 from server.core.ch import decision_reads, own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.pg_registry import equals, equals_any, exactly, folded
@@ -242,12 +243,13 @@ async def owned_by(
     if not wanted:
         return []
     if pg.enabled():
-        # Matched folded, which the owner index keys, then exactly.
+        # ASCII letters folded on both sides, as `folded` folds the column the owner index
+        # keys; then matched exactly below.
         rows = await pg_registry.select(
             ("namespace", "owner_email"),
             f"org = $1 AND {equals_any(folded('owner_email'), '$2::text[]')}",
             org,
-            sorted({o.lower() for o in wanted}),
+            sorted({ascii_lower(o) for o in wanted}),
             order=("namespace",),
         )
     else:

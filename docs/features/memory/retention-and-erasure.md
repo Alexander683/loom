@@ -584,9 +584,10 @@ single sign-on or a link, or proved as their alias, which names the person's log
 An email verified for two accounts answers 409 `PRECONDITION_FAILED` (`reason:
 "ambiguous_email"`): send the login handle of the one to remove. It takes a person only: a
 service account (`sa:`), an end user (`user:`), a group, an operator (`platform:`),
-`everyone` or `public` answers 422 `VALIDATION_FAILED`, a name that holds no account or
-grant in the org answers 404, and a trusted caller (`LOOM_TRUSTED_CALLERS`) answers 403,
-since its token acts in every org.
+`everyone` or `public`, in any letter case, answers 422 `VALIDATION_FAILED`, and so does a
+name that resolves to a service account. A trusted caller (`LOOM_TRUSTED_CALLERS`) answers
+403, since its token acts in every org, and any other name that holds no account or grant
+in the org answers 404.
 
 The removal reaches the person under each spelling a verified email or a verified alias ties
 to them. An address only a self-signup typed ties no one: anyone may type any address, so no
@@ -615,8 +616,10 @@ order:
    erasure that does not complete, one that failed or handed what was left to recovery,
    answers 503 `BACKEND_UNAVAILABLE` naming it, with `reason: "erasure_unfinished"`, and
    nothing is released.
-5. Their own namespaces are released, as `loom claim-release` releases one: no sign-in
-   reaches the account again.
+5. Their own namespaces are released, as `loom claim-release` releases one, the account
+   named after them last: no sign-in reaches the account again. Each release of a
+   restricted namespace writes a `namespace.restricted_access` audit row, as
+   `/v1/admin/claim_release` does.
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed

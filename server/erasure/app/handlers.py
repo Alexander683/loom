@@ -437,6 +437,25 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
     )
 
 
+async def erase_user(org: str, user_id: str, *, requester: str) -> ErasureRequestOutput:
+    """A `user_id` erasure run to its end, for an op that removes the user (`person.remove`,
+    whose caller is an org admin of the org on its own token). The answer is the saga's,
+    without the writes left and the hold fields `erasure.request` reads for its caller."""
+    input = ErasureRequestInput(
+        org=org, scope_type="user_id", scope_value=user_id, requester=requester
+    )
+    await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        return await run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+        )
+
+
 def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:
     """Bytes decoded; datetimes, UUIDs and Decimals stay for Pydantic's JSON dump."""
     return {
