@@ -19824,6 +19824,7 @@ class PrBlockElsewhere(TypedDict, total=False):
 class PrBlockWithheld(TypedDict, total=False):
     private: NotRequired[int]
     sensitive: NotRequired[int]
+    restricted: NotRequired[int]
     private_keys: NotRequired[list["PrBlockKey"]]
 
 
@@ -38596,6 +38597,7 @@ class MemoryInstructionsPlanOutput(TypedDict, total=False):
     close: NotRequired[list["InstructionLine"]]
     refused: NotRequired[list["InstructionRefusal"]]
     copied: NotRequired[list["InstructionCopied"]]
+    private: NotRequired[list["InstructionPrivate"]]
     reason: NotRequired[
         Literal[
             "",
@@ -38677,6 +38679,14 @@ class InstructionCopied(TypedDict, total=False):
     namespace: Required[str]
     source_class: Required[str]
     reason: NotRequired[str]
+
+
+class InstructionPrivate(TypedDict, total=False):
+    "A rule the plan left out because it drew on items only some readers may open."
+
+    memory_id: Required[str]
+    key: Required[str]
+    namespace: Required[str]
 
 
 class InstructionsScanned(TypedDict, total=False):
