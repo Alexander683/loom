@@ -125,6 +125,10 @@
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
     },
+    "integrations/claude-code-plugin/lib/loom-client.mjs:<dynamic>:e276b6bca4830e051a1b:1": {
+      "category": "delivery",
+      "reason": "Adds the per-item flag the client's read setting asks for to the operation and body supplied by separately scanned hook call sites; no other content."
+    },
     "integrations/claude-code-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
       "category": "scope",
       "reason": "Sends the repository, the PR number, the session's run id when it reported the PR, and the PR's changed paths as gh lists them, with whether the list is whole (paths, never file content); no prompt or transcript."
@@ -312,6 +316,10 @@
     "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:b5bbd1f046e85f2b3dad:1": {
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
+    },
+    "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:e276b6bca4830e051a1b:1": {
+      "category": "delivery",
+      "reason": "Adds the per-item flag the client's read setting asks for to the operation and body supplied by separately scanned hook call sites; no other content."
     },
     "integrations/codex-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
       "category": "scope",
@@ -688,7 +696,7 @@
     "integrations/claude-code-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
     "integrations/claude-code-plugin/lib/loom-client.mjs": "ba00895394960e985634bf0f155ef5c2b9287eb3ce684f126501dd8400c62231",
     "integrations/claude-code-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
-    "integrations/claude-code-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
+    "integrations/claude-code-plugin/lib/pr-offer.mjs": "500067ed37ee95446bf6a76879639fcc07a28a05aa74297b03905997854e34d3",
     "integrations/claude-code-plugin/lib/prompt-focus.mjs": "d4627aea0202a251c072a606214657cd09b40cf91735437348019b35beb2526a",
     "integrations/claude-code-plugin/lib/prompt-pack.mjs": "a16a3bc783eb6f5467fae4b3364d0753ea21882be90da0e7e46582a1484cae55",
     "integrations/claude-code-plugin/lib/repo-row.mjs": "70d5c23c697a64650ed2a1625ff66ddb806eaa37410089963dc533175867ab87",
@@ -723,7 +731,7 @@
     "integrations/codex-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
     "integrations/codex-plugin/lib/loom-client.mjs": "ba00895394960e985634bf0f155ef5c2b9287eb3ce684f126501dd8400c62231",
     "integrations/codex-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
-    "integrations/codex-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
+    "integrations/codex-plugin/lib/pr-offer.mjs": "500067ed37ee95446bf6a76879639fcc07a28a05aa74297b03905997854e34d3",
     "integrations/codex-plugin/lib/prompt-focus.mjs": "d4627aea0202a251c072a606214657cd09b40cf91735437348019b35beb2526a",
     "integrations/codex-plugin/lib/prompt-pack.mjs": "a16a3bc783eb6f5467fae4b3364d0753ea21882be90da0e7e46582a1484cae55",
     "integrations/codex-plugin/lib/repo-row.mjs": "70d5c23c697a64650ed2a1625ff66ddb806eaa37410089963dc533175867ab87",
@@ -748,7 +756,7 @@
     "sdk/python/loom/integrations/langgraph.py": "66a8cd6e43132f3d6dbf8a3ea78b070b4eb48bb1b192195bca35344866cc722f",
     "sdk/python/loom/integrations/llamaindex.py": "4a2aca621f25ac2c03f73fd556d8a5d2d57905121e50e5776089cf6ca177837d",
     "sdk/python/loom/integrations/openai_agents.py": "5bc63169df715b89b9338f088ae546d841f095469383404ec7d78bb42b3a4e15",
-    "sdk/python/loom/memory.py": "4d18c47594c0d3aebf16865d33dea6e5177cd61aa7596fd3d842e8ee34cffb84",
+    "sdk/python/loom/memory.py": "ff35e09460a2092dd5011e985801902f0681556180c28b3f1c26e1a055571e37",
     "sdk/python/loom/run.py": "b9617d254b95d3edd9a6129ae891015474adb64c6e81a43eb5977d05236295a7",
     "sdk/python/loom/session.py": "cc5524287a8179f924c5f96b0d9468e0b55b94ddcd4b035912c6b5c599ea2a8e",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
