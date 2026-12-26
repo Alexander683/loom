@@ -1,6 +1,6 @@
 """Build, verify and drop the memory vector index of each memory scope whose method is
-`hnsw`. A pass with no such scope and none left to drop is one read of the state
-table."""
+`hnsw`, and the memory chunk index of each namespace with such a scope. A pass with no
+such scope and none left to drop is two reads of the state table, one for each index."""
 
 from server.core.ch import set_query_tag
 from server.core.vectors.index.build import MAX_PASS_SECONDS as MAX_PASS_SECONDS

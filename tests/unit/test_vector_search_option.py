@@ -20,9 +20,10 @@ a scan or to clusters that does not keep the graph serving until its check passe
 failed one that does not name its recall; a dry run that prices a build no change starts, or another table's
 parts; a set that reads the budget again for its answer, or a failed write that leaves the
 cached state; a graph that follows the class default reported as coming; a status field
-left outside its one home; a reason without its sentence, or a sentence that names a
-method by its id; a status whose `serving` disagrees with what a search does; and a copy
-whose progress is another figure than the one the CLI and the dashboard print.
+left outside its one home; a scope listed for the memory chunk index, which no setting
+names; a reason without its sentence, or a sentence that names a method by its id; a
+status whose `serving` disagrees with what a search does; and a copy whose progress is
+another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -69,7 +70,7 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import degradations
 from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
 from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embedder, World, install
@@ -273,7 +274,8 @@ async def test_hnsw_on_a_memory_scope_queues_its_own_graph(world: World) -> None
     """A memory scope's `hnsw` builds that scope's graph, of its own partitions: the set
     writes the scope's own reset, its queued build row and its `method` row, and leaves
     the other scope's rows and the namespace-wide rows as they were. The dry run prices
-    the scope's rows. The chunks scope follows it."""
+    the scope's rows. The chunks scope follows it: the scope's reset queues the chunk
+    graph too, and the chunk scan serves until that is built."""
     answer = await _set(vi.HNSW, vector_class="memory", scope="private")
 
     assert [(w[0], w[2], w[3]) for w in world.written] == [
@@ -288,11 +290,10 @@ async def test_hnsw_on_a_memory_scope_queues_its_own_graph(world: World) -> None
     assert _memory(answer) == {
         "private": ("hnsw", "codes_first", "queued", "override"),
         "shared": ("codes_first", "codes_first", "ready", "default"),
-        "chunks": ("hnsw", "codes_first", "ready", "override"),
+        "chunks": ("hnsw", "codes_first", "queued", "override"),
     }
     chunks = _scope(answer, "memory", "chunks")
-    assert chunks.reason == rules.REASON_FOLLOWS_MEMORY
-    assert chunks.detail == rules.DETAIL[rules.REASON_FOLLOWS_MEMORY]
+    assert chunks.reason == "not_built" and chunks.detail.startswith("The graph is not built")
 
 
 async def test_each_memory_scope_queues_and_weighs_its_own_graph(world: World) -> None:
@@ -324,8 +325,12 @@ async def test_each_memory_scope_queues_and_weighs_its_own_graph(world: World) -
     assert world.wrote() == [(NS, _BUILDS["private"], vi.QUEUED), (NS, _PRIVATE, vi.DEFAULT)]
     assert _memory(answer)["private"] == ("codes_first", "codes_first", "ready", "default")
     assert _memory(answer)["shared"] == ("hnsw", "hnsw", "ready", "override")
-    # chunks takes the first of hnsw, ivf, codes_first and exact either scope names.
-    assert _memory(answer)["chunks"] == ("hnsw", "codes_first", "ready", "override")
+    # chunks takes the first of hnsw, ivf, codes_first and exact either scope names, and
+    # its graph serves once its own build is ready.
+    assert _memory(answer)["chunks"] == ("hnsw", "codes_first", "queued", "override")
+    world.memory_slots[(NS, MEMORY_CHUNK_INDEX.slot(vi.BUILD))] = vi.READY
+    answer = await _status(vector_class="memory")
+    assert _memory(answer)["chunks"] == ("hnsw", "hnsw", "ready", "override")
 
 
 async def test_a_namespace_wide_memory_row_stays_the_override_of_a_scope_without_one(
@@ -402,18 +407,24 @@ async def test_a_memory_graph_is_priced_by_the_rows_its_build_copies(world: Worl
     assert rules.size(dry.memory_bytes) in refused.message
 
 
-async def test_a_memory_graph_waits_for_every_server_to_write_key_rows(world: World) -> None:
-    """A set that queues a memory graph waits for the index's migration, and a scan
+@pytest.mark.parametrize("method", [vi.HNSW, "exact", "codes_first", vi.DEFAULT])
+async def test_every_memory_set_waits_for_every_server_to_build_its_scopes(
+    world: World, method: str
+) -> None:
+    """A set of a memory scope waits for the index's migration, a scan or a cleared
+    override as a graph does: a process below it writes no key rows and builds the
+    namespace's graph by its `method` row alone, which would keep serving a scope set to
+    a scan. A dry run writes nothing and waits for nothing; another class's scan waits
     for the method slots alone."""
     world.fleet_runs = MEMORY_INDEX.migration - 1
     assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+    asked = {"vector_class": "memory", "scope": "private"}
     with pytest.raises(OverloadedError) as refused:
-        await _set(vi.HNSW, vector_class="memory", scope="private")
+        await _set(method, **asked)
     assert refused.value.extra["reason"] == "rollout_incomplete"
     assert world.written == []
-    asked = {"vector_class": "memory", "scope": "private"}
-    assert (await _set(vi.HNSW, **asked, dry_run=True)).changed is False
-    assert (await _set("exact", **asked)).changed is True
+    assert (await _set(method, **asked, dry_run=True)).changed is False
+    assert world.written == []
     # The documents graph is built of rows every such process writes.
     assert (await _set(vi.HNSW)).changed is True
 
@@ -1247,6 +1258,30 @@ async def test_a_status_that_names_a_class_reads_no_other_class(
     assert asked == []
     # Without a class, the status reads it once.
     assert len((await _status()).classes) == len(VECTOR_CLASSES) and asked == [NS]
+
+
+async def test_the_memory_chunk_index_rows_are_the_chunks_scopes(world: World) -> None:
+    """The memory chunk index keeps its own `build` row in the memory state and follows
+    the memory scopes: no setting names it, so its rows add no scope to the three, and
+    the `chunks` scope reads that row. Under a namespace-wide `hnsw` row, which both
+    scopes follow with no row of their own, its ready graph serves while the private
+    scope's own graph is not built."""
+    world.memory_slots[(NS, vi.METHOD)] = vi.HNSW
+    world.memory_slots[(NS, MEMORY_CHUNK_INDEX.slot(vi.BUILD))] = vi.READY
+    answer = await _status(vector_class="memory")
+    assert [(c.vector_class, [s.scope for s in c.scopes]) for c in answer.classes] == [
+        ("memory", ["private", "shared", "chunks"])
+    ]
+    chunks = _scope(answer, "memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.phase, chunks.reason) == (
+        vi.HNSW,
+        vi.HNSW,
+        vi.READY,
+        rules.REASON_FOLLOWS_MEMORY,
+    )
+    private = _scope(answer, "memory", "private")
+    assert (private.configured, private.phase) == (vi.HNSW, "queued")
+    assert private.serving != vi.HNSW
 
 
 async def test_a_class_default_change_is_read_at_the_next_status(

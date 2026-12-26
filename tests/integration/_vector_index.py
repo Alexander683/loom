@@ -163,13 +163,14 @@ async def build_until(
     model: str,
     done: Callable[[vi.IndexState], bool],
     plane: engine.Plane = build.DOCUMENTS,
+    scope: str = "",
 ) -> vi.IndexState:
-    """The build's turns for the namespace, as `build_until_ready` runs them, until the
-    state after one is `done`."""
+    """The build's turns for the namespace, or for its `scope`'s graph, as
+    `build_until_ready` runs them, until the state after one is `done`."""
     with _no_waits():
         for _ in range(120):
-            await _turn(org, namespace, model=model, plane=plane)
-            state = await index_state.build_state(plane.spec, org, namespace)
+            await _turn(org, namespace, model=model, plane=plane, scope=scope)
+            state = await index_state.build_state(plane.spec, org, namespace, scope)
             if done(state):
                 return state
             await asyncio.sleep(0.5)

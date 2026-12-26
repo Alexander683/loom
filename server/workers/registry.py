@@ -1157,7 +1157,8 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Builds, verifies and drops the memory vector index of each memory scope whose own
-    # method, or with none the namespace's, is `hnsw`; one read of the state table when
+    # method, or with none the namespace's, is `hnsw`, and the memory chunk index of each
+    # namespace with such a scope; two reads of the state table, one for each index, when
     # there is none.
     _Worker(
         "memory_vector_index",

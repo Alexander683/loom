@@ -35,7 +35,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexSpec
 from server.erasure.store import steps_index_vectors
 from server.memory.app import vector_index_build as memory_build
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import vector_index as repo
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -148,9 +148,78 @@ def test_the_build_state_is_one_row_per_scope_of_its_own_rows(tmp_path: Path) ->
 
 
 @needs_clickhouse
+def test_a_scopes_reset_is_newer_than_every_reset_it_reads(tmp_path: Path) -> None:
+    """A set's reset of a scope (`state.write_scope_reset`) is versioned past the
+    namespace's reset too, which a replica whose clock runs ahead may have written: the
+    scope's build then reads the set's reset, and its reason, as its newest."""
+    ch = _Local(tmp_path)
+    ch.put("n", vi.METHOD, vi.HNSW)
+    ch.put("n", vi.RESET, "", json.dumps({"reason": vi.RESET_ERASURE}), at=30)
+    ch.put("n", _slot(vi.RESET, PRIVATE), "", json.dumps({"reason": vi.RESET_SET}), at=-30)
+    reset = json.dumps({"reason": vi.RESET_SET})
+    ch.run(
+        index_state._scope_reset_sql(MEMORY_INDEX, PRIVATE),
+        org="o",
+        ns="n",
+        detail=reset,
+        actor="a",
+    )
+
+    states = {s.scope: s for s in map(vi.index_state, ch.run(S.build_state, org="o", ns="n"))}
+    private, shared = states[PRIVATE], states[SHARED]
+    assert private.reset > shared.reset  # the shared scope reads the namespace's alone
+    assert (private.reset_reason, shared.reset_reason) == (vi.RESET_SET, vi.RESET_ERASURE)
+
+
+@needs_clickhouse
+def test_the_chunk_index_follows_both_scopes_methods_and_resets(tmp_path: Path) -> None:
+    """The chunk index's one unit of a namespace reads `hnsw` while either scope's
+    method, its own row or with none the namespace's, is `hnsw`, and the newest reset of
+    the namespace and of both scopes; its `build` row is its own. With no scope row, as
+    before the scopes' gate, it reads the namespace's rows alone."""
+    chunks = index_state.sql(MEMORY_CHUNK_INDEX)
+    ch = _Local(tmp_path)
+
+    def unit() -> vi.IndexState:
+        (row,) = ch.run(chunks.build_state, org="o", ns="n")
+        return vi.index_state(row)
+
+    def held(sql: str) -> int:
+        (row,) = ch.run(sql, org="o", ns="n", scope="")
+        return int(row["namespace_bytes"])
+
+    ch.put("n", vi.METHOD, vi.HNSW)
+    ch.put("n", vi.RESET, "", json.dumps({"reason": vi.RESET_ERASURE}), at=-30)
+    ch.put("n", MEMORY_CHUNK_INDEX.slot(vi.BUILD), vi.READY, DETAIL)
+    ch.put("n", _slot(vi.BUILD, PRIVATE), vi.BUILDING, DETAIL)
+    before = unit()
+    assert (before.method, before.build, before.reset_reason) == (
+        vi.HNSW,
+        vi.READY,
+        vi.RESET_ERASURE,
+    )
+    assert held(chunks.graph_bytes_held) == 30
+
+    ch.put("n", _slot(vi.METHOD, PRIVATE), "exact")
+    assert unit().method == vi.HNSW  # the shared scope still follows the namespace's
+    ch.put("n", _slot(vi.METHOD, SHARED), "codes_first")
+    assert unit().method == "exact"
+    assert held(chunks.graph_bytes_held) == 0
+    ch.put("n", vi.METHOD, "exact")
+    ch.put("n", _slot(vi.METHOD, SHARED), vi.HNSW)
+    ch.put("n", _slot(vi.RESET, SHARED), "", json.dumps({"reason": vi.RESET_SET}))
+    after = unit()
+    assert (after.method, after.reset_reason) == (vi.HNSW, vi.RESET_SET)
+    assert after.reset > before.reset and after.build == vi.READY
+    assert held(chunks.graph_bytes_held) == 30
+
+
+@needs_clickhouse
 def test_a_scopes_graph_and_fill_are_read_as_its_own(tmp_path: Path) -> None:
     """The memory budget counts a scope's ready graph under its scope while its method is
-    `hnsw`, and a partition drop waits for a fill of either scope's build."""
+    `hnsw`. A scope's partition drop waits for a fill of its own build or of the
+    namespace's whole one, never of the other scope's, whose fills write none of its
+    partitions; an erasure's drop of the namespace waits for a fill of any."""
     ch = _Local(tmp_path)
     ch.put("n", _slot(vi.METHOD, PRIVATE), vi.HNSW)
     ch.put("n", _slot(vi.BUILD, PRIVATE), vi.READY, DETAIL)
@@ -164,14 +233,53 @@ def test_a_scopes_graph_and_fill_are_read_as_its_own(tmp_path: Path) -> None:
     assert held(PRIVATE) == (30, 30, 30)
     assert held(SHARED) == (30, 30, 0)  # a scan's leftover graph loads nothing
 
-    def wait() -> float:
-        (row,) = ch.run(S.fill_wait, org="o", ns=["n"])
+    def wait(scope: str = "") -> float:
+        statement = index_state.unit_fill_wait_sql(MEMORY_INDEX, scope) if scope else S.fill_wait
+        (row,) = ch.run(statement, org="o", ns=["n"])
         return int(row["wait_ms"] or 0) / 1000
 
-    assert wait() == 0.0
+    assert wait() == wait(PRIVATE) == wait(SHARED) == 0.0
     started = ch.run(_FILL_STARTED, ago=10)[0]["t"]
-    ch.put("n", _slot(vi.BUILD, SHARED), vi.BUILDING, json.dumps({vi.FILL_STARTED_AT: started}))
+    filling = json.dumps({vi.FILL_STARTED_AT: started})
+    ch.put("n", _slot(vi.BUILD, SHARED), vi.BUILDING, filling)
     assert 0 < wait() <= vi.FILL_TIME_LIMIT_SECONDS - 10
+    assert 0 < wait(SHARED) <= vi.FILL_TIME_LIMIT_SECONDS - 10
+    assert wait(PRIVATE) == 0.0
+    # A whole-namespace build below the gate fills every scope's partitions.
+    ch.put("n", vi.BUILD, vi.BUILDING, filling)
+    assert 0 < wait(PRIVATE) <= vi.FILL_TIME_LIMIT_SECONDS - 10
+
+
+async def test_a_scopes_drop_waits_for_its_own_fill_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A scope's build at its drop asks how long a fill of its own unit can still commit
+    (`unit_fill_wait_sql`), so the other scope's fill, stamped at every batch, holds it
+    no turn; while its own can, it waits."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def fill_wait_seconds(*args: Any) -> float:
+        asked.append(args)
+        return 5.0
+
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+    state = vi.IndexState(
+        "o",
+        "n",
+        vi.HNSW,
+        3_600_000,
+        0,
+        False,
+        vi.BUILDING,
+        3_600_000,
+        {"phase": vi.PHASE_DROP, "reset": 0, "model": "m", "width": 4},
+        {vi.STARTED_AT: 3_600_000},
+        scope=SHARED,
+    )
+    env = engine.Pass(
+        plane=memory_build.MEMORY, model="m", width=4, below_age_ms=0, below_live=False
+    )
+
+    assert await engine._build(engine._Turn(state, env)) == "waiting"
+    assert asked == [(MEMORY_INDEX, "o", ["n"], SHARED)]
 
 
 class _Recording:
@@ -357,11 +465,15 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
     """The namespace-wide `build` row a process below the memory index's migration wrote
     is read and rewritten by no unit, and its cursor is a copy of a source key: the sweep
     deletes it once no such process is live, and keeps it while one is, whose build it
-    is. It finds them by a read of that slot alone, and while one is live it holds the
-    sweep with no outcome: no unit was held."""
+    is. It finds them by a read of that slot alone, deletes each org's rows with one
+    statement, and while one is live it holds the sweep with no outcome: no unit was
+    held."""
     detail = {"cursor": json.dumps(["private", "a", "u", "s", "k"])}
-    whole = [{"org": "o", "namespace": "n", "slot": vi.BUILD, "value": vi.READY, "detail": detail}]
-    deleted: list[tuple[str, str, str]] = []
+    whole = [
+        {"org": org, "namespace": ns, "slot": vi.BUILD, "value": vi.READY, "detail": detail}
+        for org, ns in (("p", "q"), ("o", "n"), ("o", "m"))
+    ]
+    deleted: list[tuple[str, list[str], str]] = []
     read: list[tuple[str, ...]] = []
 
     async def build_states(spec: Any, **_: Any) -> list[vi.IndexState]:
@@ -375,7 +487,7 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
     async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
         return 0, live
 
-    async def delete_build_row(org: str, ns: str, slot: str) -> None:
+    async def delete_build_row(org: str, ns: list[str], slot: str) -> None:
         deleted.append((org, ns, slot))
 
     async def nothing(*_: Any, **__: Any) -> list[Any]:
@@ -403,8 +515,8 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
     if live:
         assert (deleted, read, outcome) == ([], [], {})
     else:
-        assert deleted == [("o", "n", vi.BUILD)] and outcome == {"swept": 1}
-        assert read == [(vi.BUILD,)]
+        assert deleted == [("o", ["m", "n"], vi.BUILD), ("p", ["q"], vi.BUILD)]
+        assert outcome == {"swept": 3} and read == [(vi.BUILD,)]
 
 
 def test_a_scopes_build_keeps_the_graph_it_replaces_serving() -> None:

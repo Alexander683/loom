@@ -242,6 +242,12 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     ) -> None:
         w._record(spec, ns, slot, value, detail, actor)
 
+    async def write_scope_reset(
+        spec: vi.IndexSpec, org: str, ns: str, scope: str, reason: str, *, actor: str, **_: Any
+    ) -> None:
+        slot = vi.unit_slot(spec, vi.RESET, scope)
+        w._record(spec, ns, slot, "", json.dumps({"reason": reason}), actor)
+
     async def fleet_at(ch: Any, migration: int) -> bool:
         return w.fleet and (w.fleet_runs is None or migration <= w.fleet_runs)
 
@@ -297,6 +303,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(index_state, "write_build", write_build)
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
+    monkeypatch.setattr(index_state, "write_scope_reset", write_scope_reset)
     monkeypatch.setattr(index_state, "declared_width", declared_width)
     monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(repo, "live_chunks", live_chunks)

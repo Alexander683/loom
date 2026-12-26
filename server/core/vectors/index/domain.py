@@ -112,6 +112,17 @@ class IndexSpec:
     # the budget counts that graph and that build (`state.budget_states`). 0: the scopes
     # always built apart.
     scopes_migration: int = 0
+    # For an index that shares its state table with another, the `<class>/<scope>` its
+    # own slots end in (`slot`): its `build` row and its purge requests are its own, and
+    # it follows the namespace's `method` row and every `reset` of the bare names, which
+    # the other index's writers write. '' for an index whose slots are the bare names.
+    own_slots: str = ""
+    # The scopes of `scope_class`, built by another index of the state table, that an
+    # index with its own slots follows in place of the namespace's rows (`follows_method`):
+    # its method is `hnsw` while any of theirs is, each one's own `method` row unless it
+    # is empty, else the namespace's, and its reset is the newest of the namespace's and
+    # theirs. () for an index that follows the namespace's rows alone.
+    follows: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # Postgres's build state reads and writes a namespace's bare rows alone
@@ -120,6 +131,16 @@ class IndexSpec:
             raise ValueError(
                 f"{self.index_table}: an index built per scope keeps no Postgres state"
             )
+        if self.follows and not (self.own_slots and self.scope_class and not self.scopes):
+            raise ValueError(f"{self.index_table}: only one build unit with its own slots follows")
+
+    def slot(self, kind: str) -> str:
+        """The name of the index's `kind` row in its state table: the bare name, or
+        `<kind>/<own_slots>` for a `build`, `purge` or `purge_due` row of an index that
+        has its own (`methods.slot`)."""
+        if not self.own_slots or kind in (METHOD, RESET):
+            return kind
+        return f"{kind}/{self.own_slots}"
 
     @property
     def index_name(self) -> str:
@@ -161,9 +182,9 @@ def scope_prefix(kind: str, cls: str) -> str:
 
 
 def unit_slot(spec: IndexSpec, kind: str, scope: str) -> str:
-    """The `kind` row (`METHOD`, `BUILD` or `RESET`) of a build unit: the bare slot of a
-    namespace's build, `<kind>/<class>/<scope>` of a scope's (`methods.slot`)."""
-    return scope_prefix(kind, spec.scope_class) + scope if scope else kind
+    """The `kind` row of a build unit: the namespace's (`IndexSpec.slot`: the bare slot,
+    or the index's own), `<kind>/<class>/<scope>` of a scope's (`methods.slot`)."""
+    return scope_prefix(kind, spec.scope_class) + scope if scope else spec.slot(kind)
 
 
 def writable_slot(slot: str) -> str:
@@ -988,19 +1009,32 @@ def unit_methods(rows: Iterable[Mapping[str, Any]], spec: IndexSpec) -> dict[tup
     """The method each build unit, (namespace, scope), reads from an org's state rows
     (the newest row of each slot, as a `FINAL` read returns them): a scope's own
     `method` row unless it is empty, else the namespace's. Of a spec that names no scope
-    (`IndexSpec.scopes`), a namespace is one unit of scope ''."""
+    (`IndexSpec.scopes`), a namespace is one unit of scope '', whose method is the
+    namespace's, or `follows_method` of the scopes it follows (`IndexSpec.follows`)."""
     values = {
         (str(r.get("namespace")), str(r.get("slot"))): str(r.get("value") or "") for r in rows
     }
     methods: dict[tuple[str, str], str] = {}
     for ns in {ns for ns, _ in values}:
         bare = values.get((ns, METHOD), "")
-        if not spec.scopes:
+        scoped = {
+            scope: values.get((ns, unit_slot(spec, METHOD, scope)), "") or bare
+            for scope in spec.scopes or spec.follows
+        }
+        if spec.follows:
+            methods[(ns, "")] = follows_method(list(scoped.values()))
+        elif not spec.scopes:
             methods[(ns, "")] = bare
-            continue
-        for scope in spec.scopes:
-            methods[(ns, scope)] = values.get((ns, unit_slot(spec, METHOD, scope)), "") or bare
+        else:
+            methods.update({(ns, scope): method for scope, method in scoped.items()})
     return methods
+
+
+def follows_method(methods: Sequence[str]) -> str:
+    """The method of an index that follows scopes (`IndexSpec.follows`), from each
+    one's in order: `hnsw` while any is, else the first that names one; '' with none.
+    The build state's statement computes the same (`state.build_state_sql`)."""
+    return HNSW if HNSW in methods else next((m for m in methods if m), "")
 
 
 def indexed_namespaces(rows: Sequence[Mapping[str, Any]], spec: IndexSpec) -> frozenset[str]:

@@ -39,10 +39,12 @@ one, after its kind and class, which hold none.
   serves, the graph it moves from only while the row keeps that graph's figures
   (`domain.kept_graph`, `state.SlotValues.serving_graphs`), the scan otherwise. A move
   of any other scope serves at once: no build checks it;
-- the memory scope `chunks` has no row: it is configured with `classes.chunks_method` of
-  the two memory scopes, from the source of the one that names it (`private` on a tie),
-  and always served as its table's scan (`scan_method`), which the chunk leg reads
-  whatever the method: it reads no index and picks no scan.
+- the memory scope `chunks` has no `method` row: it is configured with
+  `classes.chunks_method` of the two memory scopes, from the source of the one that
+  names it (`private` on a tie). Its `hnsw` is the chunk graph's, built while either
+  scope's method row, or the namespace's it falls back to, says `hnsw`, and read by its
+  own `build` row (`build/memory/chunks`); any other method is served as its table's
+  scan (`scan_method`), which the chunk leg reads whatever the method.
 
 So a replica of this build returns correct results while a newer one moves a scope to a
 method this build does not know. A writer of a slot this module names, or of a method
@@ -136,8 +138,12 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
         "documents": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
     }
 )
-# The table of the memory scope `chunks`, whose scan its leg always reads.
+# The table of the memory scope `chunks`, whose graph is the chunk index's
+# (`memory.domain.vector_index.MEMORY_CHUNK_INDEX`, whose `build` row is
+# `build/memory/chunks`) and whose scan its leg reads otherwise.
 _CHUNKS_TABLE: Final = CLASS_TABLES["memory"][1].base
+# The scopes whose graph indexes a base table other than their class's first.
+_SCOPE_BASES: Final = {("memory", CHUNKS_SCOPE): _CHUNKS_TABLE}
 # The prefix of a conversation's agent scope, whose partition one build of the namespace
 # fills beside every other agent's (`classes.BaseSpec.agent_scoped`).
 AGENT_SCOPE: Final = "agent:"
@@ -386,7 +392,7 @@ def method_from(
         phase=phase,
         source=source,
         reason=reason,
-        table=CLASS_TABLES[cls][0].graph[0] if serving == "hnsw" else None,
+        table=_graph_table(cls, scope) if serving == "hnsw" else None,
         generation=generation,
     )
 
@@ -394,25 +400,50 @@ def method_from(
 def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
     """The memory scope `chunks`: configured with `chunks_method` of the two memory
     scopes, from the source of the one that names it (`private` on a tie), which reads
-    `codes_first` as `exact` where the table has no codec, and served as the scan of its
-    table whatever it is configured with: `method_not_served` names a configured method
-    the leg does not read. An unread state serves that scan."""
+    `codes_first` as `exact` where the table has no codec. Its `hnsw` is the chunk
+    graph's, built while either scope's own `method` row, or with none the namespace's,
+    says `hnsw` (`IndexSpec.follows`): it serves once the graph's own `build` row says
+    `ready`, or while that build keeps the graph it replaces serving, and the scan of
+    its table until then. Any other method is served as that scan, which the chunk leg
+    reads whatever the method: `method_not_served` names a configured method it does
+    not read. An unread state serves the scan. `values` are the chunk index's state's,
+    which reads its own `build` row's graph (`state.SlotValues.serving_graphs`)."""
     private, shared = [method_from(values, ns, "memory", s) for s in MEMORY_SCOPES]
     configured = chunks_method(private.configured, shared.configured)
     picked = private if private.configured == configured else shared
-    serving = scan_method(_CHUNKS_TABLE)
+    serving: Method = scan_method(_CHUNKS_TABLE)
     if configured == "codes_first" and serving == "exact":
         configured = "exact"
+    phase: MethodPhase = "ready"
     reason: Reason | None = "method_not_served" if serving != configured else None
+    if values is None:
+        reason = "state_unread"
+    elif configured == "hnsw":
+        build_slot = (ns, slot("build", "memory", CHUNKS_SCOPE))
+        build = values.get(build_slot, "")
+        reason = None
+        if build != vi.READY:
+            phase, reason = _NOT_READY.get(build, _QUEUED)
+        if build == vi.READY or build_slot in values.serving_graphs:
+            serving, reason = "hnsw", None
     return MethodState(
         "memory",
         CHUNKS_SCOPE,
         configured=configured,
         serving=serving,
-        phase="ready",
+        phase=phase,
         source=picked.source,
-        reason="state_unread" if values is None else reason,
+        reason=reason,
+        table=_graph_table("memory", CHUNKS_SCOPE) if serving == "hnsw" else None,
     )
+
+
+def _graph_table(cls: VectorClass, scope: str) -> str:
+    """The graph table a scope serving `hnsw` reads: that of the scope's base table
+    (`_SCOPE_BASES`), else of the class's first."""
+    tables = CLASS_TABLES[cls]
+    base = _SCOPE_BASES.get((cls, scope), tables[0].base)
+    return next(t.graph[0] for t in tables if t.base == base)
 
 
 def configured(raw: str, cls: VectorClass) -> Method:
@@ -652,10 +683,7 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
             )
         else:
             if change.value == vi.HNSW and spec.builds_scope(cls, scope):
-                reset = json.dumps({"reason": vi.RESET_SET})
-                await state.write_slot(
-                    spec, org, ns, slot("reset", cls, scope), "", detail=reset, actor=actor
-                )
+                await state.write_scope_reset(spec, org, ns, scope, vi.RESET_SET, actor=actor)
             await state.write_slot(
                 spec,
                 org,

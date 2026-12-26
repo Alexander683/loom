@@ -8,7 +8,10 @@ holds more rows than a read asks for, serves the scan's page through its graph, 
 once most of its memories are deleted, a graph page left short falls to the scan. A
 namespace whose private and shared scopes `knowledge.vector_search_set` sets apart
 serves private searches through the graph its private `hnsw` builds while shared ones
-keep the scan their own row names.
+keep the scan their own row names. A namespace of long memories, whose values are also
+cut into chunks, serves the scan's page through its chunk graph once that is ready too,
+and a long memory set again with other text is ranked by its new chunks, not by the old
+text's rows the graph keeps.
 
 A defect these fail on: a search that does not read a ready graph, a page through the
 graph that differs from the scan's, or one cut by the candidate count, a recall check
@@ -18,7 +21,9 @@ search whose answer moves when the graph serves, that names the graph, or whose 
 does not say a graph would have served it, a short page of a graph with more candidates
 served as it is or with a deleted memory, a memory scope set that writes no row of its
 own or that moves the other scope, a refusal of the namespace-wide scope or of `chunks`
-that writes, and a statement ClickHouse refuses.
+that writes, a chunk graph that holds another count of rows than the namespace's
+chunks, that a search does not read, whose page differs from the chunk scan's, or that
+ranks a revised chunk by the text it replaced, and a statement ClickHouse refuses.
 
 At 3,000 memories the scope's rows lie in a few dozen granules of
 `loom.memory_embeddings`, and a graph's thousand candidate keys fall in nearly every one
@@ -44,9 +49,9 @@ import pytest
 
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.memory.app.vector_index_build import MEMORY
-from server.memory.domain.vector_index import MEMORY_INDEX
-from tests.integration import _in_process, _vector_index
+from server.memory.app.vector_index_build import MEMORY, MEMORY_CHUNKS
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
+from tests.integration import _in_process, _op_timing, _vector_index
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, past_rate_limit, unique_org
 
@@ -191,6 +196,7 @@ async def test_a_first_graph_below_the_recall_floor_leaves_the_scan_serving(
                 ns.ns,
                 model=scan["embedding_model"],
                 plane=MEMORY,
+                scope="private",
                 done=lambda state: state.build == vi.FAILED,
             )
     assert failed.detail["reason"] == vi.RECALL_CHECK_FAILED, failed.detail
@@ -372,9 +378,11 @@ async def test_the_private_and_shared_scopes_take_a_method_each(
             vi.QUEUED,
         )
         assert (scopes["shared"]["configured"], scopes["shared"]["serving"]) == ("exact", "exact")
+        # The chunk graph follows the private scope's `hnsw`: the set's reset queues it,
+        # and the chunk scan serves until it is built.
         chunks = scopes["chunks"]
         assert chunks["configured"] == "hnsw" and chunks["serving"] in ("exact", "codes_first")
-        assert chunks["reason"] == "follows_memory_scopes" and chunks["detail"], chunks
+        assert chunks["reason"] in ("not_built", "building"), chunks
 
         model = (await ns.search(_text(QUERIED[0])))["embedding_model"]
         async with _in_process.stores():
@@ -489,7 +497,9 @@ async def test_a_graph_of_more_rows_than_a_read_asks_for_serves_the_scans_page(
         lambda: ns.heads(KEPT), max_wait=60, interval=1.0, description="the deletes applied"
     )
     async with _in_process.stores():
-        verified = await _vector_index.build_until_ready(ns.org, ns.ns, model=model, plane=MEMORY)
+        verified = await _vector_index.build_until_ready(
+            ns.org, ns.ns, model=model, plane=MEMORY, scope="private"
+        )
     assert verified.detail["rows"] == 2 * LARGE, verified.detail
     kept = queried[-1]
 
@@ -505,3 +515,156 @@ async def test_a_graph_of_more_rows_than_a_read_asks_for_serves_the_scans_page(
     assert "vector_index" not in str(answer.get("degraded")), answer["degraded"]
     assert _page(answer)[0][0] == _large_key(kept) and len(answer["results"]) == 10
     assert all(key.startswith("kept-") for key, _ in _page(answer)), _page(answer)
+
+
+# The long memories: each value runs well past the excerpt `memory.set` embeds, so it is
+# also cut into chunks, and a search of a passage deep in one finds it by its chunks.
+LONG = 6
+QUERIED_LONG = (1, 4)
+# The syllables of a revised long memory: none of `SYLLABLES`.
+OTHER_SYLLABLES = ("bo", "fi", "gu", "hy", "jat", "nox", "wim", "yul")
+_CHUNKS = (
+    "SELECT count() AS n FROM loom.memory_chunks FINAL WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND tombstoned_at IS NULL AND embedding_dim > 0"
+)
+# The chunk index rows of one session of the namespace whose key no live chunk row holds.
+_DEAD_OF_SESSION = (
+    f"SELECT count() AS n FROM loom.memory_chunk_vectors WHERE {_OF_NS} "
+    "AND session_id = {sid:String} AND (chunk_index, content_sha256) NOT IN "
+    f"(SELECT chunk_index, content_sha256 FROM loom.memory_chunks FINAL WHERE {_OF_NS} "
+    "AND session_id = {sid:String} AND tombstoned_at IS NULL)"
+)
+
+
+def _long_key(i: int) -> str:
+    return f"note-{i}"
+
+
+def _long_text(i: int) -> str:
+    """Thirty sentences unlike every other memory's, about 2,500 characters."""
+    rng = random.Random(f"long-{i}")
+    return " ".join(
+        " ".join("".join(rng.choice(SYLLABLES) for _ in range(3)) for _ in range(9))
+        + f", part {n} of the {PLACES[i % len(PLACES)]} note."
+        for n in range(30)
+    )
+
+
+def _passage(i: int) -> str:
+    """A passage of a long memory past the excerpt its fact row embeds."""
+    return _long_text(i)[1600:2000]
+
+
+def _revised_text(i: int) -> str:
+    """Another long text for a memory, of syllables no first text holds: far from every
+    passage of those."""
+    rng = random.Random(f"revised-{i}")
+    return " ".join(
+        " ".join("".join(rng.choice(OTHER_SYLLABLES) for _ in range(3)) for _ in range(9))
+        + f", line {n} of the revision."
+        for n in range(30)
+    )
+
+
+async def _chunk_graphs_ready(ns: _Memories) -> dict[int, dict[str, Any]]:
+    """The long memories written and their chunks held, then the namespace's memory and
+    chunk graphs ready: the scan's answer to a passage of each memory of `QUERIED_LONG`,
+    taken before, which ranks that memory first."""
+    await ns.write({_long_key(i): _long_text(i) for i in range(LONG)})
+    await eventually(
+        lambda: ns.held(LONG), max_wait=30, interval=0.5, description="every memory held"
+    )
+    await eventually(
+        lambda: _chunks(ns), max_wait=30, interval=0.5, description="the chunks written"
+    )
+    scanned = {i: await ns.search(_passage(i)) for i in QUERIED_LONG}
+    for i, answer in scanned.items():
+        assert _page(answer)[0][0] == _long_key(i), answer["results"]
+
+    model = scanned[QUERIED_LONG[0]]["embedding_model"]
+    async with _in_process.stores():
+        await _vector_index.set_method(ns.org, ns.ns, spec=MEMORY_INDEX)
+        await _vector_index.build_until_ready(
+            ns.org, ns.ns, model=model, plane=MEMORY, scope="private"
+        )
+        state = await _vector_index.build_until_ready(
+            ns.org, ns.ns, model=model, plane=MEMORY_CHUNKS
+        )
+    assert state.detail["rows"] == await _chunks(ns), state.detail
+    return scanned
+
+
+async def _chunks(ns: _Memories) -> int:
+    """The namespace's live chunks."""
+    async with _in_process.stores() as ch:
+        row = await ch.query_one(_CHUNKS, {"org": ns.org, "ns": ns.ns})
+    return int(row["n"])
+
+
+async def _through_chunk_graph(ns: _Memories, ch_client: Any, query: str) -> dict[str, Any] | None:
+    """The search's answer once it read the namespace's chunk graph; None before. The
+    server reads the method and the chunk build once its cached state expires."""
+    body = {
+        "org": ns.org,
+        "namespace": ns.ns,
+        "agent": AGENT,
+        "query": query,
+        "search_mode": "semantic",
+        "top_k": 10,
+        "min_similarity": 0.0,
+        "coverage": "full",
+        "rerank": "none",
+    }
+    r = await past_rate_limit(lambda: ns.http.post("/v1/memory.search", json=body))
+    assert r.status_code == 200, r.text[:300]
+    rid = r.headers["X-Request-Id"]
+    ran = _op_timing.statements_by_call(ch_client, "memory.search", [rid])[rid]
+    read = _op_timing.count(ran, "Select", MEMORY_CHUNK_INDEX.index_table)
+    return dict(r.json()) if read else None
+
+
+async def test_a_chunk_graph_serves_the_scans_chunk_page(
+    client: httpx.AsyncClient, me: dict[str, str], ch_client: Any
+) -> None:
+    """The chunk index holds a row per chunk, and a search of a passage deep in a long
+    memory reads the namespace's chunk graph once it is ready: its page is the scan's."""
+    ns = _Memories(client, me)
+    scanned = await _chunk_graphs_ready(ns)
+    for i, exact in scanned.items():
+        answer = await eventually(
+            lambda i=i: _through_chunk_graph(ns, ch_client, _passage(i)),
+            max_wait=3 * vi.STATE_CACHE_SECONDS,
+            interval=2.0,
+            description=f"note {i} through the chunk graph",
+        )
+        assert _page(answer) == _page(exact), (i, _page(answer), _page(exact))
+        assert "index_fallback" not in str(answer.get("degraded")), answer["degraded"]
+
+
+async def test_a_long_memory_set_again_is_ranked_by_its_new_chunks(
+    client: httpx.AsyncClient, me: dict[str, str], ch_client: Any
+) -> None:
+    """A long memory set again with other text, its chunks at the same indexes under the
+    same session: a search of the new text finds the memory through the graph, and the
+    graph keeps the old text's rows until its audit, each a chunk key no live row holds.
+    The case merges no part of `loom.memory_chunks`, whose partitions every test's chunks
+    share: that stage 1 then ranks the new chunks by their own text is checked over
+    merged parts in `tests/unit/test_memory_chunk_vector_store.py`."""
+    ns = _Memories(client, me)
+    await _chunk_graphs_ready(ns)
+    i = QUERIED_LONG[0]
+    await ns.write({_long_key(i): _revised_text(i)})
+    revised = _revised_text(i)[1600:2000]
+    answer = await eventually(
+        lambda: _through_chunk_graph(ns, ch_client, revised),
+        max_wait=3 * vi.STATE_CACHE_SECONDS,
+        interval=2.0,
+        description="the revised note through the chunk graph",
+    )
+    assert _page(answer)[0][0] == _long_key(i), answer["results"]
+    async with _in_process.stores() as ch:
+        dead = await ch.query_one(
+            _DEAD_OF_SESSION,
+            {"org": ns.org, "ns": ns.ns, "sid": f"memory.set:{_long_key(i)}"},
+        )
+    assert int(dead["n"]) > 0, "the graph holds no row of the old text"

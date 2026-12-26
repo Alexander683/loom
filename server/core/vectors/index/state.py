@@ -55,7 +55,7 @@ import functools
 import json
 import logging
 import time
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -207,9 +207,12 @@ def slot_is(slots: Sequence[str]) -> str:
 
 
 def unit_slots(spec: IndexSpec, kind: str) -> tuple[str, ...]:
-    """The `kind` rows of every build unit of a namespace (`domain.unit_slot`): the bare
-    slot, and each scope's of a spec with scopes."""
-    return (kind, *(unit_slot(spec, kind, scope) for scope in spec.scopes))
+    """The `kind` rows of every build unit of a namespace (`domain.unit_slot`): the
+    namespace's (`IndexSpec.slot`), and each scope's of a spec with scopes; of an index
+    that follows scopes (`IndexSpec.follows`), their `method` and `reset` rows too, which
+    it reads."""
+    scopes = spec.scopes or (spec.follows if kind in (METHOD, RESET) else ())
+    return (spec.slot(kind), *(unit_slot(spec, kind, scope) for scope in scopes))
 
 
 def fill_wait_sql(table: str, *, slot: str | Sequence[str], limit_s: int) -> str:
@@ -292,24 +295,23 @@ class StateSql(NamedTuple):
     write_purge_due: str
 
 
-def _build_fields(of: str, reset_reason: str) -> str:
+def _build_fields(of: Callable[[str], str], reset_reason: str) -> str:
     """The build state's columns read from a unit's `build`, `purge` and `purge_due`
-    rows, whose slot kind is the column `of`, with the newest reset's reason,
+    rows, `of(kind)` testing a row for each, with the newest reset's reason,
     `reset_reason`, among them."""
+    build, purge, purge_due = of(BUILD), of(PURGE), of(PURGE_DUE)
     return (
-        f"anyIf(value, {of} = '{BUILD}') AS build, "
-        f"anyIf(detail, {of} = '{BUILD}') AS build_detail, "
-        f"anyIf(age_ms, {of} = '{BUILD}') AS build_age_ms, "
-        f"anyIf(written_at, {of} = '{BUILD}') AS build_written_at, "
+        f"anyIf(value, {build}) AS build, "
+        f"anyIf(detail, {build}) AS build_detail, "
+        f"anyIf(age_ms, {build}) AS build_age_ms, "
+        f"anyIf(written_at, {build}) AS build_written_at, "
         f"{reset_reason} AS reset_reason, "
-        f"if(countIf({of} = '{PURGE}') > 0, anyIf(age_ms, {of} = '{PURGE}'), NULL) "
+        f"if(countIf({purge}) > 0, anyIf(age_ms, {purge}), NULL) "
         "AS purge_age_ms, "
-        f"if(countIf({of} = '{PURGE_DUE}') > 0, anyIf(age_ms, {of} = '{PURGE_DUE}'), NULL) "
+        f"if(countIf({purge_due}) > 0, anyIf(age_ms, {purge_due}), NULL) "
         "AS purge_due_age_ms, "
-        f"anyIf({age_ms_sql('due_at')}, {of} = '{PURGE_DUE}') AS purge_due_past_ms, "
-        + ", ".join(
-            f"anyIf({age_ms_sql(key)}, {of} = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
-        )
+        f"anyIf({age_ms_sql('due_at')}, {purge_due}) AS purge_due_past_ms, "
+        + ", ".join(f"anyIf({age_ms_sql(key)}, {build}) AS {key}_age_ms" for key in BUILD_TIMES)
     )
 
 
@@ -338,14 +340,17 @@ def build_state_sql(spec: IndexSpec) -> str:
     """One row per build unit that holds a state row, of the spec's state table: the
     newest row of each slot it reads, and every age the build decides on, computed from
     ClickHouse's own clock; `<where>` stands for a narrower scope. A namespace is one
-    unit, under the bare slots. Of a spec with scopes (`IndexSpec.scopes`) each scope is
-    one, under `scope`: the inner read repeats each row for each scope, as the slot kind
-    the unit reads it as (`_unit_kinds_sql`), its own `method`, `build` and `reset` rows
-    and the namespace's `method`, `reset`, `purge` and `purge_due`; another scope's row
-    and the bare `build` row are none of its. Its method is its own row's unless that
-    is empty, else the namespace's; its reset is the newer of its own and the
-    namespace's, an erasure's drop to come being the namespace's."""
+    unit, under its slots (`IndexSpec.slot`). Of a spec with scopes (`IndexSpec.scopes`)
+    each scope is one, under `scope`: the inner read repeats each row for each scope, as
+    the slot kind the unit reads it as (`_unit_kinds_sql`), its own `method`, `build`
+    and `reset` rows and the namespace's `method`, `reset`, `purge` and `purge_due`;
+    another scope's row and the bare `build` row are none of its. Its method is its own
+    row's unless that is empty, else the namespace's; its reset is the newer of its own
+    and the namespace's, an erasure's drop to come being the namespace's. An index that
+    follows scopes reads them as `_following_state_sql` says."""
     t = spec.state_table
+    if spec.follows:
+        return _following_state_sql(spec)
     if not spec.scopes:
         return (
             "SELECT org, namespace, "
@@ -353,7 +358,10 @@ def build_state_sql(spec: IndexSpec) -> str:
             f"anyIf(age_ms, slot = '{METHOD}') AS method_age_ms, "
             f"anyIf(toUnixTimestamp64Milli(written_at), slot = '{RESET}') AS reset, "
             f"anyIf({_PENDING_DETAIL}, slot = '{RESET}') AS reset_pending, "
-            + _build_fields("slot", f"anyIf(JSONExtractString(detail, 'reason'), slot = '{RESET}')")
+            + _build_fields(
+                lambda kind: f"slot = '{spec.slot(kind)}'",
+                f"anyIf(JSONExtractString(detail, 'reason'), slot = '{RESET}')",
+            )
             + f" FROM ({_AGED} FROM {t} FINAL<where>) "
             "GROUP BY org, namespace ORDER BY org, namespace"
         )
@@ -365,12 +373,49 @@ def build_state_sql(spec: IndexSpec) -> str:
         f"maxIf(toUnixTimestamp64Milli(written_at), kind = '{RESET}') AS reset, "
         f"maxIf({_PENDING_DETAIL}, kind = '{RESET}') AS reset_pending, "
         + _build_fields(
-            "kind", f"argMaxIf(JSONExtractString(detail, 'reason'), written_at, kind = '{RESET}')"
+            lambda kind: f"kind = '{kind}'",
+            f"argMaxIf(JSONExtractString(detail, 'reason'), written_at, kind = '{RESET}')",
         )
         + " FROM (SELECT *, "
         + _unit_kinds_sql(spec, (METHOD, RESET, BUILD), (METHOD, RESET, PURGE, PURGE_DUE))
         + f" FROM ({_AGED}, arrayJoin([{scopes}]) AS scope FROM {t} FINAL<where>)) "
         "WHERE kind != '' GROUP BY org, namespace, scope ORDER BY org, namespace, scope"
+    )
+
+
+def _followed_method_sql(spec: IndexSpec) -> str:
+    """The method of an index that follows scopes, over a namespace's rows
+    (`domain.follows_method`): `hnsw` while a followed scope's method is, each one's own
+    `method` row unless it is empty, else the namespace's; else the first that names
+    one."""
+    bare = f"anyIf(value, slot = '{METHOD}')"
+    each = [
+        f"if({own} != '', {own}, {bare})"
+        for own in (f"anyIf(value, slot = '{unit_slot(spec, METHOD, s)}')" for s in spec.follows)
+    ]
+    firsts = ", ".join(f"{m} != '', {m}" for m in each)
+    return f"multiIf(has([{', '.join(each)}], '{HNSW}'), '{HNSW}', {firsts}, '')"
+
+
+def _following_state_sql(spec: IndexSpec) -> str:
+    """`build_state_sql` of an index that follows scopes (`IndexSpec.follows`), one row per
+    namespace: its method is `_followed_method_sql`'s, as old as the newest `method` row
+    it reads; its reset is the newest of the namespace's and the followed scopes', an
+    erasure's drop to come being the namespace's; its `build` and purge rows are its own
+    (`IndexSpec.slot`)."""
+    t = spec.state_table
+    resets, methods = slot_is(unit_slots(spec, RESET)), slot_is(unit_slots(spec, METHOD))
+    return (
+        f"SELECT org, namespace, {_followed_method_sql(spec)} AS method, "
+        f"minIf(age_ms, {methods}) AS method_age_ms, "
+        f"maxIf(toUnixTimestamp64Milli(written_at), {resets}) AS reset, "
+        f"maxIf({_PENDING_DETAIL}, {resets}) AS reset_pending, "
+        + _build_fields(
+            lambda kind: f"slot = '{spec.slot(kind)}'",
+            f"argMaxIf(JSONExtractString(detail, 'reason'), written_at, {resets})",
+        )
+        + f" FROM ({_AGED} FROM {t} FINAL<where>) "
+        "GROUP BY org, namespace ORDER BY org, namespace"
     )
 
 
@@ -390,6 +435,19 @@ def _graph_bytes_held_sql(spec: IndexSpec, *, whole: bool = False) -> str:
     its namespace-wide `method` and `build` rows, as a unit of scope '' beside them."""
     t = spec.state_table
     sums = "SELECT sum(bytes) AS deployment, sumIf(bytes, org = {org:String}) AS org_bytes, "
+    build = spec.slot(BUILD)
+    if spec.follows:
+        # Its method, from the rows of the scopes it follows (`_followed_method_sql`).
+        hnsw = (
+            f"(org, namespace) IN (SELECT org, namespace FROM {t} FINAL "
+            f"WHERE {slot_is(unit_slots(spec, METHOD))} GROUP BY org, namespace "
+            f"HAVING {_followed_method_sql(spec)} = '{HNSW}')"
+        )
+    else:
+        hnsw = (
+            f"(org, namespace) IN (SELECT org, namespace FROM {t} "
+            f"FINAL WHERE slot = '{METHOD}' AND value = '{HNSW}')"
+        )
     if not spec.scopes:
         return (
             sums
@@ -398,10 +456,9 @@ def _graph_bytes_held_sql(spec: IndexSpec, *, whole: bool = False) -> str:
             f"JSONExtractUInt(detail, '{GRAPH}', '{GRAPH_BYTES}'), "
             f"JSONExtractUInt(detail, '{GRAPH_BYTES}')) AS bytes "
             f"FROM {t} FINAL "
-            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}') "
+            f"WHERE slot = '{build}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}') "
             f"OR {_KEEPS_OLD_GRAPH}) "
-            f"AND ({_KEEPS_OLD_GRAPH} OR (org, namespace) IN (SELECT org, namespace FROM {t} "
-            f"FINAL WHERE slot = '{METHOD}' AND value = '{HNSW}')))"
+            f"AND ({_KEEPS_OLD_GRAPH} OR {hnsw}))"
         )
     keeps = _keeps_old_graph_sql("build", "build_detail")
     scopes = ", ".join(f"'{scope}'" for scope in spec.scopes)
@@ -441,10 +498,12 @@ def _graph_bytes_held_sql(spec: IndexSpec, *, whole: bool = False) -> str:
 def sql(spec: IndexSpec) -> StateSql:
     """The statements on the spec's state table."""
     t = spec.state_table
+    build, purge, purge_due = spec.slot(BUILD), spec.slot(PURGE), spec.slot(PURGE_DUE)
     fill_wait = fill_wait_sql(t, slot=unit_slots(spec, BUILD), limit_s=FILL_TIME_LIMIT_SECONDS)
     build_state = build_state_sql(spec)
     # A namespace whose own `method` row or a scope's names `hnsw`, once.
-    distinct, method_rows = "DISTINCT " if spec.scopes else "", slot_is(unit_slots(spec, METHOD))
+    distinct = "DISTINCT " if spec.scopes or spec.follows else ""
+    method_rows = slot_is(unit_slots(spec, METHOD))
     newest = (
         f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND slot = '<slot>')"
@@ -505,15 +564,15 @@ def sql(spec: IndexSpec) -> StateSql:
         whole_build_states=_whole_build_state_sql(spec).replace("<where>", ""),
         graph_bytes_held=_graph_bytes_held_sql(spec),
         graph_bytes_held_whole=_graph_bytes_held_sql(spec, whole=True),
-        write_build=write_layered_sql(t, BUILD),
+        write_build=write_layered_sql(t, build),
         write_purge=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
-            f"SELECT {{org:String}}, {{ns:String}}, '{PURGE}', '', {{detail:String}}, "
-            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", PURGE)
+            f"SELECT {{org:String}}, {{ns:String}}, '{purge}', '', {{detail:String}}, "
+            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", purge)
         ),
         write_purge_due=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
-            f"SELECT {{org:String}}, {{ns:String}}, '{PURGE_DUE}', '', "
+            f"SELECT {{org:String}}, {{ns:String}}, '{purge_due}', '', "
             f"toJSONString(map('due_at', toString(least({_WINDOW_END}, "
             f"ifNull({{due_by:Nullable(DateTime64(3, 'UTC'))}}, {_WINDOW_END}), "
             f"if(held_due > now64(3, 'UTC'), assumeNotNull(held_due), {_WINDOW_END}))))), "
@@ -521,7 +580,7 @@ def sql(spec: IndexSpec) -> StateSql:
             "FROM (SELECT max(written_at) AS newest, parseDateTime64BestEffortOrNull("
             "JSONExtractString(argMax(detail, written_at), 'due_at'), 3, 'UTC') AS held_due "
             f"FROM {t} FINAL "
-            f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{PURGE_DUE}')"
+            f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{purge_due}')"
         ),
     )
 
@@ -579,6 +638,49 @@ async def write_reset(
     )
 
 
+@functools.cache
+def _scope_reset_sql(spec: IndexSpec, scope: str) -> str:
+    """A `reset` row of a scope's build unit, newer than both resets the unit reads, the
+    namespace's and its own (`build_state_sql`): a namespace-wide reset written with a
+    clock ahead of this replica's would otherwise stay the unit's newest."""
+    t, own = spec.state_table, unit_slot(spec, RESET, scope)
+    return (
+        f"INSERT INTO {t} {_STATE_COLUMNS} "
+        f"SELECT {{org:String}}, {{ns:String}}, '{own}', '', {{detail:String}}, "
+        f"{{actor:String}}, {NEXT_VERSION} "
+        f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {slot_is((RESET, own))})"
+    )
+
+
+async def write_scope_reset(
+    spec: IndexSpec,
+    org: str,
+    namespace: str,
+    scope: str,
+    reason: str,
+    *,
+    actor: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """Ask for a scope's build unit (`IndexSpec.scopes`) to be built again from an empty
+    partition: a `reset` row of its own, newer than every reset it reads
+    (`_scope_reset_sql`). None for a derived shadow (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
+    if scope not in spec.scopes:
+        raise ValueError(f"{spec.index_name} has no build unit of scope {scope!r}")
+    await (ch or _default_client()).execute(
+        _scope_reset_sql(spec, scope),
+        params={
+            "org": org,
+            "ns": namespace,
+            "detail": json.dumps({"reason": reason}),
+            "actor": actor,
+        },
+        settings=STATE_WRITE_SETTINGS,
+    )
+
+
 async def write_reset_every_index(
     spec: IndexSpec, *, detail: str, actor: str, ch: _CHClient | None = None
 ) -> None:
@@ -603,25 +705,44 @@ async def read_pending_drops(
     return [str(r["namespace"]) for r in rows]
 
 
+@functools.cache
+def unit_fill_wait_sql(spec: IndexSpec, scope: str) -> str:
+    """`StateSql.fill_wait` of one scope's build unit: the fill starts of its own `build`
+    row and of the namespace's, under which a process that builds the namespace whole
+    fills the scope's partitions too; not another scope's, whose fills write none of its
+    partitions and stamp a fill start at every batch."""
+    slots = (spec.slot(BUILD), unit_slot(spec, BUILD, scope))
+    return fill_wait_sql(spec.state_table, slot=slots, limit_s=FILL_TIME_LIMIT_SECONDS).replace(
+        "<of>", " AND namespace IN {ns:Array(String)}"
+    )
+
+
 async def read_fill_wait(
-    spec: IndexSpec, org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
+    spec: IndexSpec,
+    org: str,
+    namespaces: Sequence[str] | None,
+    *,
+    scope: str = "",
+    ch: _CHClient | None = None,
 ) -> float:
     """How long until no fill statement of these namespaces' builds can still commit,
-    or of every namespace of the org for None; 0.0 with no `build` row or none that
-    filled inside the limit."""
+    or of every namespace of the org for None, or of their `scope`'s build unit alone
+    (`unit_fill_wait_sql`); 0.0 with no `build` row or none that filled inside the
+    limit."""
     if in_postgres(spec):
         return await pg_state.fill_wait_seconds(
-            org, namespaces, slot=BUILD, limit_s=FILL_TIME_LIMIT_SECONDS
+            org, namespaces, slot=spec.slot(BUILD), limit_s=FILL_TIME_LIMIT_SECONDS
         )
     client = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
     if namespaces is None:
-        row = await client.query_one(sql(spec).fill_wait_org, params={"org": org})
-    elif namespaces:
-        row = await client.query_one(
-            sql(spec).fill_wait, params={"org": org, "ns": list(namespaces)}
-        )
-    else:
+        statement = sql(spec).fill_wait_org
+    elif not namespaces:
         return 0.0
+    else:
+        statement = unit_fill_wait_sql(spec, scope) if scope else sql(spec).fill_wait
+        params["ns"] = list(namespaces)
+    row = await client.query_one(statement, params=params)
     return int((row or {}).get("wait_ms") or 0) / 1000
 
 
@@ -663,11 +784,26 @@ async def build_state(
     every slot empty when it holds no row of it."""
     if in_postgres(spec):
         return await pg_state.build_state(org, namespace)
+    units = await namespace_units(spec, org, namespace, ch=ch)
+    return units.get(scope) or index_state({"org": org, "namespace": namespace, "scope": scope})
+
+
+async def namespace_units(
+    spec: IndexSpec, org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, IndexState]:
+    """What the state table holds now for each build unit of the namespace, by scope:
+    '' for a spec with no scopes, else each of `IndexSpec.scopes`, every slot empty for
+    a unit that holds no row. One read."""
+    if in_postgres(spec):
+        return {"": await pg_state.build_state(org, namespace)}
     rows = await (ch or _default_client()).query_all(
         sql(spec).build_state, params={"org": org, "ns": namespace}
     )
-    row = next((r for r in rows if str(r.get("scope") or "") == scope), None)
-    return index_state(row or {"org": org, "namespace": namespace, "scope": scope})
+    held = {str(r.get("scope") or ""): r for r in rows}
+    return {
+        scope: index_state(held.get(scope) or {"org": org, "namespace": namespace, "scope": scope})
+        for scope in spec.scopes or ("",)
+    }
 
 
 async def org_build_states(
@@ -1190,7 +1326,10 @@ async def index_targets(spec: IndexSpec, org: str) -> IndexTargets | None:
     state = await _state(spec, org)
     if state is None or not state.indexed:
         return None
-    return IndexTargets(state.targets, state.whole_targets)
+    # Only an index whose scopes once built whole reads the whole targets.
+    return IndexTargets(
+        state.targets, state.whole_targets if spec.scopes_migration else state.targets
+    )
 
 
 async def whole_builds_live(spec: IndexSpec) -> bool:
@@ -1287,13 +1426,15 @@ async def pending_drops(spec: IndexSpec, org: str) -> list[str]:
         return await read_pending_drops(spec, org)
 
 
-async def fill_wait_seconds(spec: IndexSpec, org: str, namespaces: Sequence[str] | None) -> float:
-    """How long a partition drop of these namespaces waits, or an erasure's read of
-    the org's whole index for None: what is left of a fill statement's time limit
-    since the newest fill start their `build` rows hold, by ClickHouse's clock. 0.0
-    when no build filled inside the limit."""
+async def fill_wait_seconds(
+    spec: IndexSpec, org: str, namespaces: Sequence[str] | None, scope: str = ""
+) -> float:
+    """How long a partition drop of these namespaces waits, or of their `scope`'s build
+    unit alone, or an erasure's read of the org's whole index for None: what is left of
+    a fill statement's time limit since the newest fill start their `build` rows hold,
+    by ClickHouse's clock. 0.0 when no build filled inside the limit."""
     with own_write_reads():
-        return await read_fill_wait(spec, org, namespaces)
+        return await read_fill_wait(spec, org, namespaces, scope=scope)
 
 
 async def request_reset_every_index(
@@ -1374,22 +1515,26 @@ async def request_purge_within(
     now, or at `due_by` or the pending row's close when that is sooner: a window is only
     ever pulled in. `due_by` may be naive UTC, as a ClickHouse time reads. A state that
     cannot be read writes a `purge` row, which the next audit answers: a window it could
-    not read may have closed with its rebuild still owed. A failed write raises."""
+    not read may have closed with its rebuild still owed. Of a spec with scopes, whose
+    purge rows are the namespace's, nothing only when every scope that reads a `method`
+    row has such a request pending. A failed write raises."""
     if not await _has_method(spec, org, namespace):
         return
     try:
         with own_write_reads():
-            held = await build_state(spec, org, namespace, ch=ch)
+            units = await namespace_units(spec, org, namespace, ch=ch)
     except Exception as e:  # noqa: BLE001 — an unread state asks for the rebuild now
         log.warning("purge window of %s/%s not read: %s", log_value(org), log_value(namespace), e)
         await _write_purge(spec, org, namespace, actor=actor, ch=ch)
         return
-    if due_by is None:
-        if held.purge_pending():
-            return
-    elif held.purged_since_start() or held.purge_due_by(
-        # a time read from ClickHouse is naive UTC
-        int((as_aware_utc(due_by) - utc_now()).total_seconds() * 1000)
+    # A time read from ClickHouse is naive UTC.
+    due_ms = 0 if due_by is None else int((as_aware_utc(due_by) - utc_now()).total_seconds() * 1000)
+    if all(
+        held.purge_pending()
+        if due_by is None
+        else held.purged_since_start() or held.purge_due_by(due_ms)
+        for held in units.values()
+        if held.method or not spec.scopes
     ):
         return
     if in_postgres(spec):

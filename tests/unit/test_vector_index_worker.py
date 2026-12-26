@@ -78,7 +78,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_build
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.settings import settings
 from server.workers import pass_context, registry
 from tests.unit.ch_fake import RecordingCH
@@ -352,6 +352,8 @@ class _CH:
             return list(self.memory_states)
         if sql in _CLASS_BUILD_STATES:
             return []
+        if sql == index_state.sql(MEMORY_CHUNK_INDEX).build_states:
+            return []  # the memory chunk index holds no build here
         if sql == S.build_state:
             return [self._shown(scope)] if scope in self.rows else []
         if sql == repo.INDEXED_NAMED:
@@ -3544,8 +3546,9 @@ async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build
     """The memory build checks no move. A memory scope set to `exact`, from its graph or
     from the coded scan, holds a `build` row that names `exact` with what served beside
     it, which reads as a move (`vi.move_of`): once every writer and search read the
-    method, and no process that builds a namespace whole is live, the pass drops the
-    scope's partitions and writes `off`, as for any method turned off."""
+    method, no process that builds a namespace whole is live and no fill of the scope's
+    own build can still commit, the pass drops the scope's partitions and writes `off`,
+    as for any method turned off."""
     held = vi.IndexState(
         ORG,
         NS,
@@ -3567,7 +3570,10 @@ async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build
         assert spec == MEMORY_INDEX
         return [held]
 
-    async def fill_wait_seconds(*_: Any, **__: Any) -> int:
+    waits: list[tuple[Any, ...]] = []
+
+    async def fill_wait_seconds(*args: Any) -> int:
+        waits.append(args)
         return 0
 
     async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
@@ -3600,6 +3606,8 @@ async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build
     tables = [MEMORY_INDEX.staging_table, MEMORY_INDEX.index_table]
     assert dropped == [(ORG, NS, table, "private") for table in tables]
     assert written == [(vi.OFF, "{}")]
+    # The scope's own fills: the other scope's build stamps its own (`unit_fill_wait_sql`).
+    assert waits == [(MEMORY_INDEX, ORG, [NS], "private")]
 
 
 async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_ivf_build(
@@ -4429,12 +4437,14 @@ async def test_each_drop_of_a_pass_is_inside_the_builds_journal_path(
 
 
 @pytest.mark.parametrize(
-    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.index_table
+    "plane",
+    [build.DOCUMENTS, memory_build.MEMORY, memory_build.MEMORY_CHUNKS],
+    ids=lambda p: p.spec.index_table,
 )
 async def test_a_build_drops_either_index_table_inside_its_journal_path(
     monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
 ) -> None:
-    """The document index and the memory index are dropped by the same build, each
+    """The document index and the memory indexes are dropped by the same build, each
     through its plane's erasure step, the staging table's partition first: every table
     is the build's path's."""
     drops = RecordingCH().on("_partition_id", [{"partition_id": "0af3", "n": 2}])
@@ -4452,7 +4462,12 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
     assert governance_journal.bypasses() == []
     assert governance_journal.REMOVAL_PATHS["vector_index.build"].tables == {
         table
-        for spec in (build.DOCUMENTS.spec, memory_build.MEMORY.spec, *CLASS_INDEXES.values())
+        for spec in (
+            build.DOCUMENTS.spec,
+            memory_build.MEMORY.spec,
+            memory_build.MEMORY_CHUNKS.spec,
+            *CLASS_INDEXES.values(),
+        )
         for table in (spec.index_table, spec.staging_table, spec.state_table)
     }
 
@@ -4462,8 +4477,9 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
     [
         (build.DOCUMENTS, "", ["build"]),
         (memory_build.MEMORY, "private", ["build/memory/private", "build"]),
+        (memory_build.MEMORY_CHUNKS, "", ["build/memory/chunks"]),
     ],
-    ids=["documents", "memory-scope"],
+    ids=["documents", "memory-scope", "memory-chunks"],
 )
 async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
     monkeypatch: pytest.MonkeyPatch,
@@ -4474,11 +4490,11 @@ async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_jour
 ) -> None:
     """A build unit's `build` row with no `method` row it reads, which a build wrote
     behind an erasure of the namespace's state, is deleted by the sweep with the erasure
-    step's own statement, by its slot (a memory scope's own), and so is the memory
-    index's namespace-wide `build` row a build below its migration wrote, while the guard
-    refuses a delete outside a journal path that holds the state table. Fails when a
-    delete runs outside the build's path: the sweep raises, and a server counts a
-    governance bypass."""
+    step's own statement, by its slot (a memory scope's or the chunk index's own), and so
+    is the memory index's namespace-wide `build` row a build below its migration wrote,
+    while the guard refuses a delete outside a journal path that holds the state table.
+    Fails when a delete runs outside the build's path: the sweep raises, and a server
+    counts a governance bypass."""
     sent = RecordingCH()
     sent.on(f"FROM {plane.spec.index_table} GROUP BY", [])  # no index rows
     sent.on(f"FROM {plane.spec.staging_table} GROUP BY", [])  # no staging rows

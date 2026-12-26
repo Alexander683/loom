@@ -35,6 +35,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.memory.domain.vector_index import MEMORY_INDEX
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl, run
 from tests.unit.pg_state_fake import FakePg
 from tests.unit.schema_ddl import column_names, columns
@@ -64,6 +65,8 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         "write_reset": {"server/core/vectors/index/state.py"},
         "write_reset_every_index": {"server/core/vectors/index/state.py"},
         "write_restore_reset": {"server/core/vectors/index/state.py"},
+        # a memory scope's own, which the switch of its method to a graph writes
+        "write_scope_reset": {"server/core/vectors/index/methods.py"},
         # an erasure's step, a write, a move or a restore that raced an erasure, and the
         # switch of a method to a graph, which writes it before the queued build row
         "request_reset": {
@@ -160,7 +163,12 @@ def test_each_slot_has_its_writers() -> None:
         S.write_purge_due: vi.PURGE_DUE,
     }
     assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)
-    assert len(inserts) == (ROOT / STORE).read_text().count('f"INSERT INTO {t} ')
+    # Beside them, a memory scope's own reset (`write_scope_reset`), versioned past the
+    # namespace's reset too.
+    scoped = index_state._scope_reset_sql(MEMORY_INDEX, "private")
+    assert scoped.startswith("INSERT INTO loom.memory_vector_state ")
+    assert ", 'reset/memory/private', " in scoped.split(" FROM ")[0] and "now64(3)" in scoped
+    assert len(inserts) + 1 == (ROOT / STORE).read_text().count('f"INSERT INTO {t} ')
     for statement, slot in inserts.items():
         # the slot is a literal of the statement, and the version is ClickHouse's clock
         written = statement.split(" FROM ")[0]
@@ -1121,12 +1129,12 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abcf", True)
 
 
-def test_only_the_memory_index_reads_the_build_targets() -> None:
+def test_only_the_memory_indexes_read_the_build_targets() -> None:
     """`build_targets` reads each build row's detail, which Postgres's read of an org's
     state leaves out: only the cached read's targets call it on the org's rows, which
-    only `index_targets` hands out, and only for the memory index and the class indexes,
-    whose state stays in ClickHouse. A document caller would find no target, so no
-    document write would get an index row."""
+    only `index_targets` hands out, and only for the memory indexes and the class
+    indexes, whose state stays in ClickHouse. A document caller would find no target, so
+    no document write would get an index row."""
     call = re.compile(r"(?<![\w.])(?:\w+\.)*(index_targets|build_targets)\((\w*)")
     calls = sorted(
         (path, m.group(1), m.group(2))
@@ -1139,6 +1147,7 @@ def test_only_the_memory_index_reads_the_build_targets() -> None:
         ("server/core/vectors/index/class_index.py", "index_targets", "index"),
         ("server/core/vectors/index/state.py", "build_targets", "self"),
         ("server/core/vectors/index/state.py", "build_targets", "self"),
+        ("server/memory/store/chunk_vector_index.py", "index_targets", "MEMORY_CHUNK_INDEX"),
         ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
     ]
     text = (ROOT / STORE).read_text()

@@ -282,19 +282,19 @@ def flights(states: Iterable[IndexState]) -> Flights:
 @dataclass(frozen=True)
 class BuildRequest:
     """A graph build of `rows` vectors of `dim` dimensions, for the index of class `cls`
-    of a namespace, or of its `scope` where the class builds its scopes apart."""
+    of a namespace."""
 
     org: str
     namespace: str
     cls: VectorClass
     rows: int
     dim: int
-    scope: str = ""
 
     @property
     def graph(self) -> GraphKey:
-        """The graph's place in the budget: the class's graph table."""
-        return (CLASS_TABLES[self.cls][0].graph[0], self.org, self.namespace, self.scope)
+        """The graph's place in the budget: the class's graph table, of the namespace's
+        build (scope '')."""
+        return (CLASS_TABLES[self.cls][0].graph[0], self.org, self.namespace, "")
 
 
 @dataclass(frozen=True)
@@ -359,8 +359,8 @@ async def refusal(
     need = graph_model_bytes([build.rows], build.dim)
     if not need:
         return _passed(await limit_bytes(ch=ch), 0, 0) or ""
-    own_table, org, namespace, scope = build.graph
-    weight = await weigh(org, namespace, own_table, specs=specs, scope=scope, ch=ch)
+    own_table, org, namespace, _ = build.graph
+    weight = await weigh(org, namespace, own_table, specs=specs, ch=ch)
     return weight.passed(need) or ""
 
 

@@ -59,10 +59,40 @@ MEMORY_INDEX: Final = IndexSpec(
     scopes_migration=SCOPE_BUILD_MIGRATION,
 )
 
+# The migration that creates the chunk index table and its staging table. A process below
+# it writes chunks with no index row, so no build begins or vouches for a chunk index while
+# one is live, and no write sends a chunk index row before then either.
+# tests/unit/test_memory_chunk_vectors.py ties it to the file.
+CHUNK_INDEX_MIGRATION: Final = 458
+
+# The graph index of a namespace's memory chunks (`chunk_vector_index`), the memory scope
+# `chunks`. It shares the memory index's state table and follows the two memory scopes
+# (`IndexSpec.follows`): it is built while either scope's method is `hnsw`, its own
+# `method` row or with none the namespace's, and a reset of the namespace or of either
+# scope (an erasure, an embedding rebuild, a set that queues a scope's graph) builds it
+# again. A namespace with no scope row, as every one is while a process below
+# `SCOPE_BUILD_MIGRATION` is live (no memory set is written before then), follows the
+# namespace's `method` and `reset` rows alone, as that process's chunk index does. Its
+# `build` row and its purge requests are its own (`IndexSpec.own_slots`):
+# `<kind>/memory/chunks`.
+MEMORY_CHUNK_INDEX: Final = IndexSpec(
+    index_table="loom.memory_chunk_vectors",
+    state_table="loom.memory_vector_state",
+    migration=CHUNK_INDEX_MIGRATION,
+    worker="memory_vector_index",
+    staging_table="loom.memory_chunk_vectors_staging",
+    staging_migration=CHUNK_INDEX_MIGRATION,  # tests/unit/test_vector_staging_structure.py
+    scope_class="memory",
+    own_slots="memory/chunks",
+    follows=MEMORY_SCOPES,
+)
+# The memory indexes: a write, a purge or an erasure of memory reaches both.
+MEMORY_SPECS: Final = (MEMORY_INDEX, MEMORY_CHUNK_INDEX)
+
 # Every index of the deployment. Their graphs share ClickHouse's vector index cache, so
 # the memory budget counts the graphs of all of them, for a build and for
 # `knowledge.vector_search_set` alike.
-INDEX_SPECS: Final = (DOCUMENT_INDEX, MEMORY_INDEX, *CLASS_INDEXES.values())
+INDEX_SPECS: Final = (DOCUMENT_INDEX, *MEMORY_SPECS, *CLASS_INDEXES.values())
 
 
 def state_spec(cls: VectorClass) -> IndexSpec:

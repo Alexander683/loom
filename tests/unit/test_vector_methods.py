@@ -12,8 +12,9 @@ figures of, or a move checked for a scope no build checks; a build the release b
 failed for the index cache read as failed rather than held; an unreadable state that
 serves anything but the scan; a scope that ignores the namespace-wide row; a memory
 scope that reads the other scope's row, or a build row other than its own; a chunks
-scope that follows one memory scope alone, or serves a method its table's scan does
-not; a class default setting that admits a method the build cannot serve, or one read
+scope that follows one memory scope alone, serves its graph before the chunk graph's
+own build is ready, or serves a method other than that graph or its table's scan; a
+class default setting that admits a method the build cannot serve, or one read
 once and kept; and a migration constant that names no file.
 """
 
@@ -569,10 +570,11 @@ async def test_the_chunks_scope_follows_the_memory_scopes(
     rows: dict[tuple[str, str], str],
 ) -> None:
     """The chunks scope is configured with what the memory scopes name, from the source of
-    the one that names it, and always serves its table's scan, whose codes the leg reads
-    first where the table has them: a graph either scope names is no graph of the
-    chunks, and an `exact` the leg does not read either, which `method_not_served`
-    says."""
+    the one that names it. Its `hnsw` is the chunk graph's, which serves once the
+    graph's own `build` row says `ready` or while a build keeps it serving, its table's
+    scan until then; any other method serves that scan, whose codes the leg reads first
+    where the table has them, so an `exact` the leg does not read says
+    `method_not_served`."""
     chunks = await _method("memory", "chunks")
     assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
         "codes_first",
@@ -586,13 +588,23 @@ async def test_the_chunks_scope_follows_the_memory_scopes(
         "chunks",
         "hnsw",
         "codes_first",
+        "queued",
+    )
+    assert (chunks.source, chunks.reason, chunks.table) == ("override", "not_built", None)
+    # The memory scope's own graph says nothing of the chunk graph's.
+    rows[(NS, "build/memory/shared")] = vi.READY
+    rows[(NS, "build/memory/chunks")] = vi.BUILDING
+    chunks = await _method("memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.reason) == ("codes_first", "building", "building")
+    rows[(NS, "build/memory/chunks")] = vi.READY
+    chunks = await _method("memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.reason, chunks.table) == (
+        "hnsw",
         "ready",
-    )
-    assert (chunks.source, chunks.reason, chunks.table) == (
-        "override",
-        "method_not_served",
         None,
+        "loom.memory_chunk_vectors",
     )
+
     rows.update({(NS, "method/memory/shared"): "exact", (NS, "method"): "exact"})
     chunks = await _method("memory", "chunks")
     assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
@@ -606,6 +618,27 @@ async def test_the_chunks_scope_follows_the_memory_scopes(
     rows.pop((NS, "method"))
     plain = await _method("memory", "chunks")
     assert (plain.configured, plain.serving, plain.reason) == ("exact", "exact", None)
+
+
+async def test_a_chunk_graph_kept_by_its_build_serves(rows: dict[tuple[str, str], str]) -> None:
+    """A chunk build that keeps the graph it replaces serving (`serving_graphs`) serves
+    that graph, and a namespace with no scope row follows the namespace's own `method`
+    row, as every namespace does before the scopes' gate."""
+    rows.update({(NS, "method"): vi.HNSW, (NS, "build/memory/chunks"): vi.BUILDING})
+    held = state.SlotValues(rows, serving_graphs=[(NS, "build/memory/chunks")])
+
+    async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return held
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(state, "slot_values", slot_values)
+        chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.phase, chunks.reason) == (
+        "hnsw",
+        "hnsw",
+        "building",
+        None,
+    )
 
 
 async def test_an_unreadable_state_serves_the_chunks_scan(

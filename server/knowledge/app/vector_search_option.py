@@ -20,8 +20,9 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   graph and router is refused. A build that would wait for a build slot is no refusal:
   it waits `queued`;
 - 503 `rollout_incomplete` until every server reads the method slots, for a write, and
-  for one that queues a graph until every server runs its index's migration
-  (`IndexSpec.migration`): a memory graph holds key rows and is a scope's.
+  for one that queues a graph or sets a memory scope until every server runs its
+  index's migration (`IndexSpec.migration`): a memory graph holds key rows and is a
+  scope's, and a server below it reads no scope's own row.
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
@@ -45,22 +46,22 @@ The status answers one `ClassStatus` per class with its default, and one `ScopeS
 per scope where the namespace holds the class's vectors (`methods.classes_present`) or a
 `method` or `build` row of it: the namespace-wide scope, and each scope with a row of
 its own; for memory, `private`, `shared` and `chunks`, whose reason is
-`follows_memory_scopes`. A status that names a class answers that class alone, with
-its scopes whatever the namespace holds. A scope's method is `methods.method_for`'s.
-The documents class's whole-namespace scope also reads what its index holds (the
-graph's parts and loaded bytes, or the clusters) and whether a search that sets only
-its query reads it now, by asking the read path's own plan
+`follows_memory_scopes` unless its chunk graph is not built yet. A status that names a
+class answers that class alone, with its scopes whatever the namespace holds. A scope's
+method is `methods.method_for`'s. The documents class's whole-namespace scope also reads
+what its index holds (the graph's parts and loaded bytes, or the clusters) and whether a
+search that sets only its query reads it now, by asking the read path's own plan
 (`vector_index_read.default_search_skip`). Its loaded bytes are the figure the
-namespace's `build` row records as its own, else the block model of its parts: a row
-the release before this one wrote as failed for the index cache sums every org's
-graphs. For a graph a search may read it lists each ClickHouse
-replica and whether that replica holds the graph loaded (`replicas`, from the build's
-warm-ups: `server/core/vectors/index/warm.py`), and a ready graph some replica has not
-loaded is in phase `warming`; a host name is deployment data, so only a platform admin
-reads it, and anyone else the replica's place in host-name order. A graph or clusters
-that follow the class default are no build's, and say so: the class's scan serving,
-phase `queued`, reason `default_not_built`, and no build time, verification, recall or
-clusters. A whole-namespace scope the upgrade kept on its scan (source `upgrade`,
+namespace's `build` row records as its own, else the block model of its parts: a row the
+release before this one wrote as failed for the index cache sums every org's graphs. For
+a graph a search may read it lists each ClickHouse replica and whether that replica
+holds the graph loaded (`replicas`, from the build's warm-ups:
+`server/core/vectors/index/warm.py`), and a ready graph some replica has not loaded is
+in phase `warming`; a host name is deployment data, so only a platform admin reads it,
+and anyone else the replica's place in host-name order. A graph or clusters that follow
+the class default are no build's, and say so: the class's scan serving, phase `queued`,
+reason `default_not_built`, and no build time, verification, recall or clusters. A
+whole-namespace scope the upgrade kept on its scan (source `upgrade`,
 `vector_index_upgrade`) that holds the graph minimum's chunks warns `kept_by_upgrade`
 while its class default is a graph or clusters. The class also carries its coded copy
 (`vector_copy`).
@@ -101,6 +102,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.build import read_ttl_grace_s
 from server.core.vectors.index.classes import (
+    CHUNKS_SCOPE,
     CLASS_INDEXES,
     CLASS_TABLES,
     VECTOR_CLASSES,
@@ -137,7 +139,7 @@ from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
-from server.memory.domain.vector_index import INDEX_SPECS, state_spec
+from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, state_spec
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -528,9 +530,15 @@ async def _scope(
 ) -> ScopeStatus:
     """One scope's status. The documents whole-namespace scope (`docs` given) also
     reads what its index holds."""
-    state = await methods.method_for(org, namespace, cls, scope, spec=state_spec(cls))
+    spec = MEMORY_CHUNK_INDEX if (cls, scope) == ("memory", CHUNKS_SCOPE) else state_spec(cls)
+    state = await methods.method_for(org, namespace, cls, scope, spec=spec)
     read_only = rules.READ_ONLY.get((cls, scope))
-    fields: dict[str, Any] = {"reason": read_only.reason if read_only else state.reason or ""}
+    # A read-only scope names why it follows others, unless what it serves has a reason
+    # of its own: a graph not built yet, or a state that could not be read.
+    reason: str = state.reason or ""
+    if read_only and state.reason in (None, "method_not_served"):
+        reason = read_only.reason
+    fields: dict[str, Any] = {"reason": reason}
     facts: dict[str, Any] = {}
     if docs is not None:
         fields["rows"] = docs.rows
@@ -715,16 +723,25 @@ def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
     return out
 
 
+# The (class, scope) an index keeps its own `build` and purge rows under in another
+# index's state (`IndexSpec.own_slots`): no setting names it, since the index follows that
+# state's `method` row, so the status lists it as no scope.
+_OWN_SLOTS: Final = frozenset(
+    tuple(spec.own_slots.split("/", 1)) for spec in INDEX_SPECS if spec.own_slots
+)
+
+
 async def _scopes(
     org: str, namespace: str, classes: Sequence[VectorClass]
 ) -> dict[VectorClass, set[str]]:
     """The scopes of each class that hold a state row: one walk of the namespace's
-    slots for each state table the classes' slots are in."""
+    slots for each state table the classes' slots are in, without the slots of an index
+    that follows a class's method (`_OWN_SLOTS`)."""
     held: dict[VectorClass, set[str]] = {}
     for spec in dict.fromkeys(state_spec(cls) for cls in classes):
         of = [cls for cls in classes if state_spec(cls) == spec]
         held.update(await methods.scopes_of(org, namespace, of, spec=spec))
-    return held
+    return {cls: {s for s in scopes if (cls, s) not in _OWN_SLOTS} for cls, scopes in held.items()}
 
 
 @dataclass
@@ -953,9 +970,12 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     if not input.dry_run:
         # A set that queues a build waits for the index's migration too, as the build
         # does: a memory graph holds key rows, which a process below it does not write,
-        # and is a scope's, which a process below it builds as the namespace's.
+        # and is a scope's, which a process below it builds as the namespace's. So does
+        # every set of a scope built apart: such a process builds and drops the
+        # namespace's graph by the namespace-wide `method` row alone, and would keep
+        # serving the graph of a scope set to a scan.
         needed = methods.METHOD_SLOTS_MIGRATION
-        if _asks_index(change):
+        if _asks_index(change) or spec.builds_scope(cls, scope):
             needed = max(needed, spec.migration)
         await machines.require_fleet(get_client(), needed)
         actor = writer_actor() or "-"
