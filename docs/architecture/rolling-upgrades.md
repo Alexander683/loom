@@ -21552,12 +21552,14 @@ in ClickHouse as before.
      process back beside N, N stamps no source that mines, holds a mined range or was
      stamped by revision in its window, and an N-1 process that may have written after a
      read of every edge began, even one live only between two sweeps, has the next sweep
-     read every edge again. N-1's `mines` is false for every rolling source, so it mines
-     none during the roll; N-1's rewrite of the row drops `mining_enabled_at`, which stops
-     mining until an admin turns it on again, and its turn keeps the state keys. A
-     rollback leaves the option and the keys stored, which N-1 ignores, and a decision N
-     mined stays until the cascade decides it: an N-1 cascade keeps it once a person
-     confirmed it. `tests/unit/test_knowledge_sources.py` and
+     read every edge again. N-1's step reads only `rolling_decisions_done`, which N sets
+     as a read by revision begins, so N-1 stamps none of that window's decisions either.
+     N-1's `mines` is false for every rolling source, so it mines none during the roll;
+     N-1's rewrite of the row drops `mining_enabled_at`, which stops mining until an admin
+     turns it on again, and its turn keeps the state keys. A rollback leaves the option
+     and the keys stored, which N-1 ignores, and a decision N mined stays until the
+     cascade decides it: an N-1 cascade keeps it once a person confirmed it.
+     `tests/unit/test_knowledge_sources.py` and
      `tests/unit/test_rolling_sweep.py` check the gate, and the mixed-version gate does
      not check this rule.
 

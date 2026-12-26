@@ -83,9 +83,12 @@ REDERIVE_QUEUED_KEY: Final = "rederive_queued"
 # source's copies it removed, a document map: file id -> the revision removed, which no
 # turn fetches again; the age of the oldest live copy and the copies removed with none
 # derived again; whether the decisions mined from the source before its window are
-# stamped, the addresses a legal hold left unstamped, and where a stamping that stopped
-# early resumes (the keyset position of its edges, [] with none under way); and, for a
-# removed source, that every copy it left is gone.
+# stamped (also set once a stamping by revision began in the window: an older build reads
+# only this key, and stamps none of them), the addresses a later sweep reads alone (those
+# a legal hold left unstamped, and those whose decisions another removal marked, which the
+# cascade may keep for that cause), and where a stamping that stopped early resumes (the
+# keyset position of its edges, [] with none under way); and, for a removed source, that
+# every copy it left is gone.
 EXPIRY_SWEPT_KEY: Final = "rolling_expiry_at"
 EXPIRED_KEY: Final = "rolling_expired"
 MAX_AGE_KEY: Final = "max_derived_age_s"
@@ -397,7 +400,7 @@ def record_mined(ranges: Sequence[Mined], revision: int, derived_at: datetime) -
     return out
 
 
-def due_at(ranges: Sequence[Mined], revision: int, window: Rolling, now: datetime) -> datetime:
+def stamp_at(ranges: Sequence[Mined], revision: int, window: Rolling, now: datetime) -> datetime:
     """When an edge citing the copy at `revision` is stamped: `decision_due` of the range
     holding it, else `now`: an edge mined before mining was turned on, or whose range was
     dropped once due."""
@@ -473,7 +476,6 @@ __all__ = [
     "clock",
     "decision_due",
     "document_rolling",
-    "due_at",
     "expired_map",
     "may_be_rolling",
     "mined_at",
@@ -483,6 +485,7 @@ __all__ = [
     "rolling_of",
     "rung_of",
     "spread",
+    "stamp_at",
     "stored_ranges",
     "window_of",
 ]

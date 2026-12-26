@@ -15,7 +15,7 @@ complete sweep past the removal's expire age found every copy it left due. It st
 extractor's decisions citing the source with the privacy cause, which the decision cascade
 then decides by its own rules. Once no process of a build that keeps a decision under a
 provider's terms may still write (`ROLLING_MINING_MIGRATION`), each edge is stamped when
-the copy revision it cites comes due (`rolling.due_at`), so a decision mined from a
+the copy revision it cites comes due (`rolling.stamp_at`), so a decision mined from a
 rolling copy, confirmed or not, is purged before the copy's window ends; before that,
 every decision citing the source was mined before the window and is stamped once a
 window. While the heartbeats cannot be read, no decision is stamped.
@@ -546,30 +546,28 @@ async def _decisions(
     is not stamped, since the once-a-window step would stamp each decision mined from a
     fresh copy. A mirrored source, whose `ns` (where `held` was read) is its mirror, has
     nothing mined: its step is done at once. A hold on the source defers the step with no
-    read. Whether the step is done."""
+    read, the heartbeats included. Whether the step is done."""
     if ns != src.namespace:
         # No extractor mines a mirrored source (`mines`): an edge citing its name in its
         # namespace is another source's, under holds this sweep did not read.
         if detail.get(rolling.DECISIONS_DONE_KEY) is not True:
             changes[rolling.DECISIONS_DONE_KEY] = True
         return True
-    older = await _older_until(clock.now)
-    if older is None:
-        return False  # heartbeats that cannot be read are not taken for a fleet at the gate
-    ranges = _mined(detail)
-    mixed = older > clock.now  # an older process may still write
-    if mixed:
-        if mines(src) or ranges or detail.get(rolling.TERMS_READ_AT_KEY):
-            return False
-        if detail.get(rolling.DECISIONS_DONE_KEY) is True:
-            return True
     if (
         clock.now < clock.since + FORCED_SWEEP_EVERY
         or src.name in held.sources
         or _cut(budget, out)
     ):
         return False
-    if mixed:
+    older = await _older_until(clock.now)
+    if older is None:
+        return False  # heartbeats that cannot be read are not taken for a fleet at the gate
+    ranges = _mined(detail)
+    if older > clock.now:  # an older process may still write
+        if mines(src) or ranges or detail.get(rolling.TERMS_READ_AT_KEY):
+            return False
+        if detail.get(rolling.DECISIONS_DONE_KEY) is True:
+            return True
         return await _stamp_once(src, detail, held, pass_id, budget, changes, out)
     return await _stamp_due(src, detail, ranges, older, clock, held, pass_id, budget, changes, out)
 
@@ -628,7 +626,7 @@ async def _stamp_once(
             changes[rolling.DECISIONS_AFTER_KEY] = list(marked.after)
             changes[rolling.DECISIONS_HELD_KEY] = still
         return False
-    _held_left(src, still, changes, out)
+    _held_left(src, still, held, changes, out)
     changes[rolling.DECISIONS_AFTER_KEY] = []
     changes[rolling.DECISIONS_DONE_KEY] = not still
     return not still
@@ -646,7 +644,7 @@ async def _stamp_due(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp each edge once the copy revision it cites is due (`rolling.due_at` of the
+    """Stamp each edge once the copy revision it cites is due (`rolling.stamp_at` of the
     mined range holding it, `ranges`, else at once: a decision mined before mining was
     turned on, or one an older build's cascade kept and then released), and turn live
     each edge kept under a provider's terms, and each due edge kept for another cause,
@@ -655,11 +653,16 @@ async def _stamp_due(
     It reads every edge while no read of them all completed in this window since an older
     process last wrote (`older`; `rolling.TERMS_READ_AT_KEY`, `rolling.TERMS_SWEPT_KEY`),
     since that process's cascade may have kept and released edges the read had passed, or
-    while a range is due; else only the addresses a hold left (`rolling.DECISIONS_HELD_KEY`)
-    while there are any; else nothing. The sync worker records each copy's range before
-    it mines it, and mines a copy only while its range comes due later
+    while a range is due; else only the addresses left to read again
+    (`rolling.DECISIONS_HELD_KEY`) while there are any: those a hold left, and those where
+    a due edge carries another removal's mark, which the cascade may keep for that cause
+    and only a later read turns live; else nothing. The sync worker records each copy's
+    range before it mines it, and mines a copy only while its range comes due later
     (`source_sync._ripe_of`), so once every edge was judged at one time no edge comes due
     before a range does, and under the terms no stamped edge is kept and released again.
+    An older build reads only `rolling.DECISIONS_DONE_KEY`, set with the time a read of
+    every edge began, so it stamps none of the decisions of a window stamped by revision,
+    as this build's own step beside an older process does not.
 
     A read of every edge cut between two pages resumes at the next sweep past its last
     page written whole (`rolling.DECISIONS_AFTER_KEY`), never at the once-a-window step's
@@ -688,7 +691,7 @@ async def _stamp_due(
         after = _position(detail.get(rolling.DECISIONS_AFTER_KEY))
 
     def due(e: LineageEdge) -> bool:
-        return rolling.due_at(ranges.get(e.source_uri, ()), e.doc_revision, window, now) <= now
+        return rolling.stamp_at(ranges.get(e.source_uri, ()), e.doc_revision, window, now) <= now
 
     marked = await decision_lineage.mark_source(
         src.org,
@@ -704,20 +707,22 @@ async def _stamp_due(
         restate_kept=True,
     )
     out.decisions_marked, out.decisions_restated = marked.marked, marked.restated
+    found = {*marked.held, *marked.pending}
     if not whole:
         if marked.complete:
-            _held_left(src, marked.held, changes, out)
-        return marked.complete and not marked.held and not ranges
+            _held_left(src, sorted(found), held, changes, out)
+        return marked.complete and not found and not ranges
     # A resumed read holds what its earlier pages left, and no older list.
-    still = sorted({*(kept if after else ()), *marked.held})
+    still = sorted({*(kept if after else ()), *found})
     # A resumed read keeps the time it began; any other began now.
     changes[rolling.TERMS_READ_AT_KEY] = (began if after and began else now).isoformat()
     changes[rolling.TERMS_SWEPT_KEY] = marked.complete
+    changes[rolling.DECISIONS_DONE_KEY] = True
     if not marked.complete:
         changes[rolling.DECISIONS_AFTER_KEY] = list(marked.after)
         changes[rolling.DECISIONS_HELD_KEY] = still
         return False
-    _held_left(src, still, changes, out)
+    _held_left(src, still, held, changes, out)
     changes[rolling.DECISIONS_AFTER_KEY] = []
     left = ranges
     if after is None:
@@ -747,16 +752,19 @@ def _held_addresses(detail: Mapping[str, Any]) -> list[str]:
     return [u for u in stored if isinstance(u, str)] if isinstance(stored, list) else []
 
 
-def _held_left(src: KnowledgeSource, still: list[str], changes: dict[str, Any], out: Tally) -> None:
-    """Record, count and log the addresses a hold left after a complete stamping."""
-    out.decisions_held = len(still)
+def _held_left(
+    src: KnowledgeSource, still: list[str], held: HeldSet, changes: dict[str, Any], out: Tally
+) -> None:
+    """Record the addresses left to read again after a complete stamping, and count and
+    log those a hold covers."""
     changes[rolling.DECISIONS_HELD_KEY] = still
-    if still:
+    out.decisions_held = sum(1 for uri in still if held.covers(src.name, uri))
+    if out.decisions_held:
         log.warning(
             "decisions of %s/%s kept past the window by a legal hold: %d",
             src.namespace,
             src.name,
-            len(still),
+            out.decisions_held,
         )
 
 

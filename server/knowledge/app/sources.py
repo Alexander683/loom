@@ -5165,7 +5165,8 @@ async def _commit_update(
     its probe as completed (an attestation with the hash of what it covers), and a sent
     mining switch with `mining_at` (`_mining_enabled_at`), a tracker source's lifecycle
     options refused on items that read no team. A source the written options leave
-    without a window keeps no `mining_enabled_at`. Returns the source as written and the
+    without a window keeps no `mining_enabled_at`, and one left mined under a window too
+    short is refused (`_require_mining_window`). Returns the source as written and the
     items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
@@ -5196,9 +5197,6 @@ async def _commit_update(
             # On the items the update leaves, as the source is now: this update's own item
             # change, or another one since, may leave no team to read.
             _require_team_options(updated.items, sent)
-        # After every refusal, so a refused update leaves the links switch as it was.
-        if links.write:
-            await _write_recording_links(fresh, links.value)
         if input.mine_decisions is not None:
             updated = dataclasses.replace(
                 updated, mine_decisions=input.mine_decisions, mining_enabled_at=mining_at
@@ -5211,13 +5209,20 @@ async def _commit_update(
             updated = dataclasses.replace(updated, kind_options=options | dict(completed or {}))
         if config is not None:
             updated = dataclasses.replace(updated, config=config)
-        if (
-            updated.mining_enabled_at
-            and rolling.window_of(updated.kind, updated.kind_options) is None
-        ):
-            # The time is a rolling source's alone: once an attestation lifts the window, a
-            # later withdrawal leaves the source unmined until an admin turns mining on.
-            updated = dataclasses.replace(updated, mining_enabled_at="")
+        if updated.mining_enabled_at:
+            window = rolling.window_of(updated.kind, updated.kind_options)
+            if window is None:
+                # The time is a rolling source's alone: once an attestation lifts the
+                # window, a later withdrawal leaves the source unmined until an admin
+                # turns mining on.
+                updated = dataclasses.replace(updated, mining_enabled_at="")
+            else:
+                # Judged again on the source as it is now: a mining switch or a window
+                # another update wrote since this one read the source.
+                _require_mining_window(window)
+        # After every refusal, so a refused update leaves the links switch as it was.
+        if links.write:
+            await _write_recording_links(fresh, links.value)
         # The probe can name an added folder as a drive the source already holds. A changed
         # recording config starts a full listing of its own (`recording_discovery`).
         if (
@@ -5426,17 +5431,24 @@ async def _mining_enabled_at(
     if sent is False or window is None:
         return ""
     turning_on = bool(sent) and not stored
-    if (turning_on or stored) and window.days < rolling.MINING_MIN_DAYS:
-        raise BadConfigError(
-            "mine_decisions: a rolling source mines only with a window of at least "
-            f"{rolling.MINING_MIN_DAYS} days; this source keeps copies {window.days} days",
-            reason="mine_decisions",
-        )
+    if turning_on or stored:
+        _require_mining_window(window)
     if not turning_on:
         return stored
     if not dry_run:
         await machines.require_fleet(ch.get_client(), domain.ROLLING_MINING_MIGRATION)
     return utc_now().isoformat()
+
+
+def _require_mining_window(window: rolling.Rolling) -> None:
+    """Refuse a rolling source that mines under a window shorter than
+    `rolling.MINING_MIN_DAYS`."""
+    if window.days < rolling.MINING_MIN_DAYS:
+        raise BadConfigError(
+            "mine_decisions: a rolling source mines only with a window of at least "
+            f"{rolling.MINING_MIN_DAYS} days; this source keeps copies {window.days} days",
+            reason="mine_decisions",
+        )
 
 
 def _mining_shown(src: KnowledgeSource) -> str:

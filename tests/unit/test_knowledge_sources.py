@@ -1232,6 +1232,32 @@ def test_mining_a_rolling_source_needs_a_window_of_four_days_and_the_fleet(
     assert fake.rows[key].mining_enabled_at == ""
 
 
+@pytest.mark.parametrize("racing", ["mining", "window"])
+def test_mining_and_a_short_window_committed_meanwhile_never_leave_a_short_mined_source(
+    fake: _Store, mining_fleet: dict[str, Any], racing: str
+) -> None:
+    """Fails when the 4-day least is judged only on the source an update read before the
+    sources lease: a 3-day window sent while mining is turned on, or mining turned on
+    while a 3-day window is set, each read before the other committed, would leave a mined
+    source whose decisions are stamped too close to their copy's derivation."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    on, short = _update(mine_decisions=True), _update(kind_options={"rolling_days": 3})
+    first, late = (on, short) if racing == "mining" else (short, on)
+
+    async def _commit_first(org: str, ns: str, name: str) -> None:
+        await app.handle_knowledge_source_update(first)
+
+    _after_first_read(fake, _commit_first)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(late))
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions")
+    src = fake.rows[key]
+    # The update committed first stands alone.
+    assert (bool(src.mining_enabled_at), src.kind_options.get("rolling_days")) == (
+        (True, None) if racing == "mining" else (False, 3)
+    )
+
+
 def test_the_rolling_mining_gate_is_its_migration() -> None:
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
     [found] = migrations.glob(f"{domain.ROLLING_MINING_MIGRATION:03d}_*.sql")

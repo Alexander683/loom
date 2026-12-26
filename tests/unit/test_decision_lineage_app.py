@@ -750,8 +750,10 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
 ) -> None:
     """Fails when an edge not yet due is stamped, when a `kept` edge under a provider's
     terms stays kept (a keep made before the terms kept nothing), when a due one kept for
-    another cause stays kept past its window, or when one not yet due, or at a held
-    address, is turned live."""
+    another cause stays kept past its window, when one not yet due, or at a held address,
+    is turned live, or when a due edge whose other privacy mark the cascade has yet to act
+    on goes unanswered: a keep the cascade makes for that cause would then outlive the
+    window."""
     marks = _Marks(
         monkeypatch,
         [
@@ -761,6 +763,9 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
             _cited("decision:4", state="kept", cause="retention", kept_by="pinned"),
             _cited("decision:5", "held.md", state="kept", cause="rolling_expired"),
             _cited("decision:6", "later.md", state="kept", cause="optout", kept_by="pinned"),
+            _cited("decision:7", "marked.md", cause="optout", kept_by="pinned"),
+            _cited("decision:8", "later.md", state="retired", cause="optout"),  # not due yet
+            _cited("decision:9", "stamped.md", cause="rolling_expired"),  # the terms decide
         ],
     )
     out = await decision_lineage.mark_source(
@@ -774,6 +779,7 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
         restate_kept=True,
     )
     assert (out.marked, out.restated, out.held, out.complete) == (1, 2, ["held.md"], True)
+    assert out.pending == ["marked.md"]
     groups = [([e.key[4] for e in edges], kw) for edges, kw in marks.sets]
     assert groups == [
         (["decision:1"], dict(state="live", cause="rolling_expired", kept_by="", pass_id="p1")),
@@ -784,5 +790,5 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
     out = await decision_lineage.mark_source(
         "o", "docs", "drive", cause="rolling_expired", pass_id="p2", held=lambda u: False
     )
-    assert out.restated == 0
+    assert (out.restated, out.pending) == (0, [])
     assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:1", "decision:2"]]

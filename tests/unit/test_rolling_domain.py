@@ -346,9 +346,9 @@ def test_mined_revisions_are_kept_in_at_most_four_ranges() -> None:
 def test_an_edge_comes_due_by_its_revisions_range_or_at_once() -> None:
     window = rolling.Rolling(14, True)
     ranges = rolling.record_mined([], 3, NOW - timedelta(days=1))
-    assert rolling.due_at(ranges, 3, window, NOW) == rolling.decision_due(
+    assert rolling.stamp_at(ranges, 3, window, NOW) == rolling.decision_due(
         NOW - timedelta(days=1), window
     )
     # Mined before mining was turned on, or its range dropped once due: stamped now.
-    assert rolling.due_at(ranges, 2, window, NOW) == NOW
-    assert rolling.due_at([], 3, window, NOW) == NOW
+    assert rolling.stamp_at(ranges, 2, window, NOW) == NOW
+    assert rolling.stamp_at([], 3, window, NOW) == NOW

@@ -373,9 +373,12 @@ cascade's backfill gives an edge to any decision mined before then whose edge wr
 failed). It reads every edge citing the source at each sweep until a read of them all
 completes in its window (`rolling_terms_read_at`, when that read began, and
 `rolling_terms_swept`), and again at a sweep where a mined range is due; otherwise only
-the addresses a document hold left (`rolling_decisions_held`), while one does; otherwise
-nothing: every edge mined after a complete read cites a recorded range that is not yet
-due, and under the terms no stamped edge is kept and released again. A sweep the deadline
+the addresses it left to read again (`rolling_decisions_held`), while there are any;
+otherwise nothing: every edge mined after a complete read cites a recorded range that is
+not yet due, and under the terms no stamped edge is kept and released again. It leaves
+an address a document hold covers, and one where a due edge still carries another
+removal's mark that the cascade has yet to act on: the cascade may keep that decision
+for the other cause, and the next read turns the kept edge `live`. A sweep the deadline
 cuts between two pages of edges leaves the rest to the next sweep, which resumes past the
 last page written whole (`rolling_decisions_after`); a page with an edge rewritten since
 its read is read again. Only a read that went from the first edge to the last in one
@@ -396,7 +399,9 @@ which keep each build's newest beat after it stops, and counts the live window a
 shutdown drain past it. While the heartbeats cannot be read, the step stamps nothing.
 With an older process beside this build again (a rollback or a canary), a source that
 mines, holds a mined range or was stamped by revision in its window is not stamped at
-all, since once a window would stamp the decisions of fresh copies. An older process
+all, since once a window would stamp the decisions of fresh copies. The older process
+reads only `rolling_decisions_done`, which a read by revision sets as it begins, so it
+stamps none of them either. An older process
 that may have written after a read of every edge began, even one that ran only between
 two sweeps, has the next sweep read every edge again from the first.
 

@@ -48,6 +48,7 @@ from server.memory.domain.lineage import (
     own_edges,
     parse_citation,
     pick_cited,
+    privacy_marked,
     quote_sha256,
     source_name_of,
 )
@@ -418,14 +419,16 @@ MARK_PAGE: Final = 10_000  # not a setting: the edges one read of a source's edg
 @dataclass(slots=True)
 class Marked:
     """What `mark_source` did: the edges it stamped, the kept edges it turned live, the
-    addresses a hold left unstamped (sorted), whether it wrote every edge (False when an
-    edge was rewritten since its read or `stop` ended the pages early), and the keyset
-    position its pages reached: past the last page whose every edge was written, where the
-    next call resumes, so it reads no page written whole again."""
+    addresses a hold left unstamped and those it left to the cascade (`pending`, both
+    sorted), whether it wrote every edge (False when an edge was rewritten since its read
+    or `stop` ended the pages early), and the keyset position its pages reached: past the
+    last page whose every edge was written, where the next call resumes, so it reads no
+    page written whole again."""
 
     marked: int = 0
     restated: int = 0
     held: list[str] = field(default_factory=list)
+    pending: list[str] = field(default_factory=list)
     complete: bool = True
     after: tuple[str, str] = ("", "")
 
@@ -458,11 +461,16 @@ async def mark_source(
     at once with its cause when that is a provider's terms (a keep made before that rule),
     and once `due` with `cause` when `cause` is one, whatever kept it (a person's removal
     of the document, or any other cause, keeps a row only until the terms reach it).
+    Such a due edge that still carries another privacy cause's mark is left to the
+    cascade, and its address answered in `Marked.pending`: a keep the cascade then makes
+    for that cause is turned live only by a later call over it.
     ValueError for a cause that is no privacy cause."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     out = Marked()
     kept: set[str] = set()
+    pending: set[str] = set()
+    terms = restate_kept and cause in TERMS_CAUSES
 
     def stamped(e: LineageEdge) -> bool:
         return (
@@ -472,12 +480,20 @@ async def mark_source(
     def restated(e: LineageEdge) -> bool:
         if not restate_kept or e.state != "kept":
             return False
-        return e.cause in TERMS_CAUSES or (cause in TERMS_CAUSES and (due is None or due(e)))
+        return e.cause in TERMS_CAUSES or (terms and (due is None or due(e)))
+
+    def awaited(e: LineageEdge) -> bool:
+        return (
+            terms and privacy_marked(e) and e.cause not in TERMS_CAUSES and (due is None or due(e))
+        )
 
     async def stamp(edges: Sequence[LineageEdge]) -> None:
         groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
         turned: dict[str, list[LineageEdge]] = defaultdict(list)
         for e in edges:
+            if awaited(e):
+                pending.add(e.source_uri)
+                continue
             if not (stamped(e) or restated(e)):
                 continue
             if held(e.source_uri):
@@ -516,7 +532,7 @@ async def mark_source(
             if stop is not None and stop():
                 out.complete = False
                 break
-    out.held = sorted(kept)
+    out.held, out.pending = sorted(kept), sorted(pending)
     return out
 
 
