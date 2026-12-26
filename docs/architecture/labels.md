@@ -1835,11 +1835,11 @@ name is reserved. The SQL surface's views serve no row of a reserved name, and t
 memory history view leaves out every version of a key whose newest version in its
 namespace is a deletion while the namespace's shadow holds the key live: the tombstone a
 revision stored in the shadow leaves on the namespace's version
-([SQL surface](../reference/sql-surface.md#rows-written-from-restricted-reads)). No webhook
-is registered on a reserved name, and `webhooks.announce` drops a change in a shadow
-before it reads the registry, so it raises no event and reads nothing for one; that
-tombstone is written unannounced. The pull request block (`decision.pr_block`) and
-the instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
+([SQL surface](../reference/sql-surface.md#rows-drawn-from-documents-with-their-own-access-lists)).
+No webhook is registered on a reserved name, and `webhooks.announce` drops a change in a
+shadow before it reads the registry, so it raises no event and reads nothing for one; that
+tombstone is written unannounced. The pull request block (`decision.pr_block`) and the
+instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
 their text is published to readers no check ran for.
 
 ## Per-item reads and attribution

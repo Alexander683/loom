@@ -59,6 +59,25 @@ def view(name: str) -> str:
     return head + schema.split(head, 1)[1].split(";", 1)[0]
 
 
+def schema_view(name: str) -> str:
+    """The `CREATE VIEW` for `loom.<name>` as schema.sql has it, defined by the user running
+    the statement, as the migration runner defines it (`definer_rewrite`)."""
+    from server.core.schema.migrate import definer_rewrite
+
+    schema = (ROOT / "schemas" / "schema.sql").read_text()
+    head = f"CREATE VIEW IF NOT EXISTS loom.{name}\n"
+    return definer_rewrite(head + schema.split(head, 1)[1].split(";\n", 1)[0])
+
+
+# `loom.viewer`, the user that `currentUser()` names inside a definer view, for an access
+# row that grants the views' reader: '' on some clickhouse-local releases, the definer on
+# others.
+VIEWER = (
+    "CREATE VIEW loom.viewer DEFINER = CURRENT_USER SQL SECURITY DEFINER "
+    "AS SELECT currentUser() AS user_name"
+)
+
+
 def run(
     setup: list[str],
     sql: str,
