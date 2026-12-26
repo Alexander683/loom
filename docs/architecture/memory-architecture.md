@@ -2027,10 +2027,13 @@ own statement over the versions held then and reads no graph: coverage names tha
 the scan, with `version_resolved` for a scope whose graph would serve a search with no
 time field (`memory_vector_leg.past_leg`).
 
-The chunk leg follows the same method. Its stage 1 reads the namespace's chunk graph in
-[`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when the namespace's
-memory method is `hnsw` and that graph is ready and vouched for
-(`memory_vector_leg.chunk_candidates`): the graph's nearest rows, `vector_hnsw_rescore_multiplier`
+The chunk leg follows the two scopes. Its stage 1 reads the namespace's chunk graph in
+[`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when either memory
+scope's method is `hnsw`, its own row or with none the namespace-wide one, and that
+graph is ready and vouched for (`memory_vector_leg.chunk_candidates`): the graph is built
+of the namespace's chunks under a `build` row of its own, and a set of `hnsw` on either
+scope queues it too ([memory scopes](vector-index-methods.md#memory-scopes)). Its
+candidates are the graph's nearest rows, `vector_hnsw_rescore_multiplier`
 per row of stage 1 and 60 at least, at most `vector_index_candidate_ceiling`, folded into
 one candidate per chunk row key `(session_id, chunk_index, content_sha256)` at its
 nearest distance. Stage 1 then reads the rows of `memory_chunks` with those keys under

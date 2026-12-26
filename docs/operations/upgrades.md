@@ -398,13 +398,15 @@ and `shared`, has a graph of its own, built under its own state rows
 (`build/memory/<scope>`, `reset/memory/<scope>`) and set with
 `knowledge.vector_search_set`, `--class memory` and `--scope private` or `--scope
 shared`. While a process below the migration is live, this build builds, moves in,
-turns off and drops no memory graph, its searches scan every memory scope, and a memory
-set that queues a graph answers `rollout_incomplete`. Its writes still copy each
+turns off and drops no memory graph, its searches scan every memory scope, and every
+memory set answers `rollout_incomplete`. Its writes still copy each
 memory's index row into the graph the previous build serves for the namespace, and its
 memory budget counts that graph and that build. Once none is live, every memory graph
 is built again per scope, and a scope's searches scan until its graph is ready. A
 namespace-wide memory `method` row written before stays the method of each scope with no
-row of its own; no set writes that row any more.
+row of its own; no set writes that row any more. The graph of the namespace's memory
+chunks is built while either scope's method is `hnsw`, and a set that queues a scope's
+graph queues it again too.
 
 While the previous build serves beside this one:
 
@@ -3513,8 +3515,9 @@ runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
 Before rolling back to a build below migration 460, which builds each namespace's memory
-graph whole under the namespace-wide `method` and `build` rows and builds none for a
-scope's own row, write a `reset` over every memory namespace once only the previous build serves.
+graph whole under the namespace-wide `method` and `build` rows, its chunk graph by that
+`method` row alone, and none for a scope's own row, write a `reset` over every memory
+namespace once only the previous build serves.
 That build then builds each graph again from an empty partition, and its searches scan
 until it is ready: this build built and dropped the partitions per scope, which the
 namespace-wide `build` row vouches for none of

@@ -142,8 +142,9 @@ A build below migration 460 builds a namespace's graph whole, under the namespac
 `build` row, which a scope's build does not read. So 460 is the memory index's migration
 and its staging gate (`SCOPE_BUILD_MIGRATION`): while a process below it is live, no
 scope's build begins or moves on, and no scope is turned off or swept, since a scope's
-build would take the older build's partitions for leftovers of its own and drop them; a
-memory set that queues a graph waits for it too ([rolling upgrades rule
+build would take the older build's partitions for leftovers of its own and drop them;
+every memory set waits for it too, a scan as a graph, since the older build would keep
+serving the graph of a scope set to a scan ([rolling upgrades rule
 925](rolling-upgrades.md#the-rules)). Meanwhile a write copies the rows of an `hnsw`
 scope with no `build` row of its own into the graph the older build serves for it, by
 the namespace-wide `build` row, and the budget counts that graph and that build. Once
@@ -156,8 +157,17 @@ that row, whose cursor is a copy of a source key.
 
 The `chunks` scope is the namespace's memory chunks in `memory_chunks`. Its `configured`
 is the first of `hnsw`, `ivf`, `codes_first` and `exact` that either memory scope is
-configured with, its `source` that scope's (`private`'s where both are), and it serves
-its table's scan, with `reason` `follows_memory_scopes` on every row.
+configured with, and its `source` that scope's (`private`'s where both are). Its graph
+is the memory chunk index's ([the memory chunk index](clickhouse.md#the-memory-chunk-index)),
+which follows the two scopes (`IndexSpec.follows`): it is built while either scope's
+method, its own row or with none the namespace-wide one, is `hnsw`, and built again
+after the newest of the namespace-wide `reset` and both scopes' own, so a set that
+queues a scope's graph queues the chunk graph too. Its `build/memory/chunks`,
+`purge/memory/chunks` and `purge_due/memory/chunks` rows are its own. It serves `hnsw`
+once that `build` row is `ready`, or while a build keeps the graph it replaces serving,
+and its table's scan otherwise. Its `reason` is `follows_memory_scopes`, unless its
+graph is configured and not serving yet, which names the build's (`not_built`,
+`building`, `failed`), or its state could not be read (`state_unread`).
 
 ## The status
 
@@ -209,14 +219,14 @@ verified reads the viewer's status.
 `documents`), `scope` (default `''`), `method` and `dry_run`. It refuses, in this order,
 and writes nothing on a refusal:
 
-| Status | `reason`                                | When                                                                                                                                                                                                                                                                                        |
-| ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                                         |
-| 422    | `scope_not_settable`                    | the scope is memory's `chunks`, which follows the `private` and `shared` scopes                                                                                                                                                                                                             |
-| 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                              |
-| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read                 |
-| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                     |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one from which each scope builds apart, and for code, conversations, entities, tracker and other, the one that creates their tables (a write only) |
+| Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                   |
+| ------ | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                                                                    |
+| 422    | `scope_not_settable`                    | the scope is memory's `chunks`, which follows the `private` and `shared` scopes                                                                                                                                                                                                                                        |
+| 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                                                         |
+| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read                                            |
+| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration (for code, conversations, entities, tracker and other, the one that creates their tables), or for any write of a memory scope, below the one from which each scope builds apart (a write only) |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it

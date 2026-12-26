@@ -2193,7 +2193,7 @@ then drops each partition, as for a document namespace set to `brute_force`.
 `memory_chunk_vectors_staging` (migration 458, `server/memory/domain/chunk_vector_index.py`,
 `server/memory/store/chunk_vector_index.py`). It shares the memory index's build, worker
 and state table; what differs is below. The chunk leg of a memory search reads it for a
-namespace whose memory method is `hnsw`
+namespace where either memory scope's method is `hnsw`
 ([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
 
 **One partition per `(org, namespace, embedding_model)`.** A row is a chunk's identity
@@ -2203,11 +2203,14 @@ its `created_at` and a copy of its vector. `memory_chunks` is a
 4-tuple of the key and the version names one row: the table needs no `FINAL`. The sort
 key is the source's, which a build's walk reads in ranges.
 
-**Its state follows the memory index's.** The two indexes share `memory_vector_state`:
-the chunk index reads the namespace's bare `method` and `reset` rows, which
-`knowledge.vector_search_set`, an erasure and a provider rebuild write for both, and keeps
-its own `build/memory/chunks`, `purge/memory/chunks` and `purge_due/memory/chunks` rows
-(`IndexSpec.own_slots`). Its gate is migration 458: no chunk build begins or vouches
+**Its state follows the memory scopes.** The two indexes share `memory_vector_state`.
+The chunk index keeps its own `build/memory/chunks`, `purge/memory/chunks` and
+`purge_due/memory/chunks` rows (`IndexSpec.own_slots`) and follows the two memory scopes
+(`IndexSpec.follows`): its method is `hnsw` while either scope's is, the scope's own
+`method/memory/<scope>` row or with none the namespace's bare `method`, and its reset is
+the newest of the bare `reset`, which an erasure and a provider rebuild write, and both
+scopes' `reset/memory/<scope>`, which a set that queues a scope's graph writes. With no
+scope row, as before migration 460, it reads the bare rows alone. Its gate is migration 458: no chunk build begins or vouches
 while a process below it is live. The worker `memory_vector_index` runs the chunk
 index's turns and the memory index's in one pass and budget, each pass the other one
 first, so neither waits behind the other's builds for more than a pass. The chunk
