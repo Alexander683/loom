@@ -22534,7 +22534,7 @@ in ClickHouse as before.
      inserted without naming the new column, before or after it, reads the words the split
      gives, and the mixed-version gate does not check this rule.
 
-925. **A record row names its schema, and over MCP a person with no basis is fenced on a
+926. **A record row names its schema, and over MCP a person with no basis is fenced on a
      decision's record alone** (no migration, nothing stored): nothing is gated. N's
      `memory.record.query` and `memory.record.history` serve `schema_name` on each row,
      and N fences a record's people field that names no basis (`decision_maker`,
