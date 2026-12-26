@@ -147,7 +147,7 @@ scope's build begins or moves on, and no scope is turned off or swept, since a s
 build would take the older build's partitions for leftovers of its own and drop them;
 every memory set waits for it too, a scan as a graph, since the older build would keep
 serving the graph of a scope set to a scan ([rolling upgrades rule
-926](rolling-upgrades.md#the-rules)). Meanwhile a write copies the rows of an `hnsw`
+927](rolling-upgrades.md#the-rules)). Meanwhile a write copies the rows of an `hnsw`
 scope with no `build` row of its own into the graph the older build serves for it, by
 the namespace-wide `build` row, and the budget counts that graph and that build. Once
 none is live, each scope whose method is `hnsw` builds its own graph from an empty
