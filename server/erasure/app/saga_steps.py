@@ -2344,9 +2344,10 @@ async def drop_vector_partitions_of_build(
 async def delete_chunk_vector_build_row(
     org: str, namespace: str | Sequence[str], slot: str = BUILD
 ) -> None:
-    """The `build` row of a namespace that holds no `method` row, in `slot`, or of
-    several of the org: what an index build left that wrote it after an erasure deleted
-    the namespace's state."""
+    """The `build` row in `slot` of a namespace, or of several of the org, that the index
+    build's sweep deletes: an `off` row with no `method` row beside it, what the build
+    left of a row a build wrote after an erasure deleted the namespace's state, or of a
+    graph of the class default it turned off."""
     from server.core import pg
 
     if pg.enabled():

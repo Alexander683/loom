@@ -36,7 +36,6 @@ from typing import Any
 
 import pytest
 
-from server.core import instances
 from server.core.ch import get_client
 from server.core.schema.journal import split_statements
 from server.core.vectors.index import budget
@@ -165,16 +164,11 @@ class _Namespace:
         return await index_state.build_state(MEMORY_INDEX, self.org, self.ns, SCOPE)
 
     async def turn(self) -> str:
-        below_age_ms, below_live, staging_live = await instances.read_below_both(
-            get_client(), MEMORY_INDEX.migration, MEMORY_INDEX.staging_migration
-        )
         env = engine.Pass(
             plane=MEMORY,
             model=MODEL,
             width=await self.width(),
-            below_age_ms=below_age_ms,
-            below_live=below_live,
-            staging_live=staging_live,
+            fleet=await engine.read_fleet(MEMORY_INDEX),
             limit=await budget.limit_bytes(),
         )
         return await engine.advance(await self.state(), env)

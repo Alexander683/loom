@@ -132,8 +132,12 @@ async def graph_rows(org: str, namespace: str, scope: str, *, chunks: bool) -> i
     scope's graph by, the chunk graph's when the set builds it again too
     (`methods.Switch.followers`)."""
     dim = await index_state.declared_width(MEMORY_INDEX) or settings.embedding_dim
-    model = _model()
-    memories = await repo.graph_rows(org, namespace, scope=scope, model=model, dim=dim)
-    if not chunks:
-        return memories
-    return memories + await chunk_repo.graph_rows(org, namespace, model=model, dim=dim)
+    memories = await repo.graph_rows(org, namespace, scope=scope, model=_model(), dim=dim)
+    return memories + await chunk_graph_rows(org, namespace) if chunks else memories
+
+
+async def chunk_graph_rows(org: str, namespace: str) -> int:
+    """The rows the namespace's chunk graph holds once built, at the model and the width
+    a build takes: what the build's discovery prices a chunk graph still to load by."""
+    dim = await index_state.declared_width(MEMORY_INDEX) or settings.embedding_dim
+    return await chunk_repo.graph_rows(org, namespace, model=_model(), dim=dim)
