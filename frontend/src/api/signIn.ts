@@ -12,6 +12,9 @@ export interface SelfSignupResponse {
   org: string;
   subject: string;
   expires_at: string | null;
+  // With an invitation link: whether the account took its role. False when the grant failed
+  // after the account was made, and the link is open again for the account to accept.
+  invite_accepted: boolean;
 }
 
 // Password sign-in: classic email-or-namespace + password → JWT.

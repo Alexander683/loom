@@ -216,16 +216,6 @@ function GateShell({ title, description, children }: { title: string; descriptio
   );
 }
 
-/** An invitation link whose sign-up the server refused, and who can add the person: an org
- *  admin where org admin rows are kept, else only self-signup's settings. */
-function noNewAccount(): string {
-  const ask =
-    window.__LOOM_ORG_ADMIN_ROWS !== false
-      ? "ask an org admin to invite you"
-      : "ask the operator to open self-signup to this org";
-  return `This invitation adds no new account. Sign in with an existing account to accept it, or ${ask}.`;
-}
-
 function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   // Sign-in fields
@@ -306,15 +296,17 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
         setErr("Sign-up is off on this instance. Ask your operator.");
         return;
       }
-      // The new account holds the invitation's role: no link is left to accept.
-      if (invite) history.replaceState(history.state, "", window.location.pathname + window.location.search);
+      // The new account holds the invitation's role: no link is left to accept. A grant
+      // that failed opened the link again, so it stays in the address for the account.
+      if (r.invite_accepted) history.replaceState(history.state, "", window.location.pathname + window.location.search);
       setToken(r.token);
       onLogin();
     } catch (e) {
       if (invite && e instanceof ApiError && e.code === "SELF_SIGNUP_DISABLED") {
-        // The link is for an account that exists: it stays in the address to accept.
+        // The link is for an account that exists: it stays in the address to accept. The
+        // server's message says whom to ask for a new account.
         setMode("signin");
-        setErr(noNewAccount());
+        setErr(e.message);
         return;
       }
       setErr(humanizeError(e));

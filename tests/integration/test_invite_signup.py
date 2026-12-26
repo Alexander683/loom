@@ -136,6 +136,8 @@ def _invite(server: Server, maker: str, org: str, ns: str, email: str, *, by_mai
     [mailed] = [m for m in server.sink.messages if m["To"] == email]
     body = mailed.get_body(preferencelist=("plain",))
     assert body is not None
+    # The person has no account yet: the mail says to sign up.
+    assert "sign up, or sign in if you have an account" in body.get_content()
     [link] = [w for w in body.get_content().split() if w.startswith(f"{_BASE_URL}/spaces#")]
     return parse_qs(urlsplit(link).fragment)["invite"][0]
 
@@ -156,7 +158,11 @@ def _signs_up_and_back_in_as(
     }
     r = httpx.post(f"{base}/v1/auth/self-signup", json=signup, timeout=30.0)
     assert r.status_code == 200, r.text
-    assert (r.json()["org"], r.json()["subject"]) == (org, handle)
+    assert (r.json()["org"], r.json()["subject"], r.json()["invite_accepted"]) == (
+        org,
+        handle,
+        True,
+    )
     token = r.json()["token"]
     write = {"org": org, "namespace": ns, "agent": "a", "memory_key": "t/fact/1", "value": "x"}
     assert _call(base, "memory.set", token, **write).status_code == 200
@@ -177,10 +183,15 @@ def _signs_up_and_back_in_as(
         f"{base}/v1/auth/self-signup", json=signup | {"namespace": f"{handle}-2"}, timeout=30.0
     )
     assert again.status_code == 404, again.text
-    # Without a link, sign-up is off on this server.
+    made_up = signup | {"namespace": f"{handle}-4", "invite": secrets.token_urlsafe(32)}
+    r = httpx.post(f"{base}/v1/auth/self-signup", json=made_up, timeout=30.0)
+    assert (r.status_code, r.json()["detail"]["code"]) == (404, "RESOURCE_NOT_FOUND"), r.text
+    # Without a link, sign-up is off on this server, and needs an email anyway.
     plain = {"namespace": f"{handle}-3", "email": f"{handle}@example.com", "password": password}
     off = httpx.post(f"{base}/v1/auth/self-signup", json=plain, timeout=30.0)
     assert (off.status_code, off.json()["detail"]["code"]) == (404, "SELF_SIGNUP_DISABLED")
+    no_email = httpx.post(f"{base}/v1/auth/self-signup", json=plain | {"email": ""}, timeout=30.0)
+    assert no_email.status_code == 422, no_email.text
 
 
 @pytest.mark.skipif(pg.enabled(), reason="the Postgres authority keeps no org admin rows")

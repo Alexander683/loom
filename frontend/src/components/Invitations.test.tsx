@@ -66,22 +66,9 @@ describe("InviteLinks", () => {
       "No account in this org has verified pat@example.com. If they have an account here, send them this link:",
     );
     expect(screen.getByRole("status")).toHaveTextContent(
-      "It makes no new account. To add someone with no account, ask an org admin to invite them.",
+      "under the account they sign in with. It makes no new account.",
     );
     expect(screen.getByRole("status")).not.toHaveTextContent("signs up through it");
-  });
-
-  it("sends nobody to an org admin where the deployment keeps no org admin rows", () => {
-    window.__LOOM_ORG_ADMIN_ROWS = false;
-    try {
-      render(<InviteLinks links={[{ email: "pat@example.com", result: sent }]} />);
-      expect(screen.getByRole("status")).toHaveTextContent(
-        "It makes no new account. To add someone with no account, ask the operator to open self-signup to this org.",
-      );
-      expect(screen.getByRole("status")).not.toHaveTextContent("org admin");
-    } finally {
-      delete window.__LOOM_ORG_ADMIN_ROWS;
-    }
   });
 
   it("keeps Copy link in the link's row, not placed over the dialog", () => {

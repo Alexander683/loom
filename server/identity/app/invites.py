@@ -1,5 +1,5 @@
 """grants.{invite,list_invites,cancel_invite,accept_invite} handlers, the sign-up through
-an invitation link (`signup_through`), and the email a namespace.join request sends its
+an invitation link (`SignupInvites`), and the email a namespace.join request sends its
 admins (`tell_admins`).
 
 `grants.invite` gives a person a role by what an admin knows of them. A handle that owns an
@@ -32,10 +32,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import idna
@@ -55,6 +53,7 @@ from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
     NotFoundError,
+    SelfSignupDisabledError,
     ValidationError,
 )
 from server.core.listed_names import quoted_name
@@ -325,11 +324,18 @@ def _opens(namespace: str, kind: str | None) -> str:
     return f"/memories?namespace={name}"
 
 
-async def _maker_stands(org: str, namespace: str, maker: str, made_at: int) -> bool:
-    """Whether `maker` still stands behind a link made at `made_at` (Unix seconds), as a
-    delegated token's creator stands behind it: `_maker_admin`, and neither they nor
-    tokens of theirs that old are revoked."""
-    return await _maker_admin(org, namespace, maker) and not _revoked(org, maker, made_at)
+# What a maker stands on behind their link: an admin grant there, or a live org admin row.
+Standing = Literal["grant", "org_admin"]
+
+
+async def _maker_stands(org: str, namespace: str, maker: str, made_at: int) -> Standing | None:
+    """What `maker` stands on behind a link made at `made_at` (Unix seconds), as a
+    delegated token's creator stands behind it: `_maker_admin`, while neither they nor
+    tokens of theirs that old are revoked. None when they do not stand behind it."""
+    standing = await _maker_admin(org, namespace, maker)
+    if standing is None or _revoked(org, maker, made_at):
+        return None
+    return standing
 
 
 def _revoked(org: str, maker: str, made_at: int) -> bool:
@@ -339,30 +345,33 @@ def _revoked(org: str, maker: str, made_at: int) -> bool:
     return is_revoked(key, issued_at=made_at, org=org)
 
 
-async def _maker_admin(org: str, namespace: str, maker: str) -> bool:
-    """Whether `maker` is admin there with an active account: by their grants
-    (`authz.subject_grant_role`), or by a live org admin row of the org
-    (`org_admins.is_admin`) on any namespace but a personal collection, as an org admin
-    administers access. Read as the gate's grant cache reads, past the admin grant of a
-    namespace just registered on another replica, so a lagging read neither refuses the
-    admin the gate let in nor lists their new link as stopped. A read that fails answers
-    503, so a link is not given up for an outage."""
+async def _maker_admin(org: str, namespace: str, maker: str) -> Standing | None:
+    """What makes `maker` admin there with an active account: their grants (`grant`,
+    `authz.subject_grant_role`), or else a live org admin row of the org (`org_admin`,
+    `org_admins.is_admin`) on any namespace but a personal collection, as an org admin
+    administers access; None when neither does. Read as the gate's grant cache reads, past
+    the admin grant of a namespace just registered on another replica, so a lagging read
+    neither refuses the admin the gate let in nor lists their new link as stopped. A read
+    that fails answers 503, so a link is not given up for an outage."""
     reset()  # this decision's own reads, not an earlier one's in the request
+    standing: Standing | None = None
     with own_write_reads():
         role = await subject_grant_role(org, namespace, maker)
-        admin = role is not None and role.value >= Role.ADMIN.value
-        if not admin and not is_personal(namespace):
-            admin = await org_admins.is_admin(org, maker)
+        if role is not None and role.value >= Role.ADMIN.value:
+            standing = "grant"
+        elif not is_personal(namespace) and await org_admins.is_admin(org, maker):
+            standing = "org_admin"
         active = await creator_account_active(org, maker)
     if unreadable():
         raise BackendUnavailableError("the inviter's grants could not be read: try again")
-    return admin and active
+    return standing if active else None
 
 
 async def _invite(
     input: GrantsInviteInput, email: str, maker: str, kind: str
 ) -> GrantsInviteOutput:
-    if not await _maker_stands(input.org, input.namespace, maker, int(time.time())):
+    standing = await _maker_stands(input.org, input.namespace, maker, int(time.time()))
+    if standing is None:
         raise ValidationError(
             f"an invitation link stands on its maker's grants on {input.org}/{input.namespace} "
             f"or org admin row, and neither makes {maker!r} admin there with an active account: "
@@ -386,7 +395,7 @@ async def _invite(
     # from the inviter, so a namespace admin cannot have mail sent to people Loom knows
     # nothing of. Asked before the row: a read or a limit that fails fails the invitation,
     # not a link left listed that nobody was given.
-    signs_up = await _signs_up(input.org, maker)
+    signs_up = await _signs_up(input.org, maker, standing)
     may_mail = (
         mail.can_send()
         and (signs_up or await namespaces_repo.holds_login_email(input.org, email))
@@ -403,6 +412,7 @@ async def _invite(
         role=role_word(kind, input.role),
         url=url,
         expires_at=invite.expires_at,
+        signs_up=signs_up,
     )
     return GrantsInviteOutput(
         outcome="invited",
@@ -466,7 +476,7 @@ async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsLis
                 created_by=r.created_by,
                 created_at=r.created_at,
                 expires_at=datetime.fromtimestamp(r.expires_at, UTC),
-                stopped=not admin[r.created_by]
+                stopped=admin[r.created_by] is None
                 or _revoked(input.org, r.created_by, int(r.created_at.timestamp())),
             )
             for r in rows
@@ -566,13 +576,15 @@ async def _live(
     return invite, role, kind
 
 
-async def _signs_up(org: str, maker: str) -> bool:
-    """Whether a link `maker` makes in `org` admits a sign-up: where self-signup admits one
-    there anyway, or when the maker holds a live org admin row of the org, as an org admin
-    adds people to it (a Postgres deployment with no router keeps no such rows). Any other
-    link gives its role only to an account that exists. The org admin row is read as
-    `_maker_admin` reads it, so an admin row just written on another replica counts."""
-    if self_signup.admits(org):
+async def _signs_up(org: str, maker: str, standing: Standing) -> bool:
+    """Whether a link `maker` makes in `org`, standing behind it as `standing` says
+    (`_maker_stands`), admits a sign-up: where self-signup admits one there anyway, or when
+    the maker holds a live org admin row of the org, as an org admin adds people to it (a
+    Postgres deployment with no router keeps no such rows). Any other link gives its role
+    only to an account that exists. A maker who stands on the row holds it; for one who
+    stands on a grant the row is read as `_maker_admin` reads it, so an admin row just
+    written on another replica counts."""
+    if standing == "org_admin" or self_signup.admits(org):
         return True
     with own_write_reads():
         return await org_admins.is_admin(org, maker)
@@ -582,71 +594,115 @@ def _no_new_account() -> str:
     """Why a link admits no sign-up, and who can add the person: an org admin's link where
     org admin rows are kept, else only self-signup (`_signs_up`)."""
     if org_admins.kept():
-        why = "this invitation's maker is no org admin of this org"
+        why = "This invitation's maker is no org admin of this org"
         ask = "ask an org admin to invite you"
     else:
-        why = "self-signup makes no account in this org"
+        why = "Self-signup makes no account in this org"
         ask = "ask the operator to open self-signup to this org"
     return (
-        f"{why}, so the link adds no new account: sign in with an existing account to "
-        f"accept it, or {ask}"
+        f"{why}, so the link adds no new account. Sign in with an existing account to "
+        f"accept it, or {ask}."
     )
 
 
-async def _refuse_unless_open(invite: domain.Invite) -> None:
-    """Gone unless the link is open and its maker still stands behind it."""
+async def _refuse_unless_open(invite: domain.Invite) -> Standing:
+    """How the link's maker stands behind it: gone unless the link is open and they still
+    do."""
     if not invite.is_open(int(time.time())):
         raise NotFoundError(_GONE)
     made_at = int(invite.created_at.timestamp())
-    if not await _maker_stands(invite.org, invite.namespace, invite.created_by, made_at):
+    standing = await _maker_stands(invite.org, invite.namespace, invite.created_by, made_at)
+    if standing is None:
         raise NotFoundError(_GONE)
+    return standing
 
 
-@asynccontextmanager
-async def signup_through(
-    *, org: str, namespace: str, secret: str, subject: str
-) -> AsyncIterator[str]:
+class SignupInvites:
+    """What a sign-up through an invitation link reads and spends
+    (`self_signup.SignupInvites`): `POST /v1/auth/self-signup` with `invite`."""
+
+    async def email(self, org: str, namespace: str, secret: str) -> str:
+        # Read before any claim, as `grants.accept_invite` reads it, so a secret no
+        # invitation holds costs no lease.
+        invite = await invites_repo.get(org, namespace, domain.invite_id(secret))
+        if invite is None:
+            raise NotFoundError(_GONE)
+        return invite.email
+
+    async def sign_up(
+        self, input: self_signup.SelfSignupInput, org: str, handle: str
+    ) -> self_signup.SelfSignupOutput:
+        """The account `handle` made in `org` through the link `input.invite`: the link is
+        spent for it, the account is made with the invitation's email, then it takes the
+        invitation's role. A refused account opens the link again."""
+        invite, role = await _spend_for_signup(org, input.invite_namespace, input.invite, handle)
+        try:
+            made = await self_signup.make_account(
+                input.model_copy(update={"email": invite.email}), org, handle
+            )
+        except BaseException:
+            await _reopen_after_failure(invite, handle, grant_sent=False)
+            raise
+        made.invite_accepted = await _grant_signed_up(invite, role, handle)
+        return made
+
+
+async def _spend_for_signup(
+    org: str, namespace: str, secret: str, subject: str
+) -> tuple[domain.Invite, GrantRoleStr]:
     """The invitation link `secret` to `namespace`, spent for `subject`, the account a
-    sign-up makes in its org: yields the email the invitation was made for, the account's,
-    and once the block has made the account gives it the invitation's role, stamped as
-    granted by its maker. Only a link that admits a sign-up (`_signs_up`) is spent, before
-    the account is made, so it admits one sign-up. A block that fails opens it again; a
-    failed grant opens it as a failed accept does (`_reopen_unless_granted`)."""
+    sign-up is about to make, with its role. Only a link that admits a sign-up
+    (`_signs_up`) is spent, under its claim, so it admits one sign-up."""
     invite_id = domain.invite_id(secret)
-    if await invites_repo.get(org, namespace, invite_id) is None:
-        raise NotFoundError(_GONE)
     spent: domain.Invite | None = None
     try:
         async with invite_change(org, namespace, invite_id):
             invite, role, _ = await _live(org, namespace, invite_id)
-            await _refuse_unless_open(invite)
-            if not await _signs_up(org, invite.created_by):
-                raise self_signup.signup_disabled(_no_new_account())
+            standing = await _refuse_unless_open(invite)
+            if not await _signs_up(org, invite.created_by, standing):
+                raise SelfSignupDisabledError(_no_new_account())
             spent = invite
             await invites_repo.put(invite.accepted(subject))
     except BaseException:
         if spent is not None:
             await _reopen_after_failure(spent, subject, grant_sent=False)
         raise
-    try:
-        yield invite.email
-    except BaseException:
-        await _reopen_after_failure(invite, subject, grant_sent=False)
-        raise
+    return invite, role
+
+
+async def _grant_signed_up(invite: domain.Invite, role: GrantRoleStr, subject: str) -> bool:
+    """Give `subject`, the account a sign-up through `invite`'s link made, the invitation's
+    role, stamped as granted by its maker, with the audit row `grants.accept_invite`
+    leaves, which this request, sent with no token, does not. False when the grant fails:
+    the link opens again as after a failed accept, for the account to accept signed in."""
     try:
         held = await _grant(invite, role, subject)
+    except Exception as e:  # noqa: BLE001 — the account stands, so its token is the answer
+        await _reopen_after_failure(invite, subject, grant_sent=True)
+        log.warning(
+            "invitation %s on %s/%s: the grant after its sign-up failed: %s",
+            log_value(invite.invite_id[:12]),
+            log_value(invite.org),
+            log_value(invite.namespace),
+            type(e).__name__,
+        )
+        return False
     except BaseException:
         await _reopen_after_failure(invite, subject, grant_sent=True)
         raise
-    # The row `grants.accept_invite` leaves, which this request, sent with no token, does
-    # not.
     await audit.emit(
         "grants.accept_invite",
-        org=org,
-        namespace=namespace,
+        org=invite.org,
+        namespace=invite.namespace,
         actor=actor_for(subject, is_service_account=False),
-        subject={"org": org, "namespace": namespace, "invite_id": invite_id, "role": held},
+        subject={
+            "org": invite.org,
+            "namespace": invite.namespace,
+            "invite_id": invite.invite_id,
+            "role": held,
+        },
     )
+    return True
 
 
 async def _reopen_after_failure(invite: domain.Invite, subject: str, *, grant_sent: bool) -> None:

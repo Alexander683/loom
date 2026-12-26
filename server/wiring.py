@@ -15,8 +15,8 @@ person's own call that exempts it from a namespace's memory protection, the read
 required regression suites a memory commit asks, the content tables and writer the
 governance journal's guard and governed writes read, the reader of the orgs past their
 deletion's Postgres batches the release leg levels the legal hold record with, the
-live sources' cards the knowledge catalogue lists, and the invitation a sign-up through
-its link spends.
+live sources' cards the knowledge catalogue lists, and the invitations a sign-up through
+a link reads and spends.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -76,7 +76,7 @@ def wire() -> None:
     set_row_stamper(retention_stamp.stamp_rows)
     catalog.register_provider(LiveCards())
     use_directory(IdentityDirectory())
-    self_signup.use_invites(invites.signup_through)
+    self_signup.use_invites(invites.SignupInvites())
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(

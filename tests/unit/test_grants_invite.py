@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 import anyio
 import idna
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import aliases, fail_closed, revocation
 from server.auth.context import set_current_auth
@@ -34,6 +35,7 @@ from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
     IdentityIncompleteError,
+    LoomServerError,
     NotFoundError,
     ValidationError,
 )
@@ -75,8 +77,9 @@ class World:
         self.grant_lands = False
         # What each maker's grants make them on the namespace.
         self.maker_roles: dict[str, Role | None] = {"admin-ann": Role.ADMIN}
-        # Subjects holding a live org admin row of the org.
+        # The subjects holding a live org admin row, and each subject whose row is read.
         self.org_admins: set[str] = set()
+        self.admin_reads: list[str] = []
         # Makers whose account is disabled, and subjects revoked outright.
         self.disabled: set[str] = set()
         self.revoked: set[str] = set()
@@ -102,6 +105,8 @@ class World:
         self.cancel: anyio.CancelScope | None = None
         # Run while the grant is in flight, before it lands or fails.
         self.during_grant: Callable[[], Awaitable[Any]] | None = None
+        # The audit rows a sign-up through a link writes.
+        self.audits: list[dict[str, Any]] = []
 
 
 @pytest.fixture
@@ -208,6 +213,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return True
 
     async def is_admin(org: str, subject: str) -> bool:
+        w.admin_reads.append(subject)
         return subject in w.org_admins
 
     async def holds_login_email(org: str, email: str, **_: Any) -> bool:
@@ -456,6 +462,28 @@ async def test_an_org_admins_link_is_mailed_to_an_address_no_account_holds(world
     out = await invite("stranger@example.net")
     assert (out.outcome, out.emailed, out.invite_id in world.invites) == ("invited", False, True)
     assert len(world.mail) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_mail_tells_a_person_with_no_account_to_sign_up_where_the_link_does(
+    world: World,
+) -> None:
+    """Such a link mostly reaches someone with no account to sign in with; any other link
+    is mailed only to an account's address."""
+    world.org_admins = {"admin-ann"}
+    world.login_emails = {"robin@example.com", "stranger@example.net"}
+    await invite("stranger@example.net")
+    world.org_admins.clear()
+    await invite("robin@example.com")
+    assert [(m["to"], m["signs_up"]) for m in world.mail] == [
+        ("stranger@example.net", True),
+        ("robin@example.com", False),
+    ]
+    args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
+    words = mail._message("m@example.com", **args, signs_up=True).get_content()
+    assert "Open this link, sign up, or sign in if you have an account, and accept:" in words
+    words = mail._message("m@example.com", **args, signs_up=False).get_content()
+    assert "Open this link, sign in, and accept:" in words
 
 
 @pytest.mark.asyncio
@@ -988,10 +1016,10 @@ async def test_an_org_admins_link_stands_on_their_live_org_admin_row(world: Worl
 async def test_an_org_admin_row_is_no_standing_on_a_personal_collection(world: World) -> None:
     """A personal collection is its owner's alone: no org admin administers it."""
     world.org_admins = {"boss"}
-    assert await mod._maker_admin("o", "col-q3", "boss") is True
-    assert await mod._maker_admin("o", "col-me-ann", "boss") is False
+    assert await mod._maker_admin("o", "col-q3", "boss") == "org_admin"
+    assert await mod._maker_admin("o", "col-me-ann", "boss") is None
     world.maker_roles["boss"] = Role.ADMIN
-    assert await mod._maker_admin("o", "col-me-ann", "boss") is True
+    assert await mod._maker_admin("o", "col-me-ann", "boss") == "grant"
 
 
 @pytest.mark.asyncio
@@ -1358,6 +1386,7 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
     sent: list[Any] = []
     monkeypatch.setattr(mail, "_send", sent.append)
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
+    args["signs_up"] = False
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     assert await mail.send_invite("m@example.com", **{**args, "url": "https://x/l#s"})
     assert "https://x/l#s" in sent[0].get_content()
@@ -1850,7 +1879,13 @@ async def test_the_mail_names_a_person_who_invited_and_no_service_account(
     await invite("robin@example.com")
     assert world.mail[0]["inviter"] == named
     msg = mail._message(
-        "m@example.com", inviter=named, namespace="ns", role="writer", url="u", expires_at=0
+        "m@example.com",
+        inviter=named,
+        namespace="ns",
+        role="writer",
+        url="u",
+        expires_at=0,
+        signs_up=False,
     )
     lead = f"{named} invited you" if named else "You are invited"
     assert msg["Subject"] == f"{lead} to ns on Loom"
@@ -1869,7 +1904,7 @@ async def test_a_send_past_the_timeout_is_reported_not_sent(
     monkeypatch.setattr(settings, "smtp_timeout_seconds", 0.05)
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
     try:
-        assert await mail.send_invite("m@example.com", **args) is False
+        assert await mail.send_invite("m@example.com", **args, signs_up=False) is False
     finally:
         held.set()
 
@@ -1887,7 +1922,7 @@ def test_the_email_names_a_namespace_only_as_the_server_names_one(
     """Any viewer can register a namespace under free text and invite to it; the email,
     sent as the operator's address, prints no such text."""
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
-    args = {"inviter": "ann", "role": "writer", "url": "u", "expires_at": 0}
+    args = {"inviter": "ann", "role": "writer", "url": "u", "expires_at": 0, "signs_up": False}
     msg = mail._message("m@example.com", namespace=namespace, **args)
     assert namespace not in msg.as_string()
     assert msg["Subject"] == "ann invited you to a namespace on Loom"
@@ -1904,7 +1939,7 @@ async def test_a_send_runs_on_the_mails_own_threads(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(mail, "_send", lambda msg: ran_on.append(threading.current_thread().name))
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
-    assert await mail.send_invite("m@example.com", **args) is True
+    assert await mail.send_invite("m@example.com", **args, signs_up=False) is True
     assert [n.startswith("loom-mail") for n in ran_on] == [True]
 
 
@@ -2029,7 +2064,13 @@ def test_smtp_is_reached_within_the_timeout_and_sends_only_over_tls(
     monkeypatch.setattr(smtplib, "SMTP_SSL", _SMTP)
     monkeypatch.setattr(settings, "smtp_timeout_seconds", 3.0)
     msg = mail._message(
-        "m@example.com", inviter="ann", namespace="ns", role="writer", url="u", expires_at=0
+        "m@example.com",
+        inviter="ann",
+        namespace="ns",
+        role="writer",
+        url="u",
+        expires_at=0,
+        signs_up=False,
     )
 
     monkeypatch.setattr(settings, "smtp_url", "smtps://loom%40example.com:p%40ss@mail.example.com")
@@ -2197,10 +2238,9 @@ def signup_ch(
     world.org_admins = {"admin-ann"}
     fake = SignupCH()
     monkeypatch.setattr(ss, "get_client", lambda: fake)
-    world.audits = []  # type: ignore[attr-defined]
 
     async def emit(event_type: str, **kw: Any) -> str:
-        world.audits.append({"event_type": event_type, **kw})  # type: ignore[attr-defined]
+        world.audits.append({"event_type": event_type, **kw})
         return ""
 
     monkeypatch.setattr("server.observability.audit.emit", emit)
@@ -2229,10 +2269,13 @@ async def signup(secret: str, **kw: Any) -> Any:
 async def signup_refusal(secret: str, **kw: Any) -> dict[str, Any]:
     from fastapi import HTTPException
 
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises((HTTPException, LoomServerError)) as refused:
         await signup(secret, **kw)
-    detail: dict[str, Any] = refused.value.detail  # type: ignore[assignment]
-    return {"status": refused.value.status_code, **detail}
+    error = refused.value
+    if isinstance(error, LoomServerError):
+        return {"status": error.status_code, **error.to_detail()}
+    detail: dict[str, Any] = error.detail
+    return {"status": error.status_code, **detail}
 
 
 @pytest.mark.asyncio
@@ -2244,14 +2287,14 @@ async def test_a_sign_up_through_an_org_admins_link_is_admitted_in_its_org_with_
     role, as granted by the link's maker."""
     secret = secret_of((await invite("Jo@Example.com")).link_path)
     out = await signup(secret)
-    assert (out.org, out.subject, out.namespace) == ("o", "jo", "jo")
+    assert (out.org, out.subject, out.namespace, out.invite_accepted) == ("o", "jo", "jo", True)
     assert signup_ch.accounts() == [("o", "jo", "jo@example.com")]
     assert [(g.subject, g.role, issuer) for g, issuer in world.grants] == [
         ("jo", "writer", "admin-ann")
     ]
     spent = world.invites[domain.invite_id(secret)]
     assert (spent.state, spent.accepted_by) == ("accepted", "jo")
-    assert [(a["event_type"], a["actor"], a["subject"]["role"]) for a in world.audits] == [  # type: ignore[attr-defined]
+    assert [(a["event_type"], a["actor"], a["subject"]["role"]) for a in world.audits] == [
         ("grants.accept_invite", "human:jo", "writer")
     ]
     # A spent link admits no second sign-up.
@@ -2334,31 +2377,104 @@ async def test_an_email_sent_with_a_link_must_be_its_own(world: World, signup_ch
 
 
 @pytest.mark.asyncio
-async def test_a_failed_grant_after_the_sign_up_opens_the_link_again(
+async def test_a_failed_grant_after_the_sign_up_answers_the_account_and_opens_the_link(
     world: World, signup_ch: SignupCH
 ) -> None:
-    """The account is made; the person signs in and accepts the link again."""
+    """The account is made, so its token is the answer; the link opens again, and the
+    person, signed in, accepts it."""
     secret = secret_of((await invite("jo@example.com")).link_path)
     world.grant_error = BackendUnavailableError("down")
-    with pytest.raises(BackendUnavailableError):
-        await signup(secret)
+    out = await signup(secret)
+    assert (out.subject, out.invite_accepted) == ("jo", False) and out.token
     assert signup_ch.accounts() == [("o", "jo", "jo@example.com")]
     assert world.invites[domain.invite_id(secret)].state == "open"
+    assert world.audits == []
     world.grant_error = None
     signed_in("jo")
     assert (await accept(secret)).role == "writer"
 
 
 @pytest.mark.asyncio
+async def test_a_cancelled_grant_after_the_sign_up_opens_the_link_again(
+    world: World, signup_ch: SignupCH
+) -> None:
+    """A client gone mid-request: nothing answers, and the link is open for the account."""
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    with anyio.CancelScope() as scope:
+        world.cancel = scope
+        await signup(secret)
+    assert scope.cancelled_caught
+    assert signup_ch.accounts() == [("o", "jo", "jo@example.com")]
+    assert world.invites[domain.invite_id(secret)].state == "open"
+
+
+@pytest.mark.asyncio
 async def test_without_a_link_sign_up_keeps_its_settings(world: World, signup_ch: SignupCH) -> None:
     refused = await signup_refusal("", invite_namespace="", email="jo@example.com")
     assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")
-    # A secret is sent with the namespace it names and the link's org.
-    refused = await signup_refusal("s3cret", invite_namespace="")
-    assert (refused["status"], refused["code"]) == (422, "VALIDATION_FAILED")
-    refused = await signup_refusal("s3cret", org=None)
-    assert (refused["status"], refused["code"]) == (422, "VALIDATION_FAILED")
     assert signup_ch.accounts() == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"invite": "s3cret", "invite_namespace": "", "org": "o"},
+        {"invite": "s3cret", "invite_namespace": "ns", "org": None},
+        {"invite": "", "invite_namespace": "ns", "org": "o"},
+        # Without a link an email is needed, so no claim is keyed on an empty one.
+        {"invite": "", "invite_namespace": "", "email": " "},
+    ],
+)
+def test_a_link_is_sent_whole_and_a_sign_up_without_one_sends_an_email(
+    body: dict[str, Any],
+) -> None:
+    from server.auth import self_signup as ss
+
+    with pytest.raises(PydanticValidationError):
+        ss.SelfSignupInput(namespace="jo", password="hunter2hunter2", **body)
+    ss.SelfSignupInput(namespace="jo", password="hunter2hunter2", email="jo@example.com")
+
+
+@pytest.mark.asyncio
+async def test_a_made_up_link_is_refused_before_its_org_is_held(
+    world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cell in `recording` would record the org a request names: a link no invitation
+    holds records no org, nor learns where one is placed. A real one is read first, then
+    held."""
+    from server.auth import tenancy
+
+    held: list[str | None] = []
+
+    async def ensure_held(org: str | None, auth: Any) -> None:
+        held.append(org)
+
+    monkeypatch.setattr(tenancy, "ensure_held", ensure_held)
+    with pytest.raises(NotFoundError, match="admits nobody"):
+        await signup("not-a-secret", org="anything")
+    refused = await signup_refusal("not-a-secret", email="someone@example.com")
+    assert (refused["status"], refused["code"]) == (404, "RESOURCE_NOT_FOUND")
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    refused = await signup_refusal(secret, email="someone@example.com")
+    assert (refused["status"], refused["code"]) == (400, "INVITE_EMAIL_MISMATCH")
+    assert held == []
+    assert (await signup(secret)).subject == "jo"
+    assert held == ["o"]
+
+
+@pytest.mark.asyncio
+async def test_an_org_admins_row_is_read_once_to_invite_and_to_sign_up(
+    world: World, signup_ch: SignupCH
+) -> None:
+    """An org admin with no grant there stands on the row, which also tells that their link
+    signs a person up: one read for each."""
+    world.maker_roles = {}
+    world.org_admins = {"boss"}
+    signed_in("boss")
+    out = await invite("jo@example.com")
+    assert out.signs_up and world.admin_reads == ["boss"]
+    assert (await signup(secret_of(out.link_path))).invite_accepted
+    assert world.admin_reads == ["boss", "boss"]
 
 
 @pytest.mark.asyncio
@@ -2396,7 +2512,7 @@ async def test_where_no_org_admin_rows_are_kept_the_refusal_names_self_signup(
     secret = secret_of((await invite("jo@example.com")).link_path)
     refused = await signup_refusal(secret)
     assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")
-    assert "self-signup makes no account in this org" in refused["message"]
+    assert "Self-signup makes no account in this org" in refused["message"]
     assert "ask the operator to open self-signup to this org" in refused["message"]
     assert "org admin" not in refused["message"]
     assert world.invites[domain.invite_id(secret)].state == "open"

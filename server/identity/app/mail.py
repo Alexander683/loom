@@ -75,14 +75,23 @@ def _headers(to: str, *, lead: str, namespace: str) -> tuple[EmailMessage, str]:
 
 
 def _message(
-    to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
+    to: str,
+    *,
+    inviter: str,
+    namespace: str,
+    role: str,
+    url: str,
+    expires_at: int,
+    signs_up: bool,
 ) -> EmailMessage:
     until = datetime.fromtimestamp(expires_at, UTC).strftime("%d %B %Y, %H:%M UTC")
     lead = f"{inviter} invited you" if inviter else "You are invited"
     msg, where = _headers(to, lead=lead, namespace=namespace)
+    # A link that signs a person up mostly reaches someone with no account yet.
+    steps = "sign up, or sign in if you have an account" if signs_up else "sign in"
     msg.set_content(
         f"{lead} to {where}, with the role {role}.\n\n"
-        f"Open this link, sign in, and accept:\n{url}\n\n"
+        f"Open this link, {steps}, and accept:\n{url}\n\n"
         f"The link works once, until {until}. If you did not expect it, ignore this email.\n"
     )
     return msg
@@ -226,13 +235,26 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=THREADS, thread_name_prefix="loom-mai
 
 
 async def send_invite(
-    to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
+    to: str,
+    *,
+    inviter: str,
+    namespace: str,
+    role: str,
+    url: str,
+    expires_at: int,
+    signs_up: bool,
 ) -> bool:
-    """Email the link to `to`, which the caller has checked may be mailed; True when the
-    mail server took it."""
+    """Email the link to `to`, which the caller has checked may be mailed, saying whether
+    someone with no account signs up through it; True when the mail server took it."""
     return await _deliver(
         lambda: _message(
-            to, inviter=inviter, namespace=namespace, role=role, url=url, expires_at=expires_at
+            to,
+            inviter=inviter,
+            namespace=namespace,
+            role=role,
+            url=url,
+            expires_at=expires_at,
+            signs_up=signs_up,
         )
     )
 

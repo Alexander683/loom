@@ -17,7 +17,7 @@ boundary. Hardened deployments should front this with a federated
 upstream that mints short-lived Loom JWTs from verified identity claims.
 
 With `invite`, the account is made under the email the invitation was made for, and takes
-the invitation's role in the same request (`use_invites`). Single sign-on closes this way
+the invitation's role in the same request (`SignupInvites`). Single sign-on closes this way
 in too.
 """
 
@@ -29,14 +29,14 @@ import re
 import secrets
 import time
 from collections.abc import AsyncIterator
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Protocol, Self
 from urllib.parse import urlencode
 
 import idna
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from server.auth import namespace_rows, org_host, pg_service_accounts, sign_in_client, tenancy
 from server.auth.attempts import Attempts, client_address
@@ -61,7 +61,7 @@ from server.core import (
 )
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import BackendUnavailableError, GrantBusyError
+from server.core.errors import BackendUnavailableError, GrantBusyError, SelfSignupDisabledError
 from server.core.grant_sql import refuse_undecided
 from server.core.listed_names import quoted_name
 from server.core.principals import is_public
@@ -186,6 +186,17 @@ class SelfSignupInput(BaseModel):
     invite: Annotated[str, Field(max_length=128, repr=False)] = ""
     invite_namespace: Annotated[str, Field(max_length=128)] = ""
 
+    @model_validator(mode="after")
+    def _link_or_email(self) -> Self:
+        # Refused before any claim: an empty email would key every such sign-up's email
+        # claim alike. Its shape is checked with the account (`valid_signup_email`).
+        if self.invite or self.invite_namespace:
+            if not (self.invite and self.invite_namespace and self.org):
+                raise ValueError("an invitation link's secret, namespace and org are sent together")
+        elif not self.email.strip():
+            raise ValueError("an email is needed without an invitation link")
+        return self
+
 
 class SelfSignupOutput(BaseModel):
     token: str = Field(repr=False)
@@ -194,31 +205,39 @@ class SelfSignupOutput(BaseModel):
     subject: str
     namespaces: list[str] = []
     expires_at: datetime | None = None
+    # With `invite`: whether the account took the invitation's role. False when the grant
+    # failed after the account was made: the link is open again, for the account to accept.
+    invite_accepted: bool = False
 
 
-class SignupInvite(Protocol):
-    """The invitation a sign-up through its link spends (`server.identity.app.invites
-    .signup_through`), handed in by the composition root (`server.wiring`): it yields the
-    invitation's email around the block that makes the account `subject`."""
+class SignupInvites(Protocol):
+    """The invitations a sign-up through a link reads and spends
+    (`server.identity.app.invites.SignupInvites`), handed in by the composition root
+    (`server.wiring`)."""
 
-    def __call__(
-        self, *, org: str, namespace: str, secret: str, subject: str
-    ) -> AbstractAsyncContextManager[str]: ...
+    async def email(self, org: str, namespace: str, secret: str) -> str:
+        """The email the invitation `secret` to `namespace` was made for; 404 when there is
+        none."""
+        ...
+
+    async def sign_up(self, input: SelfSignupInput, org: str, handle: str) -> SelfSignupOutput:
+        """Spend the link for the account `handle`, make the account (`make_account`), then
+        give it the invitation's role."""
+        ...
 
 
-_invites: SignupInvite | None = None
+_invites: SignupInvites | None = None
 
 
-def use_invites(invites: SignupInvite) -> None:
+def use_invites(invites: SignupInvites) -> None:
     global _invites
     _invites = invites
 
 
-def signup_disabled(message: str) -> HTTPException:
-    """The refusal of a sign-up self-signup does not admit."""
-    return HTTPException(
-        status_code=404, detail={"code": "SELF_SIGNUP_DISABLED", "message": message}
-    )
+def _wired_invites() -> SignupInvites:
+    if _invites is None:
+        raise BackendUnavailableError("invitations are not wired in this process")
+    return _invites
 
 
 def admits(org: str) -> bool:
@@ -228,7 +247,7 @@ def admits(org: str) -> bool:
 
 def _signup_gate(*, invited: bool = False) -> None:
     """The two doors self-signup checks before doing anything (shared by the
-    human and the agent routes); with an invitation link, `invites.signup_through`
+    human and the agent routes); with an invitation link, `invites.SignupInvites`
     decides the second by the link's maker."""
     # One way in: when the deployment is configured for SSO, identity comes from
     # the IdP (JIT-provisioned on first login). Leaving password self-signup open
@@ -242,7 +261,7 @@ def _signup_gate(*, invited: bool = False) -> None:
             },
         )
     if not invited and not settings.self_signup_served():
-        raise signup_disabled(
+        raise SelfSignupDisabledError(
             "self-signup is off; ask the operator to set "
             "LOOM_SELF_SIGNUP=open or to mint you a token via the CLI"
         )
@@ -260,31 +279,21 @@ async def _org_signup_gate(org: str) -> None:
 @router.post("/v1/auth/self-signup", response_model=SelfSignupOutput)
 async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOutput:
     set_query_tag("auth.self_signup")  # these routes are not under the transports
-    if bool(input.invite) != bool(input.invite_namespace) or (input.invite and not input.org):
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "VALIDATION_FAILED",
-                "message": "an invitation link's secret, namespace and org are sent together",
-            },
-        )
     _signup_gate(invited=bool(input.invite))
     org = _link_org(input.org or "") if input.invite else signup_org(input.org)
     await _org_signup_gate(org)
     namespace = claimable_namespace(input.namespace)
     if not await human_signups.allow(client_address(request)):
         raise _rate_limited(f"at most {HUMAN_SIGNUPS_PER_HOUR} sign-ups per address per hour")
+    if input.invite:
+        await _check_link(input, org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one),
     # checked after the per-address limit so a refused sign-up costs a counted attempt.
     write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)
     if input.invite:
-        return await _invited_signup(input, org, namespace)
-    # The name's claim, then the email's: each check-then-insert runs under its
-    # deployment-wide claim, so a second sign-up on any replica is refused.
-    # The account claim too, which namespace.register holds (order: `grant_claims`).
-    async with signup_claims(org, namespace, input.email):
-        return await _claim_account(input, org, namespace)
+        return await _wired_invites().sign_up(input, org, namespace)
+    return await make_account(input, org, namespace)
 
 
 def _link_org(named: str) -> str:
@@ -304,27 +313,30 @@ def _link_org(named: str) -> str:
     return named
 
 
-async def _invited_signup(input: SelfSignupInput, org: str, handle: str) -> SelfSignupOutput:
-    """The account `handle` made through an invitation link, with the invitation's email,
-    which then takes the invitation's role. The link is spent first, under its own claim,
-    and opened again when the sign-up is refused."""
-    if _invites is None:
-        raise BackendUnavailableError("invitations are not wired in this process")
-    spend = _invites(org=org, namespace=input.invite_namespace, secret=input.invite, subject=handle)
-    async with spend as email:
-        sent = input.email.strip().lower()
-        if sent and sent != email:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "INVITE_EMAIL_MISMATCH",
-                    "message": "this invitation was made for another email: leave the email "
-                    "out, and the account takes the invitation's",
-                },
-            )
-        invited = input.model_copy(update={"email": email})
-        async with signup_claims(org, handle, email):
-            return await _claim_account(invited, org, handle)
+async def _check_link(input: SelfSignupInput, org: str) -> None:
+    """Refuse a link no invitation holds (404) and an email sent that is not the
+    invitation's (400). Read before the org is held, so a made-up link neither records an
+    org on a cell nor learns where one is placed."""
+    email = await _wired_invites().email(org, input.invite_namespace, input.invite)
+    sent = input.email.strip().lower()
+    if sent and sent != email:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "INVITE_EMAIL_MISMATCH",
+                "message": "this invitation was made for another email: leave the email "
+                "out, and the account takes the invitation's",
+            },
+        )
+
+
+async def make_account(input: SelfSignupInput, org: str, namespace: str) -> SelfSignupOutput:
+    """The account `namespace` with `input`'s email and password, and its token. The name's
+    claim, then the email's: each check-then-insert runs under its deployment-wide claim, so
+    a second sign-up on any replica is refused. The account claim too, which
+    namespace.register holds (order: `grant_claims`)."""
+    async with signup_claims(org, namespace, input.email):
+        return await _claim_account(input, org, namespace)
 
 
 async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> SelfSignupOutput:

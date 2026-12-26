@@ -528,21 +528,25 @@ join its open namespaces, so a namespace admin who is no org admin adds no one t
 link admits a sign-up only where self-signup makes accounts in its org anyway (`self_signup`
 open and `self_signup_org` the link's org), and is refused otherwise
 (`SELF_SIGNUP_DISABLED`), before it is spent, for an account to accept. `grants.invite`
-answers `signs_up` by the same test, so the inviter knows which a link is. Both read the
-maker's org admin row with sequential consistency, as the check that the maker stands does,
-so a row just written on another replica counts. The dashboard's gate turns a refused
-sign-up to Sign in, with the link's org in its Org field. A Postgres deployment with no
-router keeps no org admin rows, so there self-signup's settings decide every link. Single
-sign-on refuses it as it refuses any sign-up, the deployment's or the link's org's, and
-there the person's first sign-in reaches the grant. On an org host the link's org must be
-the host's (`SIGNUP_ORG_FIXED`), as a password signs in there only to that org's accounts.
-The account's email is the invitation's: an email sent beside it must be the same, and one
-an account of the org holds already is refused (`EMAIL_IN_USE`). The request spends the link
-under its lease first, alone, so one link makes one account; then it makes the account under
-the sign-up's claims, and then grants the role as `grants.accept_invite` does and writes
-that op's audit row. A refused account (a name or an email in use) opens the link again; a
-failed grant opens it again only when no grant at or above its role stands. Without
-`invite`, sign-up keeps its settings.
+answers `signs_up` by the same test, so the inviter knows which a link is, and its mail
+tells the person to sign up. Both read the maker's org admin row with sequential
+consistency, as the check that the maker stands does, so a row just written on another
+replica counts. The dashboard's gate turns a refused sign-up to Sign in, with the refusal's
+words and the link's org in its Org field. A Postgres deployment with no router keeps no org
+admin rows, so there self-signup's settings decide every link. Single sign-on refuses it as
+it refuses any sign-up, the deployment's or the link's org's, and there the person's first
+sign-in reaches the grant. On an org host the link's org must be the host's
+(`SIGNUP_ORG_FIXED`), as a password signs in there only to that org's accounts. The request
+reads the invitation before the cell holds the org, so a made-up link records no org and
+learns nothing of where one is placed. The account's email is the invitation's: an email
+sent beside it must be the same (`INVITE_EMAIL_MISMATCH`), and one an account of the org
+holds already is refused (`EMAIL_IN_USE`). The request spends the link under its lease
+first, alone, so one link makes one account; then it makes the account under the sign-up's
+claims, and then grants the role as `grants.accept_invite` does and writes that op's audit
+row. A refused account (a name or an email in use) opens the link again. A failed grant
+opens it again unless a grant at or above its role stands, and the account, made already, is
+answered with its token and `invite_accepted: false`: the dashboard keeps the link in the
+address, for the account to accept. Without `invite`, sign-up keeps its settings.
 
 A password account's email is never verified, which is why an email reaches one only
 through an invitation: the link went to that address, and opening it proves the reader

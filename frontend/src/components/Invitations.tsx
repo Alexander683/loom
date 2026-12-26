@@ -44,12 +44,6 @@ export function InviteLinks({
 function InviteSent({ email, result }: { email: string; result: InviteResult }) {
   const link = inviteLink(result);
   const sendIt = result.signs_up ? "Send them this link:" : "If they have an account here, send them this link:";
-  // An org admin's link signs a person up only where org admin rows are kept; elsewhere
-  // self-signup's settings decide every link.
-  const addWho =
-    window.__LOOM_ORG_ADMIN_ROWS !== false
-      ? "ask an org admin to invite them"
-      : "ask the operator to open self-signup to this org";
   return (
     <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
       <p>
@@ -64,9 +58,7 @@ function InviteSent({ email, result }: { email: string; result: InviteResult }) 
       <p className="text-xs text-text-muted">
         It works once, until {listTimeTitle(result.expires_at)}: whoever opens it signed in gets the role, under the
         account they sign in with
-        {result.signs_up
-          ? ", and someone with no account signs up through it."
-          : `. It makes no new account. To add someone with no account, ${addWho}.`}
+        {result.signs_up ? ", and someone with no account signs up through it." : ". It makes no new account."}
       </p>
     </div>
   );

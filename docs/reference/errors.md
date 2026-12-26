@@ -1457,7 +1457,7 @@ Raised in `server/code/app/repo_admin.py`, `server/knowledge/app/sources.py`, `s
 
 #### `SELF_SIGNUP_DISABLED`
 
-Raised in `server/auth/self_signup.py`.
+HTTP 404, raised as `server.core.errors.SelfSignupDisabledError`. 404 — a sign-up (`POST /v1/auth/self-signup` or `/v1/auth/agent-signup`) makes no account: self-signup is off, or the invitation link sent with it admits no sign-up. Category `input`, retryable: no.
 
 #### `SELF_SIGNUP_SSO`
 

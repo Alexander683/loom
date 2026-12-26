@@ -70,6 +70,7 @@ describe("TokenGate", () => {
       org: "acme",
       subject: "jo",
       expires_at: null,
+      invite_accepted: true,
     });
     const onLogin = vi.fn();
     try {
@@ -95,11 +96,42 @@ describe("TokenGate", () => {
     }
   });
 
+  it("keeps the link to accept when the grant after the sign-up failed", async () => {
+    window.__LOOM_SELF_SIGNUP = false;
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=alerts");
+    vi.mocked(selfSignup).mockResolvedValueOnce({
+      token: "jwt",
+      namespace: "jo",
+      namespaces: ["jo"],
+      org: "acme",
+      subject: "jo",
+      expires_at: null,
+      invite_accepted: false,
+    });
+    const onLogin = vi.fn();
+    try {
+      render(<TokenGate onLogin={onLogin} />);
+      await userEvent.click(screen.getByRole("tab", { name: "Sign up" }));
+      await userEvent.type(screen.getByLabelText("Pick a name"), "jo");
+      await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
+      await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
+      // The account is made and signed in; the reopened link waits for its invitation card.
+      expect(onLogin).toHaveBeenCalledTimes(1);
+      expect(window.location.hash).toBe("#invite=s3cret&org=acme&namespace=alerts");
+    } finally {
+      delete window.__LOOM_SELF_SIGNUP;
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it("turns to Sign in when the server says the link adds no new account", async () => {
     window.__LOOM_SELF_SIGNUP = false;
     history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=alerts");
+    const refusal =
+      "This invitation's maker is no org admin of this org, so the link adds no new account. " +
+      "Sign in with an existing account to accept it, or ask an org admin to invite you.";
     vi.mocked(selfSignup).mockRejectedValueOnce(
-      new ApiError({ status: 404, code: "SELF_SIGNUP_DISABLED", message: "this invitation's maker is no org admin" }),
+      new ApiError({ status: 404, code: "SELF_SIGNUP_DISABLED", message: refusal }),
     );
     try {
       render(<TokenGate onLogin={() => undefined} />);
@@ -107,10 +139,8 @@ describe("TokenGate", () => {
       await userEvent.type(screen.getByLabelText("Pick a name"), "jo");
       await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
       await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "This invitation adds no new account. Sign in with an existing account to accept it, " +
-          "or ask an org admin to invite you.",
-      );
+      // The server's own words, which say whom to ask, not the generic sign-up-off text.
+      expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
       expect(screen.getByRole("alert")).not.toHaveTextContent("ask your operator");
       expect(screen.getByRole("tab", { name: "Sign in" })).toHaveAttribute("aria-selected", "true");
       // The link stays in the address, for the account that signs in to accept.
@@ -123,28 +153,6 @@ describe("TokenGate", () => {
       expect(loginWithPassword).toHaveBeenLastCalledWith("jo@example.com", "a-password", "acme");
     } finally {
       delete window.__LOOM_SELF_SIGNUP;
-      history.replaceState(null, "", "/");
-    }
-  });
-
-  it("sends nobody to an org admin where the deployment keeps no org admin rows", async () => {
-    window.__LOOM_ORG_ADMIN_ROWS = false;
-    history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=alerts");
-    vi.mocked(selfSignup).mockRejectedValueOnce(
-      new ApiError({ status: 404, code: "SELF_SIGNUP_DISABLED", message: "self-signup makes no account" }),
-    );
-    try {
-      render(<TokenGate onLogin={() => undefined} />);
-      await userEvent.click(screen.getByRole("tab", { name: "Sign up" }));
-      await userEvent.type(screen.getByLabelText("Pick a name"), "jo");
-      await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
-      await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "Sign in with an existing account to accept it, or ask the operator to open self-signup to this org.",
-      );
-      expect(screen.getByRole("alert")).not.toHaveTextContent("org admin");
-    } finally {
-      delete window.__LOOM_ORG_ADMIN_ROWS;
       history.replaceState(null, "", "/");
     }
   });

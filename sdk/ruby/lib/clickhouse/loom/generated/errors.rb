@@ -1275,7 +1275,7 @@ module ClickHouse
       CODE = "SELF_SERVICE_OFF"
     end
 
-    # `SELF_SIGNUP_DISABLED`: Server code
+    # `SELF_SIGNUP_DISABLED`: HTTP 404. 404 — a sign-up (`POST /v1/auth/self-signup` or `/v1/auth/agent-signup`) makes no account: self-signup is off, or the invitation link sent with it admits no sign-up.
     class SelfSignupDisabled < Error
       CODE = "SELF_SIGNUP_DISABLED"
     end
