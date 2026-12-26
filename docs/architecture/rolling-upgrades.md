@@ -21665,7 +21665,30 @@ in ClickHouse as before.
      `upgrade/documents` row. A build that knows no such detail reads the row as a set
      scan, which it serves the same, and a namespace any build created after the cutoff
      follows the class default. `tests/unit/test_vector_index_upgrade.py` checks that
-     nothing is written before the gate.
+     nothing is written before the gate. The graphs of the class default wait for a gate
+     of their own (`461_vector_default_graph_gate.sql`, which has no statement;
+     `domain.DEFAULT_GRAPH_MIGRATION`), so the rule holds for an N-1 that already runs
+     migration 444: N asks for the graph of a document namespace with no `method`
+     override by a reset and a `build` row naming `hnsw` (`domain.asks_graph`), which
+     N-1 reads as no graph and turns off, its writers copying no index row into it. So
+     while a live process runs below migration 461, N's discovery
+     (`vector_index_discovery`) queues no such graph, N's `knowledge.vector_search_set`
+     of `default` that would queue one, or keep the graph of an `hnsw` override it
+     clears, and one of another method over such a graph, whose `method` row would make
+     searches wait out only the beat below the index's migration, answer 503
+     `rollout_incomplete` (`methods.Switch.default_graph_gated`), and N's build turns
+     off such a graph as N-1 does (`build._default_asked`): N-1 accepts that clear with
+     no gate. Until that turn, N's searches read such a graph only once its row vouches
+     for it after N-1's newest beat (`state.Verified.below_ms`), so none reads it
+     without the chunks N-1 wrote once its cached beats are read again, and N's build
+     begins it again once N-1 beat after its row, an N-1 that came and went between two
+     passes included (`build.Pass.below_ms`).
+     `tests/unit/test_vector_index_discovery.py` checks that nothing is written before
+     the gate, `tests/unit/test_vector_index_worker.py` that the build turns such a graph
+     off below it and builds it again after N-1's beat,
+     `tests/unit/test_vector_index_read.py` that a search waits for N-1's beat,
+     `tests/unit/test_vector_search_option.py` that each such set waits for the gate,
+     and `tests/unit/test_vector_methods.py` ties the constant to the file.
 
 887. **A person erasure judges decisions version by version only once every process
      does** (`445_person_decision_versions_gate.sql`;
@@ -22533,6 +22556,33 @@ in ClickHouse as before.
      that a stored length keeps its value until `MATERIALIZE COLUMN` and that a chunk
      inserted without naming the new column, before or after it, reads the words the split
      gives, and the mixed-version gate does not check this rule.
+
+926. **Assistant citation quotes and the correction turn** (no migration, nothing stored;
+     wire change). N's `assistant.ask` takes `citation_retry`, on by default, and
+     `require_quotes`, off by default; its chat route reads `loom.citation_retry` and
+     `loom.require_quotes` and runs the correction turn only when the request sets
+     `loom.citation_retry` to true. N's citations carry `quote`, and a stream with a
+     correction turn sends `loom.text_retry`, pinned at contract 1. N-1 names
+     `citation_retry` and `require_quotes` in `ignored_args` on `assistant.ask`, and
+     `loom.citation_retry` and `loom.require_quotes` in the chat route's `ignored_args`; it
+     runs no correction turn, never sends `loom.text_retry`, serves no `quote`, which a
+     client reads as `""`, and its instructions never teach the quote. It reads a quoted
+     memory or live marker as no citation, and a quoted doc marker as a citation of a
+     source or section the answer did not read, marked unverified. While both builds serve,
+     one request may get a correction turn on N and none on N-1, and its quotes are checked
+     on N alone. The Python and TypeScript SDKs send each option only when it is set, and
+     raise `NotAppliedError` when `require_quotes` was sent and the answer carries a doc,
+     memory or live citation without a quote, as every such citation N-1 serves is. An SDK
+     or a dashboard bundle a release behind sets no `loom.citation_retry`, so N's chat
+     route never sends it `loom.text_retry` and it reads N's stream as it did. The answer's
+     ledger facts `out_quote_checks`, `out_correction_turns` and `out_correction_ended` are
+     keys of the row's existing map, with no DDL, and a row an N-1 replica writes lacks
+     them; N exports `loom.assistant.quote_checks` and N-1 does not. No table holds a quote
+     or a correction turn, so erasure is unchanged and a rollback needs no step
+     ([assistant](assistant.md#rolling-upgrades)).
+     `tests/unit/test_assistant_correction.py`, `tests/unit/test_assistant_contract.py`,
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's side; the mixed-version gate does not check this rule.
 
 926. **A record row names its schema, and over MCP a person with no basis is fenced on a
      decision's record alone** (no migration, nothing stored): nothing is gated. N's
