@@ -4193,15 +4193,15 @@ own row never reads as a group.
 
 ## What per-item protection covers
 
-A row drawn from a mirrored copy carries the copy as a per-item item, and only a reader
-every item's access list admits is served it, or only its writer when it was kept
-([per-item labels](per-item-labels.md)). Loom attributes a write to the items its writer
-read from the records it keeps of those reads: the write's run and the runs it continues,
-the MCP session's run, and the writer identity of the token or sign-in session within
-`labels_token_run_window_s`
+A row drawn from a mirrored copy carries the copy as a per-item item and is served only
+to the readers every item's access list admits, or, when it was kept, only to the person
+it was kept for ([per-item labels](per-item-labels.md)). Loom attributes a write to the
+items its writer read from the records it keeps of those reads: the write's run and the
+runs it continues, the MCP session's run, and the writer identity of the token or sign-in
+session within `labels_token_run_window_s`
 ([per-item reads and attribution](labels.md#per-item-reads-and-attribution)). Content
 carried where Loom cannot attribute it is outside the technical guarantee by design: what
-a person remembers of a copy or retypes from it, a write made through another credential
+a person remembers of a copy or retypes from it, a write made through a credential other
 than the one that read the copy, and a write from another run or session once that window
 has passed since the read. The read audit records who read which item: each copy served
 leaves a [read receipt](read-receipts.md) that names the request, the run and the reader,

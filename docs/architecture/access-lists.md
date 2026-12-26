@@ -263,9 +263,12 @@ read scope, from the op's class, the field, the client's build and the automatic
 and binds the answer for the request (`server/core/per_item_scope.py`); every read takes
 it from there and never reads the field. A mirrored copy follows the answer's items in
 the read plan (`source_access.prepare`), on every document read and in the knowledge
-section and the memory stack of `context.pack`. The resolved `rows` say which
-rows carrying per-item entries a read serves; no stored row carries any yet, so none is
-left out.
+section and the memory stack of `context.pack`. A memory read lets in a row carrying
+per-item entries only when the call's items are `admitted` and every item's list admits
+the caller ([per-item entries](labels.md#per-item-entries)), whatever its `rows`: a bulk
+read that does not ask, or a call that sends `"own"`, serves no such row, the caller's own
+included. Only a person's export (`erasure.export` of a `user_id` scope) applies the
+resolved `rows`: it reads such rows only when its `rows` are `admitted`.
 
 The document search of `knowledge.search`, `search.query` and `context.pack`, and the
 knowledge passages of the pack's memory stack, count what the call leaves out, and the

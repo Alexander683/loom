@@ -7,8 +7,9 @@ field and serves none (`server.core.per_item_scope`).
 The table lists each command's source and the reads it posts with the field it sends. A
 source's reads are the census ops of class bulk or rendered that it names; one the table
 leaves out, or names as another class, fails. `loom export` is run against a stand-in
-through its real client, so the field is checked as sent. The scheduled copy reads the
-source only through `loom export`."""
+through its real client, so the field is checked as sent; `loom import` sends no field,
+since its reads of its target reach no bundle. The scheduled copy reads the source only
+through `loom export`."""
 
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from server.cli import okf as cli_okf
 from server.core.per_item_scope import FIELD, CensusClass
 from server.operations.content import CENSUS
 from tests.unit.cli_notes import okf_client_over
-from tests.unit.test_okf_cli_sync import _FakeLoom
+from tests.unit.test_okf_cli_sync import _TOKEN, _bundle, _entry, _FakeLoom
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE: list[dict[str, Any]] = json.loads(
@@ -141,6 +142,33 @@ def test_every_read_of_an_export_sends_include_per_item_false(
     assert [
         (op, body.get(FIELD)) for op, body in sent.requests if body.get(FIELD) is not False
     ] == []
+
+
+def test_an_import_reads_its_target_with_the_servers_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an import's bulk reads of its target send `include_per_item`: the
+    export's field keeps per-item rows out of a bundle, and an import's reads decide what
+    it writes, prunes and retracts in its target and reach no bundle. The bundle marks
+    its links complete, so the import reads the target's links and, to prune, the
+    caller's own."""
+    edge = {"from_key": "a", "to_key": "b", "relation": "supports", "author": "x"}
+    root = _bundle(tmp_path / "b", [_entry("a"), _entry("b")], edges=[edge])
+    sent = _Sent(_FakeLoom())
+    okf_client_over(monkeypatch, sent, {})
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(
+        ["import", str(root), "--server-url", "http://loom", "--token", _TOKEN, "--org", "acme"]
+        + ["--namespace", "dst", "--agent", "okf-sync", "--prune"]
+    )
+    assert int(args.func(args)) == 0
+    bulk = {op for op, cls in CENSUS.items() if cls is CensusClass.BULK}
+    reads = [(op, body) for op, body in sent.requests if op in bulk]
+    assert {op for op, _ in reads} == {"memory.list", "memory.bulk_get", "memory.export_evidence"}
+    edge_reads = [body for op, body in reads if op == "memory.export_evidence"]
+    assert {bool(body.get("own")) for body in edge_reads} == {False, True}
+    assert not any(FIELD in body for _, body in reads)
 
 
 def test_the_scheduled_copy_runs_the_export_command() -> None:

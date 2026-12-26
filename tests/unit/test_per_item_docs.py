@@ -51,7 +51,7 @@ PARAGRAPHS = {
     ),
     "entity export": (
         "features/entity-graph.md",
-        ("holds nothing drawn from it", "`loom entity-export`", "a per-item item"),
+        ("holds nothing drawn from either", "`loom entity-export`", "a per-item item"),
     ),
 }
 
