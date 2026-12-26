@@ -1316,8 +1316,9 @@ async def _record(
     scope's claim: at the later of now and a millisecond past the stored row's
     `applied_at`, so the later of two applies holds the current row whatever the hosts'
     clocks. 503 `files_unrecorded` when it cannot be, the terms written, which the handler
-    raises once their ref rows are: a re-run records it, and writes no term unless it
-    prunes with no base."""
+    raises once their ref rows are: a re-run records it and writes no term, except a prune
+    with no base, which is refused with the same `expect` and steps again when planned
+    again."""
     assert input.source is not None
     try:
         with query_step_tag("ontology.files"):

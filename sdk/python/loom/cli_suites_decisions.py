@@ -732,7 +732,10 @@ def _claim(args: argparse.Namespace, base_url: str | None) -> int:
         _printed(args, cut.answer, render_held(args.namespace, cut.answer, kind))
         n = len(_rows(cut.answer.get("items")))
         held = _plural(n, _KIND_WORDS[kind][0])
-        cut.cause.add_note(f"you hold the {held} printed above, claimed before the failure")
+        cut.cause.add_note(
+            f"you hold the {held} printed above, claimed before the failure; "
+            "--list prints every item you hold"
+        )
         raise cut.cause from None
     if answer.get("task_state") != "none" and not _rows(answer.get("items")):
         task = _line(answer.get("task_id"))

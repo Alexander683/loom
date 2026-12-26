@@ -591,7 +591,8 @@ def test_a_claim_that_fails_after_an_earlier_call_took_sets_prints_them_with_the
     assert err.splitlines() == [
         f"loom suites: [PRECONDITION_FAILED] {closed}",
         "  reason: task_closed",
-        "  you hold the 1 document printed above, claimed before the failure",
+        "  you hold the 1 document printed above, claimed before the failure; --list prints"
+        " every item you hold",
     ]
     server.claims = [([], "stop-1"), ([_item(), _item(LINKED)], "stop-2")]
     code, out, err = _run(capsys, "label", "--claim", "2", "--apply", "--json")
@@ -599,7 +600,8 @@ def test_a_claim_that_fails_after_an_earlier_call_took_sets_prints_them_with_the
     assert (code, answer["task_id"], answer["none_left"]) == (1, TASK, False)
     assert [item["item_id"] for item in answer["items"]] == [ITEM, LINKED]
     assert err.splitlines()[-1] == (
-        "  you hold the 2 documents printed above, claimed before the failure"
+        "  you hold the 2 documents printed above, claimed before the failure; --list prints"
+        " every item you hold"
     )
     # A run whose calls took nothing before the failure prints the error alone.
     server.claims = [([], "stop-1")]

@@ -309,8 +309,8 @@ In order:
 
 1. `--claim N` reads on past the sets you may not take until it took N sets or none is
    left. When a call fails after an earlier one took sets, those stay yours: the command
-   prints them before the error and exits 1. `--list` prints every item you hold, page
-   after page.
+   prints them before the error and exits 1. A call cut by the network may have taken
+   sets too, so `--list` prints every item you hold, page after page.
 2. `--item` alone prints the item by reference, never its text: its address and
    revision, its set, its turn count, your label with its `label_version` and, while the
    item needs your adjudication, both labels. `--out` writes the file `--submit` takes,
@@ -322,14 +322,14 @@ In order:
    `if_version`, or the version `--if-version` names, and `--adjudicate` sends them as
    the item's adjudication. After a save, set `if_version` in the file to the version the
    command prints before the next change.
-4. A submit of an older version is refused 409 `stale`, and one whose label is read from
-   an item pinned since at another revision 409 `item_changed`; for either, the command
-   prints how to read the saved label into another file, to move your edits to it.
-5. A decision that points to an item whose document changed since it was labelled is
-   refused with each such item named: point to another item of the set.
-6. `--claim N --precision` claims mined decisions, which `loom review` reviews.
-7. `--release` gives back the set that holds an item, every item of it, and voids your
-   labels in it.
+
+A submit of an older version is refused 409 `stale`, and one whose label is read from an
+item pinned since at another revision 409 `item_changed`; for either, the command prints
+how to read the saved label into another file, to move your edits to it. A decision that
+points to an item whose document changed since it was labelled is refused with each such
+item named: point to another item of the set. `--claim N --precision` claims mined
+decisions instead, which `loom review` reviews. `--release` gives back the set that holds
+an item, every item of it, and voids your labels in it.
 
 The measurement owner then reports, and closes the task once it is done:
 
