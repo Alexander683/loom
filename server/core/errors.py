@@ -2515,8 +2515,9 @@ class BackendUnavailableError(LoomServerError):
     `namespace.export_ontology` answers it the same way when such a read failed and the
     export would leave a code ref out: no document was written; resend the call.
     `namespace.apply_ontology` answers it with `reason: "files_unrecorded"` when its terms
-    were written but the file's record was not: resend the call, which writes nothing more
-    and records the file.
+    were written but the file's record was not: resend the call, which records the file
+    and, with a `base` or without `prune`, writes nothing more; a prune with no `base` sent
+    with the same `expect` is refused, and planned again it steps its seed relations again.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s
