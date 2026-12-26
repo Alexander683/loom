@@ -87,7 +87,7 @@ of the other classes ([the class graph tables](clickhouse.md#the-class-graph-tab
 The namespace-wide scope of a class keeps the bare names the builds write (`method`,
 `build`, `reset`, `purge`, `purge_due`, `size`). Memory keeps bare `method`, `reset`,
 `purge` and `purge_due` rows, which each scope reads as [memory scopes](#memory-scopes)
-says; a bare memory `build` row is only one a build below migration 461 wrote. Every
+says; a bare memory `build` row is only one a build below migration 462 wrote. Every
 other scope is `<kind>/<class>/<scope>`, and a kind a class holds once is
 `<kind>/<class>`, such as the org's `upgrade/documents` and `discovery/documents` rows
 under the namespace `''` ([the upgrade](#the-upgrade),
@@ -151,8 +151,8 @@ A scope builds again from an empty partition after the newer of its own
 `reset`, which an audit, an erasure or a restore writes for both scopes. The
 namespace's `purge` and `purge_due` rows apply to both scopes.
 
-A build below migration 461 builds a namespace's graph whole, under the namespace-wide
-`build` row, which a scope's build does not read. So 461 is the memory index's migration
+A build below migration 462 builds a namespace's graph whole, under the namespace-wide
+`build` row, which a scope's build does not read. So 462 is the memory index's migration
 and its staging gate (`SCOPE_BUILD_MIGRATION`): while a process below it is live, no
 scope's build begins or moves on, and no scope is turned off or swept, since a scope's
 build would take the older build's partitions for leftovers of its own and drop them;

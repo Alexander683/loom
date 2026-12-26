@@ -393,7 +393,7 @@ build of value vectors alone, and a dry run prices the graph by those rows.
 
 ## Memory graphs build per scope
 
-From migration 461, which has no statement, each memory scope of a namespace, `private`
+From migration 462, which has no statement, each memory scope of a namespace, `private`
 and `shared`, has a graph of its own, built under its own state rows
 (`build/memory/<scope>`, `reset/memory/<scope>`) and set with
 `knowledge.vector_search_set`, `--class memory` and `--scope private` or `--scope
@@ -3609,7 +3609,7 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
-Before rolling back to a build below migration 461, which builds each namespace's memory
+Before rolling back to a build below migration 462, which builds each namespace's memory
 graph whole under the namespace-wide `method` and `build` rows, its chunk graph by that
 `method` row alone, and none for a scope's own row, write a `reset` over every memory
 namespace once only the previous build serves.
