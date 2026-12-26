@@ -1,7 +1,7 @@
 """Build, verify and drop the document vector index of each namespace whose graph is
-asked for: by a `method` row that says `hnsw`, or, with no override while the documents
-default is `hnsw`, by the discovery, which queues the graph of each namespace past the
-graph minimum (`vector_index_discovery`). A pass with no such namespace is one read of
+asked for. A `method` row that says `hnsw` asks for it; with no override while the
+documents default is `hnsw`, the discovery (`vector_index_discovery`) queues the graph of
+each namespace past the graph minimum. A pass with no such namespace is one read of
 the state table, beside the discovery's reads of the fleet and of the orgs it is due
 for; with no org due, the discovery reads nothing until the next org's row is an hour
 old."""
