@@ -315,7 +315,18 @@ Two request headers change how a call resolves:
 
 - `X-Loom-Read: automatic` marks a read a client makes on its own, as a plugin hook or
   an SDK recall callback does. A marked call that sends `true` takes the `recall`
-  collection limit and counts, as a `recall` call does.
+  collection limit and counts, as a `recall` call does. The SDKs send it from
+  `automatic_read` (`automaticRead` in TypeScript and Java), with `include_per_item` set
+  to the client's `automatic_per_item`, `"own"` by default. The recall callbacks and
+  knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy, CrewAI, AutoGen, AG2,
+  Microsoft Agent Framework, Google ADK and Pipecat adapters read through it ([the
+  list](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)),
+  which `tests/unit/test_sdk_automatic_reads.py` checks in their sources. So does every
+  read a framework store, session or chat memory makes of its own rows, which
+  `tests/unit/test_store_own_scope_reads.py` checks in the sources and
+  `tests/integration/test_framework_stores_per_item.py` over HTTP: with `"own"` it reads
+  back the rows its token kept or labelled in the namespace and under the user it reads,
+  and it warns of a save the answer kept in another namespace, or under another user.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or

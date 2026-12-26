@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import warnings
 from pathlib import Path
 
 os.environ["HAYSTACK_TELEMETRY_ENABLED"] = "false"
@@ -18,6 +19,7 @@ from haystack.dataclasses import ByteStream
 from haystack.document_stores.errors import DuplicateDocumentError, MissingDocumentError
 from haystack.document_stores.types import DuplicatePolicy
 from haystack.utils import Secret
+from loom import LoomKeptWriteWarning
 from loom.integrations.haystack import LoomDocumentStore, LoomRetriever
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
@@ -72,7 +74,12 @@ def fake(monkeypatch):
             }
         raise AssertionError(op)
 
+    def read(self, op, setting=None, /, **fields):
+        # A read the client makes on its own (`_read`), marked so a test can tell it apart.
+        return call(self, op, read="automatic", **fields)
+
     monkeypatch.setattr(LoomDocumentStore, "_call", call)
+    monkeypatch.setattr(LoomDocumentStore, "_read", read)
     monkeypatch.setattr(
         LoomDocumentStore,
         "_download",
@@ -157,6 +164,82 @@ def test_retriever_runs_in_pipeline_and_deduplicates_full_documents(fake):
     search = next(body for op, body, _ in calls if op == "knowledge.search")
     assert search["namespace_scope"] == "this" and search["search_mode"] == "lexical"
     assert search["top_k"] == 100 and search["uri_prefix"] == [db._prefix]
+    # Every read is one the client makes on its own: the writer's duplicate check, the
+    # search and each get after it. The writes are not.
+    assert [(op, body.get("read")) for op, body, _ in calls] == [
+        ("knowledge.get", "automatic"),
+        ("knowledge.upsert", None),
+        ("knowledge.get", "automatic"),
+        ("knowledge.upsert", None),
+        ("knowledge.search", "automatic"),
+        ("knowledge.get", "automatic"),
+    ]
+
+
+def test_a_document_kept_outside_the_namespace_warns(monkeypatch):
+    kept = {"kept_in": {"namespace": "personal", "user_id": "alice"}, "ways_forward": []}
+    answers = {"knowledge.upsert": {"withheld": kept}}
+    monkeypatch.setattr(LoomDocumentStore, "_read", lambda self, *_, **fields: {"found": False})
+    monkeypatch.setattr(LoomDocumentStore, "_call", lambda self, op, **fields: answers[op])
+    with pytest.warns(LoomKeptWriteWarning) as caught:
+        assert store().write_documents([Document(id="one", content="aisle")]) == 1
+    assert str(caught[0].message) == (
+        "LoomDocumentStore: 1 saved row was kept in namespace 'personal' under user 'alice', "
+        "a scope it does not read back"
+    )
+    # Kept in the store's own namespace, under any user, it reads the document back.
+    answers["knowledge.upsert"] = {
+        "withheld": {**kept, "kept_in": {"namespace": "n", "user_id": "alice@example.com"}}
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LoomKeptWriteWarning)
+        store().write_documents([Document(id="two", content="window")])
+
+
+@pytest.mark.parametrize(("setting", "check"), [("own", "own"), (False, "own"), (True, True)])
+def test_the_duplicate_check_finds_a_kept_document_at_every_setting(monkeypatch, setting, check):
+    kept = Document(id="kept", content="aisle")
+    sent = []
+
+    def read(self, op, sent_setting=None, /, **fields):
+        # A document this token kept: every setting but False reads it.
+        sent.append((op, sent_setting))
+        served = (self.automatic_per_item if sent_setting is None else sent_setting) is not False
+        return {"found": served, "metadata": {"haystack_document": 1}}
+
+    def call(self, op, **fields):
+        raise AssertionError(f"{op} sent over a kept document")
+
+    monkeypatch.setattr(LoomDocumentStore, "_read", read)
+    monkeypatch.setattr(LoomDocumentStore, "_call", call)
+    monkeypatch.setattr(
+        LoomDocumentStore, "_download", lambda self, uri: json.dumps(kept.to_dict()).encode()
+    )
+    db = store(automatic_per_item=setting)
+    with pytest.raises(DuplicateDocumentError):
+        db.write_documents([kept])
+    assert db.write_documents([kept], DuplicatePolicy.SKIP) == 0
+    assert sent == [("knowledge.get", check)] * 2
+    # The check before a delete reads as the store's other reads do.
+    if setting is False:
+        with pytest.raises(MissingDocumentError):
+            db.delete_documents(["kept"])
+        assert sent[-1] == ("knowledge.get", None)
+
+
+def test_the_store_s_automatic_per_item_reaches_its_clients_and_its_serialization(monkeypatch):
+    monkeypatch.setenv("LOOM_API_KEY", "test-token")
+    db = store(automatic_per_item=True)
+    with db._client() as client:
+        assert client.transport.automatic_per_item is True
+    assert db.to_dict()["init_parameters"]["automatic_per_item"] is True
+    assert LoomDocumentStore.from_dict(db.to_dict()).automatic_per_item is True
+    # A store serialized before the setting existed reads only its own rows.
+    older = db.to_dict()
+    del older["init_parameters"]["automatic_per_item"]
+    assert LoomDocumentStore.from_dict(older).automatic_per_item == "own"
+    with pytest.raises(ValueError, match="automatic_per_item"):
+        store(automatic_per_item="all")
 
 
 def test_pipeline_serialization_keeps_environment_secret_not_token(fake, monkeypatch):
@@ -245,6 +328,8 @@ class _SDKWire:
         self.auth = None
         self.on_response = None
         self.page_size = 1
+        # Each request's path and its X-Loom-Read header.
+        self.marks = []
         real_client = httpx.AsyncClient
         mock = httpx.MockTransport(self.respond)
 
@@ -277,6 +362,7 @@ class _SDKWire:
             dict(request.url.params) if request.method == "GET" else json.loads(request.content)
         )
         self.requests.append((request.method, path, fields))
+        self.marks.append((path, request.headers.get("X-Loom-Read")))
         if self.on_response is not None:
             self.on_response(path)
         if path == "/v1/knowledge.search":
@@ -630,12 +716,18 @@ def test_clean_native_pipeline_keeps_full_document_payload_and_closes_each_facto
         "search_mode": "lexical",
         "top_k": 100,
     }
-    assert [path for _, path, _ in wire.requests] == [
-        "/v1/knowledge.upsert",
-        "/v1/knowledge.search",
-        "/v1/knowledge.get",
-        "/v1/knowledge.download",
+    assert wire.marks == [
+        ("/v1/knowledge.upsert", None),
+        ("/v1/knowledge.search", "automatic"),
+        ("/v1/knowledge.get", "automatic"),
+        ("/v1/knowledge.download", None),
     ]
+    reads = [
+        body
+        for _, path, body in wire.requests
+        if path in ("/v1/knowledge.search", "/v1/knowledge.get")
+    ]
+    assert [body["include_per_item"] for body in reads] == ["own", "own"]
     assert len(wire.clients) == 4
     wire.assert_closed()
 
@@ -654,6 +746,7 @@ def test_store_serialization_keeps_secret_contract_and_application_owned_restore
         "base_url",
         "api_key",
         "store",
+        "automatic_per_item",
     }
     assert "HAYSTACK_TEST_TOKEN" in json.dumps(serialized)
     assert "offline-test-token" not in json.dumps(serialized)

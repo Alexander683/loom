@@ -22,9 +22,10 @@ except ImportError:
         "loom.integrations.haystack needs haystack-ai: pip install 'clickhouse-loom[haystack]'"
     ) from None
 
-from loom import SyncAgent
+from loom import SyncAgent, per_item
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
+from loom.per_item import warn_kept, warn_left_out
 from loom.session_protection import automatic_roots
 
 
@@ -55,6 +56,15 @@ class LoomDocumentStore:
     later callbacks. An existing automatic scope guards each request; explicit
     store calls retain response observation without becoming automatic. Protection
     state stays with the application and is not serialized with the connection.
+    ``automatic_per_item`` is the clients' setting of the same name, which the store's
+    own reads and ``LoomRetriever``'s send (``loom.per_item``): they serve the documents
+    this token kept or labelled as it says, the existence check of ``delete_documents``
+    included, so with ``False`` a kept document reads as missing and ``delete_documents``
+    refuses it as missing. The duplicate check of ``write_documents`` reads at least this
+    token's own documents (``"own"`` in place of ``False``), so ``FAIL``, ``SKIP`` and
+    ``NONE`` never write over a kept document at any setting. It is serialized. A
+    document kept outside the namespace, where the store does not read it back, warns
+    with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(
@@ -66,9 +76,13 @@ class LoomDocumentStore:
         base_url: str | None = None,
         api_key: Secret | None = None,
         store: str = "default",
+        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         if not org or not namespace or not agent or not store:
             raise ValueError("org, namespace, agent and store must not be empty")
+        setting = per_item.as_setting(automatic_per_item)
+        if setting is None:
+            raise ValueError("automatic_per_item must be True, False or 'own'")
         if base_url is not None:
             url = urlsplit(base_url)
             if (
@@ -88,11 +102,12 @@ class LoomDocumentStore:
         self.base_url = base_url
         self.api_key = api_key or Secret.from_env_var("LOOM_API_KEY")
         self.store = store
+        self.automatic_per_item: per_item.AutomaticPerItem = setting
         self._prefix = "haystack://" + _digest(store) + "/"
         self._tag = "haystack:" + _digest(store)
         self._protection = _CallbackProtection(None)
 
-    def _client(self) -> SyncAgent:
+    def _client(self, automatic_per_item: per_item.AutomaticPerItem | None = None) -> SyncAgent:
         token = self.api_key.resolve_value()
         if not token:
             raise ValueError("The configured Loom token Secret has no value")
@@ -103,11 +118,22 @@ class LoomDocumentStore:
             base_url=self.base_url,
             api_key=token,
             consumer="haystack",
+            automatic_per_item=(
+                self.automatic_per_item if automatic_per_item is None else automatic_per_item
+            ),
         )
 
     def _call(self, op: str, **fields: Any) -> dict[str, Any]:
         with _callback_scope(self._protection), self._client() as client:
             return client.call(op, fields)
+
+    def _read(
+        self, op: str, setting: per_item.AutomaticPerItem | None = None, /, **fields: Any
+    ) -> dict[str, Any]:
+        """`op` as a read the client makes on its own (`Agent.automatic_read`), sending
+        `setting` in place of the store's `automatic_per_item` when one is given."""
+        with _callback_scope(self._protection), self._client(setting) as client:
+            return client.automatic_read(op, fields)
 
     def _download(self, source_uri: str) -> bytes:
         with _callback_scope(self._protection), self._client() as client:
@@ -117,8 +143,15 @@ class LoomDocumentStore:
     def _uri(self, document_id: str) -> str:
         return self._prefix + _digest(document_id)
 
-    def _get(self, source_uri: str) -> Document | None:
-        result = self._call("knowledge.get", source_uri=source_uri)
+    def _get(
+        self, source_uri: str, setting: per_item.AutomaticPerItem | None = None
+    ) -> Document | None:
+        return self._document(
+            source_uri, self._read("knowledge.get", setting, source_uri=source_uri)
+        )
+
+    def _document(self, source_uri: str, result: dict[str, Any]) -> Document | None:
+        """The stored document a `knowledge.get` answer of `source_uri` found."""
         if not result.get("found"):
             return None
         if (result.get("metadata") or {}).get("haystack_document") != 1:
@@ -129,7 +162,7 @@ class LoomDocumentStore:
         documents: list[Document] = []
         cursor = None
         while True:
-            result = self._call("knowledge.list", tags=[self._tag], limit=500, cursor=cursor)
+            result = self._read("knowledge.list", tags=[self._tag], limit=500, cursor=cursor)
             for row in result.get("rows", []):
                 # The URI boundary keeps a manually reused tag from crossing stores.
                 if row["source_uri"].startswith(self._prefix):
@@ -156,19 +189,22 @@ class LoomDocumentStore:
             DuplicatePolicy.OVERWRITE,
         ):
             raise ValueError("Unsupported duplicate policy")
+        # The duplicate check reads at least this token's own documents, so a policy that
+        # refuses or skips a duplicate never writes over a kept one that `False` hides.
+        check = self.automatic_per_item or per_item.DEFAULT_AUTOMATIC_PER_ITEM
         count = 0
         for document in documents:
             if not isinstance(document, Document):
                 raise TypeError("documents must contain Haystack Documents")
             uri = self._uri(document.id)
             if policy in (DuplicatePolicy.FAIL, DuplicatePolicy.NONE, DuplicatePolicy.SKIP):
-                existing = self._get(uri)
+                existing = self._get(uri, check)
                 if existing is not None:
                     if policy is DuplicatePolicy.SKIP:
                         continue
                     raise DuplicateDocumentError(f"Document already exists: {document.id}")
             # Native serialization retains metadata, embeddings and binary modalities.
-            self._call(
+            answer = self._call(
                 "knowledge.upsert",
                 source_uri=uri,
                 content=document.content or document.id,
@@ -180,6 +216,7 @@ class LoomDocumentStore:
                 original_filename="document.json",
                 blob_content_type="application/json",
             )
+            warn_kept(self, answer, self.namespace)
             count += 1
         return count
 
@@ -200,6 +237,7 @@ class LoomDocumentStore:
             base_url=self.base_url,
             api_key=self.api_key.to_dict(),
             store=self.store,
+            automatic_per_item=self.automatic_per_item,
         )
         return result
 
@@ -222,6 +260,12 @@ class LoomRetriever:
     download. In the application's automatic scope, protection stops later
     requests and withholds an incomplete result. Explicit retrieval keeps its
     response observers without changing ownership.
+
+    The search and each get are reads the client makes on its own
+    (``Agent.automatic_read``), also when a pipeline hands the retriever to an agent
+    as a tool: per-item documents come back as the store's ``automatic_per_item``
+    says, and a search that left out some the caller may read warns once per process
+    (``loom.LoomPerItemWarning``).
     """
 
     def __init__(
@@ -243,7 +287,7 @@ class LoomRetriever:
             raise ValueError("top_k must be from 1 to 100")
         store = self.document_store
         with _callback_scope(store._protection), _callback_scope(self._protection):
-            hits = store._call(
+            hits = store._read(
                 "knowledge.search",
                 query=query,
                 tags=[store._tag],
@@ -252,12 +296,13 @@ class LoomRetriever:
                 search_mode=self.search_mode,
                 top_k=100,
             )
+            warn_left_out(self, hits)
             found: dict[str, Document] = {}
             for hit in hits.get("results", []):
                 uri = hit["source_uri"]
                 if uri in found or not uri.startswith(store._prefix):
                     continue
-                document = store._get(uri)
+                document = store._document(uri, store._read("knowledge.get", source_uri=uri))
                 if document is not None:
                     found[uri] = replace(document, score=hit.get("score", hit.get("similarity")))
                     if len(found) == limit:
