@@ -9624,7 +9624,8 @@ FROM
 (
     SELECT
         *,
-        max(sensitivity = 'high') OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS ever_high
+        max(sensitivity = 'high') OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS ever_high,
+        argMax(tombstoned_at IS NOT NULL, version) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS head_deleted
     FROM loom.memory_versions
     FINAL
     WHERE (((org, namespace) IN (
@@ -9647,7 +9648,31 @@ FROM
         FROM restricted
     )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'))
 )
-WHERE status != 'rejected';
+WHERE (status != 'rejected') AND (NOT (head_deleted AND ((org, namespace, agent, user_id, session_id, memory_key) IN (
+    SELECT
+        org,
+        replaceRegexpOne(namespace, '~derived$', ''),
+        agent,
+        user_id,
+        session_id,
+        memory_key
+    FROM loom.memory
+    FINAL
+    WHERE (((org, namespace) IN (
+        SELECT
+            org,
+            concat(namespace, '~derived')
+        FROM scope
+    )) OR (endsWith(namespace, '~derived') AND ((org IN (
+        SELECT org
+        FROM scope
+        WHERE namespace = '*'
+    )) OR ((
+        SELECT count()
+        FROM scope
+        WHERE org = '*'
+    ) > 0)))) AND (tombstoned_at IS NULL)
+))));
 
 -- loom.sql_v1_runs
 CREATE VIEW IF NOT EXISTS loom.sql_v1_runs

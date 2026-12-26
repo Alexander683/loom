@@ -4,7 +4,10 @@ is stored, in this process over HTTP on a server that requires a token
 
 An admin of every namespace cannot register a webhook on `eng~derived`, a reserved name.
 A write stored in the shadow raises no event, even from a registry that names the shadow,
-while a write stored in `eng` raises its event as before.
+and neither does a person's write drawn from a read of `P`: a labelled note, a note kept
+for its person, a row kept beside a shared one, or a labelled revision, whose tombstone of
+the key's version in `eng` raises none either. A write stored in `eng` raises its event as
+before.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     per_item,
     served,
 )
+from tests.integration.per_item_writes import Writes, around_a_read, writes  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 
@@ -82,3 +86,26 @@ async def test_a_write_stored_in_the_shadow_raises_no_event(
     plain = {**note, "memory_key": "office", "value": "The office opens at eight.", "labels": []}
     assert (await w.ok("w", "memory.set", plain))["input_namespaces"] == []
     assert await _outbox(w, waiting_for="office") == [(ENG, "office")]
+
+
+async def test_a_kept_row_and_a_labelled_revision_raise_no_event(
+    writes: Writes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of the writes around x's read (`around_a_read`), only the plain ones raise an event:
+    none for the labelled note, the kept note or the row kept beside a shared one, and
+    neither the shadow version nor the tombstone in `eng` of the labelled revision."""
+    w = writes.w
+    events = frozenset({"memory.written", "memory.revised", "memory.tombstoned"})
+    hook = (webhooks.Subscription("wh-1", events),)
+
+    async def registry() -> Any:
+        return {(w.org, ENG): hook, (w.org, SHADOW): hook}
+
+    monkeypatch.setattr(webhooks, "_fresh_hooks", registry)
+    await around_a_read(writes)
+    assert await _outbox(w, waiting_for="office") == [
+        (ENG, "beside"),
+        (ENG, "office"),
+        (ENG, "revised"),
+    ]

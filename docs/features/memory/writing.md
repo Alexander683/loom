@@ -2302,6 +2302,12 @@ These writes send no event:
 - entity backfills
 - typed records (`memory.record.*`) and saved chat messages (`conversation.*`). Neither is
   a memory row.
+- a write stored in the namespace's derived shadow: one labelled with what it was drawn
+  from, or drawn from documents read through their own access lists and kept for its
+  person or withheld for its writer
+  ([labels](../../architecture/labels.md#outcomes)), and the deletion of the key's version
+  in the namespace that such a revision leaves. No receiver was checked against the
+  row's label.
 
 A receiver that mirrors what Loom serves reads `memory.auto_retirements` for the rows the
 supersessions above retired: a write's own and the conflict resolver's.

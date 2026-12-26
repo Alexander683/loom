@@ -63,7 +63,9 @@ One row per version of every memory, the version of a deletion included (`status
 `sql_v1_memories` without `expires_at`, `valid_at` and `invalid_at`, plus `tombstoned_at`.
 `value` and `content_sha256` are NULL for a redacted version and for every version of a key
 that was ever labelled `high`: the version before the sensitivity sweep labelled a row holds
-the same value unlabelled.
+the same value unlabelled. A key whose current version is stored in its namespace's derived
+shadow, with no live version left in the namespace, shows none of its versions
+([rows written from restricted reads](#rows-written-from-restricted-reads)).
 
 ### `sql_v1_conversations`
 
@@ -197,6 +199,31 @@ census counts, so an erased user's or namespace's rows leave them with the table
 the runs view: a deleted run row stops showing, and an erased user's runs leave it with
 their rows. The ledger views keep their rows, which hold no content: a user erasure rewrites
 the user's `user_id` to `<erased>`, as it does in `loom.agent_events`.
+
+### Rows written from restricted reads
+
+A write drawn from documents read through their own access lists (a mirror's copies)
+carries those documents in its label, and whichever way it is settled it is stored in its
+namespace's derived shadow: labelled for the readers every document's list admits, kept
+for the person who wrote it, or withheld for a writer with no person
+([outcomes](../architecture/labels.md#outcomes)). A view cannot run those lists for its
+user, so the surface shows nothing of such a row:
+
+- `sql_v1_memories` and `sql_v1_memory_history` show no version of it, as they show no row
+  of a shadow.
+- A revision stored in the shadow deletes the key's version in the namespace, and the
+  history then shows none of the key's versions there either: it leaves out every version
+  of a key whose newest version in the namespace is a deletion while the shadow holds the
+  key live. A row kept for one person beside the shared row leaves the shared row live,
+  and its versions read as before. The rule reads where the key's versions are, never a
+  label, so it holds under either memory authority; it also leaves out the earlier
+  versions of a key whose current version went to the shadow for a label of namespaces
+  alone.
+- `sql_v1_agent_events` shows the request that wrote or was served such a row with an
+  empty `memory_key`, as it shows every request that touched a labelled row
+  ([the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
+- [Memory webhooks](../features/memory/writing.md#change-webhooks) send no event for it,
+  nor for the deletion its revision leaves on the namespace's version.
 
 ## Document sets
 

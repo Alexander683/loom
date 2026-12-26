@@ -1831,10 +1831,14 @@ A person entry has a kept form, `user:<p>#kept`, held as `user:<p>` is held.
 
 Some surfaces cannot run the check for whoever reads them, and each decides by the row's own
 namespace, never by the label state: every labelled row lives in a shadow, and a shadow's
-name is reserved. The SQL surface's views serve no row of a reserved name
-([SQL surface](../reference/sql-surface.md)). No webhook is registered on a reserved name,
-and `webhooks.announce` drops a change in a shadow before it reads the registry, so it
-raises no event and reads nothing for one. The pull request block (`decision.pr_block`) and
+name is reserved. The SQL surface's views serve no row of a reserved name, and the
+memory history view leaves out every version of a key whose newest version in its
+namespace is a deletion while the namespace's shadow holds the key live: the tombstone a
+revision stored in the shadow leaves on the namespace's version
+([SQL surface](../reference/sql-surface.md#rows-written-from-restricted-reads)). No webhook
+is registered on a reserved name, and `webhooks.announce` drops a change in a shadow
+before it reads the registry, so it raises no event and reads nothing for one; that
+tombstone is written unannounced. The pull request block (`decision.pr_block`) and
 the instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
 their text is published to readers no check ran for.
 
