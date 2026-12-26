@@ -707,7 +707,7 @@ def _sourced(record: Mapping[Any, Any], key: Any, under: str, schema: str | None
     if key in CONFLICT_VALUE_FIELDS:
         field = record.get("field_name")
         return (
-            record.get("schema_name") == decision_schema.SCHEMA_NAME
+            record.get(SCHEMA_FIELD) == decision_schema.SCHEMA_NAME
             and isinstance(field, str)
             and field in PEOPLE_BASIS_FIELDS
         )

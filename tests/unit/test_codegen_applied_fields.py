@@ -124,12 +124,11 @@ def test_a_deprecated_field_is_left_out() -> None:
 
 
 @pytest.mark.parametrize("contract", [1, 0])
-def test_a_deprecated_field_in_an_explicit_row_of_a_pinned_op_is_refused(
+def test_a_deprecated_field_in_an_explicit_row_is_refused(
     monkeypatch: pytest.MonkeyPatch, contract: int
 ) -> None:
-    """Every SDK checks a field of an explicit row, so a deprecated one, which a server
-    may name while it goes, is taken out of the row of an op with a contract; an op with
-    none keeps its row as written."""
+    """Every SDK checks a field of an explicit row, with a contract or without, so a
+    deprecated one, which a server may name while it goes, is taken out of the row."""
 
     class Going(SearchInput):
         old_option: int | None = Field(default=None, deprecated="use snippet_chars")
@@ -140,11 +139,8 @@ def test_a_deprecated_field_in_an_explicit_row_of_a_pinned_op_is_refused(
     monkeypatch.setitem(OPERATIONS_BY_NAME, "search.query", op)
     row = {**APPLIED_FIELDS["search.query"], "old_option": ""}
     monkeypatch.setattr(server_table, "APPLIED_FIELDS", {**APPLIED_FIELDS, "search.query": row})
-    if contract:
-        with pytest.raises(ValueError, match="APPLIED_FIELDS: search.query old_option is "):
-            applied_fields()
-    else:
-        assert applied_fields()["search.query"]["old_option"] == ""
+    with pytest.raises(ValueError, match="APPLIED_FIELDS: search.query old_option is "):
+        applied_fields()
 
 
 def test_a_field_is_classified_by_the_name_a_call_sends() -> None:

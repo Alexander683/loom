@@ -43,10 +43,10 @@ name inside a list, tuple, set or conditional is not read). A name is read when 
 function binds it, or when no function around the write binds it and the module does.
 Every binding of the name in that scope and in the functions and classes inside it must be
 an assignment with one target and a value, in the scope itself: a parameter, an import, a
-`def` or `class`, an `except ... as`, a match capture, a loop or `with` target, a walrus, a
-`del`, a `global` or `nonlocal` statement, or a binding inside a function there leaves it
-unread. Its uses must be `.append(v)` or `.extend(v)`, the value of a write, or the test of
-an `if`.
+`def` or `class`, a type parameter, an `except ... as`, a match capture, a loop or `with`
+target, a walrus, a `del`, a `global` or `nonlocal` statement, or a binding inside a
+function there leaves it unread. Its uses must be `.append(v)` or `.extend(v)`, the value
+of a write, or the test of an `if`.
 """
 
 from __future__ import annotations
@@ -59,6 +59,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.codegen.common import EACH_ENTRY as EACH
 from scripts.codegen.common import applied_fields
 from server.operations.applied_fields import (
     APPLIED_FIELDS,
@@ -70,8 +71,6 @@ from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 FIELD = "ignored_args"
-# How the SDKs' table writes a field of each item of a request's `entries` list.
-EACH = "entries[]."
 ROOT = Path(__file__).resolve().parents[2]
 
 # The functions, as `module:qualname`, that write `ignored_args` in a shape the census does
@@ -351,8 +350,9 @@ def _inside(scope: ast.AST) -> Iterator[ast.AST]:
 
 def _binds(node: ast.AST, name: str) -> bool:
     """Whether `node` binds `name` in the scope it stands in, or names it another scope's:
-    a store or `del`, a parameter, an import (`*` binds every name), a `def` or `class`,
-    an `except ... as`, a match capture, or a `global` or `nonlocal` statement."""
+    a store or `del`, a parameter, a type parameter, an import (`*` binds every name), a
+    `def` or `class`, an `except ... as`, a match capture, or a `global` or `nonlocal`
+    statement."""
     match node:
         case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) | ast.arg(arg=bound):
             return bound == name
@@ -366,6 +366,9 @@ def _binds(node: ast.AST, name: str) -> bool:
             | ast.MatchAs(name=bound)
             | ast.MatchStar(name=bound)
             | ast.MatchMapping(rest=bound)
+            | ast.TypeVar(name=bound)
+            | ast.ParamSpec(name=bound)
+            | ast.TypeVarTuple(name=bound)
         ):
             return bound == name
         case ast.Global(names=names) | ast.Nonlocal(names=names):
@@ -721,6 +724,11 @@ def test_the_census_reads_the_shapes_it_lists(source: str, strings: set[str]) ->
         "            pass\n    out.ignored_args = names",
         'def f(out, x):\n    names = ("a",)\n    match x:\n        case {**names}:\n'
         "            pass\n    out.ignored_args = names",
+        # A type parameter of the writing function: a type variable, a parameter
+        # specification and a variadic one.
+        'NAMES = ("a",)\ndef f[NAMES](out):\n    out.ignored_args = NAMES',
+        'NAMES = ("a",)\ndef f[**NAMES](out):\n    out.ignored_args = NAMES',
+        'NAMES = ("a",)\ndef f[*NAMES](out):\n    out.ignored_args = NAMES',
         # A frozenset of field names an import binds again, and one bound under `global`.
         'KEYS = frozenset({"ignored_args"})\nfrom server.x import KEYS\n'
         "def f(out, key):\n    return key in KEYS",

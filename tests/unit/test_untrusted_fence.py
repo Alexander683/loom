@@ -662,7 +662,9 @@ def test_a_person_with_no_basis_is_fenced_on_a_decision_record_alone(read: str) 
     """A record read names each record's schema: a decision's maker and owner served with
     no basis, as a record written before decisions stored one serves them, are fenced, and
     the owner of a record of another schema that holds a `scenario` too, which its writer
-    chose, is not."""
+    chose, is not. A record whose row names no schema, empty or left out (a call's `fields`
+    can leave it out), is read as a decision's when it holds a `scenario`, as before rows
+    named one."""
     from server.memory.api import models_records as m
 
     model = m.MemoryRecordQueryOutput if read.endswith("query") else m.MemoryRecordHistoryOutput
@@ -672,17 +674,22 @@ def test_a_person_with_no_basis_is_fenced_on_a_decision_record_alone(read: str) 
         record_id="r1", schema_name="risk", record={"scenario": "The vendor folds", "owner": "Ada"}
     )
     answer = model(
-        rows=[m.MemoryRecordRow(record_id="r2", schema_name="decision", record=decision)]
+        rows=[
+            m.MemoryRecordRow(record_id="r2", schema_name="decision", record=decision),
+            m.MemoryRecordRow(record_id="r3", schema_name="", record=decision),
+        ]
     )
     served = answer.model_dump(mode="json")
+    served["rows"].append({"record_id": "r4", "record": decision})
     other = model(rows=[risk]).model_dump(mode="json")
 
     fenced, count = fence_untrusted(served, NONCE)
 
-    (row,) = fenced["rows"]
     people = ("decision_maker", "owner")
-    assert row["record"] == decision | {k: _fenced(k, decision[k]) for k in people}
-    assert count == len(people)
+    held = decision | {k: _fenced(k, decision[k]) for k in people}
+    assert [row["record"] for row in fenced["rows"]] == [held] * 3
+    assert [row.get("schema_name") for row in fenced["rows"]] == ["decision", "", None]
+    assert count == 3 * len(people)
     assert other["rows"][0]["schema_name"] == "risk"
     assert fence_untrusted(other, NONCE) == (other, 0)
     assert not lean_results.tool_text(model, other).startswith(UNTRUSTED_NOTE)
