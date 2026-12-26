@@ -2918,6 +2918,7 @@
 65fc6e289e45	SELECT sum(served) AS served FROM loom.memory_served_daily WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date} SETTINGS max_execution_time = ?
 6605560e5506	SELECT count() AS n FROM loom.memory_chunk_sources WHERE org = {org:String} AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}
 661a9c222143	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+661e90362795	SELECT DISTINCT namespace, owner_uri FROM loom.item_link_ends FINAL WHERE org = {org:String} AND end_key = {key:UInt64} AND relation IN {relations:Array(String)} AND direction = ? AND asserter = {asse
 6622a73fe51a	SELECT chunk_id, path, scope, kind, start_line, end_line, symbol_ids, toFloat64({idf0:Float32}) * hasAnyTokens(lexemes, [{tok0:String}]) AS lex_score FROM loom.code_chunks FINAL WHERE org = {org:Strin
 6628b509bf22	SELECT source_uri, revision, superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {namespace:String} AND source_uri IN {uris:Array(String)} AND sourc
 6631b2015777	SELECT namespace, run_id, toString(status) AS status, substringUTF8(goal, ?, ?) AS goal_head, started_at, completed_at, environment, JSONExtractString(metadata, ?) AS cwd FROM loom.agent_runs FINAL PR

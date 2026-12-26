@@ -17,11 +17,12 @@ the target read again under its review lease, which the cascade, a review and a 
 purge take as well. Until every live server keeps one record per mined decision with its
 people fields (`decision_gates.versions_ready`), every candidate is new.
 
-A decision of another link scope (a namespace of the collection's default answer set) is
-never placed onto: a candidate written as its own decision is compared with the
-extractor's decisions there in one more placement call, and a `same` or `changes` verdict
-joins the two by a `restates` or `revises` link, owned by the one said later
-(`scope_match`). That search keeps none of the candidate's words in the other scope."""
+A decision of another link scope (a namespace of the collection's default answer set
+whose own default set lists the collection back, `link_scopes`) is never placed onto: a
+candidate written as its own decision is compared with the extractor's decisions there in
+one more placement call, and a `same` or `changes` verdict joins the two by a `restates`
+or `revises` link, owned by the one said later (`scope_match`). That search keeps none of
+the candidate's words in the other scope."""
 
 from __future__ import annotations
 
@@ -36,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from fastapi import HTTPException
 
+from server.core.background import bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import NotFoundError, OverloadedError, PreconditionFailedError
@@ -85,6 +87,8 @@ log = logging.getLogger(__name__)
 
 # not a setting: the extractor's decisions one candidate is compared with
 LINEAGE_CANDIDATES: Final = 5
+# not a setting: the link scopes one candidate's search reads at once
+SCOPES_AT_ONCE: Final = 4
 
 PlacedKind = Literal["restated", "version", "history", "proposal", "deferred"]
 # (system prompt, user prompt, the candidate's section) -> the model's reply text, or None
@@ -157,8 +161,8 @@ class _Found:
     record_id: str
     statement: str
     similarity: float
-    # A decision of another scope: its namespace, when its current version was said, and
-    # the id the model names it by, since two scopes may hold one key.
+    # The namespace that stores it and when its current version was said; `ref`: the id
+    # the model names a decision of another scope by, since two scopes may hold one key.
     namespace: str = ""
     said_at: datetime | None = None
     ref: str = ""
@@ -365,30 +369,43 @@ async def place_change(
 
 async def link_scopes(org: str, scope: Scope) -> list[str]:
     """The namespaces, besides the candidate's own, whose decisions a candidate is joined
-    to by a link and never placed onto: those of its collection's default answer set."""
+    to by a link and never placed onto: those of its collection's default answer set whose
+    own default set lists the collection back. Each set is an admin's choice of its own
+    namespace, never checked against the writer's reach, so a namespace is a link scope
+    only when the admins of both chose each other. Two reads, once a run; none when they
+    could not be read, so nothing is linked. They decide where links are written: decision
+    statements."""
     from server.identity.app import answer_defaults
 
-    return [ns for ns in await answer_defaults.stored(org, scope.store) if ns != scope.store]
+    home = scope.store
+    try:
+        with decision_reads():
+            listed = [ns for ns in await answer_defaults.stored(org, home) if ns != home]
+            back = await answer_defaults.stored_sets(org, listed) if listed else {}
+    except Exception as e:  # noqa: BLE001 — scopes that cannot be read link nothing
+        log.warning("decision placement: link scopes of %s unread: %s", home, e)
+        return []
+    return [ns for ns in listed if home in back.get(ns, ())]
 
 
 async def scope_match(
-    ctx: PlaceContext, inp: DecisionRecordInput, quotes: tuple[Quote, ...]
+    ctx: PlaceContext,
+    memory_key: str,
+    inp: DecisionRecordInput,
+    quotes: tuple[Quote, ...],
+    scopes: Sequence[str],
 ) -> ScopeMatch | None:
-    """The decision of another link scope (`link_scopes`) that the candidate `inp`, which
-    the caller writes as its own decision, states again or changes, as one placement call
-    judges the extractor's decisions there closest by meaning to it, and which of the two
-    owns the link: the one said later, the candidate on a tie. None when there is none,
-    before the versions gate, for a source that places nothing, and when the scopes or the
-    call could not be read. Nothing is written in another scope, and no text of the
+    """The decision of another link scope of `scopes` (`link_scopes`) that the candidate
+    `inp`, which the caller writes as its own decision under `memory_key`, states again or
+    changes, as one placement call judges the extractor's decisions there closest by
+    meaning to it, and which of the two owns the link: the one said later, the candidate
+    on a tie. None when there is none, before the versions gate, for a source that places
+    nothing, and when no scope could be searched or the call could not be read; with no
+    scope, no search and no call. Nothing is written in another scope, and no text of the
     candidate is kept there: the link is the caller's to send once the candidate is
     written."""
     classify = ctx.classify
-    if not ctx.widened or classify is None:
-        return None
-    try:
-        scopes = await link_scopes(ctx.org, ctx.scope)
-    except Exception as e:  # noqa: BLE001 — scopes that cannot be read link nothing
-        log.warning("decision placement: link scopes of %s unread: %s", ctx.scope.store, e)
+    if not ctx.widened or classify is None or not scopes:
         return None
     found = await _search_scopes(ctx.org, inp, scopes)
     if not found:
@@ -399,33 +416,38 @@ async def scope_match(
     kind, hit = verdict
     relation: ScopeRelation = "restates" if kind == "same" else "revises"
     said = as_aware_utc(said_time(quotes, ctx.item_time) or utc_now())
-    namespace, key = ctx.scope.store, svc.decision_key(inp.category, inp.scenario)
+    namespace = ctx.scope.store
     if hit.said_at is not None and hit.said_at > said:
         return ScopeMatch(
-            hit.namespace, hit.key, ScopeLink(relation, decision_address(namespace, key))
+            hit.namespace, hit.key, ScopeLink(relation, decision_address(namespace, memory_key))
         )
-    return ScopeMatch(namespace, key, ScopeLink(relation, decision_address(hit.namespace, hit.key)))
+    return ScopeMatch(
+        namespace, memory_key, ScopeLink(relation, decision_address(hit.namespace, hit.key))
+    )
 
 
 async def _search_scopes(org: str, inp: DecisionRecordInput, scopes: Sequence[str]) -> list[_Found]:
     """The extractor's decisions of the namespace scope of each of `scopes` closest by
     meaning to the candidate, `LINEAGE_CANDIDATES` at most in all, most similar first,
-    each named by its place in that order. A scope that cannot be searched is left out:
-    it links nothing."""
-    found: list[_Found] = []
-    for namespace in scopes:
-        try:
-            found += await _scope_found(org, namespace, inp)
-        except Exception as e:  # noqa: BLE001 — a scope that cannot be searched links nothing
-            log.warning("decision placement: link scope %s unread: %s", namespace, e)
-    found.sort(key=lambda f: f.similarity, reverse=True)
-    return [replace(f, ref=f"d{n}") for n, f in enumerate(found[:LINEAGE_CANDIDATES], 1)]
+    each named by its place in that order; the scopes are searched together,
+    `SCOPES_AT_ONCE` at a time. A scope that cannot be searched is left out: it links
+    nothing."""
+    found = await bounded_gather(
+        SCOPES_AT_ONCE, (_scope_found(org, ns, inp) for ns in scopes), return_exceptions=True
+    )
+    hits: list[_Found] = []
+    for namespace, got in zip(scopes, found, strict=True):
+        if isinstance(got, BaseException):
+            log.warning("decision placement: link scope %s unread: %s", namespace, got)
+        else:
+            hits += got
+    hits.sort(key=lambda f: f.similarity, reverse=True)
+    return [replace(f, ref=f"d{n}") for n, f in enumerate(hits[:LINEAGE_CANDIDATES], 1)]
 
 
 async def _scope_found(org: str, namespace: str, inp: DecisionRecordInput) -> list[_Found]:
     """The extractor's namespace-scope decisions of `namespace` closest by meaning to the
-    candidate, at their rows' similarity, each with when its current version was said
-    (its ingest time when it stores none); a row a person marked wrong is left out."""
+    candidate (`_found_in`)."""
     from server.memory.app.search.scoring import per_key_fetch
 
     # The search runs in the other scope: its trace row keeps none of the candidate's words.
@@ -440,18 +462,33 @@ async def _scope_found(org: str, namespace: str, inp: DecisionRecordInput) -> li
     similarity: dict[str, float] = {}
     for h in _extractors(hits, ()):
         similarity.setdefault(h.memory_key, h.similarity)
-    keys = list(similarity)[:LINEAGE_CANDIDATES]
-    if not keys:
+    return await _found_in(org, namespace, similarity, scope="")
+
+
+async def _found_in(
+    org: str, namespace: str, similarity: Mapping[str, float], *, scope: str, first: str = ""
+) -> list[_Found]:
+    """The decisions a candidate may be placed onto, or joined to, in `namespace`: the
+    extractor's active decisions of the scope value `scope` among the keys of
+    `similarity` (key -> its row's similarity, closest first), `first` when it is one,
+    then the `LINEAGE_CANDIDATES` closest others, most similar first, each with when its
+    current version was said (its ingest time when it stores none); a row a person marked
+    wrong is left out."""
+    if not similarity:
         return []
-    recs = {
+    held = {
         r.memory_key: r
-        for r in await active_decision_records(org, namespace, keys)
-        if r.identity == EXTRACTOR_WRITER and not scope_value(svc.parse_record_json(r.record_json))
+        for r in await active_decision_records(org, namespace, list(similarity))
+        if r.identity == EXTRACTOR_WRITER
+        and scope_value(svc.parse_record_json(r.record_json)) == scope
     }
+    keys = [first] if first in held else []
+    keys += [k for k in similarity if k != first and k in held][:LINEAGE_CANDIDATES]
+    picked = {k: held[k] for k in keys}
     rows = await memory_rows_by_identity_keys(
-        [(org, namespace, *EXTRACTOR_WRITER, k) for k in recs], sequential=True
+        [(org, namespace, *EXTRACTOR_WRITER, k) for k in picked], sequential=True
     )
-    return [
+    found = [
         _Found(
             k,
             str(row.memory_id),
@@ -461,11 +498,11 @@ async def _scope_found(org: str, namespace: str, inp: DecisionRecordInput) -> li
             namespace=namespace,
             said_at=as_aware_utc(r.valid_at or r.created_at),
         )
-        for k in keys
-        if (r := recs.get(k)) is not None
-        and (row := rows.get((org, namespace, *EXTRACTOR_WRITER, k))) is not None
+        for k, r in picked.items()
+        if (row := rows.get((org, namespace, *EXTRACTOR_WRITER, k))) is not None
         and row.status != "rejected"
     ]
+    return sorted(found, key=lambda f: f.similarity, reverse=True)
 
 
 def _counted[P: Placed | None](placed: P) -> P:
@@ -539,44 +576,21 @@ def _with_edge(kind: PlacedKind, key: str, *, landed: bool) -> Placed:
 
 
 async def _search(ctx: PlaceContext, inp: DecisionRecordInput, hits: CandidateHits) -> list[_Found]:
-    """The extractor's decisions of the candidate's scope that may be it, most similar
-    first: the row under the candidate's own key, then the `LINEAGE_CANDIDATES` closest
-    by meaning among the extractor's `hits`, each at its own row's similarity. A key this
-    document holds an edge on is left out, and so is a row a person marked wrong."""
-    ns = ctx.scope.store
+    """The extractor's decisions of the candidate's scope that may be it (`_found_in`):
+    the row under the candidate's own key, then the closest by meaning among the
+    extractor's `hits`, each at its own row's similarity. A key this document holds an
+    edge on is left out."""
     own = svc.decision_key(inp.category, inp.scenario)
     similarity = {own: 1.0}
     for h in await hits.extractors(ctx.cited):
         similarity.setdefault(h.memory_key, h.similarity)
-    keys = [k for k in similarity if k not in ctx.cited]
-    if not keys:
-        return []
-    ours = {
-        r.memory_key: r
-        for r in await active_decision_records(ctx.org, ns, keys)
-        if r.identity == EXTRACTOR_WRITER
-        and scope_value(svc.parse_record_json(r.record_json)) == ctx.scope.value
-    }
-    picked = [own] if own in ours else []
-    picked += [k for k in keys if k != own and k in ours][:LINEAGE_CANDIDATES]
-    recs = {k: ours[k] for k in picked}
-    rows = await memory_rows_by_identity_keys(
-        [(ctx.org, ns, *EXTRACTOR_WRITER, k) for k in recs], sequential=True
+    return await _found_in(
+        ctx.org,
+        ctx.scope.store,
+        {k: s for k, s in similarity.items() if k not in ctx.cited},
+        scope=ctx.scope.value,
+        first=own,
     )
-    found = [
-        _Found(
-            k,
-            str(row.memory_id),
-            str(r.record_id),
-            dx.stored_statement(svc.parse_record_json(r.record_json)),
-            s,
-        )
-        for k, s in similarity.items()
-        if (r := recs.get(k)) is not None
-        and (row := rows.get((ctx.org, ns, *EXTRACTOR_WRITER, k))) is not None
-        and row.status != "rejected"
-    ]
-    return sorted(found, key=lambda f: f.similarity, reverse=True)
 
 
 async def _classify(
