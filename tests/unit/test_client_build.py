@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 from types import ModuleType
 
@@ -27,6 +28,31 @@ def _script(name: str) -> ModuleType:
 
 prepare = _script("prepare")
 previous_release = _script("previous_release")
+
+_MANIFEST = re.compile(r'^  "version": "(?P<v>[^"]+)",?$', re.M)
+# The clients whose released builds named no build: each takes as its entry the version at
+# which it first sends the header, and where this tree names the version it sends.
+LATER: dict[str, tuple[str, re.Pattern[str]]] = {
+    "loom-claude-code-plugin": (
+        "integrations/claude-code-plugin/.claude-plugin/plugin.json",
+        _MANIFEST,
+    ),
+    "loom-code-hook": ("integrations/code-hook/code-hook.json", _MANIFEST),
+    "loom-codex-plugin": ("integrations/codex-plugin/.codex-plugin/plugin.json", _MANIFEST),
+    "loom-dotnet": (
+        "sdk/dotnet/src/ClickHouse.Loom/LoomClient.cs",
+        re.compile(r'UserAgent = "loom-dotnet/(?P<v>[^"]+)";'),
+    ),
+    "loom-hermes": (
+        "integrations/hermes-memory/client.py",
+        re.compile(r'^BUILD = "loom-hermes/(?P<v>[^"]+)"$', re.M),
+    ),
+    "loom-java": (
+        "sdk/java/src/main/java/com/clickhouse/loom/LoomClient.java",
+        re.compile(r'USER_AGENT = "loom-java/(?P<v>[^"]+)";'),
+    ),
+    "loom-n8n": ("integrations/n8n/nodes/client.ts", re.compile(r'"loom-n8n/(?P<v>[^"]+)"')),
+}
 
 
 def _version(version: str) -> tuple[int, int, int]:
@@ -80,15 +106,18 @@ def test_a_build_below_its_clients_entry_is_an_earlier_one(client: str, older: s
 
 
 def test_each_entry_is_the_next_minor_above_the_highest_released_version() -> None:
-    assert set(PER_ITEM_RELEASE) == set(PREVIOUS)
+    """The dashboard carries the server's version, as `loom-py` does, so it shares its
+    entry; a client whose released builds named none takes its version when it first did."""
+    assert set(PER_ITEM_RELEASE) == set(PREVIOUS) | set(LATER) | {"loom-dashboard"}
     for client, released in PREVIOUS.items():
         major, minor, _ = _version(released)
         assert _version(PER_ITEM_RELEASE[client]) == (major, minor + 1, 0), client
+    assert PER_ITEM_RELEASE["loom-dashboard"] == PER_ITEM_RELEASE["loom-py"]
 
 
 def test_this_tree_gives_every_other_client_its_entry() -> None:
     """The clients that keep their version across server releases already name it here."""
-    for client, (path, pattern) in previous_release.CLIENTS.items():
+    for client, (path, pattern) in {**previous_release.CLIENTS, **LATER}.items():
         if client in prepare.ENTRIES:
             continue
         match = pattern.search((ROOT / path).read_text())
@@ -98,7 +127,8 @@ def test_this_tree_gives_every_other_client_its_entry() -> None:
 
 def test_the_release_check_holds_the_clients_that_carry_the_servers_version() -> None:
     """`prepare.py check` refuses a release below their entry and accepts the entry."""
-    assert set(prepare.ENTRIES) | set(previous_release.CLIENTS) == set(PER_ITEM_RELEASE)
+    named = set(prepare.ENTRIES) | set(previous_release.CLIENTS) | set(LATER)
+    assert named == set(PER_ITEM_RELEASE)
     for client, pin in prepare.ENTRIES.items():
         entry = PER_ITEM_RELEASE[client]
         assert prepare.read(pin) == entry

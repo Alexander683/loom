@@ -330,16 +330,23 @@ Two request headers change how a call resolves:
   `tests/integration/test_framework_stores_per_item.py` over HTTP: with `"own"` it reads
   back the rows its token kept or labelled in the namespace and under the user it reads,
   and it warns of a save the answer kept in another namespace, or under another user.
-- `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
-  above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
-  serves these defaults. Over HTTP, a call that names no such build (an absent or
-  malformed header, a client the map does not name, an earlier version) and sends no
-  `include_per_item` on one of the reads an earlier release's stores and hooks make on
-  their own (`client_build.EARLIER_AUTOMATIC_READS`: `memory.get`, `memory.search`,
-  `memory.proposals`, `memory.user_corrections.list`, `session.brief_list`,
-  `knowledge.search`, `knowledge.list`, `knowledge.get`, `conversation.get`,
-  `conversation.threads`) is served every item its check admits and only its own rows,
-  and counts what that left out.
+- `X-Loom-SDK: <client>/<version>` names a first-party client's build: the Python,
+  TypeScript, Go, Ruby, Rust, Java and .NET SDKs (`loom-py`, `loom-ts`, `loom-go`,
+  `loom-ruby`, `loom-rust`, `loom-java`, `loom-dotnet`), the Claude Code and Codex
+  plugins and the code hook package (`loom-claude-code-plugin`, `loom-codex-plugin`,
+  `loom-code-hook`), the Hermes provider (`loom-hermes`), the n8n nodes (`loom-n8n`) and
+  the dashboard (`loom-dashboard`, with the server's version). A build at or above its
+  client's entry in `client_build.PER_ITEM_RELEASE` is of the release that serves these
+  defaults. Over HTTP, a call that names no such build (an absent or malformed header, a
+  client the map does not name, an earlier version) and sends no `include_per_item` on
+  one of the reads an earlier release's stores and hooks make on their own that can
+  serve a labelled row (`client_build.EARLIER_AUTOMATIC_READS`: `memory.get`,
+  `memory.search`, `memory.proposals`, `memory.user_corrections.list`,
+  `session.brief_list`, `knowledge.search`, `knowledge.list`, `knowledge.get`,
+  `conversation.get`, `conversation.threads`, the code reads that carry lessons
+  (`code.search`, `code.symbol`, `code.outline`, `code.callers`, `code.enclosing`,
+  `code.impact`), `namespace.validate` and `tracker.duplicate_check`) is served every
+  item its check admits and only its own rows, and counts what that left out.
 
 An MCP tool call reads neither header: a model chose to make it, so it is never
 automatic and never an earlier client's read.
@@ -348,10 +355,14 @@ Each entry is the first version of its client past every release tag: the next m
 above the highest version any tag gives it (`tests/fixtures/previous_release.json`,
 written by hand with `make previous-release`). The Go, Ruby and Rust SDKs keep their
 version across server releases and carry their entry in the tree. The Python and
-TypeScript SDKs carry the server's version, which only the release pull request sets, so
-`scripts/release/prepare.py` refuses a release below their entry, in its `bump` and in
-the tag run's `check`; until that release a build from `main` names the release already
-out and is served as an earlier client, which serves less.
+TypeScript SDKs and the dashboard carry the server's version, which only the release pull
+request sets, so `scripts/release/prepare.py` refuses a release below their entry, in its
+`bump` and in the tag run's `check`; until that release a build from `main` names the
+release already out and is served as an earlier client, which serves less. A client whose
+released builds sent no header (the plugins, the code hook package, the Java and .NET
+SDKs, the Hermes provider and the n8n nodes) takes the version at which it first sends
+one. `tests/unit/test_client_build_headers.py` fails on a client directory that neither
+names its build nor says how its requests reach the server.
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts, a worker), a read serves no per-item content and counts nothing.
@@ -366,6 +377,34 @@ token minted from another does not inherit it. The claim says how a token was mi
 which program holds it: a program given such a token, or a person's password to mint one,
 reads as that person's dashboard. A token without it, from a CLI login, a service account,
 an agent, a delegation or an earlier server, is no dashboard session.
+
+### The census
+
+`server/operations/per_item_census.py` classifies every surface beside the ops under the
+same rules. A bulk or export read serves no item unless asked, and of the rows that carry
+one at most the caller's own; any other read serves what the caller's per-item check
+admits; a surface whose readers Loom cannot check one by one serves no row that carries a
+per-item item:
+
+- The SQL views: each `sql_v1_*` view either emits memory rows, versions, conversation
+  turns or memory keys, and every row policy of it leaves out the mirrors and the derived
+  shadows (`naming.not_reserved_sql()`), or carries none of them (`sql_v1_runs`,
+  `sql_v1_usage_daily`).
+- The commands that publish what they read: `loom export`, whose reads are bulk reads
+  sent `include_per_item: false`, and `loom pr decisions` and the plugins'
+  `loom-pr-decisions` and `loom-instructions`, which read rendered blocks.
+- The operator commands: `loom entity-export` writes the entity graph, which takes nothing
+  from a row a label set names (`graph_holders.derives_graph`).
+- The webhooks: a change in a derived shadow raises no memory event, and the task inbox
+  webhook sends no labelled line.
+
+`tests/unit/test_per_item_census.py` fails on a content op without a class, a view left
+unclassified or a row policy of a view that emits rows without the predicate, a command
+read that is neither, and a read the previous release's clients make on their own
+(`reads` in `tests/fixtures/previous_release.json`, from the release tag's sources) that
+can serve a labelled row and is not in `EARLIER_AUTOMATIC_READS`. The reads that serve no
+such row, such as `collection.list` or `task.counts`, say why in
+`EARLIER_READS_WITHOUT_ROWS`.
 
 ### Collection limits
 

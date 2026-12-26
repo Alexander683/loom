@@ -552,6 +552,8 @@ public final class LoomClient {
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
         .header("User-Agent", USER_AGENT)
+        // The build the server serves the defaults of the release it was built for.
+        .header("X-Loom-SDK", USER_AGENT)
         .header("X-Request-Id", requestId);
     if (token != null) {
       req.header("Authorization", "Bearer " + token);

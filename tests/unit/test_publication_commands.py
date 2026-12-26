@@ -1,8 +1,8 @@
 """The commands that publish what they read to people no per-item check runs for: a bundle
 committed to a repository, a pull request's description, a repository's instruction files
-(`publication_commands.json`). Each read such a command makes serves no row that carries a
-per-item item: a bulk read sends `include_per_item: false`, and a rendered block takes no
-field and serves none (`server.core.per_item_scope`).
+(`server.operations.per_item_census.CLIENT_COMMANDS`). Each read such a command makes
+serves no row that carries a per-item item: a bulk read sends `include_per_item: false`,
+and a rendered block takes no field and serves none (`server.core.per_item_scope`).
 
 The table lists each command's source and the reads it posts with the field it sends. A
 source's reads are the census ops of class bulk or rendered that it names; one the table
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,13 +25,11 @@ import pytest
 from server.cli import okf as cli_okf
 from server.core.per_item_scope import FIELD, CensusClass
 from server.operations.content import CENSUS
+from server.operations.per_item_census import CLIENT_COMMANDS, Command
 from tests.unit.cli_notes import okf_client_over
 from tests.unit.test_okf_cli_sync import _TOKEN, _bundle, _entry, _FakeLoom
 
 ROOT = Path(__file__).resolve().parents[2]
-TABLE: list[dict[str, Any]] = json.loads(
-    (Path(__file__).parent / "publication_commands.json").read_text()
-)
 # Where publication commands live: every source here that names a bulk or rendered read
 # is a row of the table.
 SCANNED = (
@@ -71,26 +68,26 @@ def _sources() -> Iterator[Path]:
 def test_every_source_that_names_a_bulk_or_rendered_read_is_in_the_table() -> None:
     """Fails when a scanned source posts a bulk or rendered read and the table does not
     name it, or names a source that no longer exists."""
-    listed = {row["source"] for row in TABLE}
+    listed = {c.source for c in CLIENT_COMMANDS}
     named = {str(p.relative_to(ROOT)) for p in _sources() if _reads(p)}
-    assert named - listed == set(), "add each to tests/unit/publication_commands.json"
+    assert named - listed == set(), "add each to per_item_census.CLIENT_COMMANDS"
     assert all((ROOT / source).is_file() for source in listed)
 
 
-@pytest.mark.parametrize("row", TABLE, ids=lambda row: row["source"])
-def test_each_read_sends_what_its_class_asks(row: dict[str, Any]) -> None:
+@pytest.mark.parametrize("command", CLIENT_COMMANDS, ids=lambda c: c.source)
+def test_each_read_sends_what_its_class_asks(command: Command) -> None:
     """Fails when a command's reads differ from what its source names, or a read is
     listed with a field its class does not take: a publication command posts no read
     that serves per-item content."""
-    reads = _reads(ROOT / row["source"])
-    assert set(row["reads"]) == set(reads)
-    assert {op: SENT[cls] for op, cls in reads.items()} == row["reads"]
+    reads = _reads(ROOT / command.source)
+    assert set(command.reads) == set(reads)
+    assert {op: SENT[cls] for op, cls in reads.items()} == command.reads
 
 
 def test_only_the_export_posts_a_bulk_read() -> None:
     """Fails when another publication command posts a bulk read: only the export's field
     is checked as sent (below), so a new one needs a check of its own."""
-    bulk = {row["source"] for row in TABLE if False in row["reads"].values()}
+    bulk = {c.source for c in CLIENT_COMMANDS if False in c.reads.values()}
     assert bulk == {"server/cli/okf.py"}
 
 
@@ -137,8 +134,8 @@ def test_every_read_of_an_export_sends_include_per_item_false(
         + ["--namespace", "dst", "--out", str(tmp_path / "b"), *flags]
     )
     assert int(args.func(args)) == 0
-    export = next(row for row in TABLE if row["command"] == "loom export")
-    assert sent.requests and {op for op, _ in sent.requests} <= set(export["reads"])
+    export = next(c for c in CLIENT_COMMANDS if c.command == "loom export")
+    assert sent.requests and {op for op, _ in sent.requests} <= set(export.reads)
     assert [
         (op, body.get(FIELD)) for op, body in sent.requests if body.get(FIELD) is not False
     ] == []

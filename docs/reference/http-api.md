@@ -823,7 +823,8 @@ kind `refuted`, `set_aside` or `reinstated`, and one whose incident-kind enum ha
 `Unknown` variant fails to read an `ops.incidents` answer that lists a `source_contract`
 incident ([rolling upgrades](../architecture/rolling-upgrades.md)), so upgrade Rust SDK
 clients together with the server. The SDKs name themselves in
-`User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`). The server reads
+`User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`), and the plugins,
+the dashboard, the Hermes provider and the n8n nodes in `X-Loom-SDK`. The server reads
 `X-Loom-SDK` for one default alone, which per-item content a read serves an earlier client
 that does not send `include_per_item`
 ([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content));
