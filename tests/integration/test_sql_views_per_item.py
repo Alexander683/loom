@@ -3,11 +3,11 @@ HTTP on a server that requires a token (`per_item_writes.around_a_read`), to SQL
 `loom sql-access` granted `eng` and the whole org.
 
 Neither x's labelled note nor x's kept note has a row or a version in `sql_v1_memories` or
-`sql_v1_memory_history`, and the ledger rows of their writes carry no key. The key x
-revised into the shadow shows no version in either view, its earlier version in `eng`
-included, and its revision's ledger row carries no key. The key x kept a row of beside the
-shared one reads as before, as does bot w's plain write. The cases read the stored rows
-from ClickHouse, so they skip under the Postgres authority, as `served` does.
+`sql_v1_memory_history`. The key x revised into the shadow shows no version in either view,
+its earlier version in `eng` included. The key x kept a row of beside the shared one reads
+as before, as does bot w's plain write. The ledger rows of x's four writes after the read
+carry no key. The cases read the stored rows from ClickHouse, so they skip under the
+Postgres authority, as `served` does.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ async def test_the_views_show_nothing_of_a_row_written_from_per_item_reads(
     namespaces: tuple[str, ...],
 ) -> None:
     w = writes.w
-    await around_a_read(writes)
+    per_item_requests = await around_a_read(writes)
     await events.get_emitter().flush_now()
     user = f"it_sql_items_{uuid.uuid4().hex[:8]}"
     try:
@@ -67,14 +67,13 @@ async def test_the_views_show_nothing_of_a_row_written_from_per_item_reads(
                 (ENG, "beside", "-", "active"),
                 (ENG, "office", "-", "active"),
             ]
-            ledger = "SELECT memory_key FROM loom.sql_v1_agent_events "
+            ledger = "SELECT request_id, memory_key FROM loom.sql_v1_agent_events "
             ledger += "WHERE operation = 'memory.set'"
-            keys = [key for (key,) in _rows(reader, ledger)]
-            # A plain write's row keeps its key unless the write was served a labelled
-            # peer; a per-item write's never does.
-            assert not {"labelled-note", "kept-note"} & set(keys), keys
-            assert keys.count("revised") <= 1 and keys.count("beside") <= 1, keys
-            assert keys.count("") >= 4, keys
+            rows = _rows(reader, ledger)
+            # Each per-item write has its row, and none carries its key. A plain write's
+            # row keeps its key unless the write was served a labelled peer.
+            per_item = {(request, key) for request, key in rows if request in per_item_requests}
+            assert per_item == {(request, "") for request in per_item_requests}, rows
         finally:
             reader.close()
     finally:

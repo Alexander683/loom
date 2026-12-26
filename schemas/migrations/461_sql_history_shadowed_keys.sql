@@ -5,10 +5,12 @@
 -- versions before it would read as the key's history to a user no view lets read its
 -- current version. A key whose namespace head stays live (a row kept for one person beside
 -- the shared one) reads as before. The rule decides by where the heads are, never by a
--- label, so it holds under either memory authority and reads no label set. The namespace's
--- side comes from the versions the view reads already; the shadow's heads are read only in
--- the shadows of the granted namespaces, or of the granted orgs for a `*` grant. The
--- columns, the scope and the reserved-name filter are migration 360's.
+-- label, so it reads no label set. The namespace's side comes from the versions the view
+-- reads already. The shadow's side reads the heads of the granted namespaces' shadows by
+-- the primary key; a shadow is a name suffix, which the key cannot narrow, so under a `*`
+-- grant it reads every head of the granted orgs, and under a global grant every head, and
+-- keeps those in a shadow. The columns, the scope and the reserved-name filter are
+-- migration 360's.
 
 CREATE OR REPLACE VIEW loom.sql_v1_memory_history
 DEFINER = CURRENT_USER SQL SECURITY DEFINER
@@ -45,8 +47,8 @@ FROM
 WHERE status != 'rejected'
   AND NOT (head_deleted
            AND (org, namespace, agent, user_id, session_id, memory_key) IN (
-               -- The live heads in the granted namespaces' shadows, under each
-               -- namespace's own name.
+               -- The live heads in the shadows in scope, under the name of the
+               -- namespace each one shadows.
                SELECT org, replaceRegexpOne(namespace, '~derived$', ''), agent, user_id,
                    session_id, memory_key
                FROM loom.memory FINAL
