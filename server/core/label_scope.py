@@ -84,15 +84,15 @@ PER_ITEM_LABEL_MIGRATION: Final = 427
 # read records the mirrored items it serves once every live build runs it, and a bot is
 # declared to keep contexts apart only then.
 PER_ITEM_MIGRATION: Final = 435
-# The write gate of per-item rows (schemas/migrations/457_per_item_write_gate.sql): a write
+# The write gate of per-item rows (schemas/migrations/458_per_item_write_gate.sql): a write
 # drawn from per-item reads is stored with its items only once every live build runs it,
 # since every build at or above it keeps a row's items on each write over that row.
-PER_ITEM_WRITE_MIGRATION: Final = 457
+PER_ITEM_WRITE_MIGRATION: Final = 458
 # The migration that gives task rows, task events, runs, run intents and run board rows
-# their line (schemas/migrations/459_task_per_item.sql): a task outcome or run line carries
+# their line (schemas/migrations/460_task_per_item.sql): a task outcome or run line carries
 # an item once every live build serves a kept line's placeholder and leaves out a refused
 # one.
-LINE_PER_ITEM_MIGRATION: Final = 459
+LINE_PER_ITEM_MIGRATION: Final = 460
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 

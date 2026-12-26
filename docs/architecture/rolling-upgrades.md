@@ -21171,7 +21171,7 @@ in ClickHouse as before.
      `derived_rows`, `decisions` and `added_rows` (false or `"own"` serves no per-item
      row); N-1's ignores the field and serves the per-item rows its checks admit. A
      write stores a label that carries items only once every live process runs that
-     migration too (rule 917). A row stored in a mirror can exist while N-1 runs, and
+     migration too (rule 922). A row stored in a mirror can exist while N-1 runs, and
      N-1 has no gate: a confirmation sent to an N-1 replica counts such a row as any
      derived row. The new answer and status fields (`mirrors[].derived`
      on the preview, `mirror_lines[].derived` on `erasure.status`, `mirror_lines` on
@@ -22358,24 +22358,98 @@ in ClickHouse as before.
      computed. `tests/unit/test_stored_advice.py`, `tests/unit/test_namespace_health.py` and
      `tests/unit/test_mentor.py` check N's side; the mixed-version gate does not check this
      rule.
+917. **Under the Postgres authority a head is hashed and checked as the text it serves**
+     (no migration, no stored format change): nothing is gated, and both builds serve a
+     head's text. A head's JSON column can hold the object as ClickHouse renders it: in a
+     row restored from a snapshot made there, or reinstated by `namespace.rollback` from
+     the history there. N's commit checks read the text, and N-1's read the column until it
+     stops, so the two can judge a write over such a head differently. A refusal record N
+     writes holds the digest of the text and of each rendering, which both builds check a
+     row by. One N-1 writes for such a head holds the digests of its renderings, and N
+     applies it as it was recorded. Both builds store the same row, with the hashes it
+     carried, for a restore and for a `namespace.rollback`. A rollback of the deployment
+     needs no step. `tests/unit/test_served_row_value.py` and
+     `tests/integration/test_pg_authority.py` check N; the mixed-version gate does not check
+     this rule.
+918. **On ClickHouse a delete by id lands only over the head it judged, and a write over a
+     blacklist sweep's tombstone it did not read starts over** (no migration, no stored
+     form or wire field changes): nothing is gated. The check belongs to the build that
+     inserts, so until the last N-1 process is gone N-1's `memory.set` and
+     `memory.bulk_set` can still land under the tombstone of a sweep N runs, and a write of
+     either build that lands while a sweep N-1 runs is under way can end under its
+     tombstone, each answered as stored. N-1's sweeps and `memory.dedup_resolve` can still
+     answer a row that a newer write kept as deleted. A copy of a memory deleted since it
+     was read (a conflict mark, a touch, an unpin) is refused by N and still brings the
+     memory back when N-1 writes it. The Keeper fences are the ones both builds take. A
+     rollback needs no step.
+     `tests/unit/test_sweep_write_races_sql.py` and `tests/integration/test_blacklist.py`
+     check N; the mixed-version gate does not check this rule.
+919. **An object that gives one path two values, or a value and members, is stored in the
+     row's text, with `{}` in its JSON column** (no migration, no new stored form): nothing
+     is gated. N-1 serves such a row from its text, as it does an object whose only member
+     is null. On N-1 a write of the first form still answers 500, and one of the second
+     stores a column whose text both builds serve a value short on ClickHouse, until N
+     writes the key's value again or restores the row. Under Postgres a row of the first
+     form N-1 commits keeps the column text ClickHouse refuses, so its delivery fails on
+     both builds until N writes the key's value again. A rollback needs no step.
+     `tests/unit/test_nesting.py` and `tests/integration/test_structured_value_strings.py`
+     check N; the mixed-version gate does not check this rule.
+920. **A cited ad hoc statement is kept as a proven query only once every live process
+     erases one** (`457_memory_actor_subject_index.sql`, Postgres migrations
+     `177_learning_candidates_private_kinds.sql` and
+     `178_learning_candidates_private_retired.sql`; `proven.PROVEN_QUERY_MIGRATION`). A
+     record is a shared memory row (agent, user and session `-`) of the type
+     `proven_query`, which its writer's user erasure finds by its `actor`
+     (`memory.proven_query_by_actor`). N-1's user erasure has no such step, its conflict
+     judge does not leave the type alone, and it does not reserve the `live.proven:`
+     trace, so N writes no record until every live process runs migration 457, and logs
+     the statements it skipped before that. N-1 answers a refused statement with no
+     `proven_queries` key in its rewrite, which a client reads as none offered, and reads
+     a record as any memory row. N also takes the `live_operation` review candidate kind
+     as private, a later build's proposal of a named operation: N hides it from
+     everyone but the namespace's administrators, and refuses its promote 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, a retry after 30 s), since the build that writes the
+     kind approves it. Postgres migration 177 builds the partial index of private
+     candidates over the four kinds online, and 178 drops the index of three: N-1's
+     statements, which spell three, imply the new index's predicate and read through it.
+     A rollback below migration 457 keeps the records and the indexes: an N-1 erasure
+     leaves a record its user wrote, which a later N's erasure of that user removes.
+     `tests/unit/test_live_proven_keep.py`, `tests/unit/test_erasure_proven_queries.py`
+     and `tests/unit/test_live_operation_draft.py` check N's side; the mixed-version gate
+     does not check this rule.
 
-917. **A write drawn from per-item reads stores its items only once every live build
-     reads, erases and keeps them** (`457_per_item_write_gate.sql`, a migration with no
+921. **A failed entry of a put batch answers the class of its error** (no migration; two
+     answer fields added). N answers `category` and `retryable` on a `failed` entry of
+     `knowledge.source.worker.put_batch`: the class the body of a call refused with that
+     error carries over HTTP, and `dependency`, to be sent again, for a dependency's
+     failure; a `BATCH_SPLIT` entry carries neither. N-1 answers neither. The SDKs of N
+     give a push session's error the class its entry names, a lost claim excepted, which
+     reads `dependency` however it arrives, and class the error themselves when the entry
+     names none, as an entry N-1 answered does. During the upgrade one failure can so read
+     as the server's class from a replica on N and as the SDK's from one on N-1, and a
+     replayed answer carries what the build that stored it answered: neither field from
+     N-1, both from N. A client built against N-1 ignores the two fields and classes every
+     such error by its wait and code. No stored row changes, so a rollback needs no step.
+     `tests/unit/test_put_batch_failure_class.py` and
+     `tests/unit/test_sdk_push_session.py` hold the classes.
+
+922. **A write drawn from per-item reads stores its items only once every live build
+     reads, erases and keeps them** (`458_per_item_write_gate.sql`, a migration with no
      statement; `label_scope.PER_ITEM_WRITE_MIGRATION`, `labels.per_item_ready`). N
      stores such a write's items as its label's item set, in its person's own scope, in
      its writer identity's, or for the readers every item's list admits, and refuses the
      write 503 `OVERLOADED`, reason `rollout_incomplete`, storing nothing, until
      `machines.fleet_at` says every live process runs migration 435 (rule 873: item reads
      recorded and a label set's items read), migration 439 (rule 868: a person erasure
-     that tells per-item rows apart) and migration 457. The three are separate migrations,
-     and each is read. N-1, a build at migration 435 or above and below 457, reads a row's
+     that tells per-item rows apart) and migration 458. The three are separate migrations,
+     and each is read. N-1, a build at migration 435 or above and below 458, reads a row's
      items but writes over the row without them: its `memory.set`, bulk and working-memory
      revisions, its consolidation merge and its copies store a version whose label set
      carries no item, served to every reader its entries admit. It also reads the kept
      entry of a writer identity (`user:bot:<family>#kept`, `user:tok:<jti>#kept`,
      `user:ses:<sid>#kept`) as the kept entry of a person whose handle is spelled that
      way. So no row whose label carries items exists while N-1 serves, and a rollback
-     below migration 457 is refused by `loom doctor --rollback-to` while a shadow row's
+     below migration 458 is refused by `loom doctor --rollback-to` while a shadow row's
      label set carries items, and under the Postgres memory authority while any label set
      carries items (`rollback_per_item_rows`). N-1 ignores `per_item_outcome`, a top-level
      field of every op that takes it, the bulk ops included, and names it in `ignored_args`; it
@@ -22385,9 +22459,9 @@ in ClickHouse as before.
      `tests/unit/test_doctor_rollback.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.
 
-918. **A collection can limit the per-item content a clamped read serves**
-     (`458_collection_per_item_limits.sql`, and the namespace registry's
-     `177_collection_per_item_limits.sql` under the Postgres authority;
+923. **A collection can limit the per-item content a clamped read serves**
+     (`459_collection_per_item_limits.sql`, and the namespace registry's
+     `179_collection_per_item_limits.sql` under the Postgres authority;
      `per_item_scope.LIMITS_MIGRATION`): a collection gains `recall_per_item` and
      `bulk_per_item`, '' by default, which reads the deployment's
      `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`. N-1 reads
@@ -22414,18 +22488,18 @@ in ClickHouse as before.
      check the gates and `tests/unit/test_source_access_plan.py` the clamp; the
      mixed-version gate does not check this rule.
 
-919. **A task outcome or run line carries an item only once every live build serves its
-     line** (migration 459; `label_scope.LINE_PER_ITEM_MIGRATION`). Migration 459 adds
+924. **A task outcome or run line carries an item only once every live build serves its
+     line** (migration 460; `label_scope.LINE_PER_ITEM_MIGRATION`). Migration 460 adds
      `item_set_id` and `kept_person` to `loom.tasks`, `loom.task_events`,
      `loom.run_state`, `loom.agent_runs` and `loom.run_intents`, and Postgres migration
-     178 to its `loom.tasks`, whose labelled lines Postgres migration 179 indexes
+     180 to its `loom.tasks`, whose labelled lines Postgres migration 181 indexes
      concurrently (`tasks_per_item`), so no task write waits on the build. N-1 reads
      those rows without the columns, so it would serve a kept line's text to every reader
      and write the next version of a row without its line. N stores a line that carries
-     an item only once `machines.fleet_at` says every live process runs migration 459, as
-     well as rule 917's three; before that the write is refused 503 `OVERLOADED`, reason
+     an item only once `machines.fleet_at` says every live process runs migration 460, as
+     well as rule 922's three; before that the write is refused 503 `OVERLOADED`, reason
      `rollout_incomplete`, and nothing is stored, so no such line exists while N-1 serves.
-     A rollback below migration 459 is refused by `loom doctor --rollback-to` while a
+     A rollback below migration 460 is refused by `loom doctor --rollback-to` while a
      task, task event, run, run intent or run board row carries a line with items, or an
      unsent outbox event does (`rollback_task_lines`). N-1 ignores `per_item_outcome` on
      `task.complete`, `task.fail`, `task.wont_do`, `task.progress`, `run.progress`,

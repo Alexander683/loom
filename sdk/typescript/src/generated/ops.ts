@@ -2520,6 +2520,7 @@ export interface CodeFilesInput {
   path_prefix?: string;
   limit?: number;
   include_declarations?: boolean;
+  include_links?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -6787,6 +6788,7 @@ export interface PrBlockElsewhere {
 export interface PrBlockWithheld {
   private?: number;
   sensitive?: number;
+  restricted?: number;
   private_keys?: PrBlockKey[];
 }
 
@@ -17141,6 +17143,8 @@ export interface KnowledgeSourceWorkerBatchResult {
   reason?: string;
   error_code?: string;
   retry_after_s?: number;
+  category?: string;
+  retryable?: boolean;
   links_invalid?: number;
   facets_invalid?: number;
   links_refused?: Record<string, number>;
@@ -22042,6 +22046,12 @@ export interface InstructionCopied {
   reason?: string;
 }
 
+export interface InstructionPrivate {
+  memory_id: string;
+  key: string;
+  namespace: string;
+}
+
 export interface InstructionsScanned {
   namespaces?: string[];
   repo_tagged?: number;
@@ -22074,6 +22084,7 @@ export interface MemoryInstructionsPlanOutput {
   close?: InstructionLine[];
   refused?: InstructionRefusal[];
   copied?: InstructionCopied[];
+  private?: InstructionPrivate[];
   reason?: "" | "no_namespace" | "not_readable" | "no_repo_tagged_memories" | "none_eligible" | "no_room" | "only_close" | "all_stated";
   refused_namespace?: string;
   scanned?: InstructionsScanned;

@@ -126,6 +126,7 @@ from server.erasure.store import (
     steps_memory,
     steps_pg,
     steps_principals,
+    steps_proven,
 )
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
@@ -2210,9 +2211,10 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
 
 async def _screen_term_reads(client: _SettingsRecorder) -> None:
     """The reads of an org's outbound screen terms, which decide what an answer for a
-    shared audience may carry: the screen's probe and load (`outbound_screen.held`) and a
-    page of the list. Each reads at sequential consistency too, so a change through one
-    replica applies to the next screen on another."""
+    shared audience may carry: the screen's probe and load
+    (`outbound_screen.current_terms`) and a page of the list. Each reads at sequential
+    consistency too, so a change through one replica applies to the next screen on
+    another."""
     recorder: Any = client
     await screen_terms_store.probe("acme", ch=recorder)
     await screen_terms_store.load("acme", 10, ch=recorder)
@@ -2264,6 +2266,19 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
         contact_keys=[],
         spellings=["ada"],
+    ),
+    # The shared proven-query records a user erasure purges by their writer.
+    "proven query rows": lambda c: steps_proven.proven_query_rows(
+        "acme",
+        ["ada"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Of those, the keys another writer also wrote a version at, which the step leaves.
+    "proven query shared keys": lambda c: steps_proven.shared_keys(
+        "acme",
+        ["ada"],
+        {("team", "proven_query:orders:a:1")},
+        ch=c,  # type: ignore[arg-type]
     ),
     "speaker erasure census": _speaker_census,
     "speaker people-field decisions": _speaker_people_fields,

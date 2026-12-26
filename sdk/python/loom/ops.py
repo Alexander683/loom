@@ -13727,6 +13727,7 @@ class CodeFilesInput(TypedDict, total=False):
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
     include_declarations: NotRequired[bool]
+    include_links: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -13748,6 +13749,7 @@ class CodeFilesBody(TypedDict, total=False):
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
     include_declarations: NotRequired[bool]
+    include_links: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -19843,6 +19845,7 @@ class PrBlockElsewhere(TypedDict, total=False):
 class PrBlockWithheld(TypedDict, total=False):
     private: NotRequired[int]
     sensitive: NotRequired[int]
+    restricted: NotRequired[int]
     private_keys: NotRequired[list["PrBlockKey"]]
 
 
@@ -32151,6 +32154,8 @@ class KnowledgeSourceWorkerBatchResult(TypedDict, total=False):
     reason: NotRequired[str]
     error_code: NotRequired[str]
     retry_after_s: NotRequired[int]
+    category: NotRequired[str]
+    retryable: NotRequired[bool]
     links_invalid: NotRequired[int]
     facets_invalid: NotRequired[int]
     links_refused: NotRequired[dict[str, int]]
@@ -38662,6 +38667,7 @@ class MemoryInstructionsPlanOutput(TypedDict, total=False):
     close: NotRequired[list["InstructionLine"]]
     refused: NotRequired[list["InstructionRefusal"]]
     copied: NotRequired[list["InstructionCopied"]]
+    private: NotRequired[list["InstructionPrivate"]]
     reason: NotRequired[
         Literal[
             "",
@@ -38743,6 +38749,14 @@ class InstructionCopied(TypedDict, total=False):
     namespace: Required[str]
     source_class: Required[str]
     reason: NotRequired[str]
+
+
+class InstructionPrivate(TypedDict, total=False):
+    "A rule the plan left out because it drew on items only some readers may open."
+
+    memory_id: Required[str]
+    key: Required[str]
+    namespace: Required[str]
 
 
 class InstructionsScanned(TypedDict, total=False):

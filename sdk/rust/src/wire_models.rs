@@ -26599,6 +26599,12 @@ pub struct CodeFilesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_links: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -26626,6 +26632,7 @@ impl CodeFilesInput {
             path_prefix: None,
             limit: None,
             include_declarations: None,
+            include_links: None,
             include_per_item: None,
         }
     }
@@ -26707,6 +26714,10 @@ impl CodeFilesInput {
     }
     pub fn include_declarations(mut self, include_declarations: bool) -> Self {
         self.include_declarations = Some(include_declarations);
+        self
+    }
+    pub fn include_links(mut self, include_links: bool) -> Self {
+        self.include_links = Some(include_links);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -47635,6 +47646,8 @@ pub struct PrBlockWithheld {
     pub private: Integer,
     #[serde(default = "default_pr_block_withheld_sensitive")]
     pub sensitive: Integer,
+    #[serde(default = "default_pr_block_withheld_restricted")]
+    pub restricted: Integer,
     #[serde(default = "default_pr_block_withheld_private_keys")]
     pub private_keys: Vec<PrBlockKey>,
 }
@@ -86875,6 +86888,10 @@ pub struct KnowledgeSourceWorkerBatchResult {
     pub error_code: String,
     #[serde(default = "default_knowledge_source_worker_batch_result_retry_after_s")]
     pub retry_after_s: Integer,
+    #[serde(default = "default_knowledge_source_worker_batch_result_category")]
+    pub category: String,
+    #[serde(default = "default_knowledge_source_worker_batch_result_retryable")]
+    pub retryable: bool,
     #[serde(default = "default_knowledge_source_worker_batch_result_links_invalid")]
     pub links_invalid: Integer,
     #[serde(default = "default_knowledge_source_worker_batch_result_facets_invalid")]
@@ -111316,6 +111333,14 @@ pub struct InstructionCopied {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstructionPrivate {
+    pub memory_id: String,
+    pub key: String,
+    pub namespace: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum InstructionsPlanOutputReason {
@@ -111411,6 +111436,8 @@ pub struct InstructionsPlanOutput {
     pub refused: Vec<InstructionRefusal>,
     #[serde(default = "default_instructions_plan_output_copied")]
     pub copied: Vec<InstructionCopied>,
+    #[serde(default = "default_instructions_plan_output_private")]
+    pub private: Vec<InstructionPrivate>,
     #[serde(default = "default_instructions_plan_output_reason")]
     pub reason: InstructionsPlanOutputReason,
     #[serde(default = "default_instructions_plan_output_refused_namespace")]
@@ -171609,11 +171636,14 @@ fn default_pr_block_withheld_private() -> Integer {
 fn default_pr_block_withheld_sensitive() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_pr_block_withheld_restricted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_pr_block_withheld_private_keys() -> Vec<PrBlockKey> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_decision_pr_block_output_withheld() -> PrBlockWithheld {
-    serde_json::from_str("{\"private\":0,\"sensitive\":0,\"private_keys\":[]}")
+    serde_json::from_str("{\"private\":0,\"sensitive\":0,\"restricted\":0,\"private_keys\":[]}")
         .expect("schema default")
 }
 fn default_pr_block_not_current_superseded() -> Integer {
@@ -178769,6 +178799,12 @@ fn default_knowledge_source_worker_batch_result_error_code() -> String {
 fn default_knowledge_source_worker_batch_result_retry_after_s() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_worker_batch_result_category() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_batch_result_retryable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_worker_batch_result_links_invalid() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -182531,6 +182567,9 @@ fn default_instruction_copied_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_instructions_plan_output_copied() -> Vec<InstructionCopied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_instructions_plan_output_private() -> Vec<InstructionPrivate> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_instructions_plan_output_reason() -> InstructionsPlanOutputReason {

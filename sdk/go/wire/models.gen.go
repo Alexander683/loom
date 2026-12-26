@@ -3379,6 +3379,7 @@ type CodeFilesInput struct {
 	PathPrefix          *string          `json:"path_prefix,omitempty"`
 	Limit               *int64           `json:"limit,omitempty"`
 	IncludeDeclarations *bool            `json:"include_declarations,omitempty"`
+	IncludeLinks        *bool            `json:"include_links,omitempty"`
 	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -12027,6 +12028,13 @@ type InstructionMarker struct {
 	LoadedBy *[]string `json:"loaded_by,omitempty"`
 }
 
+// InstructionPrivate is a model used by Loom operations.
+type InstructionPrivate struct {
+	MemoryID  string `json:"memory_id"`
+	Key       string `json:"key"`
+	Namespace string `json:"namespace"`
+}
+
 // InstructionRef is a model used by Loom operations.
 type InstructionRef struct {
 	Repo            string  `json:"repo"`
@@ -12084,6 +12092,7 @@ type InstructionsPlanOutput struct {
 	Close            *[]InstructionLine    `json:"close,omitempty"`
 	Refused          *[]InstructionRefusal `json:"refused,omitempty"`
 	Copied           *[]InstructionCopied  `json:"copied,omitempty"`
+	Private          *[]InstructionPrivate `json:"private,omitempty"`
 	Reason           *string               `json:"reason,omitempty"`
 	RefusedNamespace *string               `json:"refused_namespace,omitempty"`
 	Scanned          *InstructionsScanned  `json:"scanned,omitempty"`
@@ -15842,6 +15851,8 @@ type KnowledgeSourceWorkerBatchResult struct {
 	Reason        *string           `json:"reason,omitempty"`
 	ErrorCode     *string           `json:"error_code,omitempty"`
 	RetryAfterS   *int64            `json:"retry_after_s,omitempty"`
+	Category      *string           `json:"category,omitempty"`
+	Retryable     *bool             `json:"retryable,omitempty"`
 	LinksInvalid  *int64            `json:"links_invalid,omitempty"`
 	FacetsInvalid *int64            `json:"facets_invalid,omitempty"`
 	LinksRefused  *map[string]int64 `json:"links_refused,omitempty"`
@@ -25341,6 +25352,7 @@ type PrBlockRemoved struct {
 type PrBlockWithheld struct {
 	Private     *int64        `json:"private,omitempty"`
 	Sensitive   *int64        `json:"sensitive,omitempty"`
+	Restricted  *int64        `json:"restricted,omitempty"`
 	PrivateKeys *[]PrBlockKey `json:"private_keys,omitempty"`
 }
 

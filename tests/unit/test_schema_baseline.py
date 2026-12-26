@@ -566,9 +566,10 @@ def test_the_journal_files() -> None:
         "454_class_index_tables.sql",
         "455_content_screen_terms.sql",
         "456_stored_advice.sql",
-        "457_per_item_write_gate.sql",
-        "458_collection_per_item_limits.sql",
-        "459_task_per_item.sql",
+        "457_memory_actor_subject_index.sql",
+        "458_per_item_write_gate.sql",
+        "459_collection_per_item_limits.sql",
+        "460_task_per_item.sql",
     ]
 
 

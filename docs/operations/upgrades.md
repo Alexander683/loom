@@ -4186,7 +4186,7 @@ Follow its lines:
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
 - `rollback_task_lines`, below the release that stores task and run lines with their
-  per-item entries (migration 459), fails while a task, a task event, a run, a run intent
+  per-item entries (migration 460), fails while a task, a task event, a run, a run intent
   or a run board row carries such a line: the older build reads no line, so it serves a
   task outcome, reason, progress note, run board line, final response or run summary kept
   for its author, or labelled for the readers its items admit, to every reader of the

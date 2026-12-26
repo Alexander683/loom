@@ -265,8 +265,13 @@ async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
         where += f" AND {term}"
     for term in entity_type_where(_etype(c), params):
         where += f" AND {term}"
-    fn = key_match_component_sql if c["component"] else key_match_sql
-    await ch.query_all(fn(where, label_scope.key_sql(label, params)), params)
+    names_only = label_scope.key_sql(label, params)
+    if c["component"]:
+        # The search fills the component's label columns (`key_match._key_match_rows`).
+        sql = label_scope.fill(key_match_component_sql(where, names_only), label, params)
+    else:
+        sql = key_match_sql(where, names_only)
+    await ch.query_all(sql, params)
 
 
 async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1538,6 +1543,15 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         "repo:0123456789",
         scope=own if c["narrowed"] else WHOLE_NAMESPACE,
         prefixes=["01234567-89ab"] if c["prefixes"] else (),
+        ch=ch,
+    )
+    await instructions.locate_per_item_keys(
+        ORG,
+        {f"{NS}~derived": {21, 22}},
+        "repo:0123456789",
+        user_id="u1",
+        scope=own if c["narrowed"] else WHOLE_NAMESPACE,
+        cap=20,
         ch=ch,
     )
     await instructions.refs_for_repo(ORG, "0123456789", ch=ch)
