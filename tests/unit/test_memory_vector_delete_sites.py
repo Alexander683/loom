@@ -119,7 +119,8 @@ def test_each_saga_step_comes_before_its_sagas_drop() -> None:
 def test_each_purge_site_requests_the_purge_after_its_delete() -> None:
     for function in PURGED.values():
         source = inspect.getsource(function)
-        request = re.search(r"request_purge(_within)?\(", source)
+        # The state module's request, or the decision purge's `request_index_purge`.
+        request = re.search(r"request_(index_)?purge(_within)?\(", source)
         assert request is not None
         assert source.index("execute(") < request.start()
 

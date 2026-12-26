@@ -2022,6 +2022,25 @@ and `vector_class` `memory`, which queues the graph's build for `hnsw`
 ([vector index methods](vector-index-methods.md#setting-a-method)). A search at a past
 record time runs its own statement over the versions held then and reads no graph.
 
+The chunk leg follows the same method. Its stage 1 reads the namespace's chunk graph in
+[`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when the namespace's
+memory method is `hnsw` and that graph is ready and vouched for
+(`memory_vector_leg.chunk_candidates`): the graph's nearest rows, `vector_hnsw_rescore_multiplier`
+per row of stage 1 and 60 at least, at most `vector_index_candidate_ceiling`, folded into
+one candidate per chunk at its nearest distance. Stage 1 then reads those chunks' rows of
+`memory_chunks` under every term of its scan (no tombstone, the model, the read's identity
+and the parent tests), ranked by the graph's distance, and stage 2 is unchanged. A page
+shorter than stage 1's limit, from a graph that gave every candidate it was asked for,
+is read again by the scan. The scan serves stage 1 when the request reads a readable
+shadow or names a run, a required tag, a pack's repositories or a private note, when its
+label removals hide rows of the namespace, when the chunk graph is not built, vouched
+for or readable, when stage 1's limit passes the ceiling, and when the request's agent,
+user and session bounds keep less than `vector_filter_postfilter_min_share` of the
+graph's rows: a count of the partition's rows under those bounds over its rows, kept
+and sent as the fact leg's counts are. A share below 1 asks for
+`vector_filter_fetch_multiplier` times the candidates. The chunk leg records nothing in
+coverage: the fact leg names the namespace's method.
+
 ### Raw turns beside memories
 
 A memory is a belief; the turns it was drawn from stay as evidence. Session search

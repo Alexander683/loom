@@ -49,6 +49,20 @@ with no reason: a build begins only for a namespace whose `method` row says `hns
 A scan is named as the statement reads it: `codes_first` while the fact statement
 reads the codes first (`patch_parts.fact_codes_first`), else `exact`. A search at a past
 record time runs its own statement (`past_time_search.vector_leg`) and plans none.
+
+The chunk leg's stage 1 (`chunks._stage_one`) is planned apart (`chunk_candidates`): a
+namespace whose memory method is `hnsw` and whose chunk graph
+(`loom.memory_chunk_vectors`) is ready and vouched for proposes the chunks nearest to the
+query, and stage 1 ranks those chunks' rows of `loom.memory_chunks` under every term of
+its scan, by the graph's distance. Stage 2 is unchanged. The scan serves stage 1, named
+with why, when the request reads a readable shadow or names a run, a required tag, a
+pack's repositories or a private note (`filtered`), its label removals hide rows of the
+namespace (`permission`), the graph is not built, vouched for or readable, its limit
+passes the ceiling (`page_size`), or the share of the graph's rows its agent, user and
+session bounds keep is below `vector_filter_postfilter_min_share` (`filtered`). A page
+the graph's chunks leave short while the graph had more to give is read again by the
+scan. The chunk plan records nothing in the request's report: the fact leg names the
+namespace's method.
 """
 
 from __future__ import annotations
@@ -72,15 +86,23 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import Method
 from server.core.vectors.patch_parts import fact_codes_first
+from server.core.vectors.search_settings import codes_first_applies
 from server.knowledge.app import vector_index_read
 from server.knowledge.app.vector_index_read import LegPlan
 from server.memory.app.retrieval.fact_sql import candidate_params, fact_limit
 from server.memory.app.retrieval.retry import _spanned
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
-from server.memory.domain.search_sql import label_of, names_key_sql, names_sql
+from server.memory.domain.search_sql import (
+    hard_tag_filter,
+    identity_bounds,
+    label_of,
+    names_key_sql,
+    names_sql,
+)
 from server.memory.domain.search_types import SearchQuery, _CHClient
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
+from server.memory.store import chunk_vector_index as chunk_repo
 from server.memory.store import vector_index as repo
 from server.settings import settings
 
@@ -119,6 +141,10 @@ _PLACEHOLDER: Final = re.compile(r"\{(\w+):")
 # A count's key: (org, namespace, scope, model, digest of its terms and the values they
 # name).
 _CountKey = tuple[str, str, str, str, str]
+# The memory scope the chunk index's slots and this process's caches name it by
+# (`IndexSpec.own_slots`): its counts and skips are apart from the memory scopes'.
+CHUNK_SCOPE: Final = "chunks"
+_CHUNK_TABLE: Final = "loom.memory_chunks"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -439,16 +465,20 @@ async def _counted(
     terms: Sequence[str],
     params: Mapping[str, Any],
     count: Callable[[str, dict[str, Any]], Awaitable[int]],
+    *,
+    scope: str | None = None,
 ) -> int | None:
     """`count`'s answer for the scope under `terms`, which it takes with the namespace
     term and the values of `params` they name, kept in `cache` under the terms and those
     values, and sent once at a time for them. None when it passed its time limit, which
     is kept as an answer is, so a scope too large to count costs one count a period.
-    Raises `CountFailed` on any other failure, which is kept for no later search."""
+    Raises `CountFailed` on any other failure, which is kept for no later search. The
+    scope is the request's, or `scope` (`CHUNK_SCOPE`)."""
     bound = _bound(terms, params)
     # `since` and `until` are the request's own instants, the same at each request that
     # sends them: the key takes their values as they are.
-    key = (q.org, q.namespace, q.scope, q.embedding_model, vi.filter_digest(terms, bound))
+    of = q.scope if scope is None else scope
+    key = (q.org, q.namespace, of, q.embedding_model, vi.filter_digest(terms, bound))
     held = cache.get(key, MISS)
     if held is not MISS:
         return held
@@ -492,6 +522,196 @@ async def fact_rows(
     if plan.full and len(rows) < limit:
         return FactRows(await read(scan_sql, {}), plan.fell())
     return FactRows(rows, plan)
+
+
+# A chunk a graph proposes: (session_id, chunk_index, its distance).
+GraphChunk = tuple[str, int, float]
+
+
+@dataclasses.dataclass(frozen=True)
+class ChunkPlan:
+    """How the chunk leg's stage 1 reads one namespace's chunks."""
+
+    # The path it takes and why it is not the namespace's method, when it is not.
+    leg: LegPlan
+    # The chunks the graph proposed, nearest first, each once; None for the scan.
+    chunks: tuple[GraphChunk, ...] | None = None
+    # The graph gave every candidate asked for: more chunks lie past them.
+    full: bool = False
+
+    def fell(self) -> ChunkPlan:
+        """The plan once the graph's page came back short: the scan, named with the
+        reason the plan gave a short page, else `filtered`: the parents' state and the
+        request's terms filter what the graph proposes."""
+        leg = LegPlan(self.leg.namespace, _chunk_scan(), self.leg.fallback or vi.SKIP_FILTERED)
+        return ChunkPlan(leg)
+
+
+def _chunk_scan() -> Method:
+    """The scan stage 1 reads the chunks by: the codes first where they apply."""
+    return "codes_first" if codes_first_applies(table=_CHUNK_TABLE) else "exact"
+
+
+def _chunk_scanned(q: SearchQuery, reason: str | None = None) -> ChunkPlan:
+    return ChunkPlan(LegPlan(q.namespace, _chunk_scan(), reason))
+
+
+def _chunk_request_reason(q: SearchQuery) -> str:
+    """Why no chunk graph serves this request, whatever its state; '' when one may. The
+    graph's rows hold the namespace's own chunks and their identity alone: a readable
+    shadow's chunks, a run, and the tests of a chunk's parent that keep few of its
+    chunks (a required tag, a pack's repositories, a named private note) are not in
+    them, and label removals hide rows no count of them weighs. An excluded tag, the
+    exclusion of private notes and the parents the read does not serve leave few
+    chunks out: stage 1 applies them, and a page they leave short falls to the scan."""
+    labels = label_of(q)
+    if label_scope.read_names(labels) != [q.namespace]:
+        return vi.SKIP_FILTERED
+    if labels.narrows:
+        return vi.SKIP_PERMISSION
+    hard = hard_tag_filter(q)
+    if q.run_id is not None or q.repo_tags or q.private_tag or (hard is not None and hard.tags):
+        return vi.SKIP_FILTERED
+    return ""
+
+
+def _chunk_identity(q: SearchQuery) -> tuple[list[str], dict[str, Any]]:
+    """The terms of stage 1's identity predicate (`chunks._chunk_identity_pred`) over the
+    index table's own columns, and the values they name: the agent of a private,
+    agent-bound read, and the read's user and session bounds."""
+    params: dict[str, Any] = {}
+    terms = []
+    if q.scope == "private" and q.agent not in ("*", "-"):
+        terms.append("agent = {agent:String}")
+        params["agent"] = q.agent
+    return terms + identity_bounds(q, params, alias=""), params
+
+
+def _chunk_count(limit: int) -> int | None:
+    """The candidates a graph read of a stage 1 of `limit` rows asks for, at most
+    `vector_index_candidate_ceiling`; None when `limit` passes the ceiling."""
+    ceiling = settings.vector_index_candidate_ceiling
+    if limit > ceiling:
+        return None
+    return min(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), ceiling)
+
+
+async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> ChunkPlan:
+    """How the chunk leg's stage 1 of `limit` rows reads the request's namespace: the
+    chunks its graph proposes, or the scan with why. The chunk index follows the
+    namespace's memory method (`IndexSpec.own_slots`). An unreadable state serves the
+    scan."""
+    state = await methods.method_for(
+        q.org, q.namespace, "memory", CHUNK_SCOPE, spec=MEMORY_CHUNK_INDEX
+    )
+    if budget.switched_off() or "hnsw" not in (state.configured, state.serving):
+        return _chunk_scanned(q)
+    if state.serving != "hnsw":
+        return _chunk_scanned(q, state.graph_skip())
+    if reason := _chunk_request_reason(q):
+        return _chunk_scanned(q, reason)
+    verified = await index_state.verified_states(MEMORY_CHUNK_INDEX, q.org)
+    if verified is None or q.namespace not in verified.states:
+        return _chunk_scanned(q, vi.SKIP_UNVERIFIED if verified is None else vi.SKIP_BUILDING)
+    if why := verified.refusal(q.namespace, model=q.embedding_model, width=len(q.query_vec)):
+        return _chunk_scanned(q, why)
+    if (q.org, q.namespace, CHUNK_SCOPE) in _skips:
+        return _chunk_scanned(q, vi.SKIP_FAILED)
+    count = _chunk_count(limit)
+    if count is None:
+        return _chunk_scanned(q, vi.SKIP_PAGE_SIZE)
+    terms, params = _chunk_identity(q)
+    fallback = None
+    if terms:
+        try:
+            share = await _spanned(
+                "ch.query.memory_chunk_vector_counts", _chunk_share(q, terms, params, ch)
+            )
+        except CountFailed:
+            return _chunk_scanned(q, vi.SKIP_FILTERED)
+        if share is not None and share < settings.vector_filter_postfilter_min_share:
+            return _chunk_scanned(q, vi.SKIP_FILTERED)
+        if share is None or share < 1.0:
+            count, _ = vi.postfilter_count(
+                count,
+                settings.vector_filter_fetch_multiplier,
+                settings.vector_index_candidate_ceiling,
+            )
+            fallback = vi.SKIP_FILTERED
+    if vi.rescored_by(verified.states[q.namespace].rescored_rows(), count) >= (
+        vi.RESCORING_BOUND_ROWS
+    ):
+        return _chunk_scanned(q, vi.SKIP_MERGING)
+    return await _chunk_graph(q, count, fallback)
+
+
+async def _chunk_share(
+    q: SearchQuery, terms: list[str], params: dict[str, Any], ch: _CHClient
+) -> float | None:
+    """The share of the namespace's chunk index rows that the identity `terms` keep: a
+    count under them over the partition's rows, each kept `FILTER_SHARE_SECONDS` and sent
+    once at a time as the fact leg's are. None when a count passed its time limit.
+    Raises `CountFailed` when a count failed, or the partition holds no row."""
+    model = q.embedding_model
+    rows, kept = await gather_or_cancel(
+        _counted(
+            _rows,
+            q,
+            [],
+            params,
+            lambda _names, _bound: chunk_repo.index_rows_count(
+                q.org, q.namespace, model=model, ch=ch
+            ),
+            scope=CHUNK_SCOPE,
+        ),
+        _counted(
+            _kept,
+            q,
+            terms,
+            params,
+            lambda _names, bound: chunk_repo.kept_count(
+                q.org, q.namespace, model=model, terms=terms, params=bound, ch=ch
+            ),
+            scope=CHUNK_SCOPE,
+        ),
+    )
+    if rows == 0:
+        raise CountFailed
+    return None if rows is None or kept is None else kept / rows
+
+
+async def _chunk_graph(q: SearchQuery, count: int, fallback: str | None) -> ChunkPlan:
+    """The plan of a namespace whose chunk graph serves: the chunks its read proposes,
+    each once at its nearest distance, or the scan named `failed` when the read fails,
+    which this process then skips for `INDEX_SKIP_SECONDS`."""
+    try:
+        rows = await _spanned(
+            "ch.query.memory_chunk_vectors",
+            chunk_repo.candidates(
+                q.org,
+                q.namespace,
+                model=q.embedding_model,
+                vector=q.query_vec,
+                count=count,
+                candidate_list=max(settings.vector_hnsw_ef_search, count),
+                seconds=vi.SEARCH_READ_SECONDS,
+            ),
+        )
+    except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
+        log.warning(
+            "memory chunk index read failed for org %s; its chunks are scanned: %s",
+            log_value(q.org),
+            error_summary(e),
+        )
+        _skips.put((q.org, q.namespace, CHUNK_SCOPE), True)
+        return _chunk_scanned(q, vi.SKIP_FAILED)
+    nearest: dict[tuple[str, int], float] = {}
+    for r in rows:  # nearest first: a chunk's first row is its nearest
+        nearest.setdefault((str(r["session_id"]), int(r["chunk_index"])), float(r["distance"]))
+    chunks = tuple((session, index, d) for (session, index), d in nearest.items())
+    full = sum(int(r["n"]) for r in rows) >= count
+    leg = LegPlan(q.namespace, "hnsw", count=count, fallback=fallback)
+    return ChunkPlan(leg, chunks, full)
 
 
 def record(plan: MemoryLegPlan) -> None:

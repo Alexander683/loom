@@ -5,15 +5,18 @@ scan's, the build's recall check passes on both legs, a revised memory serves it
 version alone, as `memory.get` reads it, and a search at a past record time returns
 what it returned before the graph served. A namespace of 3,000 memories, whose graph
 holds more rows than a read asks for, serves the scan's page through its graph, and
-once most of its memories are deleted, a graph page left short falls to the scan.
+once most of its memories are deleted, a graph page left short falls to the scan. A
+namespace of long memories, whose values are also cut into chunks, serves the scan's
+page through its chunk graph once that is ready too.
 
 A defect these fail on: a search that does not read a ready graph, a page through the
 graph that differs from the scan's, or one cut by the candidate count, a recall check
 below the floor on either leg or with a leg unscored, a revised memory served at its
 old version or with its old text because its old index row proposed it, a past-time
 search whose answer moves when the graph serves or that names the graph, a short page
-of a graph with more candidates served as it is or with a deleted memory, and a
-statement ClickHouse refuses.
+of a graph with more candidates served as it is or with a deleted memory, a chunk graph
+that holds another count of rows than the namespace's chunks, that a search does not
+read, or whose page differs from the chunk scan's, and a statement ClickHouse refuses.
 
 At 3,000 memories the scope's rows lie in a few dozen granules of
 `loom.memory_embeddings`, and a graph's thousand candidate keys fall in nearly every one
@@ -38,9 +41,9 @@ import httpx
 import pytest
 
 from server.core.vectors.index import domain as vi
-from server.memory.app.vector_index_build import MEMORY
-from server.memory.domain.vector_index import MEMORY_INDEX
-from tests.integration import _in_process, _vector_index
+from server.memory.app.vector_index_build import MEMORY, MEMORY_CHUNKS
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
+from tests.integration import _in_process, _op_timing, _vector_index
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, past_rate_limit, unique_org
 
@@ -373,3 +376,93 @@ async def test_a_graph_of_more_rows_than_a_read_asks_for_serves_the_scans_page(
     assert "vector_index" not in str(answer.get("degraded")), answer["degraded"]
     assert _page(answer)[0][0] == _large_key(kept) and len(answer["results"]) == 10
     assert all(key.startswith("kept-") for key, _ in _page(answer)), _page(answer)
+
+
+# The long memories: each value runs well past the excerpt `memory.set` embeds, so it is
+# also cut into chunks, and a search of a passage deep in one finds it by its chunks.
+LONG = 6
+_CHUNKS = (
+    "SELECT count() AS n FROM loom.memory_chunks FINAL WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND tombstoned_at IS NULL AND embedding_dim > 0"
+)
+
+
+def _long_key(i: int) -> str:
+    return f"note-{i}"
+
+
+def _long_text(i: int) -> str:
+    """Thirty sentences unlike every other memory's, about 2,500 characters."""
+    rng = random.Random(f"long-{i}")
+    return " ".join(
+        " ".join("".join(rng.choice(SYLLABLES) for _ in range(3)) for _ in range(9))
+        + f", part {n} of the {PLACES[i % len(PLACES)]} note."
+        for n in range(30)
+    )
+
+
+def _passage(i: int) -> str:
+    """A passage of a long memory past the excerpt its fact row embeds."""
+    return _long_text(i)[1600:2000]
+
+
+async def test_a_chunk_graph_serves_the_scans_chunk_page(
+    client: httpx.AsyncClient, me: dict[str, str], ch_client: Any
+) -> None:
+    """The chunk index holds a row per chunk, and a search of a passage deep in a long
+    memory reads the namespace's chunk graph once it is ready: its page is the scan's."""
+    ns = _Memories(client, me)
+    await ns.write({_long_key(i): _long_text(i) for i in range(LONG)})
+    await eventually(
+        lambda: ns.held(LONG), max_wait=30, interval=0.5, description="every memory held"
+    )
+
+    async def chunks() -> int:
+        async with _in_process.stores() as ch:
+            return int((await ch.query_one(_CHUNKS, {"org": ns.org, "ns": ns.ns}))["n"])
+
+    await eventually(chunks, max_wait=30, interval=0.5, description="the chunks written")
+    queried = (1, 4)
+    scanned = {i: await ns.search(_passage(i)) for i in queried}
+    for i, answer in scanned.items():
+        assert _page(answer)[0][0] == _long_key(i), answer["results"]
+
+    model = scanned[queried[0]]["embedding_model"]
+    async with _in_process.stores():
+        await _vector_index.set_method(ns.org, ns.ns, spec=MEMORY_INDEX)
+        await _vector_index.build_until_ready(ns.org, ns.ns, model=model, plane=MEMORY)
+        state = await _vector_index.build_until_ready(
+            ns.org, ns.ns, model=model, plane=MEMORY_CHUNKS
+        )
+    assert state.detail["rows"] == await chunks(), state.detail
+
+    async def through(i: int) -> dict[str, Any] | None:
+        """The search's answer once it read the chunk graph; None before."""
+        body = {
+            "org": ns.org,
+            "namespace": ns.ns,
+            "agent": AGENT,
+            "query": _passage(i),
+            "search_mode": "semantic",
+            "top_k": 10,
+            "min_similarity": 0.0,
+            "coverage": "full",
+            "rerank": "none",
+        }
+        r = await past_rate_limit(lambda: client.post("/v1/memory.search", json=body))
+        assert r.status_code == 200, r.text[:300]
+        rid = r.headers["X-Request-Id"]
+        ran = _op_timing.statements_by_call(ch_client, "memory.search", [rid])[rid]
+        read = _op_timing.count(ran, "Select", MEMORY_CHUNK_INDEX.index_table)
+        return dict(r.json()) if read else None
+
+    # The server reads the method and the chunk build once its cached state expires.
+    for i, exact in scanned.items():
+        answer = await eventually(
+            lambda i=i: through(i),
+            max_wait=3 * vi.STATE_CACHE_SECONDS,
+            interval=2.0,
+            description=f"note {i} through the chunk graph",
+        )
+        assert _page(answer) == _page(exact), (i, _page(answer), _page(exact))
+        assert "vector_index" not in str(answer.get("degraded")), answer["degraded"]
