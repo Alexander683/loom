@@ -70,7 +70,7 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
     "See the stored credentials you answer for, within the namespaces you can read: each one's owner, holder, verified scope, age and uses.",
   bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read; a platform admin sees every role a bot is registered with.",
   operators:
-    "See and change the organization's owner address, and see, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization.",
+    "See and change the organization's owner address, see, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization, and delete the organization.",
 };
 
 /**

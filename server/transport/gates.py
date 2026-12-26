@@ -683,11 +683,12 @@ def _admits_own_org_admin(op: Operation, auth: AuthInfo, target: Target) -> bool
     `own_org_admin` and names no namespace. Its handler refuses any org but the token's."""
     from server.auth.authz import org_reach
 
+    # org_reach admits a token of the target org alone.
     return (
         op.own_org_admin
         and target.namespace is None
-        and target.org == auth.org
-        and org_reach(auth, auth.org)
+        and target.org is not None
+        and org_reach(auth, target.org)
     )
 
 

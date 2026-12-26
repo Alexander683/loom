@@ -21358,7 +21358,7 @@ type OrgDeletion struct {
 	DeleteAfter *string                      `json:"delete_after"`
 	DeletingAt  *string                      `json:"deleting_at"`
 	DeletedAt   *string                      `json:"deleted_at"`
-	Step        string                       `json:"step"`
+	Step        *string                      `json:"step"`
 	WaitEndsAt  *string                      `json:"wait_ends_at"`
 	Counts      *map[string]int64            `json:"counts"`
 	FinalSums   *map[string]map[string]int64 `json:"final_sums"`

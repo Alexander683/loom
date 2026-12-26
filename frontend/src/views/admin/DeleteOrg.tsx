@@ -94,8 +94,9 @@ export function DeleteOrgDialog({
   );
 }
 
-/** The one-time receipt: it opens the deletion's progress with the org's name and no token,
- *  so it is shown while this dialog is open and kept nowhere. */
+/** The receipt: it opens the deletion's progress with the org's name and no token, so it is
+ *  shown while this dialog is open and kept nowhere. A platform admin's resend issues a new
+ *  one in its place. */
 export function ReceiptDialog({ org, onClose }: { org: OrgDeleted; onClose: () => void }) {
   // With no router and no LOOM_PUBLIC_BASE_URL the server answers the path alone, which is
   // this dashboard's own server.
@@ -114,7 +115,8 @@ export function ReceiptDialog({ org, onClose }: { org: OrgDeleted; onClose: () =
           text={
             <>
               <strong>Shown once.</strong> Copy the receipt now; closing this dialog leaves no copy of it here
-              {org.emailed && ", though it was mailed to your sign-in address too"}.
+              {org.emailed && ", though it was mailed to your sign-in address too"}. A platform admin can issue a new
+              one, which replaces it.
             </>
           }
         />

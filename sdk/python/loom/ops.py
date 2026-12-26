@@ -40346,7 +40346,7 @@ class OrgDeletion(TypedDict, total=False):
     delete_after: Required[Optional[str]]
     deleting_at: Required[Optional[str]]
     deleted_at: Required[Optional[str]]
-    step: Required[str]
+    step: Required[Optional[str]]
     wait_ends_at: Required[Optional[str]]
     counts: Required[Optional[dict[str, int]]]
     final_sums: Required[Optional[dict[str, dict[str, int]]]]

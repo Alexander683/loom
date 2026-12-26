@@ -23,8 +23,9 @@ from server.operations.base import Operation, Role
 
 
 def _op(name: str, inp: Any, out: Any, handler: Any, **kw: Any) -> Operation:
-    # Every one is a platform admin's, on no namespace, and names its target in `name`, so
-    # the transport authorizes it in the caller's own org.
+    # Each is a platform admin's (org.delete also its org admin's, `own_org_admin`), on no
+    # namespace, and names its target in `name`, so the transport authorizes it in the
+    # caller's own org.
     return Operation(
         name=name,
         input_model=inp,
@@ -66,8 +67,8 @@ OPERATIONS: list[Operation] = [
         audit_subject=h.audit_subject,
         retains_no_payload=True,
     ),
-    # A resend of a delete answers the deletion under way, never a second one, and the
-    # first answer alone carries the receipt, a secret. An org admin deletes its own org.
+    # A resend of a delete answers the deletion under way, never a second one, with a new
+    # receipt, a secret the replay cache must not keep. An org admin deletes its own org.
     _op(
         "org.delete",
         OrgDeleteInput,

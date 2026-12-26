@@ -22910,8 +22910,8 @@ export interface OrgDeletion {
   deleting_at: string | null;
   /** When nothing of the org was left and it became `deleted` (ISO 8601). */
   deleted_at: string | null;
-  /** The org_delete job's step: `wait`, `pg`, `erase`, `delete`, `count`, `close`, `done` or `stuck`; empty before it starts, and where the org's own cell is not the */
-  step: string;
+  /** The org_delete job's step: `wait`, `pg`, `erase`, `delete`, `count`, `close`, `done` or `stuck`; null before it starts, and where the org's own cell is not the  */
+  step: string | null;
   /** When the job's stop wait ends and erasing may start (ISO 8601); null before the job starts. */
   wait_ends_at: string | null;
   /** Once the job counted nothing left: each store it counted (`clickhouse`, `postgres`, `pre_copy`, `objects`), each 0, since only a count that found no row is kept */
@@ -23313,7 +23313,7 @@ export interface OrgUpdateInput {
   reissue_owner_claim?: boolean;
   /** With reissue_owner_claim: the email the new claim is bound to and mailed to, never answered (409 without mail); the org's owner address stays as it is. */
   owner_email?: string;
-  /** `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. */
+  /** `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again and cancels  */
   state?: "active" | "suspended" | null;
   /** An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. Empty makes none. */
   add_org_admin?: string;

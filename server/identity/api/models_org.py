@@ -27,9 +27,9 @@ class OrgDeletion(BaseModel):
     deleted_at: str | None = Field(
         description="When nothing of the org was left and it became `deleted` (ISO 8601)."
     )
-    step: str = Field(
+    step: str | None = Field(
         description="The org_delete job's step: `wait`, `pg`, `erase`, `delete`, `count`, "
-        "`close`, `done` or `stuck`; empty before it starts, and where the org's own cell "
+        "`close`, `done` or `stuck`; null before it starts, and where the org's own cell "
         "is not the one answering."
     )
     wait_ends_at: str | None = Field(
@@ -126,9 +126,12 @@ class OrgLegalHold(BaseModel):
 
 class OrgDeleted(Org):
     receipt: str = Field(
+        repr=False,
         description="The deletion receipt: a secret that opens its progress at `receipt_url` "
         "with the org's name and no token, from the schedule to the count that found nothing "
-        "left. Answered once: empty for a resend, and for a call that changed nothing."
+        "left. A resend answers a new one, which replaces the earlier: the way to get a lost "
+        "one back, through a platform admin once the org is suspended. Empty for a call that "
+        "started a scheduled deletion, which keeps its receipt.",
     )
     receipt_url: str = Field(description="Where the receipt is posted, with `org` and `receipt`.")
     emailed: bool = Field(
@@ -207,7 +210,9 @@ class OrgUpdateInput(BaseModel):
     state: OrgState | None = Field(
         default=None,
         description="`suspended`, which a token acting in the org cannot set (422), refuses "
-        "every call and worker pass in it, deleting nothing; `active` serves it again.",
+        "every call and worker pass in it, deleting nothing; `active` serves it again and "
+        "cancels a deletion org.delete scheduled, the only way to stop one. Suspending an "
+        "active org leaves it no scheduled deletion.",
     )
     add_org_admin: str = Field(
         default="",

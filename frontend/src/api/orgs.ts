@@ -59,9 +59,10 @@ export interface OrgDeletion {
   verified_at: string | null;
 }
 
-/** What org.delete answers: the row and the one-time receipt that reads its deletion. */
+/** What org.delete answers: the row and the receipt that reads its deletion. */
 export interface OrgDeleted extends Org {
-  /** Empty when an earlier call already scheduled the deletion. */
+  /** A resend answers a new one in place of the earlier; empty for a call that started a
+   *  scheduled deletion, which keeps its receipt. */
   receipt: string;
   receipt_url: string;
   emailed: boolean;

@@ -330,18 +330,6 @@ async def held_repository(org: str) -> bool:
     return row is not None
 
 
-async def transfer_names(org: str) -> bool:
-    """Whether an instance transfer whose ledger row has not expired names `org` in the
-    transfers' org index: a transfer runs only while its row stands."""
-    with sequential_reads(), decision_reads():
-        row = await get_client().query_one(
-            "SELECT 1 AS named FROM loom.instance_transfer_orgs WHERE org = {org:String} "
-            "AND expires_at > now64(3) LIMIT 1",
-            params={"org": org},
-        )
-    return row is not None
-
-
 async def org_state(org: str) -> str | None:
     """`org`'s state in this deployment's own record of it: a cell's `loom.orgs`, or with no
     router `loom.org_directory`; None for no row."""

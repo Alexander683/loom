@@ -120465,7 +120465,7 @@ pub struct OrgLegalHold {
     pub hold_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgDeleted {
     pub name: String,
@@ -120500,6 +120500,33 @@ pub struct OrgDeleted {
     pub emailed: bool,
     #[serde(deserialize_with = "required_nullable")]
     pub legal_holds: Option<Vec<OrgLegalHold>>,
+}
+impl std::fmt::Debug for OrgDeleted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrgDeleted")
+            .field("name", &self.name)
+            .field("state", &self.state)
+            .field("display_name", &self.display_name)
+            .field("legacy_name", &self.legacy_name)
+            .field("origin", &self.origin)
+            .field("cell", &self.cell)
+            .field("version", &self.version)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("owner_claim_version", &self.owner_claim_version)
+            .field("owner_claim_expires_at", &self.owner_claim_expires_at)
+            .field("claimed_at", &self.claimed_at)
+            .field("suspended_at", &self.suspended_at)
+            .field("deleting_at", &self.deleting_at)
+            .field("deleted_at", &self.deleted_at)
+            .field("delete_after", &self.delete_after)
+            .field("delete_requested_by", &self.delete_requested_by)
+            .field("delete_reason", &self.delete_reason)
+            .field("receipt_url", &self.receipt_url)
+            .field("emailed", &self.emailed)
+            .field("legal_holds", &self.legal_holds)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120719,7 +120746,8 @@ pub struct OrgDeletion {
     pub deleting_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub deleted_at: Option<String>,
-    pub step: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub step: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub wait_ends_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]

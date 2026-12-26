@@ -129,7 +129,7 @@ export function Orgs() {
   const [preset, setPreset] = useState("");
   // The one-time owner claim the server just answered: shown in its dialog, kept nowhere else.
   const [claim, setClaim] = useState<{ org: OrgClaimed; reissued: boolean } | null>(null);
-  // The one-time deletion receipt the server just answered, kept like the claim.
+  // The deletion receipt the server just answered, kept like the claim.
   const [receipt, setReceipt] = useState<OrgDeleted | null>(null);
   // The orgs this page deleted, read again until they are deleted.
   const [watching, setWatching] = useState<string[]>([]);

@@ -199,7 +199,8 @@ async def handle_get(inp: OrgGetInput) -> OrgWithDeletion:
 async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
     """At its version: rename an org's display name, reissue its owner claim, make an
     account of the org an org admin, revoke an org admin, ending its org admin tokens in the
-    org, or suspend or reactivate the org. One change a call."""
+    org, or suspend or reactivate the org. A reactivation cancels a scheduled deletion, and
+    suspending an active org leaves none. One change a call."""
     admin_change = bool(inp.add_org_admin or inp.remove_org_admin)
     actor = _admin(any_cell=admin_change)
     changes = [
@@ -285,13 +286,11 @@ ORG_ADMIN_GRACE_FLOOR_DAYS = 1
 
 
 async def _deleter(inp: OrgDeleteInput) -> tuple[str, dict[str, Any], int]:
-    """The caller's actor where it may delete org `inp.name`, the org's row and the grace in
-    days: a platform admin, where the org ops are served (`_admin`), or an org admin of the
-    org on a token its principal uses itself (`authz.org_reach`), on the org's own cell or
-    with no router. A token that is both, in the org, is its org admin. An org admin's
-    `immediate` is refused (422) and its grace is at least ORG_ADMIN_GRACE_FLOOR_DAYS, so
-    the operator can cancel its deletion: a token one sign-in stole could otherwise lose the
-    whole org with no window to stop it, and a deletion is never undone."""
+    """The caller's actor, the org's row and the grace in days, where the caller may delete
+    org `inp.name`: a platform admin where the org ops are served, or the org's own org
+    admin (`authz.org_reach`), which is refused `immediate` and gets at least
+    ORG_ADMIN_GRACE_FLOOR_DAYS of grace. A token that is both, in the org, is its org
+    admin."""
     auth = current_auth()
     grace_days = settings.org_delete_grace_days
     own = auth is not None and authz.org_reach(auth, inp.name)
@@ -342,14 +341,11 @@ async def _mail_receipt(row: dict[str, Any], receipt: str) -> bool:
 
 
 async def handle_delete(inp: OrgDeleteInput) -> OrgDeleted:
-    """Delete an org: a platform admin's call, or an org admin's for its own org, suspends
-    it and schedules its deletion `LOOM_ORG_DELETE_GRACE_DAYS` from now, which a platform
-    admin cancels with org.update state=active; a platform admin's `immediate` starts it at
-    once, and an org admin's grace is at least a day. The org_delete job of its cell (with
-    no router, of the deployment) then erases its rows and moves it to `deleted`
-    (docs/architecture/cells.md, "Deleting an org"). The answer carries the receipt that
-    opens its progress with no token, and names the org's active legal holds, which go with
-    it. A resend answers the deletion under way."""
+    """Suspend an org and schedule its deletion `LOOM_ORG_DELETE_GRACE_DAYS` out, which
+    org.update state=active cancels, or with a platform admin's `immediate` start it now.
+    The answer carries a receipt that opens the deletion's progress with no token, and the
+    org's active legal holds; a resend answers a new receipt in place of the first
+    (docs/architecture/cells.md, "Deleting an org")."""
     actor, found, grace_days = await _deleter(inp)
     reason = inp.reason.strip()
     if inp.immediate and not reason:
@@ -367,7 +363,7 @@ async def handle_delete(inp: OrgDeleteInput) -> OrgDeleted:
         holds = [OrgLegalHold(namespace=ns, hold_id=h) for ns, h in held]
     receipt = secrets.token_hex(32)
     digest = hashlib.sha256(receipt.encode()).hexdigest()
-    # The directory writes the audit row with the state, so a resend writes none.
+    # The directory writes the audit row with the change it makes.
     row = await org_claims.org_directory().delete(
         inp.name,
         actor,
@@ -377,7 +373,7 @@ async def handle_delete(inp: OrgDeleteInput) -> OrgDeleted:
         receipt_sha256=digest,
     )
     if row.get("delete_receipt_sha256") != digest:
-        receipt = ""  # a resend, or a call that changed nothing: the first answer had it
+        receipt = ""  # a call that started a scheduled deletion keeps the first receipt
     emailed = bool(receipt) and await _mail_receipt(row, receipt)
     return OrgDeleted(
         **_fields(row),

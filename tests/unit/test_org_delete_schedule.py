@@ -158,9 +158,13 @@ async def test_a_platform_admins_call_schedules_and_its_immediate_deletes_an_act
         sent = first_cell.sent[-1]
         assert sent["grace_s"] == 30 * 86400 and sent["due"] is False
         assert sent["delete_receipt_sha256"] == hashlib.sha256(row.receipt.encode()).hexdigest()
-        # A resend answers the schedule with no receipt: the first answer had it.
+        # A resend answers the schedule with a new receipt, which replaces the first: how a
+        # lost answer's receipt is had again. The first call's facts stay.
         again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
-        assert again.delete_after == row.delete_after and again.receipt == ""
+        assert again.delete_after == row.delete_after and again.delete_reason == "moving off"
+        assert len(again.receipt) == 64 and again.receipt != row.receipt
+        kept = first_cell.rows["acme"]["delete_receipt_sha256"]
+        assert kept == hashlib.sha256(again.receipt.encode()).hexdigest()
         now = await handlers.handle_delete(
             OrgDeleteInput(name="beta", immediate=True, reason="legal request")
         )
@@ -234,10 +238,12 @@ async def test_the_receipt_is_mailed_to_the_callers_own_address(
         await handlers.handle_create(OrgCreateInput(name="acme"))
         row = await handlers.handle_delete(OrgDeleteInput(name="acme"))
         assert row.emailed
-        # A resend mails nothing: it has no receipt.
-        assert not (await handlers.handle_delete(OrgDeleteInput(name="acme"))).emailed
+        # A resend mails its new receipt.
+        again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        assert again.emailed
     assert sent == [
-        {"to": "ann@example.com", "org": "acme", "receipt": row.receipt, "url": "/org/deletion"}
+        {"to": "ann@example.com", "org": "acme", "receipt": r, "url": "/org/deletion"}
+        for r in (row.receipt, again.receipt)
     ]
 
 
@@ -322,7 +328,7 @@ async def test_the_receipt_answers_the_schedule_then_the_progress_then_the_count
     assert (scheduled.state, scheduled.delete_after, scheduled.step) == (
         "suspended",
         "2026-02-01T00:00:00+00:00",
-        "",
+        None,
     )
     assert scheduled.wait_ends_at is None and scheduled.counts is None
     records["acme"] = Deletion(org="acme", stop_from=STOP_FROM, d_s=3600.0, step="wait")
@@ -342,7 +348,7 @@ async def test_the_receipt_answers_the_schedule_then_the_progress_then_the_count
     # A cancelled record is no deletion's progress.
     done.step = "cancelled"
     cancelled = await org_delete.receipt(_row(state="deleting"))
-    assert cancelled is not None and cancelled.step == "" and cancelled.counts is None
+    assert cancelled is not None and cancelled.step is None and cancelled.counts is None
 
 
 async def test_org_get_answers_the_receipt(
@@ -424,9 +430,14 @@ def test_the_receipt_link_answers_where_the_deletion_is_and_404_for_an_unknown_o
         answered.status_code == 200
         and answered.json()["delete_after"] == rows["acme"]["delete_after"]
     )
-    # The form posts the same fields.
+    # The form posts the same fields and is answered a page; a refusal shows the form again.
     form = client.post("/org/deletion", data={"org": "acme", "receipt": "secret"})
-    assert form.status_code == 200 and form.json()["state"] == "suspended"
+    assert form.status_code == 200 and form.headers["content-type"].startswith("text/html")
+    assert "suspended" in form.text and rows["acme"]["delete_after"] in form.text
+    unknown = client.post("/org/deletion", data={"org": "acme", "receipt": "guess"})
+    assert unknown.status_code == 404 and "this receipt" in unknown.text
+    assert 'name="receipt"' in unknown.text
+    limit.failed = 0
     rows["acme"] = _row(state="deleting")
     records["acme"] = Deletion(org="acme", stop_from=STOP_FROM, d_s=0.0, step="erase")
     assert (
@@ -446,6 +457,26 @@ def test_the_receipt_link_answers_where_the_deletion_is_and_404_for_an_unknown_o
     assert (
         client.post("/org/deletion", json={"org": "acme", "receipt": "secret"}).status_code == 404
     )
+
+
+def test_too_many_unknown_receipts_answer_429_with_when_to_try_again(
+    link: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, _ = link
+
+    class _Blocked(_NoLimit):
+        window_s = 900
+
+        async def blocked(self, key: str) -> bool:
+            return True
+
+    monkeypatch.setattr(receipt_route, "_failed_by_address", _Blocked())
+    posted = {"org": "acme", "receipt": "secret"}
+    for answered in (
+        client.post("/org/deletion", json=posted),
+        client.post("/org/deletion", data=posted),
+    ):
+        assert answered.status_code == 429 and answered.headers["retry-after"] == "900"
 
 
 def test_where_no_directory_is_kept_the_receipt_link_answers_404(

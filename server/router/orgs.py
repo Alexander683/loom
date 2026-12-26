@@ -50,10 +50,11 @@ _FIELDS = (
 )
 # A row answers the host of the cell its org is placed on, where the org's owner claims it
 # and signs in.
-_ROWS = (
-    f"SELECT {_FIELDS} FROM loom_router.org_directory d JOIN loom_router.placements p USING (org) "
+_JOINS = (
+    "FROM loom_router.org_directory d JOIN loom_router.placements p USING (org) "
     "JOIN loom_router.cells c ON c.cell = p.cell"
 )
+_ROWS = f"SELECT {_FIELDS} {_JOINS}"
 _CELLS = f"SELECT {directory.CELL_COLUMNS}, reconciled_generation FROM loom_router.cells"
 _CALLER = f"{_CELLS} WHERE cell = $1"
 _TIMES = (
@@ -77,6 +78,16 @@ _NO_DELETION = (
     "UPDATE loom_router.org_directory SET delete_after = NULL, delete_requested_by = '', "
     "delete_reason = '', delete_receipt_sha256 = NULL WHERE org = $1"
 )
+
+
+# The SET clauses of a deletion's write (`delete`), after the org's name, $1: a start, a
+# schedule (the grace in seconds, $5) and the first call's facts.
+_START = "state = 'deleting', deleting_at = now()"
+_SCHEDULE = (
+    "state = 'suspended', suspended_at = coalesce(suspended_at, now()), "
+    "delete_after = now() + make_interval(secs => $5)"
+)
+_ASKED = "delete_requested_by = $2, delete_reason = $3, delete_receipt_sha256 = $4"
 
 
 class OrgRefused(directory.Refusal):
@@ -541,68 +552,55 @@ async def delete(
     due: bool,
 ) -> dict[str, Any]:
     """Delete org `name` for the first cell, or for the cell it is placed on, in one
-    transaction under the name lock and the row's lock: an active or suspended org is
-    suspended, keeping `suspended_at`, and its deletion scheduled `grace_s` from now, with
-    who asked (`actor`), the `reason` and the sha256 of the receipt's secret. `immediate`,
-    the first cell's alone (403 from another), moves it to `deleting` at once instead, from
-    active too, as does any call once its `delete_after` has passed. A scheduled org in its
-    grace, and one deleting or deleted, answer their row as it is, and the first request's
-    facts stay, so a resend changes nothing. `due`, the org_delete job's call, moves only an
-    org past its `delete_after`. Each change writes an audit row: `org_delete` with the
-    reason, `org_deleting` for a scheduled deletion that started. Nothing undoes
-    `deleting`: the org's cell erases its rows and posts `deleted`."""
+    transaction under the name lock and the row's lock, with an audit row: the first call
+    schedules the deletion, or with `immediate`, the first cell's alone, starts it; a call
+    past `delete_after` starts it; a resend replaces the receipt's hash; `due`, the
+    org_delete job's call, only starts a due one (docs/architecture/cells.md, "Deleting an
+    org")."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         caller = await calling_cell(conn, cell_name, presented)
-        row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
+        row = await conn.fetchrow(
+            f"SELECT {_FIELDS}, d.state = 'suspended' AND (d.delete_after <= now()) IS TRUE "
+            f"AS past {_JOINS} WHERE d.org = $1 FOR UPDATE OF d",
+            name,
+        )
         if row is None or (not caller["is_first"] and row["cell"] != cell_name):
             raise _not_found(name)
         if immediate and not caller["is_first"]:
             raise OrgRefused("only the first cell deletes an org at once", status=403)
-        if row["state"] in org_names.RETIRED:
-            return answer(row)
         after = row["delete_after"]
-        past = row["state"] == SUSPENDED and after is not None
-        past = past and after <= await conn.fetchval("SELECT now()")
-        if not past and (due or (after is not None and not immediate)):
+        resend = not row["past"] and (
+            row["state"] in org_names.RETIRED or due or (after is not None and not immediate)
+        )
+        if resend and (due or receipt_sha256 is None):
             return answer(row)
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
-        if after is None:
-            await conn.execute(
-                "UPDATE loom_router.org_directory SET delete_requested_by = $2, "
-                "delete_reason = $3, delete_receipt_sha256 = $4 WHERE org = $1",
-                name,
-                actor,
-                reason,
-                receipt_sha256,
-            )
-        if past or immediate:
-            await conn.execute(
-                "UPDATE loom_router.org_directory SET state = $2, deleting_at = now() "
-                "WHERE org = $1",
-                name,
-                DELETING,
-            )
+        args: tuple[Any, ...]
+        detail: dict[str, Any]
+        if row["past"]:
+            sets, args = _START, ()
+            action, detail = "org_deleting", {"org": name}
+        elif resend:
+            # A new receipt replaces the first, so a lost answer's receipt can be had again.
+            sets, args = "delete_receipt_sha256 = $2", (receipt_sha256,)
+            action, detail = "org_delete_receipt", {"org": name}
         else:
-            await conn.execute(
-                "UPDATE loom_router.org_directory SET state = $2, "
-                "suspended_at = coalesce(suspended_at, now()), "
-                "delete_after = now() + make_interval(secs => $3) WHERE org = $1",
-                name,
-                SUSPENDED,
-                grace_s,
-            )
+            if after is not None:  # an immediate start in the grace: the first call's facts stay
+                sets, args = _START, ()
+            elif immediate:
+                sets, args = f"{_START}, {_ASKED}", (actor, reason, receipt_sha256)
+            else:
+                sets, args = f"{_SCHEDULE}, {_ASKED}", (actor, reason, receipt_sha256, grace_s)
+            action, detail = "org_delete", {"org": name, "immediate": immediate, "reason": reason}
         await conn.execute(
-            "UPDATE loom_router.org_directory SET version = version + 1, updated_at = now() "
-            "WHERE org = $1",
+            f"UPDATE loom_router.org_directory SET {sets}, version = version + 1, "
+            "updated_at = now() WHERE org = $1",
             name,
+            *args,
         )
-        if past:
-            await _audit(conn, actor, "org_deleting", {"org": name})
-        else:
-            detail = {"org": name, "immediate": immediate, "reason": reason}
-            await _audit(conn, actor, "org_delete", detail)
+        await _audit(conn, actor, action, detail)
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
 
 
@@ -815,18 +813,13 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
     """Write back the calling cell's copy of `org`'s row, which a directory restore rewound:
     only for an org placed on the cell, and only when the copy's version is above the
     directory's; it lands one version above the copy's. A redeem the directory recorded
-    stays (claimed_at) unless the copy holds a later claim version, a reissue. A copy with
-    no claim columns (a cell of the build before owner claims) keeps the directory's claim
-    version and drops its live claim: the restore may have rewound a redeem, and a platform
-    admin reissues. A copy with a state carries a suspension, a reactivation or a deletion
-    the restore rewound; one with none keeps the directory's state, and a deleting or
-    deleted row takes no state but a later one. A carried active or suspended state clears
-    a scheduled deletion: the copy holds none, so the carry cannot tell one still asked for
-    from one a rewound reactivation cancelled, and the org stays suspended for a platform
-    admin. A carried deletion that ended frees the slot again, as the deleted post did
-    before the restore. The copy holds no owner address, so the carried row has none: the
-    restored one may be an address the org's admins replaced, and an org admin sets it
-    again."""
+    stays unless the copy holds a later claim version; a copy with no claim columns keeps
+    the claim version and drops the live claim. A copy's state carries what the restore
+    rewound, but a deleting or deleted row takes only a later state, and an active or
+    suspended one clears a scheduled deletion, which the copy does not hold. A carried
+    deletion that ended frees the slot again. The copy holds no owner address, so the
+    carried row has none, and an org admin sets it again (docs/architecture/cells.md,
+    "Reconciling after a restore or a claim")."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [org])
         await calling_cell(conn, cell_name, presented)

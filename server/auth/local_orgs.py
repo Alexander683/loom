@@ -430,16 +430,8 @@ async def delete(
     receipt_sha256: str = "",
     due: bool = False,
 ) -> dict[str, Any]:
-    """Delete org `name` as the router's directory does (`server.router.orgs.delete`): an
-    active or suspended org is suspended, keeping its suspension time, and its deletion
-    scheduled `grace_s` from now, with who asked (`actor`), the `reason` and the hex sha256
-    of the receipt's secret. `immediate` moves it to `deleting` at once instead, from
-    active too, as does any call once its `delete_after` has passed. A scheduled org in its
-    grace, and one deleting or deleted, answer their row as it is, and the first request's
-    facts stay. `due`, the org_delete job's call, moves only an org past its
-    `delete_after`. It waits (503) while a live replica runs a build before
-    DELETE_MIGRATION. The org_delete job erases a deleting org's rows and moves it to
-    `deleted`."""
+    """Delete org `name` as the router's directory does (`server.router.orgs.delete`). It
+    waits (503) while a live replica runs a build before DELETE_MIGRATION."""
     if not instances.every_live_replica_at(DELETE_MIGRATION):
         raise BackendUnavailableError(
             "a live replica runs a build that does not know an org's deletion: delete the "
@@ -450,40 +442,40 @@ async def delete(
     async with _changing(name) as row:
         if row is None:
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
-        if row["state"] in org_names.RETIRED:
-            return answer(row)
         now = _now()
         after = row["delete_after"]
         past = row["state"] == "suspended" and after is not None and after <= now
-        if not past and (due or (after is not None and not immediate)):
+        resend = not past and (
+            row["state"] in org_names.RETIRED or due or (after is not None and not immediate)
+        )
+        if resend and (due or not receipt_sha256):
             return answer(row)
         new = {**row, "version": row["version"] + 1, "updated_at": now}
-        if after is None:
-            new.update(
-                delete_requested_by=actor,
-                delete_reason=reason,
-                delete_receipt_sha256=receipt_sha256,
-            )
         if past:
             new.update(state=org_names.DELETING, deleting_at=now)
             written = await _write(new, actor, "deleting")
-        elif immediate:
-            new.update(state=org_names.DELETING, deleting_at=now)
-            written = await _write(new, actor, "delete", immediate=True, reason=reason)
+        elif resend:
+            # A new receipt replaces the first, so a lost answer's receipt can be had again.
+            new["delete_receipt_sha256"] = receipt_sha256
+            written = await _write(new, actor, "delete_receipt")
         else:
-            new.update(
-                state="suspended",
-                suspended_at=row["suspended_at"] or now,
-                delete_after=now + timedelta(seconds=grace_s),
-            )
-            written = await _write(
-                new,
-                actor,
-                "delete",
-                immediate=False,
-                reason=reason,
-                delete_after=_iso(new["delete_after"]),
-            )
+            detail: dict[str, Any] = {"immediate": immediate, "reason": reason}
+            if after is None:
+                new.update(
+                    delete_requested_by=actor,
+                    delete_reason=reason,
+                    delete_receipt_sha256=receipt_sha256,
+                )
+            if immediate:
+                new.update(state=org_names.DELETING, deleting_at=now)
+            else:
+                new.update(
+                    state="suspended",
+                    suspended_at=row["suspended_at"] or now,
+                    delete_after=now + timedelta(seconds=grace_s),
+                )
+                detail["delete_after"] = _iso(new["delete_after"])
+            written = await _write(new, actor, "delete", **detail)
         org_registry.note_local_change()
         return written
 

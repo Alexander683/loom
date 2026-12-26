@@ -411,9 +411,10 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
     router_db: str,
 ) -> None:
     """The router's delete and list for a later cell: it schedules the deletion of an org
-    placed on it, never at once and never another cell's; it lists only its own orgs, the
-    due filter keeping those whose `delete_after` has passed; and its due call moves such an
-    org to `deleting`, keeping who asked. The first cell's reactivation clears a schedule."""
+    placed on it, never at once and never another cell's; a resend replaces only the
+    receipt's hash; it lists only its own orgs, the due filter keeping those whose
+    `delete_after` has passed; and its due call moves such an org to `deleting`, keeping who
+    asked. The first cell's reactivation clears a schedule."""
     await directory.migrate()
     conn = await _connect(router_db)
     try:
@@ -468,6 +469,22 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
                 LATER, later, name="acme", actor="b", immediate=False, due=due, **kw
             )
             assert again["version"] == 2 and again["delete_requested_by"] == "human:ann"
+        # A resend with a receipt writes only its hash, in place of the first.
+        other = hashlib.sha256(b"another receipt").digest()
+        again = await orgs.delete(
+            LATER,
+            later,
+            name="acme",
+            actor="b",
+            immediate=False,
+            due=False,
+            **{**kw, "receipt_sha256": other},
+        )
+        assert (again["version"], again["delete_receipt_sha256"]) == (3, other.hex())
+        assert (again["delete_requested_by"], again["delete_after"]) == (
+            "human:ann",
+            row["delete_after"],
+        )
         listed = {"after": "", "limit": 10, "state": None, "origin": None}
         assert await orgs.list_orgs(LATER, later, cell=LATER, due=True, **listed) == []
         for on in (None, FIRST):
@@ -483,8 +500,9 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
         moved = await orgs.delete(
             LATER, later, name="acme", actor="worker:org_delete", immediate=False, due=True, **kw
         )
-        assert (moved["state"], moved["version"]) == ("deleting", 3) and moved["deleting_at"]
+        assert (moved["state"], moved["version"]) == ("deleting", 4) and moved["deleting_at"]
         assert moved["delete_requested_by"] == "human:ann"
+        assert moved["delete_receipt_sha256"] == other.hex()
         # The first cell schedules beta's, then its reactivation clears the schedule.
         await orgs.delete(
             FIRST,
@@ -505,7 +523,11 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
             "SELECT action, detail FROM loom_router.audit WHERE detail::jsonb ->> 'org' = 'acme' "
             "ORDER BY id"
         )
-        assert [a["action"] for a in actions] == ["org_delete", "org_deleting"]
+        assert [a["action"] for a in actions] == [
+            "org_delete",
+            "org_delete_receipt",
+            "org_deleting",
+        ]
     finally:
         await conn.close()
 
@@ -1656,10 +1678,12 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
             OrgDeleteInput(name="acme", immediate=True, reason="the owner asked")
         )
         assert (made.state, made.version) == ("deleting", 4) and made.deleting_at
+        # A resend answers a new receipt in place of the first, at the next version.
         again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
-        assert (again.state, again.version) == ("deleting", 4)
-        with pytest.raises(PreconditionFailedError):
-            await handlers.handle_update(OrgUpdateInput(name="acme", version=4, state="active"))
+        assert (again.state, again.version) == ("deleting", 5)
+        assert again.receipt and again.receipt != made.receipt
+        with pytest.raises(PreconditionFailedError, match="only an active or suspended org"):
+            await handlers.handle_update(OrgUpdateInput(name="acme", version=5, state="active"))
         with pytest.raises(OrgNameRetiredError):
             await _create("acme")
     await org_directory_sync.sync(FIRST)
@@ -1711,9 +1735,9 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     )
     assert (row["state"], row["display_name"], row["request_hash"]) == ("deleted", "", None)
     assert row["deleted_at"] is not None
-    # The tombstone keeps the receipt's hash, not who asked or why.
+    # The tombstone keeps the last receipt's hash, not who asked or why.
     assert (row["delete_requested_by"], row["delete_reason"]) == ("", "")
-    assert row["delete_receipt_sha256"] is not None
+    assert row["delete_receipt_sha256"] == hashlib.sha256(again.receipt.encode()).digest()
     assert (
         await first_cell.fetchval("SELECT placed FROM loom_router.cells WHERE cell = $1", FIRST)
         == placed - 1
@@ -1733,13 +1757,19 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     audit = await first_cell.fetch(
         "SELECT action, detail FROM loom_router.audit WHERE action LIKE 'org_delete%' ORDER BY id"
     )
-    assert [a["action"] for a in audit] == ["org_delete", "org_delete", "org_deleted"]
+    assert [a["action"] for a in audit] == [
+        "org_delete",
+        "org_delete",
+        "org_delete_receipt",
+        "org_deleted",
+    ]
     assert json.loads(audit[0]["detail"]) == {"org": "acme", "immediate": False, "reason": "later"}
     assert json.loads(audit[1]["detail"]) == {
         "org": "acme",
         "immediate": True,
         "reason": "the owner asked",
     }
+    assert json.loads(audit[2]["detail"]) == {"org": "acme"}
 
 
 async def test_the_job_publishes_the_orgs_outbox_and_erases_it_from_both_stores(
@@ -1774,10 +1804,14 @@ async def test_the_job_publishes_the_orgs_outbox_and_erases_it_from_both_stores(
         await _seed(org, counters=3, audit=encode_audit(owed))
         await ch.insert("loom.namespace_visits", [{"org": org, "namespace": "ns", "subject": "s"}])
 
-        async def _no_deadline(org: str) -> float:
+        async def _no_deadlines() -> dict[str, float]:
+            return {}
+
+        async def _no_deadline(org: str, deadlines: dict[str, float]) -> float:
             return 0.0
 
         monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(org_delete, "worker_deadlines", _no_deadlines)
         monkeypatch.setattr(org_delete, "stop_bound_s", _no_deadline)
         monkeypatch.setattr(pg, "insert_bound_s", lambda: 0.0)
         monkeypatch.setattr(settings, "ch_timeout_write_s", 0)

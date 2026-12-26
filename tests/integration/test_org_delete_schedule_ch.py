@@ -3,8 +3,9 @@ the ClickHouse authority, ClickHouse migration 424), with the grace and its floo
 in the test: an org admin deletes its own org, which is refused from then on; the receipt
 link answers the schedule, then the org_delete job's wait, whose bound leaves out the
 repository workers for an org with no repository, then the count that found nothing in any
-store. An org that held a repository counts them in its wait, an operator's reactivation
-cancels a schedule, and a suspension of an active org leaves none. Under the Postgres
+store. An org that held a repository counts them in its wait, a platform admin's resend
+answers a new receipt, an operator's reactivation cancels a schedule, and a suspension of an
+active org leaves none. Under the Postgres
 authority with no router, org.delete answers 503. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
@@ -65,9 +66,8 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
 
 def _bound(*, code: bool) -> float:
-    """D as the registry's deadlines give it, with or without the repository workers; no
-    transfer names a test org."""
-    names = set(registry.ORG_PICKS) - {"instance_transfers"}
+    """D as the registry's deadlines give it, with or without the repository workers."""
+    names = set(registry.ORG_PICKS)
     if not code:
         names -= registry.REPOSITORY_WORKERS
     return max(registry.pass_deadline_seconds(n) for n in names)
@@ -127,7 +127,7 @@ async def test_an_org_admin_deletes_its_org_and_the_receipt_follows_it_to_nothin
         await tenancy.ensure_held(org, None)
     scheduled = await _link(org, row.receipt)
     assert scheduled.status_code == 200
-    assert (scheduled.json()["state"], scheduled.json()["step"]) == ("suspended", "")
+    assert (scheduled.json()["state"], scheduled.json()["step"]) == ("suspended", None)
     assert (await _link(org, "0" * 64)).status_code == 404
     # The job's first pass moves it, past its `delete_after`, and starts its stop wait.
     record = await _passes_until(org, org_deletions.WAIT, monkeypatch)
@@ -140,7 +140,7 @@ async def test_an_org_admin_deletes_its_org_and_the_receipt_follows_it_to_nothin
     record.d_s = 0.0
     await org_deletions.save(record)
 
-    async def _no_deadline(org: str) -> float:
+    async def _no_deadline(org: str, deadlines: dict[str, float]) -> float:
         return 0.0
 
     monkeypatch.setattr(org_delete, "stop_bound_s", _no_deadline)
@@ -183,7 +183,8 @@ async def test_an_org_that_held_a_repository_counts_the_code_workers_in_its_wait
             }
         ],
     )
-    assert await org_delete.stop_bound_s(org) == _bound(code=True)
+    deadlines = await org_delete.worker_deadlines()
+    assert await org_delete.stop_bound_s(org, deadlines) == _bound(code=True)
     with acting_as(ADMIN):
         await handlers.handle_delete(OrgDeleteInput(name=org, immediate=True, reason="test"))
     record = await _passes_until(org, org_deletions.WAIT, monkeypatch)
@@ -197,9 +198,16 @@ async def test_the_operator_cancels_a_scheduled_deletion_and_the_orgs_tokens_wor
     await _created(org)
     monkeypatch.setattr(settings, "org_delete_grace_days", 30)
     with acting_as(principal(Role.ORG_ADMIN, org=org, namespaces=())):
-        row = await handlers.handle_delete(OrgDeleteInput(name=org))
+        first = await handlers.handle_delete(OrgDeleteInput(name=org))
     with pytest.raises(OrgSuspendedError):
         await tenancy.ensure_held(org, None)
+    # The org admin's answer was lost: a platform admin's resend answers a new receipt, in
+    # place of the first.
+    with acting_as(ADMIN):
+        row = await handlers.handle_delete(OrgDeleteInput(name=org))
+    assert len(row.receipt) == 64 and row.delete_after == first.delete_after
+    assert (await _link(org, row.receipt)).status_code == 200
+    assert (await _link(org, first.receipt)).status_code == 404
     with acting_as(ADMIN):
         back = await handlers.handle_update(
             OrgUpdateInput(name=org, version=row.version, state="active")

@@ -86,26 +86,35 @@ def serves() -> bool:
     return bool(settings.cell) and pg.enabled()
 
 
-async def stop_bound_s(org: str) -> float:
-    """D for `org`: the largest pass deadline, now or in their last passes, of the enabled
-    workers that can still write its rows (`registry.ORG_PICKS`; an `ORG_FREE_WORKERS` row
-    writes no org's). The workers that write only for a configured repository
-    (`registry.REPOSITORY_WORKERS`) count only for an org that holds a repository registry
-    row, active or removed, or that an operator entry names; `instance_transfers` only
-    while a transfer names it."""
-    from server.code.domain.index import repos
+async def worker_deadlines() -> dict[str, float]:
+    """The enabled workers that can still write an org's rows (`registry.ORG_PICKS`; an
+    `ORG_FREE_WORKERS` row writes no org's), each with its largest pass deadline, now or in
+    its last passes. A pass reads it once for every org it bounds (`stop_bound_s`)."""
     from server.workers import registry, status_store
 
-    names = set(registry.enabled_worker_names()) & set(registry.ORG_PICKS)
-    if org not in repos.operator_orgs() and not await store.held_repository(org):
-        names -= registry.REPOSITORY_WORKERS
-    if "instance_transfers" in names and not await store.transfer_names(org):
-        names.discard("instance_transfers")
-    deadlines = [registry.pass_deadline_seconds(n) for n in names]
+    deadlines = {
+        n: registry.pass_deadline_seconds(n)
+        for n in registry.enabled_worker_names()
+        if n in registry.ORG_PICKS
+    }
     for row in await status_store.latest_rows(strict=True):
-        if row.get("worker") in names:
-            deadlines.append(float(row.get("deadline_s") or 0.0))
-    return max(deadlines, default=0.0)
+        name = row.get("worker")
+        if name in deadlines:
+            deadlines[name] = max(deadlines[name], float(row.get("deadline_s") or 0.0))
+    return deadlines
+
+
+async def stop_bound_s(org: str, deadlines: dict[str, float]) -> float:
+    """D for `org`: the largest of `deadlines` (`worker_deadlines`), where the workers that
+    write only for a configured repository (`registry.REPOSITORY_WORKERS`) count only for
+    an org that holds a repository registry row, active or removed, or that an operator
+    entry names."""
+    from server.code.domain.index import repos
+    from server.workers import registry
+
+    if org not in repos.operator_orgs() and not await store.held_repository(org):
+        deadlines = {n: d for n, d in deadlines.items() if n not in registry.REPOSITORY_WORKERS}
+    return max(deadlines.values(), default=0.0)
 
 
 class _Pass:
@@ -143,13 +152,16 @@ async def run(budget_s: float) -> dict[str, int]:
         # A deleted org has no live row, which only a required registry refuses.
         log.warning("org_delete: %d org(s) wait for this cell's registry to be required", len(new))
         new = []
+    # A deletion that starts or waits needs D: the workers' part of it is read once a pass.
+    bounded = bool(new) or any(r.step == WAIT for r in records)
+    deadlines = await worker_deadlines() if bounded else {}
     for org in new:
-        records.append(await store.start(org, await stop_bound_s(org)))
+        records.append(await store.start(org, await stop_bound_s(org, deadlines)))
     if not records:
         metrics.record_org_delete(waiting=0, stuck=0)
         return {"orgs": 0}
     work = _Pass(sorted(records, key=lambda r: r.org), budget_s, await store.clock())
-    await _wait(work)
+    await _wait(work, deadlines)
     if not org_admins.local():
         await _pg_batches(work)
         await _publish(work)
@@ -190,14 +202,14 @@ async def _start_due() -> None:
         after = rows[-1]["org"]
 
 
-async def _wait(work: _Pass) -> None:
+async def _wait(work: _Pass, deadlines: dict[str, float]) -> None:
     s = float(settings.jwt_revocation_max_stale_seconds)
     for record in work.records:
         if record.step != WAIT:
             continue
         if work.now < record.stop_from + timedelta(seconds=s + record.d_s):
             continue
-        d_s = await stop_bound_s(record.org)
+        d_s = await stop_bound_s(record.org, deadlines)
         if d_s > record.d_s:
             record.d_s = d_s  # a deadline raised during the wait extends it
         elif await _recorded(record):
@@ -595,7 +607,7 @@ async def receipt(row: dict[str, Any]) -> OrgDeletion | None:
         delete_after=row.get("delete_after"),
         deleting_at=row.get("deleting_at"),
         deleted_at=row.get("deleted_at"),
-        step="",
+        step=None,
         wait_ends_at=None,
         counts=None,
         final_sums=None,

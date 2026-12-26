@@ -82,7 +82,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 
 ## `org.delete`
 
-Delete an org: a platform admin's call, or an org admin's for its own org, suspends it and schedules its deletion `LOOM_ORG_DELETE_GRACE_DAYS` from now, which a platform admin cancels with org.update…
+Suspend an org and schedule its deletion `LOOM_ORG_DELETE_GRACE_DAYS` out, which org.update state=active cancels, or with a platform admin's `immediate` start it now.
 
 `POST /v1/org.delete` · not served over MCP · role `platform_admin`, or `org_admin` of its own org · idempotent, no replay · audited · experimental
 
@@ -522,7 +522,7 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `display_name` | `str \| None` | `None` | The new display name; null leaves it. |
 | `reissue_owner_claim` | `bool` | `False` | Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. |
 | `owner_email` | `str` | `''` | With reissue_owner_claim: the email the new claim is bound to and mailed to, never answered (409 without mail); the org's owner address stays as it is. |
-| `state` | `Literal['active', 'suspended'] \| None` | `None` | `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. |
+| `state` | `Literal['active', 'suspended'] \| None` | `None` | `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again and cancels a deletion org.delete scheduled, the only way to stop one. |
 | `add_org_admin` | `str` | `''` | An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. |
 | `remove_org_admin` | `str` | `''` | An org admin's subject: revoked, the org's last one included, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writer. |
 

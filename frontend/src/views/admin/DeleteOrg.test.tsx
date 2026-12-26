@@ -65,7 +65,7 @@ describe("DeleteOrg", () => {
     expect(screen.queryByRole("button", { name: "Delete org…" })).toBeNull();
   });
 
-  it("shows no receipt for a deletion an earlier call scheduled", async () => {
+  it("shows no receipt dialog for an answer that carries no receipt", async () => {
     api.deleteOrg.mockResolvedValue(answer({ receipt: "" }));
     render(<DeleteOrg org="acme" />);
     const dialog = await ask();

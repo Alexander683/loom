@@ -2234,15 +2234,18 @@ another org.
 
 - **The schedule.** The call writes `suspended`, `delete_after`, the requester, the reason
   and the sha256 of a receipt to the directory row, with an `org_delete` audit row. A
-  resend, or a call on an org already deleting, answers the org as it is and keeps the
-  first call's requester, reason and receipt hash, except that a call once `delete_after`
-  has passed moves the org to `deleting`, as the start below does. A platform admin's
-  `immediate` with a `reason` moves the org to `deleting` at once, from `active` too; an org
-  admin's is refused with 422, and its grace is at least a day whatever
-  `LOOM_ORG_DELETE_GRACE_DAYS` says, so the operator can always cancel its deletion. A
-  platform admin's call naming the org its own token acts in is refused with 422, as its
-  suspension is, since that token could not cancel it, unless the token is also an org
-  admin of the org: then it is that org admin's call.
+  resend, or a call on an org already deleting or deleted, keeps the first call's requester
+  and reason and writes only the hash of a new receipt, which replaces the first, with an
+  `org_delete_receipt` audit row: a platform admin's resend is how an org admin whose answer
+  was lost gets a receipt again, as the org admin's own token is refused once the org is
+  suspended. A call once `delete_after` has passed moves the org to `deleting` instead, as
+  the start below does, and keeps the first receipt. A platform admin's `immediate` with a
+  `reason` moves the org to `deleting` at once, from `active` too, and on a scheduled org
+  keeps its first receipt; an org admin's is refused with 422, and its grace is at least a
+  day whatever `LOOM_ORG_DELETE_GRACE_DAYS` says, so the operator can always cancel its
+  deletion. A platform admin's call naming the org its own token acts in is refused with
+  422, as its suspension is, since that token could not cancel it, unless the token is also
+  an org admin of the org: then it is that org admin's call.
 - **The cancel.** During the grace, `org.update state=active` reactivates the org and
   clears `delete_after`, the requester, the reason and the receipt hash; the org's tokens
   work again. A `deleting` org refuses it. A schedule is in force only on a suspended org,
@@ -2259,29 +2262,28 @@ another org.
   row and only a required registry refuses an org with none ([backfill and the required
   registry](#backfill-and-the-required-registry)). The feed carries the row to the org's
   cell like any other change.
-- **The start.** Each pass of the worker first lists, from the directory, the suspended
-  orgs placed on its cell whose `delete_after` has passed (with no router, every such org):
-  the router lists a later cell the orgs placed on it, with the `due=true` filter, and the
-  first cell every org. Each goes to `deleting` through the same delete write, which moves
-  only an org still suspended past its `delete_after`, so one reactivated between the list
-  and the write stays active.
-- **The stop wait.** The worker runs on each cell, and with no router on the deployment.
-  It finds the orgs deleting or deleted in the deployment's own record of them (a cell's
+- **The start.** Each pass of the worker first lists, from the directory, the suspended orgs
+  placed on its cell whose `delete_after` has passed (with no router, every such org): a
+  cell asks the router with the `cell=<itself>` and `due=true` filters, so each cell, the
+  first one included, starts only its own orgs. Each goes to `deleting` through the same
+  delete write, which moves only an org still suspended past its `delete_after`, so one
+  reactivated between the list and the write stays active.
+- **The stop wait.** The worker runs on each cell, and with no router on the deployment. It
+  finds the orgs deleting or deleted in the deployment's own record of them (a cell's
   `loom.orgs`), writes a record per org (`org_deletions`), and erases nothing before
-  `stop_from + S + D`: `stop_from` is the store's clock after the read that found the
-  org, S is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the
-  org, and D is the largest pass deadline, now and in their last passes, of the enabled
-  workers that can still write the org's rows, which ends any pass that took an item of the
-  org before. D leaves out the workers that write no org's rows, the compiler tiers, which
-  write only for a configured repository (`registry.REPOSITORY_WORKERS`), for an org with no
-  repository registry row (active or removed) and no operator entry, and
-  `instance_transfers` while no unexpired transfer names the org. A larger D read when the
-  wait ends extends it (`tests/unit/test_org_stop_model.py`). When the wait ends, the worker
-  writes the deletion's restrictive record to the governance outbox before the org's first
-  erase step, so a restore to a point after it erases the org again ([governance
-  journal](governance-journal.md)); a refused write leaves the org waiting for the next pass.
-  A cell whose registry is not required starts no deletion, and says so in a log line each
-  pass.
+  `stop_from + S + D`: `stop_from` is the store's clock after the read that found the org, S
+  is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the org, and
+  D is the largest pass deadline, now and in their last passes, of the enabled workers that
+  can still write the org's rows, which ends any pass that took an item of the org before. D
+  leaves out the workers that write no org's rows, the compiler tiers, which write only for
+  a configured repository (`registry.REPOSITORY_WORKERS`), for an org with no repository
+  registry row (active or removed) and no operator entry. A larger D read when the wait ends
+  extends it (`tests/unit/test_org_stop_model.py`). When the wait ends, the worker writes
+  the deletion's restrictive record to the governance outbox before the org's first erase
+  step, so a restore to a point after it erases the org again ([governance
+  journal](governance-journal.md)); a refused write leaves the org waiting for the next
+  pass. A cell whose registry is not required starts no deletion, and says so in a log line
+  each pass.
 - **The erasure.** On a cell, the source workers first delete the tokens of the org's worker
   accounts, as for a namespace erasure ([worker account
   stores](mcp-source-worker-boundary.md#worker-account-stores)): an account's row goes once
@@ -2323,14 +2325,16 @@ another org.
   so `org.create` of the name answers 409 `ORG_NAME_RETIRED`, a configuration update that
   names it is refused, and an instance import naming it is refused. The worker writes one
   `org.deleted` audit row.
-- **The receipt.** `org.delete` answers a one-time receipt and `receipt_url`, and mails the
-  receipt to the caller's own sign-in address where the server sends mail; the directory
-  keeps only its sha256. Posting the org's name and the receipt to `/org/deletion`, with
-  no token, answers the schedule, then the worker's step and when its stop wait ends, then
-  each store counted at 0, the org's final usage sums and when it counted. The org's own
-  cell serves it (with no router, every process), and an unknown org or receipt answers
-  with 404. `org.get` answers the same as its `deletion`. The call's answer also names the
-  org's active legal holds, which go with it, where the answering cell holds its rows.
+- **The receipt.** `org.delete` answers a receipt and `receipt_url`, and mails the receipt
+  to the caller's own sign-in address where the server sends mail; the directory keeps only
+  its sha256. Posting the org's name and the receipt to `/org/deletion`, with no token,
+  answers the schedule, then the worker's step and when its stop wait ends, then each store
+  counted at 0, the org's final usage sums and when it counted: a page for the form that
+  `GET /org/deletion` serves, JSON for a JSON post. The org's own cell serves it (with no
+  router, every process), and an unknown org or receipt answers with 404; 30 of those from
+  one address within 15 minutes answer 429 with `Retry-After`. `org.get` answers the same as
+  its `deletion`. The call's answer also names the org's active legal holds, which go with
+  it, where the answering cell holds its rows.
 - **With no router**, `org.delete` writes the schedule to the deployment's own directory
   (ClickHouse migrations `215_org_deletion.sql` and `424_org_delete_schedule.sql`), and the
   record is ClickHouse `loom.org_deletions`. Nothing runs in Postgres but the pre-copy's
