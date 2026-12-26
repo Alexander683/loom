@@ -1392,7 +1392,9 @@ class _KnowledgeEntryRefusal(BaseModel):
     message: str = ""
 
 
-class _KnowledgeBulkEntryOutcome(LabelReply):
+class _KnowledgeBulkEntryOutcome(LabelReply, PerItemRow):
+    # Its `withheld` and `withheld_from_readers` are set only for an entry held as a draft,
+    # which has no `written` row; a written entry answers them on its `written` row.
     source_uri: str
     # As `knowledge.add`'s `outcome`, or `refused`: the entry was not written, and
     # `refused` says why (`VALIDATION_FAILED` with the label's reason, such as

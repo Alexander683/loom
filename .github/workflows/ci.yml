@@ -2404,6 +2404,7 @@ jobs:
           tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_budget_warning_claims_pg.py
           tests/integration/test_lease_rows_pg.py
+          tests/integration/test_pg_upgrade_floor.py
           tests/integration/test_supervisor_election_pg.py
           tests/integration/test_election_fence_pg.py
           tests/integration/test_cache_generations_pg.py
@@ -2451,6 +2452,7 @@ jobs:
           tests/integration/test_document_catalog_pg.py
           tests/integration/test_projection_repairs_pg.py
           tests/integration/test_task_handlers_pg.py
+          tests/integration/test_task_per_item_pg.py
           tests/integration/test_webhook_jobs_pg.py
           tests/integration/test_code_coverage_watches_pg.py
           tests/integration/test_conflict_allowlist_pg.py

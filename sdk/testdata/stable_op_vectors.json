@@ -1785,6 +1785,26 @@
         ],
         "outcomes": [
           {
+            "withheld": {
+              "reason": "derived_from_mirror",
+              "message": "x",
+              "kept_in": {
+                "namespace": "x",
+                "user_id": "x"
+              },
+              "ways_forward": [
+                {
+                  "route": "isolates_contexts",
+                  "change": "x",
+                  "link": "x"
+                }
+              ],
+              "items": [
+                "x"
+              ],
+              "items_total": 1
+            },
+            "withheld_from_readers": 1,
             "label_checked": true,
             "input_namespaces": [
               "x"

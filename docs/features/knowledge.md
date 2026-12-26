@@ -3815,6 +3815,16 @@ the copies as the copies themselves do: a channel only some readers may read sho
 to them, by name alone to an admin it does not admit, and to nobody else
 ([channels per viewer](#channels-per-viewer)).
 
+A memory written from what a copy said carries the copy as a per-item item when Loom can
+attribute the write to the read, and is served only to the readers every such copy's list
+admits, or kept for its writer
+([per-item labels](../architecture/per-item-labels.md)). Content carried where Loom
+cannot attribute it is outside the technical guarantee by design: what a person remembers
+of a copy or retypes from it, a write made through another credential than the one that
+read the copy, and a write from another run or session once `labels_token_run_window_s`
+has passed since the read. The read audit records who read which item: each copy served
+leaves a [read receipt](../architecture/read-receipts.md) that names its reader.
+
 ### Org-wide and link-shared copies in search
 
 A mirrored copy shared with a whole domain or with anyone who holds its link is read by

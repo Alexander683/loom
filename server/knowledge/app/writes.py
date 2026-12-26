@@ -5299,10 +5299,10 @@ async def _bulk_entry_alone(
     """`e` written alone under `label` as knowledge.upsert stores a labelled write
     (`_labelled` over the address's documents under both names, `_write_labelled`), its
     result added to `written`, with how its per-item reads stored it
-    (`write_labels.per_item_fields`), when it stored the document: its outcome, and a required
-    suite's hold, which the caller lists where the batch lists it. A 4xx refusal of it (a
-    required suite, a protected document, the review, an invalid field) answers as the
-    batch answers one. A 5xx fails the call."""
+    (`write_labels.per_item_fields`), when it stored the document: its outcome, which says
+    it for an entry held as a draft, and a required suite's hold, which the caller lists
+    where the batch lists it. A 4xx refusal of it (a required suite, a protected document,
+    the review, an invalid field) answers as the batch answers one. A 5xx fails the call."""
     from fastapi import HTTPException
     from pydantic import ValidationError as InvalidBody
 
@@ -5357,6 +5357,8 @@ async def _bulk_entry_alone(
         marks_cleared=r.marks_cleared,
         marks_open=r.marks_open,
         **write_labels.reply_fields(w.label, stored=bool(r.written)),
+        # A draft has no `written` row, so its outcome says how it is kept.
+        **(write_labels.per_item_fields(w.label) if r.outcome == "draft" else {}),
     ), []
 
 

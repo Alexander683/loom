@@ -568,6 +568,7 @@ def test_the_journal_files() -> None:
         "456_stored_advice.sql",
         "457_per_item_write_gate.sql",
         "458_collection_per_item_limits.sql",
+        "459_task_per_item.sql",
     ]
 
 

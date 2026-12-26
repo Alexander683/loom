@@ -8546,8 +8546,8 @@ OPS: dict[str, OpSpec] = {
     ),
     "task.wont_do": OpSpec(
         "task.wont_do",
-        "TaskReasonInput",
-        "TaskReasonBody",
+        "TaskWontDoInput",
+        "TaskWontDoBody",
         "TaskOutput",
         False,
         "writer",
@@ -9485,6 +9485,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "procedure.match": {"page": "", "audience": "audience"},
     "run.active": {"my_repos": "", "pr_number": "", "reply_offset": "", "audience": "audience"},
     "run.begin": {"parent_run": "parent_run"},
+    "run.complete": {"per_item_outcome": ""},
+    "run.intent": {"per_item_outcome": "", "audience": "audience"},
+    "run.progress": {"per_item_outcome": ""},
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -9562,9 +9565,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "skill.decide": {"dry_run": "dry_run", "audience": "audience"},
     "stewardship.assign": {"dry_run": "dry_run", "audience": "audience"},
+    "task.complete": {"per_item_outcome": "", "audience": "audience"},
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
+    "task.fail": {"per_item_outcome": "", "audience": "audience"},
     "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
+    "task.progress": {"per_item_outcome": "", "audience": "audience"},
+    "task.wont_do": {"per_item_outcome": "", "audience": "audience"},
     "tracker.source.set_mapping": {
         "allow_address_ids": "store",
         "store": "store",
@@ -9885,7 +9892,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "requirement.record": {"audience": "audience"},
     "run.compare_revisions": {"reply_offset": ""},
     "run.get": {"reply_offset": "", "audience": "audience"},
-    "run.intent": {"audience": "audience"},
     "run.list": {"reply_offset": "", "audience": "audience"},
     "run.reliance": {"reply_offset": "", "audience": "audience"},
     "run.revision_runs": {"reply_offset": ""},
@@ -9915,13 +9921,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.block": {"audience": "audience"},
     "task.cancel": {"audience": "audience"},
     "task.claim": {"audience": "audience"},
-    "task.complete": {"audience": "audience"},
     "task.create": {"audience": "audience"},
     "task.defer": {"audience": "audience"},
-    "task.fail": {"audience": "audience"},
     "task.get": {"reply_offset": "", "audience": "audience"},
     "task.heartbeat": {"audience": "audience"},
-    "task.progress": {"audience": "audience"},
     "task.pull": {"audience": "audience"},
     "task.reassign": {"audience": "audience"},
     "task.reopen": {"audience": "audience"},
@@ -9929,7 +9932,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.unblock": {"audience": "audience"},
     "task.update": {"audience": "audience"},
     "task.updates": {"reply_offset": "", "audience": "audience"},
-    "task.wont_do": {"audience": "audience"},
     "tracker.answer": {"reply_offset": "", "audience": "audience"},
     "tracker.binding": {"reply_offset": ""},
     "tracker.component": {"reply_offset": "", "audience": "audience"},
@@ -23721,6 +23723,8 @@ class DocumentChecksHeld(TypedDict, total=False):
 
 
 class KnowledgeBulkEntryOutcome(TypedDict, total=False):
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     label_checked: NotRequired[Optional[bool]]
     input_namespaces: NotRequired[list[str]]
     source_uri: Required[str]
@@ -33024,11 +33028,11 @@ class LabelItemOut(TypedDict, total=False):
 
 
 class KnowledgeSuitesDecisionSampleInput(TypedDict, total=False):
-    "Draw, read or close a namespace's measurement task of mined decisions."
+    "Draw, read, report on or close a namespace's measurement task of mined decisions."
 
     org: Required[str]
     namespace: Required[str]
-    action: Required[Literal["draw", "get", "close"]]
+    action: Required[Literal["draw", "get", "report", "close"]]
     task_id: NotRequired[str]
     rule: NotRequired[Optional["SampleRuleIn"]]
     include_items: NotRequired[bool]
@@ -33048,11 +33052,11 @@ class SampleRuleIn(TypedDict, total=False):
 
 
 class KnowledgeSuitesDecisionSampleBody(TypedDict, total=False):
-    "Draw, read or close a namespace's measurement task of mined decisions."
+    "Draw, read, report on or close a namespace's measurement task of mined decisions."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    action: Required[Literal["draw", "get", "close"]]
+    action: Required[Literal["draw", "get", "report", "close"]]
     task_id: NotRequired[str]
     rule: NotRequired[Optional["SampleRuleIn"]]
     include_items: NotRequired[bool]
@@ -33070,10 +33074,16 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     items: NotRequired[list["SampledItemOut"]]
     hidden_items: NotRequired[int]
     next_cursor: NotRequired[str]
+    figures: NotRequired[dict[str, "OriginFigures"]]
+    by_source: NotRequired[dict[str, "SourceFigures"]]
+    below_gate: NotRequired[list[str]]
+    reported_at: NotRequired[Optional[str]]
+    public_default_origins: NotRequired[list[str]]
 
 
 class OriginProgress(TypedDict, total=False):
     precision_drawn: NotRequired[int]
+    precision_reviewed: NotRequired[int]
     documents_drawn: NotRequired[int]
     linked_drawn: NotRequired[int]
     claimed: NotRequired[int]
@@ -33094,6 +33104,31 @@ class SampledItemOut(TypedDict, total=False):
     set_id: Required[str]
     memory_id: NotRequired[str]
     memory_key: NotRequired[str]
+
+
+class OriginFigures(TypedDict, total=False):
+    decision_precision: NotRequired["FigureOut"]
+    maker_precision: NotRequired["FigureOut"]
+    owner_precision: NotRequired["FigureOut"]
+    due_precision: NotRequired["FigureOut"]
+    decision_recall: NotRequired["FigureOut"]
+    owner_recall: NotRequired["FigureOut"]
+    lineage_precision: NotRequired["FigureOut"]
+    lineage_recall: NotRequired["FigureOut"]
+
+
+class FigureOut(TypedDict, total=False):
+    hits: NotRequired[int]
+    n: NotRequired[int]
+    value: NotRequired[Optional[float]]
+    ci_low: NotRequired[Optional[float]]
+    ci_high: NotRequired[Optional[float]]
+    state: NotRequired[Literal["pass", "fail", "too_few", "not_measured"]]
+
+
+class SourceFigures(TypedDict, total=False):
+    decision_precision: NotRequired["FigureOut"]
+    decision_recall: NotRequired["FigureOut"]
 
 
 class KnowledgeSuitesDismissDraftsInput(TypedDict, total=False):
@@ -47288,6 +47323,7 @@ class RunCompareRevisionsSuiteCounts(TypedDict, total=False):
 
 
 class RunCompleteInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: Required[str]
     namespace: Required[str]
     user_id: NotRequired[str]
@@ -47348,6 +47384,7 @@ class CommitIn(TypedDict, total=False):
 
 
 class RunCompleteBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     user_id: NotRequired[str]
@@ -47375,6 +47412,9 @@ class RunCompleteBody(TypedDict, total=False):
 
 
 class RunCompleteOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     run_id: Required[str]
     status: Required[Literal["active", "completed", "failed", "cancelled"]]
     duration_ms: Required[int]
@@ -47644,6 +47684,7 @@ class RunGradeProposal(TypedDict, total=False):
 class RunIntentInput(TypedDict, total=False):
     "Record what a run is changing (files, symbols, a diff) and hear of the other active"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -47665,6 +47706,7 @@ class RunIntentInput(TypedDict, total=False):
 class RunIntentBody(TypedDict, total=False):
     "Record what a run is changing (files, symbols, a diff) and hear of the other active"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -47684,6 +47726,9 @@ class RunIntentBody(TypedDict, total=False):
 
 
 class RunIntentOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     audience: NotRequired[Optional[str]]
     recorded: NotRequired[int]
     run_id: Required[str]
@@ -47773,6 +47818,7 @@ class RunListOutput(TypedDict, total=False):
 
 
 class RunProgressInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: Required[str]
     namespace: Required[str]
     user_id: NotRequired[str]
@@ -47794,6 +47840,7 @@ class RunProgressInput(TypedDict, total=False):
 
 
 class RunProgressBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     user_id: NotRequired[str]
@@ -47815,6 +47862,9 @@ class RunProgressBody(TypedDict, total=False):
 
 
 class RunProgressOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     run_id: Required[str]
     state_recorded: NotRequired[bool]
     checks_recorded: NotRequired[int]
@@ -49690,6 +49740,9 @@ class TaskAcceptBody(TypedDict, total=False):
 
 
 class TaskOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     audience: NotRequired[Optional[str]]
     task: Required["TaskPayload"]
     seq: NotRequired[int]
@@ -49810,6 +49863,7 @@ class TaskClaimBody(TypedDict, total=False):
 
 
 class TaskCompleteInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -49822,6 +49876,7 @@ class TaskCompleteInput(TypedDict, total=False):
 
 
 class TaskCompleteBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -49959,6 +50014,7 @@ class TaskDeferBody(TypedDict, total=False):
 
 
 class TaskFailInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -49971,6 +50027,7 @@ class TaskFailInput(TypedDict, total=False):
 
 
 class TaskFailBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -50173,6 +50230,7 @@ class TaskListOutput(TypedDict, total=False):
 
 
 class TaskProgressInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -50184,6 +50242,7 @@ class TaskProgressInput(TypedDict, total=False):
 
 
 class TaskProgressBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -50396,6 +50455,34 @@ class TaskUpdatesOutput(TypedDict, total=False):
     events: Required[list["TaskEventPayload"]]
     next_seq: Required[int]
     waited_ms: Required[int]
+
+
+class TaskWontDoInput(TypedDict, total=False):
+    "Close a task as wont_do with a reason; the owner of an in_progress task sends ``fence``."
+
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    agent: NotRequired[str]
+    task_id: Required[str]
+    reason: Required[str]
+    fence: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class TaskWontDoBody(TypedDict, total=False):
+    "Close a task as wont_do with a reason; the owner of an in_progress task sends ``fence``."
+
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    task_id: Required[str]
+    reason: Required[str]
+    fence: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class TrackerAnswerInput(TypedDict, total=False):

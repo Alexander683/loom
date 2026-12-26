@@ -328,6 +328,9 @@ class _MixedClient:
     calls high) and three tombstoned rows, which bulk_get does not answer: one short, one
     longer than the list preview, one 'high'."""
 
+    # It counts no row left out for per-item items, as a server that answers no count.
+    restricted = None
+
     async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         def entry(key: str, **over: Any) -> dict[str, Any]:
             base = {"memory_key": key, "agent": "a", "user_id": "-", "session_id": "-"}
