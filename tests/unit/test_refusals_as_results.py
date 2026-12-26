@@ -84,11 +84,16 @@ def test_the_text_line_carries_the_next_step() -> None:
     ) == ("TASK_NOT_CLAIMABLE: task is 'triage' Next: the owner accepts it via task.accept")
 
 
+def _assign_person_fields(_: object) -> tuple[str, ...]:
+    return ("profile_digest",)
+
+
 def _fail(
     monkeypatch: pytest.MonkeyPatch,
     e: BaseException,
     listing: Listing | None = None,
     op_name: str = "memory.delete",
+    person_fields: Any = None,
 ) -> tuple[dict[str, Any], list[dict]]:
     events: list[dict] = []
     monkeypatch.setattr(mcp_call, "_emit_mcp_event", lambda *a, **k: events.append(k))
@@ -98,6 +103,8 @@ def _fail(
         name = op_name
         idempotent = True
         read_only = False
+
+    _Op.person_fields = person_fields
 
     out = mcp_outcome._handler_failed(
         e,
@@ -157,7 +164,7 @@ def test_a_handlers_person_field_refusal_says_what_to_do_instead_as_the_gate_doe
     without the way forward the transport's own check of that field names."""
     name = "knowledge.source.worker_assign"
     e = AuthInsufficientError("bound elsewhere", code="OP_NOT_ON_MCP", fields=["profile_digest"])
-    out, events = _fail(monkeypatch, e, op_name=name)
+    out, events = _fail(monkeypatch, e, op_name=name, person_fields=_assign_person_fields)
     shown = out["result"]["structuredContent"]
     instead = mcp_op.person_field_refusal(name, ("profile_digest",))["instead"]
     assert (shown["code"], shown["fields"], shown["instead"]) == (
@@ -176,8 +183,24 @@ def test_a_handlers_person_field_refusal_keeps_the_way_forward_it_names(
     e = AuthInsufficientError(
         "bound elsewhere", code="OP_NOT_ON_MCP", fields=["profile_digest"], instead="Ask again."
     )
-    out, _ = _fail(monkeypatch, e, op_name="knowledge.source.worker_assign")
+    out, _ = _fail(
+        monkeypatch,
+        e,
+        op_name="knowledge.source.worker_assign",
+        person_fields=_assign_person_fields,
+    )
     assert out["result"]["structuredContent"]["instead"] == "Ask again."
+
+
+def test_a_refusal_by_an_op_with_no_person_fields_names_no_way_forward_of_theirs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an op that declares no person fields has its OP_NOT_ON_MCP refusal of a
+    field given the text the person-field tables hold for a field of that name."""
+    e = AuthInsufficientError("not here", code="OP_NOT_ON_MCP", fields=["profile_digest"])
+    out, _ = _fail(monkeypatch, e)
+    assert "instead" not in out["result"]["structuredContent"]
+    assert out["result"]["content"][0]["text"] == "OP_NOT_ON_MCP: not here"
 
 
 def test_a_handlers_refusal_of_a_field_with_no_way_forward_stays_its_own(
