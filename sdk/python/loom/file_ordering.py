@@ -236,7 +236,12 @@ def reports_tie(query: str, owners: Mapping[str, tuple[_Declaration, ...]]) -> b
     methods = owners.get("cmp") or owners.get("partial_cmp")
     return bool(
         methods
-        and re.search(r"\bsort(?:s|ed)?\b.*\b\w+[.-]\d+\b.*\bties?\b", query, re.I)
+        and re.search(
+            r"\bsort(?:s|ed)?\b.*\b\w+[.-]\d+(?:, (?:then |and )?| (?:then|and) )"
+            r"\w+[.-]\d+\b.*\bties?\b",
+            query,
+            re.I,
+        )
         and any(row.path.endswith(".rs") for row in methods)
     )
 

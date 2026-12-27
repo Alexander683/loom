@@ -713,3 +713,23 @@ def test_an_ambiguous_comparison_cannot_fall_back_to_the_type_declaration():
     assert not catalog.source_paths_for(query, expected_commit=_COMMIT)
     view = catalog.with_sources(texts, expected_commit=_COMMIT)
     assert view and not view.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does the results sort in v1.2 resolve timestamp ties?",
+        "Where does the sort for round-1 resolve timestamp ties?",
+    ],
+)
+def test_a_single_version_or_round_is_not_a_reported_order(query: str) -> None:
+    rows, texts = _rows(_SOURCE)
+    path = "src/results.rs"
+    texts[path] = "pub fn sort_results(scores: &mut [Score]) { resolve_timestamp_ties(scores); }\n"
+    rows.append(_file(path, texts[path], ("crate::results::sort_results", "function", 1, 1)))
+    catalog = _listing(rows)
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT)
+    assert view and lazy
+    for target in (view, lazy):
+        assert target.shortlist(query, expected_commit=_COMMIT) == (path,)
