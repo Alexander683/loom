@@ -306,3 +306,92 @@ def test_unindexed_generator_field_cannot_look_like_a_formatter():
     assert caller != _SCAN
     _check((caller, _TOKEN), question)
     _check((caller, _TOKEN), _GENERATE)
+
+
+_EXAMPLE = (
+    "When I pass null to readParcel, the reported type changes between development and production. "
+    "Where is the error with the conversion hint built, and where is that type chosen?"
+)
+_CHAINED = (
+    "Calling readParcel(null) reports a different type in production and development. "
+    "Where is the type determined, and where is the exception with a conversion suggestion created?"
+)
+
+
+@pytest.mark.parametrize(("query", "expected"), [(_EXAMPLE, _PATHS), (_CHAINED, _PATHS[::-1])])
+def test_rejected_parameter_can_name_the_entry_and_the_message(query, expected):
+    _check((_READ, _LABEL), query, expected)
+    # An earlier return for a different type cannot intercept null.
+    alternate = _READ.replace(
+        "  if (", "  if (typeof parcel === 'string') { return parcel }\n  if ("
+    )
+    _check((alternate, _LABEL), query, expected)
+    _check((_READ, _LABEL), query, duplicate=True)
+    _check((_READ, _LABEL), query, offset=1)
+    _check((_READ, _LABEL), query, linked=False)
+
+
+@pytest.mark.parametrize(
+    ("source", "replacement"),
+    [
+        ("readParcel", "ReadParcel"),
+        ("readParcel", "readLetter"),
+        ("null", "undefined"),
+        ("null", "an object"),
+        ("conversion hint", "packaging hint"),
+        ("development and production", "test and development"),
+        ("type chosen", "type hidden"),
+        ("error with", "error without"),
+        ("chosen?", "chosen and where is it logged?"),
+    ],
+)
+def test_all_roles_of_the_failure_must_agree(source, replacement):
+    _check((_READ, _LABEL), _EXAMPLE.replace(source, replacement))
+
+
+@pytest.mark.parametrize(
+    ("caller", "helper"),
+    [
+        (_READ.replace("parcel: unknown", "other: unknown, parcel: unknown"), _LABEL),
+        (_READ.replace("export function", "function"), _LABEL),
+        (_READ.replace("if (", "parcel = other; if ("), _LABEL),
+        (_READ.replace("if (", "if (parcel === null) return; if ("), _LABEL),
+        (_READ.replace("label(parcel)", "label(other)"), _LABEL),
+        (_READ.replace("Try a conversion.", "Conversion failed."), _LABEL),
+        (_READ.replace("Try a conversion.", "Try a different value."), _LABEL),
+        (_READ, _LABEL.replace("'production'", "'test'")),
+        (_READ, _LABEL.replace("detail(value)", "detail(other)")),
+        (_READ, _LABEL.replace("return value ===", "value = other; return value ===")),
+        (_READ, _LABEL.replace("return value ===", "if (!value) return 'other'; return value ===")),
+        (_READ, _LABEL.replace("return value ===", "return other ===")),
+    ],
+)
+def test_an_example_needs_the_first_argument_and_a_mode_dependent_hint(caller, helper):
+    _check((caller, helper), _EXAMPLE)
+
+
+def test_literal_call_must_agree_with_the_supported_parameters():
+    extra = _READ.replace("parcel: unknown", "parcel: unknown, count: number")
+    _check((extra, _LABEL), _CHAINED)
+    _check((extra, _LABEL), _EXAMPLE, _PATHS)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("Try a conversion.", "Do not try a conversion."),
+        ("Try a conversion.", "Try a different value. Conversion failed."),
+        ("${label(parcel)}", "${parcel = other} ${label(parcel)}"),
+    ],
+)
+def test_an_unrelated_hint_or_assignment_is_not_proof(before, after):
+    _check((_READ.replace(before, after), _LABEL), _EXAMPLE)
+
+
+def test_a_parameter_cannot_stand_in_for_the_environment():
+    local = (
+        _LABEL.replace("classify(value: unknown)", "classify(process: unknown)")
+        .replace("typeof value\n", "typeof process\n")
+        .replace("detail(value)", "detail(process)")
+    )
+    _check((_READ, local), _EXAMPLE)
