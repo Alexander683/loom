@@ -147,18 +147,39 @@ declassification, or a rewrite whose label kept none of the replaced row's), the
 version is published without it, and the record history serves it to the readers the
 removal left out. A writer's row that takes a removal after its record was published
 leaves the published active version as it was, as does a build whose record jobs carried
-no label, whose versions carry the defaults, until the record is written again or a
-`loom reconcile` after a restore covers its key (one written since the restore point) and
-sends it again. While the record's head stands, `memory.record.query`, at present and at a
-past time, and `memory.record.history` still leave it out for a reader that row hides:
-they check the head's writer's row too (`pg_records.heads_by_ids`,
-`pg_records.hidden_heads`). The other reads of the projection (the search's records leg,
-the counts, the history of a record no head holds) judge such a version by the label it
-carries, and the decision reads of the history that take no `FINAL`
-(`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`, `_FIRST_VERSIONS`) may
-judge a version `loom reconcile` sent again by the copy sent first until a merge folds the
-two. A restamp copies the label columns of the version it rewrites, so it publishes a
-version this build did not label with the defaults it carries.
+no label, whose versions carry the defaults, until the record is written again, the
+record relabel below reaches its head, or a `loom reconcile` after a restore covers its
+key (one written since the restore point) and sends it again. While the record's head
+stands, `memory.record.query`, at present and at a past time, and `memory.record.history`
+still leave it out for a reader that row hides: they check the head's writer's row too
+(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). The other reads of the projection
+(the search's records leg, the counts, the history of a record no head holds) judge such a
+version by the label it carries, and the decision reads of the history that take no
+`FINAL` (`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`,
+`_FIRST_VERSIONS`) may judge a version `loom reconcile` sent again by the copy sent first
+until a merge folds the two. A restamp copies the label columns of the version it
+rewrites, so it publishes a version this build did not label with the defaults it carries.
+
+The record relabel walks every head once, so the versions published before the build that
+labels record versions, and those published before their writer's row took or lost a
+removal, take their writer's row's label without waiting for a write. The
+`record_relabel` worker starts it once every live process runs migration 477 or later
+(`records_boot.RECORD_LABELS_MIGRATION`), the first file after the build that sends the
+label beside the record rows: a publisher below it would send a relabelled row again with
+the defaults at the same version, which `FINAL` keeps as the last insert. Each pass reads
+heads in pages of 1,000 in (org, namespace, record id) order, the order of the
+`records_id` key, and sends again at its own version each head whose projection holds that
+version active with other label columns than its writer's row, as `loom reconcile` does
+(`records_boot.relabel_page`; `records_copy.republish` reads each again under its key's
+record lock and sends it only when no write replaced it). After each page the pass records
+its cursor in the walk's row of `loom.mode_step_passes` (`records_relabelled`); the page
+that finds no head past it marks the row passed, and from then on a pass reads nothing. A
+pass starts no page with less than a minute left, a restarted pass goes on from the cursor,
+and a page read twice sends only a head whose row still differs. The heads of an org that
+takes no work (suspended, deleting or deleted) are skipped, so a suspended org's versions
+keep their published label until each is written again, and a shut cell gate holds the
+walk at its cursor. A writer's row that takes or loses a removal after the walk passed its
+head leaves that head's version as it was, as above.
 
 Under the ClickHouse authority a record carries its label columns itself, and a record
 write at a key stores the removals of its writer's memory row there on the record and its

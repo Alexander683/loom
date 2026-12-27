@@ -879,3 +879,49 @@ async def test_the_reconcile_makes_each_writers_head_the_active_record_of_its_ke
         replaced: "superseded",
     }
     assert await records_boot.reconcile_after_restore(after, apply=False, ch=client) == (0, 0)
+
+
+async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_label(
+    stores: str, ch_client: Any
+) -> None:
+    """A head published with the defaults whose writer's row took a removal since is sent
+    again at its own version with that row's label, its field rows too, and every other
+    column as it was; a head its projection row already labels as its writer's row is not
+    sent, and once the walk's pages have read every head a page sends nothing."""
+    org = unique_org("recrelabel")
+    await _schema(org)
+    drifted = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
+    await h.handle_memory_record_write(_write(org, name="Beta", rating="4"))
+    key = await pg.fetchval(
+        "SELECT memory_key FROM loom.records WHERE org = $1 AND record_id = $2::uuid",
+        org,
+        drifted.record_id,
+    )
+    removal = ["hr#3:default_label"]
+    await _live_row(org, key, "agent-1", "vendor", reach_removed=removal)
+    by_id = (
+        "SELECT * FROM loom.memory_records FINAL WHERE org = {org:String} "
+        "AND record_id = {rid:UUID}"
+    )
+    (before,) = ch_client.query(
+        by_id, parameters={"org": org, "rid": drifted.record_id}
+    ).named_results()
+    client = ch.get_client()
+    page = await records_boot.relabel_page(records_copy.HEADS_START, [], ch=client)
+    assert (page.read, page.sent, page.skipped, page.held) == (2, 1, 0, False)
+    assert (await _publish()).completed == 1
+    (after,) = ch_client.query(
+        by_id, parameters={"org": org, "rid": drifted.record_id}
+    ).named_results()
+    assert after == before | {"reach_removed": removal}
+    fields = _query(
+        ch_client,
+        "SELECT field_name, version, reach_removed FROM loom.memory_record_fields FINAL "
+        "WHERE org = {org:String} AND record_id = {rid:UUID} ORDER BY field_name",
+        org=org,
+        rid=drifted.record_id,
+    )
+    assert fields and all(v == before["version"] and r == removal for _, v, r in fields)
+    assert await records_boot.relabel_page(page.last or [], [], ch=client) == (0, 0, 0, None, False)
+    again = await records_boot.relabel_page(records_copy.HEADS_START, [], ch=client)
+    assert (again.read, again.sent) == (2, 0)

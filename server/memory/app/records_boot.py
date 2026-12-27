@@ -1,6 +1,8 @@
 """The first boot's steps `heads_copied:records` and `heads_copied:record_fields` under
-the Postgres authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`), and `loom
-reconcile`'s repair of the record heads after a restore (`reconcile_after_restore`).
+the Postgres authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`), `loom
+reconcile`'s repair of the record heads after a restore (`reconcile_after_restore`), and
+the pages of the one-time relabel of the heads the `record_relabel` worker runs
+(`relabel_page`).
 
 The first step makes each head's newest active ClickHouse record the head (one a key, or
 one a writer for `pg_records.PER_WRITER`) and closes the head's other active records in a
@@ -13,11 +15,13 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from itertools import groupby
-from typing import Any
+from operator import itemgetter
+from typing import Any, Final, NamedTuple
 
-from server.core import label_scope, mode_steps, pg
+from server.core import label_scope, mode_steps, org_registry, pg
 from server.core.datetimes import naive_utc_now_seconds
 from server.erasure.domain.scopes import Unfinished
 from server.memory.store import next_version, pg_records, records_copy
@@ -185,21 +189,12 @@ def _repairs(
     """The heads the projection holds no active row of, each with the newest version it
     holds of that record; the closed versions of its active rows no head holds, each with
     the record id of the head it would have (`pg_records.head_key`; None for none); and
-    the heads it holds an active row of at their version whose label columns differ from
-    their writer's row's (`Prior.label`): a version published before this build, or
-    before that row took a removal. The repair checks each again under the key's lock."""
-    shown = {str(r["record_id"]): r for r in active}
+    the heads `relabelled` names. The repair checks each again under the key's lock."""
+    shown = {str(r["record_id"]) for r in active}
     stale = [
         (head, newest.get(head.record["record_id"], 0))
         for head in heads.values()
         if head.record["record_id"] not in shown
-    ]
-    relabelled = [
-        head
-        for head in heads.values()
-        if (row := shown.get(head.record["record_id"])) is not None
-        and int(row["version"]) == head.record["version"]
-        and label_scope.carried(row) != label_scope.carried(head.label or {})
     ]
     now = naive_utc_now_seconds()
     closing: list[tuple[dict[str, Any], str | None]] = []
@@ -218,4 +213,81 @@ def _repairs(
             now=now,
         )
         closing.append((shut, head.record["record_id"]))
-    return stale, closing, relabelled
+    return stale, closing, relabelled(heads, active)
+
+
+def relabelled(
+    heads: dict[tuple[str, ...], pg_records.Prior], active: list[dict[str, Any]]
+) -> list[pg_records.Prior]:
+    """The heads the projection holds an active row of at their version whose label
+    columns differ from their writer's row's (`Prior.label`): a version published before
+    the build that labels record versions, or before that row took or lost a removal."""
+    shown = {str(r["record_id"]): r for r in active}
+    return [
+        head
+        for head in heads.values()
+        if (row := shown.get(head.record["record_id"])) is not None
+        and int(row["version"]) == head.record["version"]
+        and label_scope.carried(row) != label_scope.carried(head.label or {})
+    ]
+
+
+# The record of the one-time relabel of the heads in `loom.mode_step_passes`.
+RELABEL_STEP: Final = "records_relabelled"
+# The first migration whose every build publishes a record version's label beside its rows
+# (the `label` entry of a `record.publish` job), which came with no migration of its own:
+# schemas/migrations/477_kept_sides_gate.sql is the first file after it. A publisher below
+# it sends a relabel's rows with the defaults at the same version, which `FINAL` keeps as
+# the last insert, so the relabel waits until every live process runs it.
+RECORD_LABELS_MIGRATION: Final = 477
+
+
+class RelabelPage(NamedTuple):
+    """What one page of the relabel did: the heads it read, those it sent again and those
+    of an org that takes no work it skipped; the cursor to go on from, None once no head
+    was left past the one it started at; and whether a shut cell gate held it at that
+    cursor before the page's end."""
+
+    read: int
+    sent: int
+    skipped: int
+    last: list[str] | None
+    held: bool = False
+
+
+async def relabel_page(after: Sequence[str], refused: Collection[str], *, ch: Any) -> RelabelPage:
+    """One page of the relabel: the next heads past `after` (org, namespace, record id;
+    `records_copy.heads_page`), and each of them `relabelled` names sent again at its
+    version with its field rows and its writer's label (`records_copy.republish`, which
+    checks it again under the key's record lock). The heads of an org `refused` leaves out
+    (`org_registry.takes_work`: suspended, deleting or deleted) are skipped, and a shut cell
+    gate holds the page before the namespace it reached."""
+    rows = await records_copy.heads_page(after)
+    if not rows:
+        return RelabelPage(0, 0, 0, None)
+    last, sent, skipped = list(after), 0, 0
+    for (org, namespace), group in groupby(rows, key=itemgetter("org", "namespace")):
+        part = list(group)
+        if org_registry.takes_work(org, refused):
+            sent += await _relabel(org, namespace, part, ch=ch)
+        elif org_registry.gate_shut():
+            return RelabelPage(len(rows), sent, skipped, last, held=True)
+        else:
+            skipped += len(part)
+        last = [org, namespace, part[-1]["record_id"]]
+    return RelabelPage(len(rows), sent, skipped, last)
+
+
+async def _relabel(org: str, namespace: str, part: list[dict[str, Any]], *, ch: Any) -> int:
+    """Send again each head of `part`, one namespace's heads of a page, that `relabelled`
+    names; the heads sent. The heads of their keys outside the page (another writer's, for
+    a schema of `pg_records.PER_WRITER`) are left to their own page."""
+    keys = sorted({(r["schema_name"], r["memory_key"]) for r in part})
+    ids = {r["record_id"] for r in part}
+    heads = await records_copy.heads_of_keys(org, namespace, keys)
+    active = await records_copy.active_of_keys(org, namespace, keys, ch=ch)
+    due = [h for h in relabelled(heads, active) if h.record["record_id"] in ids]
+    if not due:
+        return 0
+    sent, _ = await records_copy.republish(org, namespace, (), (), due)
+    return sent

@@ -23781,6 +23781,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_backup_groups.py` and `tests/unit/test_backup_cli.py` check N's side;
      the mixed-version gate does not check this rule.
 
+967. **Under the Postgres authority each record head whose projection shows its version
+     with other label columns than its writer's row is sent again once, after every live
+     process publishes record labels** (no migration; a `loom.mode_step_passes` row,
+     `records_relabelled`; [labels](labels.md#every-rewrite-carries-them)). N's
+     `record_relabel` worker waits while any live process runs below migration 477
+     (`records_boot.RECORD_LABELS_MIGRATION`), or while the fleet cannot be read: every
+     build at or above it sends a record's label beside its rows (rule 952), and a
+     publisher below it decodes a relabel job without the label and inserts the row again
+     with the defaults at the same version, which `FINAL` keeps as the last insert. An N-1
+     at or above 477 serving beside N does not hold the walk back, since its publish loop
+     sends N's relabel jobs with their label as N's does. N-1 runs no walk and reads no row
+     of `loom.mode_step_passes` but those of the steps it names, so the walk's row is
+     nothing to it. **Rollback**: the versions N sent keep their label columns, which N-1
+     reads, and the walk's row stays as it stands, so N goes on from its cursor once it
+     serves again. A rollback below migration 477 holds the walk where it is; a relabel job
+     such a build claims lands with the defaults, as rule 952 says of its jobs, and the walk
+     does not read that head again. `tests/unit/test_record_relabel.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
