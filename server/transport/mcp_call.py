@@ -607,7 +607,7 @@ async def _call_tool(
 
         # Set before the replay gate and the handler: a replay's span needs the
         # tenant's tags for erasure, and the handler's provider spans read this identity.
-        span_identity = _stamp_span_identity(call, input_obj)
+        span_identity = _stamp_call_span(call, input_obj)
 
         # Read only for an admitted caller; an answer by a row's id needs its namespace's role.
         replay, idem_scope, idem_body_hash = await _idempotency_gate(call, name, client_idem_key)
@@ -631,11 +631,10 @@ async def _call_tool(
             return await _handled_within_budget(call, name, input_obj, (idem_scope, idem_body_hash))
 
 
-def _stamp_span_identity(call: _AdmittedCall, input_obj: BaseModel) -> dict[str, Any] | None:
-    """Stamp the admitted call's identity on its spans with capture off, and return it; None
-    when it could not be built."""
+def _stamp_call_span(call: _AdmittedCall, input_obj: BaseModel) -> dict[str, Any] | None:
+    """Tag the span with the admitted tenant and the input carrying the session run."""
     try:
-        span_identity = _span_identity(
+        identity = _span_identity(
             call.op,
             input_obj,
             call.auth,
@@ -645,14 +644,12 @@ def _stamp_span_identity(call: _AdmittedCall, input_obj: BaseModel) -> dict[str,
             org=call.rl_org,
             namespace=call.rl_ns,
         )
-        otel.set_loom_attributes(**span_identity, capture_level="off")
+        otel.set_loom_attributes(**identity, capture_level="off")
     except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
-        # The identity could not be built: capture nothing, and name the op so its
-        # spans stay findable. Its model calls name no org, so they skip the model
-        # caches and refuse.
+        # Leave capture off. Model calls without an org skip the caches and refuse.
         genai.set_identity(operation=call.op.name, capture_level="off")
         return None
-    return span_identity
+    return identity
 
 
 async def _handled_within_budget(
