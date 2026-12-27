@@ -1915,51 +1915,46 @@ def _inherited_refusal(
     term: Mapping[str, Any],
 ) -> _Stop | None:
     """How the command words a refusal of the action `body` sends over `term` as read,
-    None to raise it as the server words it: a refusal that leaves nothing to do exits 0,
-    a `follow` of a hidden copy names the `unhide` it needs first, `hide` or `unhide` of
-    the namespace's own term names its `retire` or `restore`, a
-    memory-facts change of a pending copy names the commands that accept or drop it (after
-    the `unhide` of a hidden one), a term past the namespace's live terms names the limit,
-    and a spelling one of its own terms holds is noted with that term's retire."""
+    None to raise it as the server words it: a refusal that leaves nothing to do exits 0, a
+    `follow` of a hidden copy names the `unhide` it needs first, `hide` or `unhide` of the
+    namespace's own term names its `retire` or `restore`, a memory-facts change of a pending
+    copy names the commands that accept or drop it (after the `unhide` of a hidden one), a
+    term past the namespace's live terms names the limit, and a spelling one of its own
+    terms holds is noted with that term's retire."""
     detail = e.detail or {}
     reason, name, namespace = str(detail.get("reason") or ""), str(body["name"]), agent.namespace
     words = {"name": _line(name), "namespace": _line(namespace)}
-    session = cli_output.session_words(args)
+    session, kind = cli_output.session_words(args), ["--kind", str(body["kind"])]
+
+    def command(verb: str, *flags: str) -> str:
+        argv = ["loom", "ontology", verb, name, *kind, *flags]
+        return cli_output.printed_command(argv, session, [*_where(agent), "--apply"])
+
     # The server refuses the follow of any hidden term as `not_copied`; a hidden copy still
     # has one to drop once shown.
     if reason == "not_copied" and term.get("hidden") and term.get("copy_of"):
-        kind, scope = ["--kind", str(body["kind"])], [*_where(agent), "--apply"]
-        unhide = ["loom", "ontology", "unhide", name, *kind]
-        follow = ["loom", "ontology", "follow", name, *kind]
         return _Stop(
             1,
             f"{words['name']} is a hidden copy in {words['namespace']}; show it with "
-            f"`{cli_output.printed_command(unhide, session, scope)}`, then follow with "
-            f"`{cli_output.printed_command(follow, session, scope)}`",
+            f"`{command('unhide')}`, then follow with `{command('follow')}`",
         )
     if (nothing := _INHERITED_NOTHING.get(reason)) is not None:
         return _Stop(0, nothing.format(**words))
     if full := _entries_max(detail, namespace):
         return _Stop(1, full)
     if reason == "not_inherited" and (verb := _OWN_TERM_COMMAND.get(str(body["action"]))):
-        argv = ["loom", "ontology", verb, name, "--kind", str(body["kind"])]
-        command = cli_output.printed_command(argv, session, [*_where(agent), "--apply"])
         own = f"{words['name']} is {words['namespace']}'s own term"
-        return _Stop(1, f"{own}; {verb} it with `{command}`")
+        return _Stop(1, f"{own}; {verb} it with `{command(verb)}`")
     if reason == "pending_copy":
-        kind, scope = ["--kind", str(body["kind"])], [*_where(agent), "--apply"]
-        accept = ["loom", "ontology", "set", name, *kind, "--status", "accepted"]
-        follow = ["loom", "ontology", "follow", name, *kind]
         steps = (
-            f"accept it with `{cli_output.printed_command(accept, session, scope)}`, or drop "
-            f"the copy with `{cli_output.printed_command(follow, session, scope)}`, first"
+            f"accept it with `{command('set', '--status', 'accepted')}`, or drop the copy "
+            f"with `{command('follow')}`, first"
         )
         if term.get("hidden"):
-            unhide = ["loom", "ontology", "unhide", name, *kind]
             return _Stop(
                 1,
                 f"{words['name']} is a hidden pending copy in {words['namespace']}; show it "
-                f"with `{cli_output.printed_command(unhide, session, scope)}`, then {steps}",
+                f"with `{command('unhide')}`, then {steps}",
             )
         return _Stop(1, f"{words['name']} is pending in {words['namespace']}; {steps}")
     if note := _retire_note(args, agent, detail):
