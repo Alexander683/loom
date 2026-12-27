@@ -827,12 +827,11 @@ bot's writes from them. For a bot:
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
   with reason `run_label_unavailable` on each read, a write's dry run (`dry_run=true`)
   included, and nothing the read found. Retry after `Retry-After`; `loom doctor` names the
-  cause. A call that writes is refused only before
-  it writes; once it has written, its run is marked incomplete and its reply is served.
+  cause. A call that writes is refused only before it writes; once it has written, its run
+  is marked incomplete and its reply is served.
 - A read's answer, a dry run's included, that holds more items than Loom reads to record
   its namespaces is refused 422 `SCOPE_TOO_LARGE` with reason `answer_too_large`, on every
-  resend: ask for fewer items,
-  with a lower limit or a narrower scope.
+  resend: ask for fewer items, with a lower limit or a narrower scope.
 
 ### Declaring what a write came from
 

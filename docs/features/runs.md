@@ -1250,9 +1250,9 @@ and the one the call addressed, else those its items name. A call that served an
 whose namespace could not be read stores no answer unless it writes (a write's dry run
 does not), so its resend runs again and marks its run incomplete again; a content write's
 answer is stored all the same, since running its resend would write a second time. The
-record is one waited insert that every ClickHouse replica can read (`loom.run_reads`, or its Postgres twin
-under the Postgres authority). It is kept so a run's writes are labelled with what the
-run read ([labelling a write from its run](#labelling-a-write-from-its-run)).
+record is one waited insert that every ClickHouse replica can read (`loom.run_reads`, or
+its Postgres twin under the Postgres authority). It is kept so a run's writes are labelled
+with what the run read ([labelling a write from its run](#labelling-a-write-from-its-run)).
 
 - **The run.** A request's reads go under the run its `X-Loom-Run-Id` header names, else
   under its MCP session's run, when that run belongs to the caller's run family: the
