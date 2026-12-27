@@ -21,7 +21,8 @@ from server.identity.domain.vocabulary_fold import key_text, stored_key
 # says so (`shadow_checked`).
 REACH_SPELLINGS_MAX: Final = 200_000
 # The namespaces a reach names per list; the rest are counted.
-REACH_NAMES_MAX: Final = 50  # not a setting: the namespaces one list of an answer names
+# not a setting: the wire's NamespaceSample.names holds up to 50; total counts them all
+REACH_NAMES_MAX: Final = 50
 
 Change = Literal["add", "change", "retire", "use", "stop", "hide", "show"]
 
