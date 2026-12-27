@@ -273,11 +273,7 @@ class FileCatalog:
                 if len(set(owners)) != len(parts):
                     return ()
                 return _locations(query, tuple(owners))
-        if (
-            response_header(query, self)
-            or reports_tie(query, self._owners)
-            or needs_copy(query, self)
-        ):
+        if response_header(query, self) or reports_tie(query, self._owners):
             return ()
         anchors = _ordered_anchors(query)
         if self._unresolved_definitions(parts, anchors):
@@ -300,6 +296,8 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
+        if needs_copy(query, self):
+            return ()
         answer = _locations(query, match(self._modules, query)) or _locations(
             query, connected(query, (), self._owners, self._links)
         )

@@ -225,3 +225,27 @@ def test_a_module_cannot_establish_ownership_when_both_impls_are_missing():
     texts = _TEXTS | {_POOL: _STORAGE.partition("impl Clone")[0]}
     assert not _check(texts)
     assert not _catalog(texts).source_paths_for(_REQUEST, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where are crate::from::clone and crate::to::copy defined?",
+        "Where are crate::from::clone and crate::to::copy implemented?",
+        "Show crate::from::clone and crate::to::copy",
+    ],
+)
+def test_explicit_function_names_take_precedence_over_module_matches(query):
+    sources = {
+        "src/lib.rs": "mod from;\nmod to;\n",
+        "src/from.rs": "pub fn clone() {}\n",
+        "src/to.rs": "pub fn copy() {}\n",
+    }
+    catalog = _catalog(sources)
+    eager = catalog.with_sources(sources, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(
+        lambda *_: pytest.fail("unexpected source read"), expected_commit=_HEAD
+    )
+    for source in (catalog, eager, lazy):
+        assert source
+        assert source.shortlist(query, expected_commit=_HEAD) == ("src/from.rs", "src/to.rs")
