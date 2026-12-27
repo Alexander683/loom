@@ -291,7 +291,9 @@ The backend refuses a claimed source before a tool is listed or called, and the 
 is the turn's last commit. A claim across the org offers a source only in a namespace the
 caller's token writes, and an agent's token holds the writer role on its own namespace
 unless an administrator revoked the agent's grant there or lowered it to viewer, so the
-server takes that commit. The refusal is one of:
+server takes that commit. A source whose writer check could not be verified because a read
+it needed failed is not offered, and the claim notes `identity: claim_writer_unverified`
+in `degraded`. The refusal is one of:
 
 - `tool_not_allowed`: a `ref` outside the allow-list, a `ref` that is not a lower-case
   letter or digit followed by at most 31 lower-case letters, digits or `-` (the stricter

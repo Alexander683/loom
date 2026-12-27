@@ -83,6 +83,15 @@ class _Unknown(Enum):
 
 _UNKNOWN_GRANT = _Unknown.GRANT
 
+
+class _Unread(Enum):
+    """A read that failed, kept so that a gate does not ask again."""
+
+    CREATOR = "unread"
+
+
+_UNREAD_CREATOR = _Unread.CREATOR
+
 # The most a delegated token's own role counts for on a restricted namespace.
 DELEGATED_RESTRICTED_CAP = Role.WRITER
 
@@ -2273,7 +2282,7 @@ class CachedGate:
         self.provisioned = provisioned
         self.hides_answer = hides_answer
         self._maps: dict[str, GrantMap] = {}
-        self._inherited: str | None | _Unknown = _UNKNOWN_GRANT
+        self._inherited: str | None | _Unknown | _Unread = _UNKNOWN_GRANT
 
     async def grants(self, subject: str | None = None) -> GrantMap:
         """The grant map of `subject` (the token's own by default)."""
@@ -2376,7 +2385,8 @@ class CachedGate:
 
     async def _grant_role(self, namespace: str) -> Role | None:
         """`_lookup_grant`: the subject's live grant, else the inheriting creator's. The
-        creator is kept once read; a read that failed is noted and asked again."""
+        creator is read once per gate, and a read that failed is kept too: every check that
+        needs the creator is then noted unread (`note_unreadable`), with no second read."""
         from server.auth.service_accounts import inheriting_creator
 
         role = rank_role((await self.grants()).rank(namespace) or 0)
@@ -2384,9 +2394,10 @@ class CachedGate:
             return role
         if self._inherited is _UNKNOWN_GRANT:
             creator, unread = await noting_failures(inheriting_creator(self.org, self.auth.subject))
-            if unread:
-                return None
-            self._inherited = creator
+            self._inherited = _UNREAD_CREATOR if unread else creator
+        if self._inherited is _UNREAD_CREATOR:
+            note_unreadable()
+            return None
         if not self._inherited:
             return None
         return rank_role((await self.grants(self._inherited)).rank(namespace) or 0)

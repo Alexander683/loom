@@ -1286,8 +1286,8 @@ def test_a_cached_gate_refusal_after_the_creator_read_failed_is_the_server_s(
 ) -> None:
     """The gate reads a bot's inheriting creator before it asks `check_authorized`: a
     refusal after that read failed is unverified too, as the gate's own grant lookup
-    makes it. A failed read is not kept as "no creator": the gate's next check reads
-    again, and its refusal is unverified as well."""
+    makes it. A failed read is kept as unread, never as "no creator": the gate's next
+    check reads nothing again, and its refusal is unverified as well."""
     from types import SimpleNamespace
 
     from server.auth import authz, fail_closed
@@ -1326,7 +1326,7 @@ def test_a_cached_gate_refusal_after_the_creator_read_failed_is_the_server_s(
         return admitted, again, fail_closed.answered_unverified()
 
     assert asyncio.run(_check()) == (False, None, True)
-    assert reads == ["sa:o:bot", "sa:o:bot"]
+    assert reads == ["sa:o:bot"]
 
 
 def test_a_5xx_while_mcp_computes_the_caller_s_defaults_is_ledgered(monkeypatch) -> None:
@@ -1692,6 +1692,17 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # whose check cannot be verified is left out and named in `degraded`
         # (`identity: mark_namespaces_unverified`, no namespace).
         ("server/knowledge/app/marks_read.py", "_namespace_reader", never),
+        # (the sources a worker's claim finds assigned to it, by the namespace's writer
+        # check: `identity: claim_writer_unverified`)
+        ("server/knowledge/app/source_worker_turns.py", "_writer_gate", never),
+        ("server/knowledge/app/source_worker_turns.py", "may_write", never),
+        # (a skill listing's fan-out under the default scope, `identity:
+        # skill_fanout_unverified`; the namespace the call names marks)
+        ("server/identity/app/skills.py", "reach", never),
+        ("server/identity/app/skills.py", "holds", never),
+        # (the namespaces an org-wide `learnings.quality` finds holding private candidates:
+        # `identity: candidate_admin_unverified`; a named namespace marks)
+        ("server/memory/app/learning_access.py", "private_candidates_visible_in", never),
         # A linked document a read names is served either way; this picks whether its
         # address is shown. An unread grant keeps a frontmatter link's stored edge or warns,
         # and a write field's check answers a retryable 503 (`verified`).
@@ -1789,7 +1800,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/identity/app/caller_home.py", "_gate_view", never),
         # (a gate whose caller hears the failed read itself: the consent page's 503, the
         # accessible list's 503 and `namespace.list_mine`'s `token_roles_unread`, both
-        # through `noting_failures`, and the assistant's role `unknown`)
+        # through `noting_failures`, and the assistant's role line, which says `unknown`
+        # for a verdict of None)
         ("server/auth/consent.py", "offered", never),
         ("server/identity/app/namespace_membership.py", "_accessible_roles", never),
         ("server/identity/app/namespace_membership.py", "_held_roles", never),
@@ -1810,6 +1822,69 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/dedup.py", "handle_memory_lineage", never),
         ("server/memory/app/proposal_sources.py", "_learnings", never),
     }
+
+
+@pytest.mark.parametrize(
+    ("read", "note"),
+    [
+        ("skill_fanout", "identity: skill_fanout_unverified"),
+        ("quality", "identity: candidate_admin_unverified"),
+        ("claim", "identity: claim_writer_unverified"),
+    ],
+)
+def test_a_cached_gate_over_namespaces_loom_finds_notes_a_check_it_could_not_verify(
+    read: str, note: str, monkeypatch
+) -> None:
+    """A skill listing's fan-out, an org-wide quality rollup's namespaces and a worker
+    claim's sources are found by Loom: one whose gate check could not be verified is left
+    out, noted in `degraded` naming no namespace, and the request stays the caller's. The
+    same check of a namespace the call names marks it the server's."""
+    from server.auth import authz, fail_closed
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import request_work
+    from server.identity.app import skills
+    from server.knowledge.app import source_worker_turns
+    from server.memory.app import learning_access
+    from server.observability import degradations
+
+    async def _check(self: Any, auth: Any, namespace: str, role: Any, administers: bool) -> None:
+        if namespace == "open":
+            return
+        fail_closed.note_unreadable()  # a read the check needed failed
+        raise PermissionError(namespace)
+
+    monkeypatch.setattr(authz.CachedGate, "_check", fail_closed.marks_unverified(_check))
+    eve = AuthInfo(
+        subject="eve", org="o", namespaces=("*",), roles=(Role.WRITER,), is_service_account=False
+    )
+
+    async def _found() -> Any:
+        if read == "skill_fanout":
+            return (await skills.reach("o", ["open", "shut"], found=["shut"]))[0]
+        if read == "quality":
+            return await learning_access.private_candidates_visible_in(
+                "o", ["open", "shut"], found=True
+            )
+        may_write = source_worker_turns._writer_gate("o")
+        return [ns for ns in ("open", "shut") if await may_write(ns)]
+
+    async def _named() -> Any:
+        if read == "skill_fanout":
+            return (await skills.reach("o", ["shut"]))[0]
+        return await learning_access.private_candidates_visible_in("o", ["shut"])
+
+    async def _run(ask: Any) -> tuple[Any, list[str], bool]:
+        set_current_auth(eve)
+        request_work.begin()
+        with degradations.scoped():
+            answer = await ask()
+            noted = degradations.current()
+        return answer, noted, fail_closed.answered_unverified()
+
+    assert asyncio.run(_run(_found)) == (["open"], [note], False)
+    if read != "claim":  # a claim names no namespace
+        assert asyncio.run(_run(_named)) == ([], [], True)
 
 
 @pytest.mark.parametrize("gate", ["readable_subset", "readable_namespaces", "restricted_hidden"])

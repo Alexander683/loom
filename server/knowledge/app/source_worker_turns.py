@@ -276,7 +276,7 @@ from server.memory.app import labels as write_labels
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import lineage
 from server.memory.domain.labels import LabelSet
-from server.observability import audit, metrics
+from server.observability import audit, degradations, metrics
 from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
@@ -524,14 +524,20 @@ def _writer_gate(org: str) -> Callable[[str], Awaitable[bool]]:
     the transport requires of a turn's commit there. One gate answers for a claim
     (`authz.CachedGate`): it reads the caller's grants once, and each namespace is
     decided once, however many of the caller's sources it holds. A role the gate cannot
-    confirm is not held, and grants that cannot be read refuse the claim (503)."""
+    confirm is not held, and grants that cannot be read refuse the claim (503). The
+    sources are the ones Loom finds assigned to the worker: one whose check could not be
+    verified is passed over and noted (`identity: claim_writer_unverified`), naming no
+    namespace, and the claim answers without it."""
     auth = current_auth()
     gate = authz.CachedGate(auth, org) if auth is not None else None
     verdicts: dict[str, bool] = {}
 
     async def may_write(namespace: str) -> bool:
         if namespace not in verdicts:
-            verdicts[namespace] = gate is not None and await gate.admits(namespace, Role.WRITER)
+            verdict = gate is not None and await gate.verdict(namespace, Role.WRITER)
+            if verdict is None:
+                degradations.partial("identity", "claim_writer_unverified")
+            verdicts[namespace] = bool(verdict)
         return verdicts[namespace]
 
     return may_write

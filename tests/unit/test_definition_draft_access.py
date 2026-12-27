@@ -96,11 +96,11 @@ async def test_quality_counts_private_drafts_only_where_the_caller_administers(
     async def scope(org: str) -> Any:
         return context.OrgScopeFilter(accessible=True, where="", params={})
 
-    async def admits(self: Any, namespace: str, role: Role) -> bool:
+    async def verdict(self: Any, namespace: str, role: Role, **_: Any) -> bool:
         return namespace == "one" and role == Role.ADMIN
 
     monkeypatch.setattr(context, "resolve_org_scope", scope)
-    monkeypatch.setattr(CachedGate, "admits", admits)
+    monkeypatch.setattr(CachedGate, "verdict", verdict)  # the org-wide rollup asks it
 
     class Store:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

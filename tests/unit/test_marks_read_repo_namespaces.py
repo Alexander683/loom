@@ -119,7 +119,8 @@ async def test_auth_off_asks_the_gate_for_each_namespace(
     pages: _Pages, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when, with auth off, a namespace is kept without the gate's own rules
-    (`row_reach`) admitting it at viewer, or a refusal it could not verify keeps one."""
+    (`row_reach`) admitting it at viewer, or a refusal it could not verify keeps one or
+    goes unnoted."""
     asked: list[tuple[str, str, Role]] = []
     answers = {"docs": True, "secret": False, "team": True, "unverified": None}
 
@@ -130,7 +131,9 @@ async def test_auth_off_asks_the_gate_for_each_namespace(
     monkeypatch.setattr(marks_read, "current_auth", lambda: None)
     monkeypatch.setattr(marks_read, "row_reach", reach)
     pages.namespaces = sorted(answers)
-    assert await _repo() == ["docs", "team"]
+    with degradations.scoped():
+        assert await _repo() == ["docs", "team"]
+        assert degradations.current() == ["identity: mark_namespaces_unverified"]
     assert asked == [("acme", ns, Role.VIEWER) for ns in pages.namespaces]
 
 

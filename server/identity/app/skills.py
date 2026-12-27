@@ -64,7 +64,7 @@ import copy
 import functools
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -146,6 +146,7 @@ from server.identity.store import skills as repo
 from server.memory.app import recall_credit
 from server.memory.app.read_receipts import note_skill, records_receipts
 from server.memory.domain.okf_bundle import split_frontmatter
+from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.operations.arguments import CARRIED_KEYS, known_fields
 from server.settings import settings
@@ -438,7 +439,12 @@ class _Team(NamedTuple):
 
 
 async def reach(
-    org: str, namespaces: Sequence[str], *, admin: bool = False, hides_answer: bool = True
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    admin: bool = False,
+    hides_answer: bool = True,
+    found: Collection[str] = (),
 ) -> tuple[list[str], set[str], set[str]]:
     """Those of `namespaces` the caller may read, in order, those of them the caller may
     write to and, when `admin` asks, those of `namespaces` it administers: empty when it
@@ -448,7 +454,9 @@ async def reach(
     reads the org's repository registry once when it asks about two or more namespaces
     (`repositories_read_once`). With sign-in off every namespace is the one user's. A
     check that could not be verified answers no and marks the request the server's, unless
-    `hides_answer` is False (`authz.CachedGate`)."""
+    `hides_answer` is False (`authz.CachedGate`) or the namespace is one of `found`, which
+    Loom found itself (a listing's fan-out): one of those is noted instead
+    (`identity: skill_fanout_unverified`), naming no namespace."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
@@ -456,13 +464,25 @@ async def reach(
 
     auth = current_auth()
     if auth is None:
-        found = [] if settings.auth_actually_required() else list(namespaces)
-        return found, set(found), set(found) if admin else set()
+        every = [] if settings.auth_actually_required() else list(namespaces)
+        return every, set(every), set(every) if admin else set()
     gate = CachedGate(auth, org, hides_answer=hides_answer)
+    unverified = False
+
+    async def holds(ns: str, role: Role) -> bool:
+        nonlocal unverified
+        if ns not in found:
+            return await gate.admits(ns, role)
+        verdict = await gate.verdict(ns, role)
+        unverified |= verdict is None
+        return bool(verdict)
+
     with repositories_read_once(namespaces):
-        readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
-        writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
-        administered = {ns for ns in namespaces if admin and await gate.admits(ns, Role.ADMIN)}
+        readable = [ns for ns in namespaces if await holds(ns, Role.VIEWER)]
+        writable = {ns for ns in readable if await holds(ns, Role.WRITER)}
+        administered = {ns for ns in namespaces if admin and await holds(ns, Role.ADMIN)}
+    if unverified:
+        degradations.partial("identity", "skill_fanout_unverified")
     return readable, writable, administered
 
 
@@ -538,7 +558,10 @@ def listed_row(namespace: str, name: str, rows: Sequence[Row], *, writer: bool) 
 
 async def _team_rows(input: SkillListInput) -> _Team:
     split = await namespaces_to_search(input.org, input.namespace, input.namespace_scope)
-    readable, writable, _ = await reach(input.org, split.read)
+    # Every namespace beside the addressed one is the fan-out of `all_mine`, which Loom
+    # finds itself (a skill listing runs in no `named_scope`).
+    fanned_out = [ns for ns in split.read if ns != input.namespace]
+    readable, writable, _ = await reach(input.org, split.read, found=fanned_out)
     # A writer lists right after a save, and no reader lists a skill an archive
     # stopped, on any replica.
     with own_write_reads():

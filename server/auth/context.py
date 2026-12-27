@@ -756,7 +756,9 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     restricted gate admits a viewer, a namespace with a default label only where the
     request holds every namespace the label names, a repository only where the token
     without its own reach is admitted or it `_reads_repository_unasked`. None when a grant,
-    a label namespace's reach included, or the restricted set could not be read. Inside
+    a label namespace's reach included, or the restricted set could not be read, and when
+    a repository's check could not be verified because a read it needed failed (a bot's
+    inheriting creator, a directory read; `CachedGate.verdict_without_reach`). Inside
     any handler that calls it, a status read too, a labelled name it shows keeps its
     viewer checks for the call's stored answer (`namespace_labels.admits`). Raises
     `ClassificationUnavailable` when the repository registry cannot be read and
