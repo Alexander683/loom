@@ -30,7 +30,7 @@ from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
-from loom.file_ordering import OrderSite, order_operands, order_request
+from loom.file_ordering import OrderSite, observed_tie, order_operands, order_request, reports_tie
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
 from loom.file_selection import (
@@ -385,6 +385,8 @@ def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
     """Check the single-file question before reading any source."""
     if len(query) > 256 or not query.isprintable() or not _question(query):
         return None
+    if reports_tie(query, catalog._owners):
+        return None
     repeated = _repeated_action(query) if catalog._locals and catalog._contracts else None
     if repeated and not (
         any(d.name == repeated.name for d in catalog._contracts)
@@ -581,7 +583,12 @@ def _order_keys(operands: tuple[str, ...] | set[str]) -> Iterator[bytes]:
 
 
 def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, ...]] | None:
-    if catalog._orders and len(query) <= 256 and (request := order_request(query, catalog._orders)):
+    if not catalog._orders or len(query) > 256:
+        return None
+    # A checked list of values can contain words that identify tests in ordinary prose.
+    if reports_tie(query, catalog._owners):
+        return observed_tie(query, catalog._orders)
+    if request := order_request(query, catalog._orders):
         # The verified comparison is the method being requested.
         prose = re.sub(r"\b(which|what) (?:method|function)\b", r"\1", query, flags=re.I)
         return request if _question(prose.replace("? ", ". ")) else None
