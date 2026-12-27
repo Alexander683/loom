@@ -896,6 +896,19 @@ def _check_refs_terms(input: OntologyFileInput, n: int) -> None:
     )
 
 
+def _inherited_org_terms(rows: _Rows, stored: Mapping[Key, Any]) -> frozenset[Key]:
+    """The org's own live terms the scope inherits and holds no row of. A seed relation's
+    org row is left out: the scope inherits the relation from the seed either way, so a
+    file's `follow: seed` entry over it still writes the scope's own row."""
+    return frozenset(
+        key
+        for key, row in rows.org.items()
+        if key not in stored
+        and not (key[0] == "relation_verb" and key[1] in SEED_BY_NAME)
+        and not is_hidden(str(row["status"]))
+    )
+
+
 async def _rows(org: str, namespace: str) -> _Rows:
     with sequential_reads(), query_step_tag("ontology.layers"):
         return _Rows(*await onto.scope_rows(org, namespace))
@@ -969,6 +982,7 @@ async def _plan(
         only=None if input.only is None else frozenset((t.kind, t.name) for t in input.only),
         retarget=input.retarget,
         scope_mismatch=mismatch is not None,
+        inherited=_inherited_org_terms(rows, stored),
     )
     planned = ontology_plan.plan(base, loom, file, opts)
     planned = _created_status(planned, input.status, loom)

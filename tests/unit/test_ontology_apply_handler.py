@@ -1560,3 +1560,29 @@ async def test_an_apply_follows_hides_and_adds_org_terms_and_refuses_one_it_does
     assert {n: again[n] for n in ("invoice", "customer", "refund")} == dict.fromkeys(
         ("invoice", "customer", "refund"), "same"
     )
+
+
+async def test_create_only_keeps_an_org_term_the_namespace_inherits_and_adds_a_retired_one(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a create_only apply (a starter's, or a file's) writes the namespace's own
+    row over an org term it inherits and holds no row of, which makes a copy no later org
+    change reaches, or keeps a term the org retired, which the namespace no longer has."""
+    await _org_layer(table, monkeypatch)
+    await table.ch.insert(
+        "loom.namespace_ontology", [_held("_org", "entity_type", "legacy", "tombstoned")]
+    )
+    document = _doc(
+        {"name": "refund", "description": "Ours."}, {"name": "legacy"}, {"name": "payout"}
+    )
+    plan = {r.name: r for r in (await _plan(document, mode="create_only")).rows}
+    assert {n: plan[n].action for n in ("refund", "legacy", "payout")} == {
+        "refund": "kept",
+        "legacy": "add",
+        "payout": "add",
+    }
+    assert plan["refund"].consequence == "Loom's kept: eng inherits it from the org."
+    out = await _apply(document, mode="create_only")
+    assert out.applied.written == 2
+    eng = {r["name"] for r in table.final() if r["namespace"] == "eng"}
+    assert "refund" not in eng and {"legacy", "payout"} <= eng

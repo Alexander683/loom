@@ -165,7 +165,7 @@ Both take `audience`, as every read of content does, and serve only what you and
 | `starter`     | none            | A starter vocabulary, `engineering` or `engineering@1`; without a version, the latest. Takes no `base`, `prune`, `source` or `commit`.           |
 | `format`      | `yaml`          | `yaml` or `json`.                                                                                                                                |
 | `base`        | none            | The version of the file Loom last applied, in the file's `format`: it turns on the three-way comparison below.                                   |
-| `mode`        | `create_update` | `create_only` adds terms and never changes one Loom holds; a starter is always `create_only`.                                                    |
+| `mode`        | `create_update` | `create_only` adds terms and never changes one Loom holds or one the namespace inherits from its org; a starter is always `create_only`.         |
 | `prune`       | `false`         | Also retire terms the file does not hold; with `base`, only the ones the base held, at the layer it held them. Refused with `create_only`.       |
 | `take_file`   | `[]`            | Terms whose conflicts take the file's values.                                                                                                    |
 | `keep_loom`   | `[]`            | Terms that keep Loom's version, whatever the file or `prune` would change in them.                                                               |
@@ -185,7 +185,7 @@ Each row names the term's `kind` and `name`, its `action`, the `fields` whose ve
 | `same`      | Loom holds the term as the file does.                                                                                                                                                                        |
 | `add`       | The term is new.                                                                                                                                                                                             |
 | `change`    | The apply writes the file's fields over Loom's.                                                                                                                                                              |
-| `kept`      | Loom's values stay: `keep_loom`, a field only Loom changed since the base, or a term `create_only` leaves.                                                                                                   |
+| `kept`      | Loom's values stay: `keep_loom`, a field only Loom changed since the base, or a term `create_only` leaves: one Loom holds, or an org term the namespace inherits and holds no row of.                        |
 | `conflict`  | Loom and the file both changed the term since the base; `take_file` or `keep_loom` resolves it.                                                                                                              |
 | `retire`    | `prune` retires a term the file does not hold.                                                                                                                                                               |
 | `follow`    | A seed relation's copy is dropped and the namespace follows the seed again.                                                                                                                                  |
