@@ -24083,7 +24083,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      a rollback needs no step. `tests/unit/test_memory_leg_tier_stop.py` checks N's
      side; the mixed-version gate does not check this rule.
 
-973. **Under the Postgres authority a record head stores the label its version was
+976. **Under the Postgres authority a record head stores the label its version was
      published with, and its close publishes that label** (Postgres migration
      `188_record_published_label.sql`: the nullable `jsonb` column `published_label` of
      `loom.records`, no default; [labels](labels.md#every-rewrite-carries-them)). N's
