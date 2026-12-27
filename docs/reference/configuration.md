@@ -1873,6 +1873,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS` | `int` | `24000` | live | Characters one extraction read takes: a shorter document is read whole, a longer one in windows of whole sections. Sized so a dense window's reply fits the decision_extract cap. |
 | `LOOM_MEMORY_DECISION_EXTRACT_RESTATEMENT_TOP_K` | `int` | `20` | live | Closest decision keys a candidate is checked against for a pinned or attested restatement under another key (cosine only); the fetch caps at 500 rows. |
 | `LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES` | `int` | `50` | live | Sources a mined decision keeps unfolded: past it, the first and latest by said time stay and the earliest restating sources in between fold (their quotes emptied in place). |
+| `LOOM_MEMORY_DECISION_OWNER_INACTIVE_ALERT_DAYS` | `int` | `14` | live | Days an open decision's owner may have left (account deactivated or removed) before the decision counts toward the LoomDecisionOwnersInactive alert's gauge. |
 
 ### Fact-leg reads of memory_embeddings
 
@@ -2423,7 +2424,7 @@ Process shape, deployment, event stream and cost budgets.
 | --- | --- | --- | --- | --- |
 | `LOOM_BUILD_COMMIT` | `str` | `''` |  | Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and shown in /v1/health. Empty in a source run. |
 | `LOOM_ENVIRONMENT_TIER` | `'' \| 'production' \| 'staging' \| 'development'` | `''` | live | This deployment's environment tier. A document source or a live source of another tier needs a namespace admin's override reason to be added; a document source does not sync, and a live source serves no call, while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers). |
-| `LOOM_DEPLOYMENT_TIME_ZONE` | `str` | `'UTC'` |  | The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was said there. |
+| `LOOM_DEPLOYMENT_TIME_ZONE` | `str` | `'UTC'` |  | The deployment's IANA time zone, such as Europe/Berlin: a relative due date in a mined conversation ("by Friday") counts from the day it was said there. |
 | `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` | `float` | `1.0` |  | Flush cadence of the loom.events queue (budget violations); also the visibility delay of those rows and the loss window on a process crash. |
 | `LOOM_EVENTS_STREAM_FLUSH_BATCH` | `int` | `500` |  | Queued telemetry rows that trigger a flush before the interval elapses. |
 | `LOOM_TRAFFIC_CLASS_REGISTRY_TTL_SECONDS` | `int` | `300` |  | How long a namespace's registry class is kept in the process cache. |

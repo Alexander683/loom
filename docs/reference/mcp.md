@@ -1141,12 +1141,12 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin` | 21 | 26,806 | 26.8 | 6,701 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
-| `atomic`, `standard` | 11 | 25,406 | 25.4 | 6,351 |
-| `tasks`, `standard` | 16 | 19,328 | 19.3 | 4,832 |
+| `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
+| `tasks`, `standard` | 16 | 20,003 | 20.0 | 5,000 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,104 | 74.1 | 18,526 |
 | `assistant`, `standard` | 38 | 72,287 | 72.3 | 18,071 |
-| `all`, `standard` | 89 | 148,865 | 148.9 | 37,216 |
+| `all`, `standard` | 89 | 149,090 | 149.1 | 37,272 |
 | `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
 | `core+context`, `standard` | 11 | 30,528 | 30.5 | 7,632 |
 | `coding+context`, `standard` | 26 | 51,645 | 51.6 | 12,911 |
@@ -1155,21 +1155,21 @@ Other combinations of the selectors:
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| `atomic`, `compact` | 11 | 20,149 | 20.1 | 5,037 |
-| `tasks`, `compact` | 16 | 14,251 | 14.3 | 3,562 |
+| `atomic`, `compact` | 11 | 20,360 | 20.4 | 5,090 |
+| `tasks`, `compact` | 16 | 14,884 | 14.9 | 3,721 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
 | `assistant`, `compact` | 38 | 57,757 | 57.8 | 14,439 |
-| `all`, `compact` | 89 | 110,614 | 110.6 | 27,653 |
+| `all`, `compact` | 89 | 110,825 | 110.8 | 27,706 |
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 700,288 | 700.3 | 175,072 |
+| `all`, `full` | 89 | 703,460 | 703.5 | 175,865 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 171,720 | 171.7 | 42,930 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 171,945 | 171.9 | 42,986 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,375 | 44.4 | 11,093 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 172,755 | 172.8 | 43,188 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 172,980 | 173.0 | 43,245 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1576,7 +1576,12 @@ arguments."` followed by each field error, every unknown key with the field
   `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
   `detail`, `status` and, when specified, `retry_after_s`, as does a handler's coded
   401, less any `consent_link`: that link goes only to the person the call acts for. For
-  a retryable fault without a specific next step, the message tells the caller when to retry. An unexpected fault
+  a retryable fault without a specific next step, the message tells the caller when to
+  retry. A check Loom could not make before the handler ran (a grants, cell or namespace
+  directory read that failed, a rate limiter that failed) is a fault whose message starts
+  `<op> did not run`. Its `error.data` carries the HTTP `detail`, `status` (503, or 504
+  for a read past its deadline) and `op`, and no `tool` or `request_id`: no handler ran.
+  For a tool that is no op, `<op>` is `tools/call` or `loom_activate`. An unexpected fault
   carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
   Loom administrator. For an operation that can change state, it also sets
   `outcome_unknown: true` and asks the caller to verify what was saved before retrying.

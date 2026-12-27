@@ -341,7 +341,7 @@ class Tools:
         self.seen: dict[str, Sent] = {}
         # The repeat keys of the chart declarations refused since the answer last held a
         # new query result (`hold_refusal`, `recheck`).
-        self.refusals: list[str] = []
+        self.refused_keys: list[str] = []
         # Each page handle a reply's `cut.next` named, mapped to the key of the search it
         # continues: a page call carries no filters to key that search by. A live call's
         # handle maps to the key of the request that stored it.
@@ -568,10 +568,8 @@ class Tools:
         if (first := self.seen.get(key) or self.seen.get(sent_key(op.name, args))) is not None:
             record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
             return record
-        # A repeat costs nothing, so the budget is checked only for a call that is sent, a
-        # live request by each of its calls.
-        counted = _counted(args) if live else 1
-        if self.calls_used + counted > settings.assistant_max_tool_calls:
+        # A repeat costs nothing, so the budget is checked only for a call that is sent.
+        if self.calls_used >= settings.assistant_max_tool_calls:
             raise AssistantUpstreamError(
                 "the answer exceeded its tool budget", reason="tool_budget"
             )
@@ -580,7 +578,7 @@ class Tools:
         handle = _live_handle(args) if live else page_handle(args)
         search = self.pages.get(handle, key) if handle else key
         self.seen[key] = Sent(call_id, search)
-        self.calls_used += counted
+        self.calls_used += _counted(args) if live else 1
         # A page read of a stored result runs nothing upstream and takes no deadline.
         return Prepared(record, name, key, search, timed=live and "handle" not in args)
 
@@ -601,21 +599,21 @@ class Tools:
             return _refused(record, "recoverable", _NO_CALLS_LEFT)
         self.seen[key] = Sent(record.call_id, key)
         self.calls_used += 1
-        return Prepared(record, record.op, key, key)
+        return Prepared(record, record.op, key, search=key)
 
     def hold_refusal(self, p: Prepared) -> None:
         """Hold a refused declaration's repeat key until `recheck`: until then the same
         declaration sent again repeats its refusal, uncounted, as nothing it is checked
         against has changed."""
-        self.refusals.append(p.key)
+        self.refused_keys.append(p.key)
 
     def recheck(self) -> None:
         """Free the repeat keys of the declarations refused so far, so each one sent again
         is checked again and counted: the answer holds a new query result, which may be
         what it names or change the rows it names."""
-        for key in self.refusals:
+        for key in self.refused_keys:
             self.seen.pop(key, None)
-        self.refusals.clear()
+        self.refused_keys.clear()
 
     def _live_checked(
         self, record: CallRecord, args: dict[str, Any], key: str
@@ -649,10 +647,13 @@ class Tools:
         operation (`op`), or ad hoc SQL on a live source (`source` and `sql`) where a live
         source of the answer's set runs it (`live_sql`), which the live plane runs only
         where the source admits it; one with an ad hoc key the answer does not run is
-        refused, and so is one that names neither an operation nor a source. Two checks
+        refused, and so is one that names neither an operation nor a source. Three checks
         end the answer instead: a call with a key no live call takes (`tool_outside_plan`),
-        and a call of a namespace outside the answer's set (`namespace_not_in_set`). A read
-        of a stored result's page holds no calls, and counts as one."""
+        a call of a namespace outside the answer's set (`namespace_not_in_set`), and calls
+        that would take the tool calls past the budget (`tool_budget`), as any call past it
+        does; the wrap-up, whose share is below the budget, refuses such a request first
+        (`agent._tool_turn`). A read of a stored result's page holds no calls, and counts
+        as one."""
         entries = live_cites.calls(args)
         not_run, refusal = (
             (_PROMQL_KEYS, _PROMQL_NOT_RUN) if self.live_sql else (_AD_HOC_KEYS, _NAMED_ONLY)
@@ -681,7 +682,12 @@ class Tools:
             return Recoverable(
                 "CALLS_OR_PAGE", "send calls, or a cut result's next arguments as they came"
             )
-        if _counted(args) > (most := settings.live_query_max_calls):
+        counted = _counted(args)
+        if self.calls_used + counted > settings.assistant_max_tool_calls:
+            raise AssistantUpstreamError(
+                "the answer exceeded its tool budget", reason="tool_budget"
+            )
+        if counted > (most := settings.live_query_max_calls):
             return Recoverable("TOO_MANY_CALLS", f"a live request holds at most {most} calls")
         if left_ms is not None and left_ms < LIVE_MIN_DEADLINE_MS:
             return _NO_TIME_LEFT
