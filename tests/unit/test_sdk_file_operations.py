@@ -277,3 +277,70 @@ def test_qualifier_has_to_agree_with_the_copied_field():
         texts
     )
     assert not local.shortlist(_STORE.replace("keys", "key events"), expected_commit=_SHA)
+
+
+_DUPLICATE = """    for _, item := range a {
+        for _, prior := range b {
+            if item == prior {
+                return fmt.Errorf("duplicate variable %s", item)
+            }
+        }
+    }
+"""
+_COMPARE = _RIGHT[: _RIGHT.index("    if len(a)")] + _DUPLICATE + "    return nil\n}\n"
+_ACTIVE = (
+    "We configured Title before Captions and reused {label} in both templates. "
+    "Where does saving the captions run the check against the title, "
+    "and where does the helper compare the names and report the duplicate?"
+)
+
+
+def _active(query, expected=(), *, source=_COMPARE):
+    catalog, texts = _catalog(right=source)
+    for index in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert index
+        assert index.shortlist(query, expected_commit=_SHA) == expected
+
+
+def test_a_reported_order_can_identify_the_two_operands_of_a_comparison():
+    _active(_ACTIVE, ("view.go", "support.go"))
+    _active(
+        _ACTIVE.split(". ")[1].replace("run the check against", "compare with"),
+        ("view.go", "support.go"),
+    )
+    _active(_ACTIVE.replace("Title before Captions", "Captions before Title"))
+    _active(_ACTIVE.replace("Title before Captions", "Title before Author"))
+    _active(_ACTIVE.replace("against the title", "against the author"))
+    _active(_ACTIVE.replace("names", "sizes"))
+    _active(_ACTIVE.replace("names", "values"))
+    _active(_ACTIVE.replace("names", "other"))
+    _active(_ACTIVE.replace("names", "x"))
+    _active(_ACTIVE.replace("saving", "deleting"))
+    _active(_ACTIVE.replace("report the duplicate", "ignore the duplicate"))
+    _active(_ACTIVE.replace("report the duplicate", "report the missing value"))
+    _active(_ACTIVE.replace("check against", "check without"))
+    _active(_ACTIVE.replace("reused", "did not reuse"))
+
+
+@pytest.mark.parametrize("operator", ("!=", ">", "<", "<=", ">="))
+def test_only_equal_elements_can_establish_a_duplicate_name(operator):
+    _active(_ACTIVE, source=_COMPARE.replace("item == prior", "item " + operator + " prior"))
+
+
+@pytest.mark.parametrize(
+    ("original", "change"),
+    [
+        ("item == prior", "len(item) == len(prior)"),
+        ("item == prior", "item == item"),
+        ("range b", "range item"),
+        ("range b", "range a"),
+        ("prior := range b", "item := range b"),
+        ("duplicate variable", "not a duplicate variable"),
+        ("if item == prior", "if prior := item; item == prior"),
+    ],
+)
+def test_duplicate_evidence_needs_both_original_inputs(original, change):
+    _active(_ACTIVE, source=_COMPARE.replace(original, change))

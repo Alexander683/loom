@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import sentences
+from loom.file_intent import LocationPair, paired_locations, sentences
 from loom.file_links import Link
 from loom.file_options import (
     GoLoader,
@@ -54,9 +54,56 @@ class _Request(NamedTuple):
     context: str
     effect: str
     fields: str
+    active: bool = False
+
+
+_ORDERED = re.compile(
+    r"(?:(?:i|we) )?(?:set|registered|configured|added) (?:the )?([a-z]+) before (?:the )?([a-z]+)"
+    r"(?: and (?:reused|repeated) (the same (?:name|variable)|\{[a-z_]\w*\})"
+    r"(?: in both (?:templates|patterns|fields))?)?"
+)
+_ACTIVE = re.compile(
+    r"(?:does (?:the )?(?:code|helper|function|method|check) )?"
+    r"(?:compare (?:the )?([a-z]+) and )?reports? (?:an? |the )?([a-z]+(?: [a-z]+)?)"
+)
+_COMPARE = re.compile(
+    r"(?:does )?([a-z]+)ing (?:an? |the )?([a-z]+) "
+    r"(?:(?:trigger|run|perform)s? (?:the |a )?(?:check|comparison) against|"
+    r"compare[s]? (?:with|against)|checks?|validates?) (?:the )?([a-z]+)"
+)
+
+
+def _comparison(pair: LocationPair) -> _Request | None:
+    """Keep which input is new separate from the field checked against it."""
+    first, second = (
+        re.sub(r"^(?:where|which (?:file|function|method|module)) ", "", x.lower())
+        for x in pair[1:]
+    )
+    if not (effect := _ACTIVE.fullmatch(second)) or not (check := _COMPARE.fullmatch(first)):
+        return None
+    action, added, existing = check.groups()
+    if added == existing:
+        return None
+    if pair.report:
+        order = _ORDERED.fullmatch(pair.report.lower())
+        if not order or order.groups()[:2] != (existing, added):
+            return None
+        if order[3] and effect[2].split()[0] != "duplicate":
+            return None
+    compared, diagnostic = effect.groups()
+    if compared:
+        diagnostic += " " + compared
+    return _Request(action, False, added, existing, "report", diagnostic, True)
 
 
 def _request(query: str) -> _Request | None:
+    if (
+        (pair := paired_locations(query))
+        and not _OTHER_INTENT.search(query)
+        and not _ordered_anchors(query)
+    ):
+        if match := _comparison(pair):
+            return match
     parts = sentences(query)
     if (
         not 1 <= len(parts) <= 2
@@ -157,6 +204,8 @@ class Operation(NamedTuple):
         elif not context & self.inputs or context - self.inputs - self.fields:
             return False
         if not self.stored:
+            if req.active and any(not list(terms(word)) for word in req.fields.split()):
+                return False
             detail = set(terms(req.fields))
             return bool(detail and detail <= self.fields)
         # Keep a qualifier with the field it describes. A different copy
@@ -270,10 +319,18 @@ def _diagnostic(fn: Node, check: Node) -> str:
     inputs = {_text(n) for p in params for n in p.children_by_field_name("name")}
     if len(inputs) != 2 or _rebound(fn, "fmt"):
         return ""
+    collections = inputs.copy()
     while check.type == "for_statement":
         loop = re.fullmatch(r"_, (\w+) := range (\w+)", _text(_items(check)[0]))
-        if not loop or loop[2] not in inputs or len(_body(check)) != 1:
+        if (
+            not loop
+            or loop[2] not in collections
+            or loop[1] in inputs
+            or loop[1] == "_"
+            or len(_body(check)) != 1
+        ):
             return ""
+        collections.remove(loop[2])
         inputs.remove(loop[2])
         inputs.add(loop[1])
         check = _body(check)[0]
@@ -283,13 +340,29 @@ def _diagnostic(fn: Node, check: Node) -> str:
         len(inputs) != 2
         or len(body) != 1
         or not condition
+        or check.child_by_field_name("initializer")
+        or check.child_by_field_name("alternative")
         or _child(condition, "operator") not in ("==", "!=", "<", "<=", ">", ">=")
         or {_child(condition, "left"), _child(condition, "right")}
         not in (inputs, {f"len({name})" for name in inputs})
     ):
         return ""
     error = re.fullmatch(r'return fmt\.Errorf\("([^"\\]+)"(?:, \w+)*\)', _text(body[0]))
-    return error[1] if error else ""
+    if not error:
+        return ""
+    message = error[1]
+    if re.search(r"\bduplicat(?:e|ed|es)\b", message, re.I):
+        if (
+            _child(condition, "operator") != "=="
+            or _child(condition, "left") not in inputs
+            or re.search(r"\b(?:not|never|no|non|without)\b", message, re.I)
+        ):
+            return ""
+        # An equality check on two elements can report a duplicate name.
+        # Comparing only the lengths of their collections cannot.
+        if not collections and re.search(r"\b(?:variable|identifier)\b", message, re.I):
+            message += " name"
+    return message
 
 
 def _effect(fn: Node) -> tuple[str, str] | None:
