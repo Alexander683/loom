@@ -117,7 +117,7 @@ def _pairs(files: list[CodeUnit], terms: frozenset[str]) -> list[tuple[int, int,
     return pairs
 
 
-async def _load(
+async def checked_chunks(
     repo: CodeRepo, org: str, ns: str, model: str, candidates: dict[int, CodeUnit]
 ) -> dict[int, CodeUnit]:
     """Accept one live row per ranked location. Never put indexed bodies on the page."""
@@ -175,7 +175,7 @@ async def delegate_slot(
     else:
         needed = {k: files[k] for i, j, _, _ in pairs for k in (i, j)}
         needed[len(files)] = other
-        units = await _load(repo, org, ns, model, needed)
+        units = await checked_chunks(repo, org, ns, model, needed)
         if not units:
             return None
     for i, j, name, owner in pairs:

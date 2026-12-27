@@ -350,6 +350,8 @@ async def test_a_test_keeps_its_slot_for_other_intents(dispatch_page, query):
         (3, "symbol", "jobs::deleteReceipt"),
         (3, "symbol", "jobs::loadReceipt"),
         (3, "symbol", "jobs::receiptExists"),
+        (3, "symbol", "jobs::canSaveReceipt"),
+        (3, "symbol", "jobs::isSaveReceiptEnabled"),
         (3, "path", "src/nested/save.go"),
         (3, "path", "src/save_test.go"),
         (3, "path", "src/save.ts"),
@@ -379,12 +381,60 @@ async def test_a_mirror_requires_both_rankings_and_the_same_package(
 async def test_a_compound_name_needs_the_action_and_object(dispatch_page, symbol, chosen):
     units, run = dispatch_page
     units[3].symbol = "jobs::" + symbol
+    units[0].body = "func Dispatch(order Order) { saveOrderAddr(order.address) }"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
     result = await run(
         query="Which file handles dispatch and which implements the save of the order address?"
     )
     assert [u.path for u in result.units] == [
         units[i].path for i in ((0, 2, 3) if chosen else (0, 1, 2))
     ]
+
+
+@pytest.mark.parametrize(
+    ("symbol", "question"),
+    [
+        ("saveBillingAddress", "implements the save of the shipping address"),
+        ("saveFile", "saves the filename"),
+        ("saveOrderAddr", "implements the save of the order address"),
+        ("saveOrderAddress", "implements the save of the order address, including contacts"),
+    ],
+)
+async def test_a_compound_object_needs_evidence_beyond_a_prefix(dispatch_page, symbol, question):
+    units, run = dispatch_page
+    units[3].symbol = "jobs::" + symbol
+    units[0].body = "func Dispatch(order Order) { saveOrderAddr(order.shipping) }"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    result = await run(query="Which file handles dispatch and which " + question + "?")
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize("valid", [True, False])
+async def test_abbreviated_helper_rechecks_only_the_two_indexed_locations(dispatch_page, valid):
+    from server.code.app.search.state import CodeSearchResult
+
+    units, _ = dispatch_page
+    units[3].symbol = "jobs::saveOrderAddr"
+    rows = [_indexed(units[i]) for i in (0, 3)]
+    rows[0]["content"] = "func Dispatch(order Order) { saveOrderAddr(order.address) }"
+    rows[1]["content"] = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    if not valid:
+        rows[1]["start_line"] += 1
+    lookup = AsyncMock(return_value=rows)
+    repo = SimpleNamespace(chunks_by_keys=lookup)
+    pair = preview._file_pair(
+        "Which file handles dispatch and which implements the save of the order address?", "local"
+    )
+    assert pair
+    result = CodeSearchResult(preview_pair=pair)
+    await preview.serve_preview(repo, "org", "ns", result, units, 0, paths_only=False)
+    lookup.assert_awaited_once_with(
+        "org", "ns", "local", [(units[i].path, units[i].unit_id) for i in (0, 3)]
+    )
+    assert [u.path for u in result.units] == [
+        units[i].path for i in ((0, 2, 3) if valid else (0, 1, 2))
+    ]
+    assert all(not u.body for u in units + result.units)
 
 
 async def test_a_mirror_cannot_move_a_file_across_the_page_or_budget(dispatch_page):

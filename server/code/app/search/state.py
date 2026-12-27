@@ -21,6 +21,9 @@ class PreviewPair:
     subject: frozenset[str]
     action: str
     operand: str
+    modifier: str
+    detail: frozenset[str]
+    model: str
 
 
 @dataclass

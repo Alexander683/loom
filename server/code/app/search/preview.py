@@ -12,7 +12,12 @@ from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
 from server.code.app import read
 from server.code.app.index.denylist import under_prefixes
-from server.code.app.search.preview_delegation import delegate_slot, plain_preview, preview_prose
+from server.code.app.search.preview_delegation import (
+    checked_chunks,
+    delegate_slot,
+    plain_preview,
+    preview_prose,
+)
 from server.code.app.search.priors import is_generated_file, is_prose_path
 from server.code.app.search.shape import is_code_word
 from server.code.app.search.state import CodeSearchResult, PreviewPair, _SearchState
@@ -80,7 +85,7 @@ def _location_questions(query: str) -> int:
     return 0
 
 
-def _file_pair(query: str) -> PreviewPair | None:
+def _file_pair(query: str, model: str) -> PreviewPair | None:
     """Keep the two subjects separate when a question asks for two files."""
     if (
         len(query) > 512
@@ -102,19 +107,23 @@ def _file_pair(query: str) -> PreviewPair | None:
         return None
     # A shared noun alone cannot distinguish saveReceipt from deleteReceipt.
     second = parts[1].rstrip("?").lower()
-    match = re.fullmatch(
+    if match := re.fullmatch(
         r"(?:file )?(?!implements |class )([a-z]{3,})s (?:an? |the |its )([a-z]{4,})", second
-    ) or re.fullmatch(
+    ):
+        action, operand = match.groups()
+        modifier = detail = ""
+    elif match := re.fullmatch(
         r"(?:file )?implements (?:an? |the )?([a-z]{4,}) of (?:an? |the |its )"
-        r"(?:[a-z]+ )?([a-z]{4,})(?:, including [a-z ]+)?",
+        r"(?:([a-z]+) )?([a-z]{4,})(?:, including (?:the )?([a-z ]+))?",
         second,
-    )
-    if not match:
+    ):
+        action, modifier, operand, detail = match.groups("")
+    else:
         return None
     left, right = (frozenset(re.findall(r"\b[a-z]{4,}\b", part.lower())) for part in parts)
-    if not left.isdisjoint(match.groups()):
+    if not left.isdisjoint({action, operand}):
         return None
-    return PreviewPair(left - right, match[1], match[2])
+    return PreviewPair(left - right, action, operand, modifier, frozenset(detail.split()), model)
 
 
 def set_preview_intent(
@@ -133,7 +142,7 @@ def set_preview_intent(
     if not (report or extra_terms or kind_prior) and connectivity == "off":
         locations = _location_questions(query)
         if st.result.retrieval_risk == "low":
-            pair = _file_pair(query)
+            pair = _file_pair(query, st.model)
         if head and _named_trace(st, query, head):
             st.result.preview_trace = head
     if st.shape == "hybrid" or locations or pair:
@@ -234,7 +243,53 @@ def _trace_swap(
     return [(slot, other)]
 
 
-def _mirrored_test(
+async def _confirms_object(
+    repo: CodeRepo, org: str, ns: str, pair: PreviewPair, head: CodeUnit, other: CodeUnit
+) -> bool:
+    """Check the action in verb position and distinguish compound objects."""
+    name = bare_name(other.symbol)
+    tokens = code_tokens(name)[1:]
+    if not 2 <= len(tokens) <= 3 or tokens[0] != pair.action:
+        return False
+    if not pair.modifier:
+        return tokens == [pair.action, pair.operand] and not pair.detail
+    # A qualifier must match either the helper or its caller's declaring
+    # type. Check an abbreviated object against the caller's own words.
+    receiver = head.symbol.split("::")[-2].lower() if "::" in head.symbol else ""
+    if (
+        len(tokens) != 3
+        or tokens[1] not in (pair.modifier, receiver)
+        or not (
+            tokens[2] == pair.operand
+            or (len(tokens[2]) >= 4 and pair.operand.startswith(tokens[2]))
+        )
+    ):
+        return False
+    if tokens[1:] == [pair.modifier, pair.operand] and not pair.detail:
+        return True
+    if not head.body or not other.body:
+        verified = await checked_chunks(repo, org, ns, pair.model, {0: head, 1: other})
+        if not verified:
+            return False
+        head, other = verified[0], verified[1]
+    if max(len(head.body), len(other.body)) > 6000:
+        return False
+    words = set(code_tokens(head.body))
+    if not {pair.modifier, pair.operand} <= words or not re.search(
+        rf"\b{re.escape(name)}\s*\(", head.body
+    ):
+        return False
+    target = set(code_tokens(other.body))
+    return all(
+        w in target or w + "s" in target or (w.endswith("y") and w[:-1] + "ies" in target)
+        for w in pair.detail
+    )
+
+
+async def _mirrored_test(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
     files: list[CodeUnit],
     other: CodeUnit,
     units: list[CodeUnit],
@@ -244,18 +299,6 @@ def _mirrored_test(
     head = files[0]
     name = bare_name(head.symbol).lower()
     target = bare_name(other.symbol)
-    tokens = code_tokens(target)
-    # A compound can end in an abbreviated object, such as Addr for address.
-    # The action still needs an exact token of its own.
-    if pair.action not in tokens or not any(
-        word != pair.action
-        and (
-            word == pair.operand
-            or (len(word) >= 4 and target.lower().endswith(word) and pair.operand.startswith(word))
-        )
-        for word in tokens
-    ):
-        return []
     if (
         not _source_function(head)
         or not _source_function(other)
@@ -276,6 +319,8 @@ def _mirrored_test(
         or len({u.path.rpartition("/")[0] for u in (head, test, other)}) != 1
         or len({u.path.rpartition(".")[2] for u in (head, test, other)}) != 1
     ):
+        return []
+    if not await _confirms_object(repo, org, ns, pair, head, other):
         return []
     return [(tests[0], other)]
 
@@ -373,8 +418,8 @@ async def _locations(
     )
     if result.preview_trace is files[0] and limit == _MAX_FILES and not swaps:
         swaps = _trace_swap(files, others[0], units)
-    if result.preview_pair and limit == _MAX_FILES and not swaps:
-        swaps = _mirrored_test(files, others[0], units, result.preview_pair)
+    if result.preview_pair and limit == _MAX_FILES and not swaps and result.budget is None:
+        swaps = await _mirrored_test(repo, org, ns, files, others[0], units, result.preview_pair)
     for slot, replacement in swaps:
         card = _card(replacement)
         total = spent - estimate_unit_tokens(cards[slot]) + estimate_unit_tokens(card)
