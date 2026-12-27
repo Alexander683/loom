@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING
 
-from loom.file_endpoints import _parser, _text
+from loom.file_endpoints import _parser, _text, _walk
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -55,10 +55,38 @@ _REFRESH = re.compile(
     r"int (\w+) = (\w+); if \(\1 == \w+\) \{ \1 = (\w+)\(\); \} "
     r"switch \(\1\) \{ case (\w+):"
 )
-_READ = re.compile(r"(?:int|char) (\w+) = \w+\((?:true|false)?\);")
+_READ = re.compile(r"(?:int|char) (\w+) = (\w+)\((true|false)?\);")
+_NEXT = r"\w+\[\w+\+\+\]"
 
 
-def _returned_symbol(block: Node, cache: str, label: str) -> str:
+def _returns_input(body: Node) -> bool:
+    """The helper must return the consumed element unchanged, or a negative end marker."""
+    if re.fullmatch(rf"\{{\s*return {_NEXT};\s*\}}", _text(body)):
+        return True
+    nodes = list(_walk(body))
+    reads = [
+        m[1]
+        for n in nodes
+        if n.type == "local_variable_declaration"
+        and (m := re.fullmatch(rf"(?:char|int) (\w+) = {_NEXT};", _text(n)))
+    ]
+    if len(reads) != 1:
+        return False
+    value = reads[0]
+    returns = set()
+    for n in nodes:
+        if n.type == "return_statement":
+            returns.add(_text(n))
+        elif n.type == "assignment_expression" and _text(n.child_by_field_name("left")) == value:
+            return False
+        elif n.type == "update_expression" and any(_text(a) == value for a in n.named_children):
+            return False
+        elif n.type in ("lambda_expression", "class_body", "class_declaration"):
+            return False
+    return returns - {"return -1;"} == {f"return {value};"}
+
+
+def _returned_symbol(block: Node, cache: str, label: str) -> tuple[str, str, bool] | None:
     """Match a character switch on a fresh read, directly in the scanner body."""
     symbols = []
     for node in block.named_children:
@@ -77,40 +105,55 @@ def _returned_symbol(block: Node, cache: str, label: str) -> str:
             if (char := re.fullmatch(r"case '(.)'", _text(case))) and [
                 _text(step) for step in steps
             ] == [f"{cache} = {label};", f"return {cache};"]:
-                symbols.append(char[1])
-    return symbols[0] if len(symbols) == 1 else ""
+                symbols.append((char[1], read[2], bool(read[3])))
+    return symbols[0] if len(symbols) == 1 else None
 
 
-def _received(
-    lines: list[str], rows: list[_Declaration], owner: _Declaration, refresh: re.Match[str]
-) -> str:
+def _method(
+    lines: list[str], rows: list[_Declaration], owner: _Declaration, name: str, flag: bool
+) -> Node | None:
     if len(rows) != 1:
-        return ""
+        return None
     row = rows[0]
     if (
         row.kind != "function"
         or row.tier != "treesitter"
-        or row.qualified != owner.qualified.rpartition(".")[0] + "." + refresh[3]
-        or not 1 <= row.start < row.end <= len(lines)
+        or row.qualified != owner.qualified.rpartition(".")[0] + "." + name
+        or not 1 <= row.start <= row.end <= len(lines)
         or row.end - row.start > 256
     ):
-        return ""
+        return None
     source = "\n".join(lines[row.start - 1 : row.end])
     if len(source) > 16384 or "\\u" in source or not (parser := _parser()):
-        return ""
+        return None
     root = parser.parse(source.encode()).root_node
     if root.has_error or len(root.named_children) != 1:
-        return ""
+        return None
     method = root.named_children[0]
+    params = _text(method.child_by_field_name("parameters"))
     if (
         method.type != "method_declaration"
         or _text(method.child_by_field_name("name")) != row.name
-        or _text(method.child_by_field_name("parameters")) != "()"
+        or not re.fullmatch(r"\(boolean \w+\)" if flag else r"\(\)", params)
         or _text(method.child_by_field_name("type")) != "int"
         or not (body := method.child_by_field_name("body"))
     ):
+        return None
+    return body
+
+
+def _received(
+    lines: list[str],
+    methods: Mapping[str, list[_Declaration]],
+    owner: _Declaration,
+    refresh: re.Match[str],
+) -> str:
+    block = _method(lines, methods.get(refresh[3], []), owner, refresh[3], False)
+    if not block or not (step := _returned_symbol(block, refresh[2], refresh[4])):
         return ""
-    return _returned_symbol(body, refresh[2], refresh[4])
+    char, read, flag = step
+    source = _method(lines, methods.get(read, []), owner, read, flag)
+    return char if source and _returns_input(source) else ""
 
 
 def _calls(opening: list[str]) -> Iterator[tuple[str, str, re.Match[str] | None]]:
@@ -179,7 +222,5 @@ def limit_checks(
                     # Bound optional scanner parses even for overlapping declaration spans.
                     if refresh and scans < 8:
                         scans += 1
-                        symbol = _received(
-                            lines, methods.get(refresh[3], []), methods[name][0], refresh
-                        )
+                        symbol = _received(lines, methods, methods[name][0], refresh)
                     yield name, path, bound, arg, symbol

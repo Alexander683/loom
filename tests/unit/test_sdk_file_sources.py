@@ -86,7 +86,9 @@ def _writers(
     rival="flush();",
     extra="",
     scanner="",
+    reader="return chars[offset++];",
 ):
+    input_method = f"  private int read() {{ {reader} }}\n" if scanner else ""
     source = (
         "public class QueueWriter {\n"
         "  public void writeItem() throws LimitException {\n"
@@ -98,7 +100,7 @@ def _writers(
         f"      {action}\n"
         "    }\n"
         "  }\n"
-        f"{scanner}{extra}"
+        f"{scanner}{input_method}{extra}"
         "}\n"
     )
     other = f"class CacheWriter {{\n  public void writeItem() {{\n    {rival}\n  }}\n}}\n"
@@ -125,6 +127,8 @@ def _writers(
         rows[0]["declarations"].append(
             method("token", "QueueWriter", start, start + scanner.count("\n") - 1)
         )
+        line = start + scanner.count("\n")
+        rows[0]["declarations"].append(method("read", "QueueWriter", line, line))
     if overload:
         rows[0]["declarations"].append(method("reserve", owner, 6, 10))
     rows[1]["declarations"] = [method("writeItem", "CacheWriter", 2, 4)]
@@ -193,6 +197,35 @@ def test_a_received_delimiter_must_produce_the_case_that_calls_the_check(
         call=dispatch,
         scanner=scanner,
         extra="  // The writer encounters an opening parenthesis before the incoming item.\n",
+    )
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    question = _SEPARATE.replace("receives the item", "encounters an opening parenthesis")
+    for selector in (local, deferred):
+        assert selector.shortlist(question, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize(
+    ("read", "reader", "expected"),
+    [
+        ("constant()", "return chars[offset++];", ()),
+        ("read()", "return 0;", ()),
+        ("read()", "return -1;", ()),
+        ("read()", "int c = chars[offset++]; return 42;", ()),
+        ("read()", "int c = chars[offset++]; c = 42; return c;", ()),
+        ("read()", "int c = chars[offset++]; if (c == '(') return 0; return c;", ()),
+        ("read()", "int c = chars[offset++]; return c;", (_BATCH,)),
+        ("read()", "int c = chars[offset++]; return other;", ()),
+        ("read()", "// return chars[offset++];", ()),
+    ],
+)
+def test_a_literal_switch_needs_the_character_returned_by_the_reader(read, reader, expected):
+    local, sources = _writers(
+        call=_DISPATCH,
+        scanner=_SCANNER.replace("read()", read),
+        reader=reader,
+        extra="  // The writer encounters an opening parenthesis before the incoming item.\n"
+        "  private int constant() { return 0; }\n",
     )
     deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
     assert deferred
