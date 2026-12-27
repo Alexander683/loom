@@ -22521,7 +22521,9 @@ in ClickHouse as before.
      the cascade decides the whole decision, as N-1 does. An older cascade still running
      beside N deletes under a privacy removal a decision N keeps in part: it removes only
      the extractor's own rows, and N keeps only versions another live source supports or
-     a person or a process stood behind.
+     a person or a process stood behind. It also turns a `kept` edge `live` again without
+     taking the `source_gone` mark off the versions that edge supports; N takes it off at
+     the decision's next removal plan, or when a placement's edge supports the version.
      **Rollback**: the versions, edges and proposals stay; N-1 serves the current version,
      and its next mining of a source of a decision with several sources acts on that
      decision as on one with a single source. N-1's world-time `memory.record.query`
@@ -22769,6 +22771,21 @@ in ClickHouse as before.
      nothing. **Rollback**: N-1 drops the kind and the gauge; nothing is stored.
      `tests/unit/test_namespace_worklist.py` and `tests/unit/test_cli_worklist.py` check
      N's side; the mixed-version gate does not check this rule.
+
+933. **A label settings change's audit row names the label namespaces its reader reads**
+     (no migration, no stored form): N's `audit.list`, `erasure.export` and
+     `namespace.snapshot` audit tail answer a `namespace.label_settings` row with each
+     `default_label` list, before and after, holding the namespaces the caller reads as a
+     viewer, in stored order, and `default_label_hidden` beside it counting the others, as
+     `namespace.get` answers the settings, and a row that leaves a name out carries its
+     `preview_sha256`, which covers the names, as `{"chars": 64}`; a caller who reads
+     every name gets the row as stored. N-1 answers the subject as stored. While both
+     builds serve, and after a rollback, a reader of the namespace is told every name and
+     the hash by an N-1 replica, and only the names it reads by an N one. Both builds
+     store the same row, so a rollback leaves nothing behind
+     ([labels](labels.md#setting-it)).
+     `tests/unit/test_label_settings_audit.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 
