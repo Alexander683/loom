@@ -22,7 +22,7 @@ from operator import itemgetter
 from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, mode_steps, org_registry, pg
-from server.core.datetimes import naive_utc_now_seconds
+from server.core.datetimes import as_aware_utc, naive_utc_now_seconds
 from server.erasure.domain.scopes import Unfinished
 from server.memory.store import next_version, pg_records, records_copy
 
@@ -242,40 +242,65 @@ RELABEL_STEP: Final = "records_relabelled"
 RECORD_LABELS_MIGRATION: Final = 477
 
 
+class RelabelCursor(NamedTuple):
+    """Where the relabel stands, as its record's cursor holds it (`_asdict`, and
+    `RelabelCursor(**cursor)` back): the time on Postgres's clock of the first pass that
+    found every live process at `RECORD_LABELS_MIGRATION`, until no `record.publish` job
+    enqueued before it is open, then None (`since`); the last head the round read, None
+    once the round has read each of its heads (`after`); the orgs whose heads a round
+    skipped while they took no work, left to walk (`skipped`); and the one org the round
+    walks, None for the first round, which walks every org (`org`)."""
+
+    since: str | None
+    after: list[str] | None
+    skipped: list[str]
+    org: str | None = None
+
+    def past(self, page: RelabelPage) -> RelabelCursor:
+        """The cursor after `page`, one of this round's pages."""
+        return self._replace(after=page.last, skipped=sorted({*self.skipped, *page.left_out}))
+
+
 class RelabelPage(NamedTuple):
     """What one page of the relabel did: the heads it read, those it sent again and those
     of an org that takes no work it skipped; the cursor to go on from, None once no head
-    was left past the one it started at; and whether a shut cell gate held it at that
-    cursor before the page's end."""
+    was left past the one it started at; whether a shut cell gate held it at that cursor
+    before the page's end; and the orgs whose heads it skipped."""
 
     read: int
     sent: int
     skipped: int
     last: list[str] | None
     held: bool = False
+    left_out: tuple[str, ...] = ()
 
 
-async def relabel_page(after: Sequence[str], refused: Collection[str], *, ch: Any) -> RelabelPage:
+async def relabel_page(
+    after: Sequence[str], refused: Collection[str], *, ch: Any, only: str | None = None
+) -> RelabelPage:
     """One page of the relabel: the next heads past `after` (org, namespace, record id;
-    `records_copy.heads_page`), and each of them `relabelled` names sent again at its
-    version with its field rows and its writer's label (`records_copy.republish`, which
-    checks it again under the key's record lock). The heads of an org `refused` leaves out
-    (`org_registry.takes_work`: suspended, deleting or deleted) are skipped, and a shut cell
-    gate holds the page before the namespace it reached."""
-    rows = await records_copy.heads_page(after)
+    `records_copy.heads_page`), of the org `only` alone when it is given, and each of them
+    `relabelled` names sent again at its version with its field rows and its writer's label
+    (`records_copy.republish`, which checks it again under the key's record lock). The
+    heads of an org `refused` leaves out (`org_registry.takes_work`: suspended, deleting or
+    deleted) are skipped and their org named, and a shut cell gate holds the page before
+    the namespace it reached."""
+    rows = await records_copy.heads_page(after, org=only)
     if not rows:
         return RelabelPage(0, 0, 0, None)
     last, sent, skipped = list(after), 0, 0
+    left_out: dict[str, None] = {}  # in the order read
     for (org, namespace), group in groupby(rows, key=itemgetter("org", "namespace")):
         part = list(group)
         if org_registry.takes_work(org, refused):
             sent += await _relabel(org, namespace, part, ch=ch)
         elif org_registry.gate_shut():
-            return RelabelPage(len(rows), sent, skipped, last, held=True)
+            return RelabelPage(len(rows), sent, skipped, last, True, tuple(left_out))
         else:
             skipped += len(part)
+            left_out[org] = None
         last = [org, namespace, part[-1]["record_id"]]
-    return RelabelPage(len(rows), sent, skipped, last)
+    return RelabelPage(len(rows), sent, skipped, last, False, tuple(left_out))
 
 
 async def _relabel(org: str, namespace: str, part: list[dict[str, Any]], *, ch: Any) -> int:
@@ -291,3 +316,40 @@ async def _relabel(org: str, namespace: str, part: list[dict[str, Any]], *, ch: 
         return 0
     sent, _ = await records_copy.republish(org, namespace, (), (), due)
     return sent
+
+
+async def next_round(cursor: RelabelCursor, refused: Collection[str]) -> RelabelCursor | None:
+    """The round after `cursor`'s, which has read each of its heads: None once no org is
+    left to walk; else the heads of the first org left that takes work now, from its
+    first, or while none does a round that reads nothing, its orgs still left. An org a
+    round skipped is left to walk while it holds a head and is neither deleting nor deleted
+    (`org_registry.retired_of`)."""
+    if not cursor.skipped:
+        return None
+    retired = await org_registry.retired_of(cursor.skipped)
+    held = await records_copy.orgs_with_heads(cursor.skipped)
+    left = [org for org in cursor.skipped if org in held and org not in retired]
+    if not left:
+        return None
+    for org in left:
+        if org_registry.takes_work(org, refused):
+            start = [org, *records_copy.HEADS_START[1:]]
+            return cursor._replace(after=start, skipped=[o for o in left if o != org], org=org)
+    return cursor._replace(after=None, skipped=left, org=None)
+
+
+async def relabel_after_restore(after: datetime, *, apply: bool) -> bool:
+    """After a ClickHouse restore, `after` its point less the write margin: whether the
+    relabel's record goes (in a dry run, would go), as it does when it exists and its walk
+    did not pass before `after`, since the restore took back what the walk sent after that
+    and nothing else sends it again. Under `apply` the record is deleted, so the
+    `record_relabel` worker walks every head again from the first; a restore runs with
+    every process stopped, so none holds the walk passed in memory."""
+    cursor, passed_at = await mode_steps.recorded(RELABEL_STEP)
+    if cursor is None and passed_at is None:
+        return False
+    if passed_at is not None and as_aware_utc(passed_at) < as_aware_utc(after):
+        return False
+    if apply:
+        await mode_steps.forget(RELABEL_STEP)
+    return True

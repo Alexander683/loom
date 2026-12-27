@@ -23969,15 +23969,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`records_boot.RECORD_LABELS_MIGRATION`), or while the fleet cannot be read: every
      build at or above it sends a record's label beside its rows (rule 952), and a
      publisher below it decodes a relabel job without the label and inserts the row again
-     with the defaults at the same version, which `FINAL` keeps as the last insert. An N-1
-     at or above 477 serving beside N does not hold the walk back, since its publish loop
-     sends N's relabel jobs with their label as N's does. N-1 runs no walk and reads no row
-     of `loom.mode_step_passes` but those of the steps it names, so the walk's row is
-     nothing to it. **Rollback**: the versions N sent keep their label columns, which N-1
-     reads, and the walk's row stays as it stands, so N goes on from its cursor once it
-     serves again. A rollback below migration 477 holds the walk where it is; a relabel job
-     such a build claims lands with the defaults, as rule 952 says of its jobs, and the walk
-     does not read that head again. `tests/unit/test_record_relabel.py` checks N's side; the
+     with the defaults at the same version, which `FINAL` keeps as the last insert. It then
+     waits until no `record.publish` job enqueued before its first pass that found the
+     fleet at 477 is open, since such a job, which a build below it may have enqueued,
+     carries no label and lands after the walk passed its head. An N-1 at or above 477
+     serving beside N does not hold the walk back, since its publish loop sends N's relabel
+     jobs with their label as N's does. N-1 runs no walk and reads no row of
+     `loom.mode_step_passes` but those of the steps it names, so the walk's row is nothing
+     to it. **Rollback**: the versions N sent keep their label columns, which N-1 reads,
+     and the walk's row stays as it stands, so N goes on from its cursor once it serves
+     again. A rollback below migration 477 holds the walk where it is; a relabel job such a
+     build claims lands with the defaults, as rule 952 says of its jobs, and the walk does
+     not read that head again. `tests/unit/test_record_relabel.py` checks N's side; the
      mixed-version gate does not check this rule.
 
 ## What checks them

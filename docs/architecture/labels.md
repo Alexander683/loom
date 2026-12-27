@@ -157,9 +157,10 @@ still leave it out for a reader that row hides: they check the head's writer's r
 (the search's records leg, the counts, the history of a record no head holds) judge such a
 version by the label it carries, and the decision reads of the history that take no
 `FINAL` (`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`,
-`_FIRST_VERSIONS`) may judge a version `loom reconcile` sent again by the copy sent first
-until a merge folds the two. A restamp copies the label columns of the version it
-rewrites, so it publishes a version this build did not label with the defaults it carries.
+`_FIRST_VERSIONS`) may judge a version `loom reconcile` or the record relabel sent again
+by the copy sent first until a merge folds the two. A restamp copies the label columns of
+the version it rewrites, so it publishes a version this build did not label with the
+defaults it carries.
 
 The record relabel walks every head once, so the versions published before the build that
 labels record versions, and those published before their writer's row took or lost a
@@ -167,20 +168,36 @@ removal, take their writer's row's label without waiting for a write. The
 `record_relabel` worker starts it once every live process runs migration 477 or later
 (`records_boot.RECORD_LABELS_MIGRATION`), the first file after the build that sends the
 label beside the record rows: a publisher below it would send a relabelled row again with
-the defaults at the same version, which `FINAL` keeps as the last insert. Each pass reads
-heads in pages of 1,000 in (org, namespace, record id) order, the order of the
-`records_id` key, and sends again at its own version each head whose projection holds that
-version active with other label columns than its writer's row, as `loom reconcile` does
-(`records_boot.relabel_page`; `records_copy.republish` reads each again under its key's
-record lock and sends it only when no write replaced it). After each page the pass records
-its cursor in the walk's row of `loom.mode_step_passes` (`records_relabelled`); the page
-that finds no head past it marks the row passed, and from then on a pass reads nothing. A
-pass starts no page with less than a minute left, a restarted pass goes on from the cursor,
-and a page read twice sends only a head whose row still differs. The heads of an org that
-takes no work (suspended, deleting or deleted) are skipped, so a suspended org's versions
-keep their published label until each is written again, and a shut cell gate holds the
-walk at its cursor. A writer's row that takes or loses a removal after the walk passed its
-head leaves that head's version as it was, as above.
+the defaults at the same version, which `FINAL` keeps as the last insert. The first pass
+that finds the fleet there records the time on Postgres's clock, and the walk then waits
+until no `record.publish` job enqueued before that time is open: such a job carries no
+label, and the walk sends no head whose version the projection does not hold yet, so a
+version such a job landed after the walk read its head would keep the defaults.
+Each pass reads heads in pages of 1,000 in (org, namespace, record id) order, the order of
+the `records_id` key, and sends again at its own version each head whose projection holds
+that version active with other label columns than its writer's row, as `loom reconcile`
+does (`records_boot.relabel_page`; `records_copy.republish` reads each again under its
+key's record lock and sends it only when no write replaced it). After each page the pass
+records its cursor in the walk's row of `loom.mode_step_passes` (`records_relabelled`). A
+pass starts no page with less than a minute left, a restarted pass goes on from the
+cursor, and a page read twice sends only a head whose row still differs. The heads of an
+org that takes no work (suspended, deleting or deleted, or with no row in a cell's
+required registry) are skipped, and the cursor keeps the org. Once the walk has read the last
+head, it walks each org it kept alone, from that org's first head, once the org takes
+work, and drops one once it is deleting or deleted or holds no head
+(`records_boot.next_round`); each page of such a walk reads 1,000 heads of the one org at
+most. The row is marked passed only once no kept org is left, and from then on a pass
+reads nothing. A shut cell gate holds the walk at its cursor. A writer's row that takes or
+loses a removal after the walk passed its head leaves that head's version as it was, as
+above.
+
+A ClickHouse restore takes back what the walk sent after the restore point, and nothing
+else sends it again: the relabel writes ClickHouse rows alone and leaves each head's
+`updated_at`, by which `loom reconcile` finds the keys written since the point, as it was.
+So an applied `loom reconcile --restored clickhouse` deletes the walk's row unless the walk
+passed before the restore point less the write margin
+(`records_boot.relabel_after_restore`), and the worker walks every head again from the
+first. Every process is stopped during a restore, so none holds the walk passed in memory.
 
 Under the ClickHouse authority a record carries its label columns itself, and a record
 write at a key stores the removals of its writer's memory row there on the record and its

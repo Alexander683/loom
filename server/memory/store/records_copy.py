@@ -283,18 +283,39 @@ HEADS_START: Final = ("", "", str(UUID(int=0)))
 RELABEL_PAGE = 1000  # not a setting: a one-time walk's page
 
 
-async def heads_page(after: Sequence[str], limit: int = RELABEL_PAGE) -> list[dict[str, Any]]:
+async def heads_page(
+    after: Sequence[str], limit: int = RELABEL_PAGE, *, org: str | None = None
+) -> list[dict[str, Any]]:
     """The next `limit` heads past `after` (org, namespace, record id) in that order, which
-    the unique key `records_id` reads in: each with its org, namespace, record id, schema
+    the unique key `records_id` reads in, of `org` alone when it is given (a range of the
+    key that ends at the org's last head): each with its org, namespace, record id, schema
     name and key."""
+    of_org = "" if org is None else "AND org = $5 "
     rows = await pg.fetch(
         "SELECT org, namespace, record_id::text AS record_id, schema_name, memory_key "
-        "FROM loom.records WHERE (org, namespace, record_id) > ($1, $2, $3::uuid) "
+        f"FROM loom.records WHERE (org, namespace, record_id) > ($1, $2, $3::uuid) {of_org}"
         "ORDER BY org, namespace, record_id LIMIT $4",
         *after,
         int(limit),
+        *(() if org is None else (org,)),
     )
     return [dict(r) for r in rows]
+
+
+async def orgs_with_heads(orgs: Sequence[str]) -> set[str]:
+    """Of `orgs`, those that hold a head: one descent of `records_id` each."""
+    rows = await pg.fetch(
+        "SELECT o AS org FROM unnest($1::text[]) AS o "
+        "WHERE EXISTS (SELECT 1 FROM loom.records r WHERE r.org = o)",
+        list(orgs),
+    )
+    return {r["org"] for r in rows}
+
+
+async def clock() -> datetime:
+    """Postgres's clock, which stamps a job's `created_at`."""
+    value: datetime = await pg.fetchval("SELECT clock_timestamp()")
+    return value
 
 
 async def heads_of_keys(

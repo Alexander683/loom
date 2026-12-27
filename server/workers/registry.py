@@ -1704,7 +1704,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
-    "record_relabel": _picks("server.memory.app.records_boot.relabel_page"),
+    "record_relabel": _picks(
+        "server.memory.app.records_boot.relabel_page",
+        (
+            "server.memory.app.records_boot.relabel_page",
+            "server.memory.app.records_boot.next_round",
+        ),
+    ),
     "label_upkeep": _picks(
         ("server.memory.store.label_removals.orgs", "server.memory.store.declassify.review_orgs"),
         (
