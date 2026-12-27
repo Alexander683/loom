@@ -205,6 +205,7 @@ def _inputs(
         or clause != f"len({init[1]}) > 0"
         or len(prefix) < 4
         or not (first := re.fullmatch(rf"(\w+) := {init[1]}", _text(prefix[0])))
+        or first[1] == init[1]
         or not _split(prefix[1], first[1], init[1], pair=False)
     ):
         return None
@@ -370,9 +371,20 @@ def _unchanged(steps: list[Node], recv: str, tag: str, siblings: set[str]) -> bo
     return True
 
 
-def _accepts(fn: Node, tag: str, selected: str) -> bool:
-    """The constructor may inspect the mode, but a mode-dependent exit defeats the link."""
+def _accepts(fn: Node, tag: str, selected: str, selector: str) -> bool:
+    """A constructor may inspect the mode or selector without rejecting the requested input."""
+    keys = {selector}
     for step in _body(fn)[:-1]:
+        if step.type == "short_var_declaration" and _child(step, "left").isidentifier():
+            if keys.intersection(re.findall(r"\w+", _child(step, "right"))):
+                keys.add(_child(step, "left"))
+        for branch in _nodes(step, "if_statement"):
+            # The error message may include the key even when the guard does not test it.
+            guard = _child(branch, "initializer") + " " + _child(branch, "condition")
+            if keys.intersection(re.findall(r"\w+", guard)) and re.search(
+                r"\b(?:return|panic)\b", _text(branch)
+            ):
+                return False
         if not re.search(rf"\b(?:{tag}|{selected})\b", _text(step)):
             continue
         if re.search(r"\b(?:return|panic)\b", _text(step)):
@@ -417,7 +429,7 @@ def _forwarded(
     slots = _slots(ctor.node, value, typ, selector)
     if (
         not slots
-        or not _accepts(ctor.node, value, mode.value)
+        or not _accepts(ctor.node, value, mode.value, selector)
         or not (stored := _stored_call(decls, bridge, caller.node, ctor.row.name, obj))
     ):
         return None
@@ -484,6 +496,17 @@ def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> bool:
             continue
         if not (call := _direct_call(step)) or _child(call, "function") != target:
             continue
+        if step.type == "if_statement":
+            init = step.child_by_field_name("initializer")
+            err = _child(init, "left") if init else ""
+            if (
+                not err
+                or _child(step, "condition") != err + " != nil"
+                or step.child_by_field_name("alternative")
+                or [_text(n) for n in _body(step, "consequence")]
+                not in (["return " + err], ["return " + recv])
+            ):
+                return False
         args = _items(call.child_by_field_name("arguments"))
         if len(args) != slots.arity or _text(args[slots.mode]) != mode.value:
             return False
@@ -495,7 +518,7 @@ def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> bool:
             )
         ):
             return False
-        return True
+        return [_text(n) for n in steps[i + 1 :]] in ([], ["return nil"], ["return " + recv])
     return False
 
 

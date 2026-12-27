@@ -230,6 +230,10 @@ def test_stale_declaration_ranges_abstain(name):
         ("b.install(field, scoreMode)", "other.install(field, scoreMode)"),
         ("compile(field, mode)", "compile(field, nameMode)"),
         ("b.rules = append(b.rules, rule)", "_ = rule"),
+        (
+            "return b.install(field, scoreMode)",
+            "b.install(field, scoreMode); b.rules = nil; return nil",
+        ),
         ("rule, err :=", 'field = "other"; rule, err :='),
         ("rule, err :=", 'if mode == scoreMode { field = "x" }; rule, err :='),
         ("rule, err :=", "mode = nameMode; rule, err :="),
@@ -309,6 +313,7 @@ def _byte_reader():
 def test_a_byte_scanner_advances_to_the_suffix_and_uses_the_selected_pair():
     data = _byte_reader()
     _check(internal=data, answer=("reading.go",))
+    _check(internal=data.replace("left", "stream"))
     _check(internal=data.replace("pos+1:", "pos:"))
     _check(internal=data.replace('left, "&"', 'left, ";"'))
     _check(internal=data.replace("at+1:", "pos+1:"))
@@ -371,6 +376,8 @@ def test_registration_cannot_exit_or_change_receiver_mode_or_key(step):
 @pytest.mark.parametrize(
     "step",
     [
+        'if field == "id" { return nil, http.ErrAbortHandler }',
+        'key := field; if key == "id" { return nil, http.ErrAbortHandler }',
         "if kind == scoreMode { return nil, http.ErrAbortHandler }",
         "if kind != nameMode { return nil, http.ErrAbortHandler }",
         "if kind == 1 { panic(kind) }",
