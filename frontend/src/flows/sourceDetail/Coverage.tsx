@@ -1,3 +1,4 @@
+import { lazy, Suspense, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import {
@@ -25,11 +26,33 @@ import {
 import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
 import { progressText } from "../../lib/sourceColumns";
 import { derivationLine, unprocessedReasons } from "../../lib/sourceDerivation";
+import { boardLine, withheldLine, type KnowledgeSourceBoard } from "../../lib/sourceBoards";
+import { COVERED_LABEL, coveredWords, overlapLine } from "../../lib/sourceCovering";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import {
+  ALL_READ,
+  NOT_COUNTED_YET,
+  PRIVATE_ONLY,
+  UNREAD_FAILED,
+  UNREAD_FAILED_NOTE,
+  allRead,
+  keptOutLine,
+  reasonWords,
+  unreadLines,
+} from "../../lib/sourceUnread";
 import { SlackNotice } from "../SlackNotice";
 import { coverageControlsShown } from "./sections";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
+
+const CheckLinkDialog = lazy(() => import("../CheckLinkDialog").then((m) => ({ default: m.CheckLinkDialog })));
+
+/** The button that opens Check a link. */
+export const CHECK_A_LINK = "Check a link";
+
+/** When the source's first and its last complete listing ended, from its sync block. */
+export const FIRST_COMPLETE = "First complete listing";
+export const LAST_COMPLETE = "Last complete listing";
 
 /** Under a Slack source's channels: what leaves Loom when Slack deletes it, and up to when
  *  Slack's deletions and edits are reflected. */
@@ -232,12 +255,69 @@ export function BlocksLeftOut({ detail }: { detail: KnowledgeSourceDetail }) {
   );
 }
 
+/** What the source's last complete full listing did not read, from the inspect answer the
+ *  dialog read: counts by reason in words with each id after them, then the keep-out lines
+ *  and the sampled items; for a source whose every item is private, below platform admin,
+ *  that only platform admins are shown it. A server that does not count it sends no
+ *  `unread`, and the section is not drawn. */
+function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
+  const unread = detail.unread;
+  const failed = (detail.degraded ?? []).some((note) => note.includes(UNREAD_FAILED_NOTE));
+  const items = unread?.items ?? [];
+  const sampled = items.filter((i) => !i.entry_id);
+  return (
+    <section className="space-y-2">
+      <SectionHeading label="Not read" level={4} />
+      {!unread ? (
+        <div className="space-y-0.5 text-sm text-text-muted">
+          <p>{NOT_COUNTED_YET}</p>
+          {failed && <p>{UNREAD_FAILED}</p>}
+        </div>
+      ) : unread.private_only ? (
+        <p className="text-sm text-text-muted">{PRIVATE_ONLY}</p>
+      ) : allRead(unread) ? (
+        <p className="text-sm text-text-muted">{ALL_READ}</p>
+      ) : (
+        <>
+          <MetaList>
+            {unreadLines(unread).map((line) => (
+              <MetaRow key={line.reason} label={line.words}>
+                {line.count === null ? "unknown" : fmtInt(line.count)}{" "}
+                <span className="font-mono text-xs text-text-muted">{line.reason}</span>
+              </MetaRow>
+            ))}
+          </MetaList>
+          <ul className="space-y-0.5 text-sm">
+            {items
+              .filter((i) => i.entry_id)
+              .map((i) => (
+                <li key={`kept:${i.entry_id}`}>{keptOutLine(i)}</li>
+              ))}
+            {sampled.map((i) => (
+              <li key={`${i.reason}:${i.address}`} className="break-words">
+                {reasonWords(i.reason)}
+                {i.rule_id && <span className="ml-1 font-mono text-xs text-text-muted">{i.rule_id}</span>}
+                <span className="ml-2 font-mono text-xs">{i.address}</span>
+              </li>
+            ))}
+          </ul>
+          {unread.truncated && (
+            <p className="text-xs text-text-muted">The sample leaves out some of the items not read.</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 /**
  * How much of a source Loom has read: its progress line and the re-derivation of its
- * items for every reader, and for the place's administrator the controls over what it
- * reads (a Slack source's channels, and those its follow item found that wait for their
- * notice), what its last turn did to its items' links and the blocks it left out of a page
- * store's copies. Another reader is told how many channels wait, never which.
+ * items for every reader, and for the place's administrator what its last full listing
+ * did not read, **Check a link**, which says where Loom stands on pasted links across the
+ * place's sources, the controls over what it reads (a Slack source's channels, and those
+ * its follow item found that wait for their notice), what its last turn did to its items'
+ * links and the blocks it left out of a page store's copies. Another reader is told how
+ * many channels wait, never which.
  */
 export function Coverage({
   org,
@@ -263,12 +343,39 @@ export function Coverage({
 }) {
   const admin = coverageControlsShown(caller) && !hidden;
   const controls = admin && detail.kind === "slack";
+  const notRead = admin && "unread" in detail;
+  const [checking, setChecking] = useState(false);
   return (
     <div className="space-y-4">
       <MetaList>
         <MetaRow label="Progress">{progressText(detail)}</MetaRow>
+        {detail.sync.first_full_at && (
+          <MetaRow label={FIRST_COMPLETE}>
+            <ListTime time={detail.sync.first_full_at} />
+          </MetaRow>
+        )}
+        {detail.sync.last_full_at && (
+          <MetaRow label={LAST_COMPLETE}>
+            <ListTime time={detail.sync.last_full_at} />
+          </MetaRow>
+        )}
+        {detail.covered != null && <MetaRow label={COVERED_LABEL}>{coveredWords(detail.covered)}</MetaRow>}
       </MetaList>
       <Derivation detail={detail} />
+      {!hidden && <Overlaps detail={detail} />}
+      {notRead && <NotReadSection detail={detail} />}
+      {admin && (
+        <div>
+          <Button type="secondary" htmlType="button" onClick={() => setChecking(true)}>
+            {CHECK_A_LINK}
+          </Button>
+        </div>
+      )}
+      {admin && checking && (
+        <Suspense fallback={null}>
+          <CheckLinkDialog place={{ org, namespace }} onClose={() => setChecking(false)} />
+        </Suspense>
+      )}
       {admin && <LinksLastPass detail={detail} />}
       {admin && <BlocksLeftOut detail={detail} />}
       {controls ? (
@@ -289,7 +396,32 @@ export function Coverage({
       )}
       {!hidden && !!detail.teams?.length && <TrackerTeams detail={detail} />}
       {!hidden && !!detail.sync.repositories?.length && <Repositories repositories={detail.sync.repositories} />}
+      {!hidden && !!detail.boards?.length && <Boards boards={detail.boards} />}
     </div>
+  );
+}
+
+/** The items the source and each other registration of its upstream both hold, the most
+ *  first, as its last pass counted them, and why an administrator keeps it beside them.
+ *  Nothing before a pass counted any and for a server that does not count them. */
+export function Overlaps({ detail }: { detail: KnowledgeSourceDetail }) {
+  const overlaps = detail.overlaps ?? [];
+  const reason = detail.duplicate_reason ?? "";
+  if (!overlaps.length && !reason) return null;
+  return (
+    <section className="space-y-2">
+      <SectionHeading label="Also registered" level={4} count={overlaps.length || undefined} />
+      {overlaps.length > 0 && (
+        <ul aria-label="Items in common with other registrations" className="space-y-0.5 text-sm">
+          {overlaps.map((o, i) => (
+            <li key={`${i}:${o.namespace}/${o.name}`} className="break-words">
+              {overlapLine(o)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {reason && <p className="text-sm break-words">Kept for: {reason}</p>}
+    </section>
   );
 }
 
@@ -313,6 +445,27 @@ function Repositories({ repositories }: { repositories: KnowledgeSourceRepositor
                   <p>{STUCK_HINT}</p>
                 </div>
               )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** A github source's selected boards: each one's title, how its last listing went and its
+ *  items by state, and the repositories outside the installation whose items it withheld. */
+function Boards({ boards }: { boards: KnowledgeSourceBoard[] }) {
+  return (
+    <section>
+      <SectionHeading label="Boards" count={boards.length} />
+      <ul className="space-y-1 text-sm">
+        {boards.map((b) => {
+          const withheld = withheldLine(b);
+          return (
+            <li key={b.board}>
+              <span className="font-medium">{b.title ? `${b.title} (${b.board})` : b.board}</span>: {boardLine(b)}
+              {withheld && <p className="text-xs text-text-muted">{withheld}</p>}
             </li>
           );
         })}

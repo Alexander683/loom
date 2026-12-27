@@ -19,6 +19,7 @@ from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
@@ -77,6 +78,7 @@ class Located:
     tags: tuple[str, ...]
     status: str
     live: bool
+    pinned: bool
     reinforcement_count: int
     updated_at: datetime
 
@@ -95,22 +97,22 @@ class MemoryRef:
 
 
 # The namespaces by their names before the versions are resolved, and the whole label
-# condition on the newest tagged version, in HAVING.
+# condition on the newest tagged version, in HAVING, with the label columns it tests.
 _LOCATE_SQL = """
 SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(memory_id, version)             AS head_id,
        argMax(tags, version)                  AS head_tags,
        argMax(status, version)                AS head_status,
        argMax(tombstoned_at IS NULL, version) AS head_live,
+       argMax(pinned, version)                AS head_pinned,
        argMax(reinforcement_count, version)   AS head_reinforcement,
-       max(updated_at)                        AS last_updated,
-       {newest_label}
+       max(updated_at)                        AS last_updated/*newest_label*/
 FROM loom.memory
 WHERE org = {{org:String}}
   AND /*key*/
   AND has(tags, {{repo:String}}){prefixes}{scope}
 GROUP BY namespace, agent, user_id, session_id, memory_key
-HAVING /*names*/
+HAVING /*label*/
 ORDER BY last_updated DESC
 LIMIT {{cap:UInt32}}
 """
@@ -138,11 +140,7 @@ async def locate_repo_keys(
     if prefixes:
         params["prefixes"] = list(prefixes)
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
-    sql = _LOCATE_SQL.format(
-        prefixes=prefix_clause,
-        scope=scope_and(scope, params),
-        newest_label=label_scope.NEWEST_LABEL,
-    )
+    sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
     sql = await label_scope.filled(sql, params, org=org, targets=namespaces)
     ceiling = settings.memory_instructions_locate_max_rows_to_read
     try:
@@ -163,11 +161,90 @@ async def locate_repo_keys(
             tags=tuple(r["head_tags"]),
             status=str(r["head_status"]),
             live=bool(r["head_live"]),
+            pinned=bool(r["head_pinned"]),
             reinforcement_count=int(r["head_reinforcement"]),
             updated_at=r["last_updated"],
         )
         for r in rows
     ]
+
+
+# The keys of derived shadows filed under the team or one user whose newest version still
+# carries the repository's tag, is live and active, and is stored under a label set bound
+# for its shadow that the request's removal entries do not leave out (`/*sets*/`): the
+# repository's memories a plan leaves out because their label carries items. The tag finds
+# the keys, through its bloom filter; then every version of each is read by its sort key,
+# so a later version that dropped the tag or left the set decides. Keys and ids only,
+# never a value.
+_LOCATE_PER_ITEM_SQL = f"""
+SELECT namespace, memory_key, argMax(memory_id, version) AS head_id, {label_scope.NEWEST_LABEL}
+FROM loom.memory
+WHERE org = {{org:String}}
+  AND namespace IN {{shadows:Array(String)}}
+  AND (namespace, agent, user_id, session_id, memory_key) IN (
+    SELECT namespace, agent, user_id, session_id, memory_key
+    FROM loom.memory
+    WHERE org = {{org:String}}
+      AND namespace IN {{shadows:Array(String)}}
+      AND has(tags, {{repo:String}})
+      AND user_id IN ('-', '', {{uid:String}})/*scope*/)
+GROUP BY namespace, agent, user_id, session_id, memory_key
+HAVING has(argMax(tags, version), {{repo:String}})
+   AND argMax(tombstoned_at IS NULL, version)
+   AND argMax(status, version) = 'active'
+   AND (/*sets*/)
+ORDER BY max(updated_at) DESC
+LIMIT {{cap:UInt32}}
+"""
+
+
+async def locate_per_item_keys(
+    org: str,
+    label: label_scope.LabelScope,
+    repo_tag: str,
+    *,
+    user_id: str,
+    scope: ReadFilters,
+    cap: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, str]]:
+    """`(namespace, memory_key, memory_id)` of each key of the derived shadows `label` lets
+    in sets that carry items of (`per_item`), filed under the team or `user_id`, inside
+    `scope`, whose newest version carries `repo_tag`, is live and active, and is stored
+    under one of those sets, less the keys its removal entries leave out
+    (`label_scope.removals_and`); the most recently updated first, at most `cap`.
+    ClickHouse's copy under either authority, as `locate_repo_keys` reads it, and like it
+    raises `LocateTooBroad` past `memory_instructions_locate_max_rows_to_read` rows read."""
+    shadows = sorted(label.per_item)
+    if not shadows:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "shadows": shadows,
+        "repo": repo_tag,
+        "uid": user_id,
+        "cap": cap,
+    }
+    sets = []
+    for i, shadow in enumerate(shadows):
+        params[f"s{i}"], params[f"i{i}"] = shadow, sorted(label.per_item[shadow])
+        removals = label_scope.removals_and(label, target_of(shadow), params, prefix=f"lr{i}")
+        sets.append(
+            f"(namespace = {{s{i}:String}} AND label_set_id IN {{i{i}:Array(UInt64)}}{removals})"
+        )
+    sql = _LOCATE_PER_ITEM_SQL.replace("/*scope*/", scope_and(scope, params)).replace(
+        "/*sets*/", " OR ".join(sets)
+    )
+    try:
+        with statement_ceilings(
+            max_rows_to_read=settings.memory_instructions_locate_max_rows_to_read
+        ):
+            rows = await (ch or _default_client()).query_all(sql, params)
+    except Exception as e:
+        if error_code(e) == TOO_MANY_ROWS_CODE:
+            raise LocateTooBroad from e
+        raise
+    return [(str(r["namespace"]), str(r["memory_key"]), str(r["head_id"])) for r in rows]
 
 
 # In sort-key order, so a cut past the cap is the same rows every time, and each namespace

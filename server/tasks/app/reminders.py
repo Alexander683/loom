@@ -43,7 +43,7 @@ from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDE
 from server.tasks.domain.states import TERMINAL
 from server.tasks.store import reminders as store
 from server.tasks.store import repo as repo
-from server.tasks.store.rows import TaskRow
+from server.tasks.store.rows import NONE_LEFT_OUT, TaskRow
 
 # How many open reminders of one inbox a pass reads: a week posts one and cancels the
 # one before it, so more than a few is a pile a later pass works off.
@@ -65,6 +65,8 @@ async def open_reminders(org: str, namespace: str, inbox: str) -> list[TaskRow]:
         kinds=[REMINDER_KIND],
         from_subject=REMINDER_SUBJECT,
         limit=_OPEN_READ,
+        # The server's own reminders: no line, and no text served to a reader.
+        left_out=NONE_LEFT_OUT,
     )
     # `list_tasks` reads an empty owner as no filter.
     return [row for row in rows if not row.get("owner")]
@@ -93,6 +95,7 @@ async def last_reminder(org: str, namespace: str, inbox: str) -> LastReminder | 
         from_subject=REMINDER_SUBJECT,
         limit=1,
         newest_first=True,
+        left_out=NONE_LEFT_OUT,
     )
     if not rows:
         return None
@@ -261,7 +264,7 @@ async def finish_post(task: TaskRow) -> bool:
     if pg.enabled():
         return False
     org, task_id = str(task["org"]), str(task["task_id"])
-    events = await repo.task_history(org, task_id, consistent=True)
+    events = await repo.task_history(org, task_id, inbox=str(task["inbox"]), consistent=True)
     if any(e["event"] == "created" for e in events):
         return False
     async with AsyncExitStack() as stack:

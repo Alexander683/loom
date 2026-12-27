@@ -16,17 +16,32 @@ import pytest
 from fastapi import HTTPException
 
 from server.core.errors import (
+    PER_ITEM_OVER_KEPT_LIMIT_TEXT,
     BackendUnavailableError,
+    ChecksRequiredError,
     DerivationRequiredError,
+    PerItemLabelOverLimitError,
     QuotaExceededError,
 )
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemoryBulkSetOutput, _BulkSetResult
-from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_common import ChecksHeld
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput, OntologyNote
 from server.memory.app import bulk_labels, labels, write
-from server.memory.domain.labels import LabelSet, Pair
+from server.memory.app.write_notes import Noted
+from server.memory.domain.labels import (
+    Claims,
+    Evidence,
+    ItemEvidence,
+    LabelSet,
+    Pair,
+    TargetFacts,
+    principal_of,
+)
+from server.memory.domain.suite_gate import Held
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
+BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 
 
 class Calls:
@@ -34,7 +49,6 @@ class Calls:
         self.batched: list[list[str]] = []
         self.batch_options: list[dict[str, Any]] = []
         self.alone: list[Any] = []
-        self.recorded: list[tuple[str, LabelSet]] = []
         # memory key -> the error its write alone raises, or the answer's fields.
         self.raises: dict[str, Exception] = {}
         self.answers: dict[str, dict[str, Any]] = {}
@@ -47,7 +61,9 @@ class Calls:
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
+def computed(monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """The key reads and the batch and alone writes replaced; each entry's label is
+    computed as the server computes it."""
     c = Calls()
 
     async def key_pairs(identity: Any, keys: Any) -> dict[str, Pair[Any]]:
@@ -59,12 +75,6 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
             out[k] = Pair(served=served, hidden=hidden, live=tuple(rows))
         return out
 
-    async def entry_label(ctx: Any, declared: labels.Declared, *, replaced: Any = None) -> Any:
-        if declared.labels == ("refused",):
-            return DerivationRequiredError("no derivation", mcp_message="send labels")
-        label = R1 if declared.labels or (replaced and replaced[0]) else PLAIN
-        return label
-
     async def batch(input: MemoryBulkSetInput, **options: Any) -> MemoryBulkSetOutput:
         c.batched.append([e.memory_key for e in input.entries])
         c.batch_options.append(options)
@@ -72,7 +82,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
             written=[_BulkSetResult(memory_key=e.memory_key, version=1) for e in input.entries]
         )
 
-    async def memory_set(body: Any) -> Any:
+    async def memory_set(body: Any, **_: Any) -> Any:
         c.alone.append(body)
         if body.memory_key in c.raises:
             raise c.raises[body.memory_key]
@@ -91,6 +101,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
             "retyped_from": "",
             "noop": body.dry_run,
             "dry_run": body.dry_run,
+            "ontology_notes": [],
             "_label": None,
             "_refusal": None,
         }
@@ -99,20 +110,30 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
             answer |= {**rejected, "memory_id": refusal["pinned_blocker_id"], "_refusal": refusal}
         return SimpleNamespace(**{**answer, **c.answers.get(body.memory_key, {})})
 
-    async def record_write(org: str, namespace: str, label: LabelSet, *, actor: str) -> None:
-        c.recorded.append((namespace, label))
-
     async def person_user(*_: Any) -> str:
         return ""
 
     monkeypatch.setattr(labels, "key_pairs", key_pairs)
-    monkeypatch.setattr(labels, "entry_label", entry_label)
-    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a: None))
-    monkeypatch.setattr(labels, "record_write", record_write)
     monkeypatch.setattr(labels, "person_user", person_user)
     monkeypatch.setattr(bulk_labels, "handle_memory_bulk_set", batch)
     monkeypatch.setattr(write, "handle_memory_set", memory_set)
     return c
+
+
+@pytest.fixture
+def calls(computed: Calls, monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """`computed` with each entry's label set by its `labels`: `["refused"]` refuses it,
+    any other, or a replaced version's label, labels it with r1, and none leaves it plain."""
+
+    async def entry_label(ctx: Any, declared: labels.Declared, *, replaced: Any = None) -> Any:
+        if declared.labels == ("refused",):
+            return DerivationRequiredError("no derivation", mcp_message="send labels")
+        label = R1 if declared.labels or (replaced and replaced[0]) else PLAIN
+        return label
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: None))
+    return computed
 
 
 def _input(*entries: dict[str, Any]) -> MemoryBulkSetInput:
@@ -156,7 +177,6 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
     assert calls.batched == [["plain", "also-plain"]]
     ((body,),) = [calls.alone]
     assert (body.memory_key, body.namespace, body._label) == ("labelled", "c", R1)
-    assert calls.recorded == [("c", R1)]
 
 
 async def test_a_plain_entry_over_a_labelled_head_is_written_alone(calls: Calls) -> None:
@@ -233,14 +253,14 @@ async def test_keys_are_written_alone_at_once_and_each_keys_entries_in_order(
     answer = write.handle_memory_set
     writing, most, ended = 0, 0, []
 
-    async def slowed(body: Any) -> Any:
+    async def slowed(body: Any, **options: Any) -> Any:
         nonlocal writing, most
         writing += 1
         most = max(most, writing)
         await asyncio.sleep(0.05 if body.memory_key == "slow" else 0.01)
         writing -= 1
         ended.append((body.memory_key, body.value))
-        return await answer(body)
+        return await answer(body, **options)
 
     monkeypatch.setattr(write, "handle_memory_set", slowed)
     keys = ["slow", *(f"k{i}" for i in range(6)), "slow"]
@@ -254,7 +274,8 @@ async def test_keys_are_written_alone_at_once_and_each_keys_entries_in_order(
     assert most == labels.ALONE_AT_ONCE
     assert [v for k, v in ended if k == "slow"] == ["slow-0", "slow-7"]
     assert ended[0][0] != "slow" and ended[-1] == ("slow", "slow-7")
-    assert out.conflicted == keys
+    # Each key is listed at its first entry in the request, a key sent twice included.
+    assert out.conflicted == sorted(keys, key=keys.index)
     assert [r.memory_key for r in out.written] == keys
 
 
@@ -297,13 +318,40 @@ async def test_a_batch_entry_carries_its_label_to_the_calls_audit_row(calls: Cal
     assert body.entries[0]._label == PLAIN
 
 
-async def test_a_dry_run_stores_no_label(calls: Calls) -> None:
+async def test_a_dry_run_writes_each_entry_alone_as_a_dry_run(calls: Calls) -> None:
+    """Fails when an entry of a dry run is written alone as a real write, which stores its
+    label state and its row."""
     await bulk_labels.write_labelled(
         _input({"memory_key": "labelled", "value": "two", "labels": ["r1"]}),
         op="memory.bulk_set",
         dry_run=True,
     )
-    assert calls.recorded == [] and calls.alone[0].dry_run is True
+    assert calls.alone[0].dry_run is True
+
+
+@pytest.mark.usefixtures("computed")
+@pytest.mark.parametrize(("dry_run", "counted"), [(True, []), (False, ["memory.import"])])
+async def test_an_undeclared_entry_is_counted_only_when_the_import_is_no_dry_run(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool, counted: list[str]
+) -> None:
+    """Fails when the refusal of a dry run's entry that declares nothing after its bot read
+    nothing counts on loom.write.derivation_missing as a refused write it never was:
+    `loom memory import --dry-run` comes before the import, which would count it twice."""
+
+    async def read_nothing(
+        ctx: labels.WriteContext, *_: Any, **__: Any
+    ) -> tuple[Evidence, TargetFacts, ItemEvidence]:
+        return Evidence(), TargetFacts(ctx.target), ItemEvidence()
+
+    missing: list[str] = []
+    monkeypatch.setattr(labels.run_reads, "principal", lambda auth: BOT)
+    monkeypatch.setattr(labels, "_evidence", read_nothing)
+    monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", missing.append)
+    out, found = await bulk_labels.write_labelled(
+        _input({"memory_key": "k", "value": "one"}), op="memory.import", dry_run=dry_run
+    )
+    assert ([r.conflict_verdict for r in out.written], found) == (["derivation_required"], [None])
+    assert missing == counted
 
 
 async def test_a_dry_run_of_a_write_alone_answers_as_the_batch_dry_run_does(
@@ -375,6 +423,18 @@ async def test_the_calls_reinforce_reaches_the_batch_and_each_write_alone(
     assert calls.alone[0]._reinforce is reinforce
 
 
+async def test_an_entry_written_alone_waits_for_its_verdict(calls: Calls) -> None:
+    """Fails when a new key written alone answers before its verdict: the batch answers
+    every entry's verdict, and a merge found after the answer would reinforce its row for an
+    import, which reinforces nothing."""
+    await bulk_labels.write_labelled(
+        _input({"memory_key": "labelled", "value": "two", "labels": ["r1"]}),
+        op="memory.import",
+        reinforce=False,
+    )
+    assert calls.alone[0].wait_for_verdict is True
+
+
 async def test_an_entry_written_alone_is_listed_where_the_batch_lists_its_verdict(
     calls: Calls,
 ) -> None:
@@ -402,6 +462,71 @@ async def test_an_entry_written_alone_is_listed_where_the_batch_lists_its_verdic
     merged = next(r for r in out.written if r.memory_key == "merge")
     assert (merged.version, merged.memory_id) == (0, "")
     assert all(r.version == 2 for r in out.written if r.memory_key != "merge")
+
+
+async def test_an_entry_written_alone_answers_its_notes_and_counts_its_types(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry written alone drops the ontology notes its write answered, or
+    when the call's `types_resolved` leaves out the types that write stored."""
+    note = OntologyNote(kind="entity_type", name="srv", reason="type_unregistered", text="t")
+
+    async def typed(body: Any, **_: Any) -> MemorySetOutput:
+        out = MemorySetOutput(version=2, memory_id="m1", ontology_notes=[note])
+        out._states_facts, out._types_resolved = True, 1  # `api`: `srv` names no type
+        return out
+
+    monkeypatch.setattr(write, "handle_memory_set", typed)
+    out, _ = await bulk_labels.write_labelled(
+        _input(
+            {
+                "memory_key": "labelled",
+                "value": "one",
+                "labels": ["r1"],
+                "entities": ["api", "db"],
+                "entity_types": {"api": "service", "db": "srv"},
+            },
+            {"memory_key": "plain", "value": "two"},
+        ),
+        op="memory.bulk_set",
+    )
+    assert out.written[0].ontology_notes == [note]
+    assert out.types_resolved == 1
+
+
+async def test_the_lists_name_the_batchs_and_the_alone_entries_in_request_order(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the keys of the entries written alone are listed after the batch's, or
+    by the order of a batch list that is not the request's, or when a required suite's
+    hold of an entry written alone fails the call: each list names its keys in request
+    order, whichever path wrote them."""
+
+    async def batch(input: MemoryBulkSetInput, **_: Any) -> MemoryBulkSetOutput:
+        keys = [e.memory_key for e in input.entries]
+        return MemoryBulkSetOutput(
+            written=[_BulkSetResult(memory_key=k, version=1) for k in keys],
+            proposed=keys,
+            # As the batch appends the keys a refused retirement flagged.
+            conflicted=keys[::-1],
+            skipped_checks_required=[ChecksHeld(memory_key=k, suite="s", revision=1) for k in keys],
+        )
+
+    held = Held("c", "s", 1, "unchecked", 0, 0, 0, "sha-c", high=False, identity=())
+    monkeypatch.setattr(bulk_labels, "handle_memory_bulk_set", batch)
+    calls.answers = {"a": {"status": "proposed", "conflict_verdict": "conflict"}}
+    calls.raises = {"c": ChecksRequiredError([held])}
+    # `a` and `c` are written alone, `b` and `d` by the batch.
+    entries = ({"memory_key": k, "value": k, "labels": ["r1"] if k in "ac" else []} for k in "abcd")
+    out, _ = await bulk_labels.write_labelled(_input(*entries), op="memory.bulk_set")
+    assert out.proposed == ["a", "b", "d"]
+    assert out.conflicted == ["a", "b", "d"]
+    assert [(h.memory_key, h.content_sha256) for h in out.skipped_checks_required] == [
+        ("b", ""),
+        ("c", "sha-c"),
+        ("d", ""),
+    ]
+    assert [r.conflict_verdict for r in out.written] == ["conflict", "", "checks_required", ""]
 
 
 @pytest.mark.parametrize("reinforce", [True, False])
@@ -437,7 +562,14 @@ async def test_a_merge_reinforces_the_row_merged_into_only_when_asked(
     monkeypatch.setattr(set_commit, "record_drop", lambda *_, **__: None)
     body = MemorySetInput(org="acme", namespace="c", agent="a", memory_key="k", value="v")
     body._reinforce = reinforce
-    w = SimpleNamespace(input=body, retyped_from="", version=1, new_sha="sha")
+    w = SimpleNamespace(
+        input=body,
+        retyped_from="",
+        version=1,
+        new_sha="sha",
+        stored_apart=False,
+        noted=Noted([], None),
+    )
     verdict = SimpleNamespace(existing_memory_id="m0", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, verdict, [])
     assert (out.conflict_verdict, out.memory_id) == ("merge", "m0")
@@ -558,10 +690,11 @@ async def test_any_other_4xx_of_a_write_alone_answers_its_entry(
     )
     _, quota, invalid = out.written
     assert (quota.version, quota.conflict_verdict) == (0, "write_refused")
-    assert quota.next.startswith("QUOTA_EXCEEDED: ") and quota.input_namespaces == ["r1"]
+    # A refused entry stored no row, so it names no namespace of its label.
+    assert quota.next.startswith("QUOTA_EXCEEDED: ") and quota.input_namespaces == []
     assert invalid.conflict_verdict == "write_refused"
     assert invalid.next.startswith("VALIDATION_FAILED: namespace: Field required")
-    assert invalid.input_namespaces == ["r1"]
+    assert invalid.input_namespaces == []
     assert [b.memory_key for b in calls.alone] == ["over-quota"]
     calls.raises = {"down": BackendUnavailableError("down")}
     with pytest.raises(BackendUnavailableError):
@@ -569,6 +702,34 @@ async def test_any_other_4xx_of_a_write_alone_answers_its_entry(
             _input({"memory_key": "down", "value": "one", "labels": ["r1"]}),
             op="memory.bulk_set",
         )
+
+
+async def test_the_kept_limit_answers_one_reason_whichever_settle_reaches_it(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry written alone whose settle over the version it revises passes
+    `kept_label_max_items` is answered `write_refused`, where an entry whose own reads
+    pass it is answered `per_item_label_over_limit`."""
+    calls.raises = {"revised": PerItemLabelOverLimitError(cause="kept_limit")}
+    entry_label = labels.entry_label
+
+    async def wide(ctx: Any, declared: labels.Declared, **kw: Any) -> Any:
+        if declared.labels == ("wide",):
+            return PerItemLabelOverLimitError(cause="kept_limit")
+        return await entry_label(ctx, declared, **kw)
+
+    monkeypatch.setattr(labels, "entry_label", wide)
+    out, _ = await bulk_labels.write_labelled(
+        _input(
+            {"memory_key": "own", "value": "one", "labels": ["wide"]},
+            {"memory_key": "revised", "value": "two", "labels": ["r1"]},
+        ),
+        op="memory.bulk_set",
+    )
+    for r in out.written:
+        assert (r.version, r.conflict_verdict) == (0, "per_item_label_over_limit"), r
+        assert r.next == PER_ITEM_OVER_KEPT_LIMIT_TEXT
+    assert [b.memory_key for b in calls.alone] == ["revised"]
 
 
 async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(

@@ -120,7 +120,10 @@ def test_every_claim_answers_the_servers_features(world: _World) -> None:
         "budget_reservations",
         "contract_v2",
         "put_dates",
+        "contract_declared",
+        "link_patterns",
         "put_batch",
+        "push_contract",
         "api_version_hold",
     )
     world.assign()

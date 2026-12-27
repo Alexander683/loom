@@ -30,7 +30,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { NO_IDENTITY, onTheMachine, withoutUserInfo } from "../lib/code-shunt.mjs";
+import { identityParts, NO_IDENTITY, onTheMachine, withoutUserInfo } from "../lib/code-shunt.mjs";
 import {
   git,
   gitToplevel,
@@ -108,7 +108,15 @@ function checkoutOf(cwd) {
   return { root, remote: originOf(root), branch: git(["rev-parse", "--abbrev-ref", "HEAD"], root) };
 }
 
-/** Whether `repo`, a --repo value, names no host/owner/name (`repoIdentity`) and, as
+/** The host/owner/name a --repo value names: the first three parts of its reduction
+ *  as a reference (`identityParts`), "" for fewer. A --repo is a value a person types
+ *  and no remote of a checkout, so it is read as `loom pr decisions` reads its own. */
+function typedRepository(repo) {
+  const parts = identityParts(repo);
+  return parts.length < 3 ? "" : parts.slice(0, 3).join("/");
+}
+
+/** Whether `repo`, a --repo value, names no host/owner/name (`typedRepository`) and, as
  *  `withoutUserInfo` reads it, holds `://`, an `@`, a `?` or a `#`, written or
  *  percent-encoded, or a `\` (`NO_IDENTITY`), or is a path on the machine
  *  (`onTheMachine`): no line prints a part of such a value, as `loom pr decisions`
@@ -119,7 +127,7 @@ function checkoutOf(cwd) {
  *  character in another spelling, and the folders of a path name no repository. */
 function unnamed(repo) {
   const read = withoutUserInfo(repo);
-  return !repoIdentity(repo) && (read.includes("://") || NO_IDENTITY.test(read) || onTheMachine(repo));
+  return !typedRepository(repo) && (read.includes("://") || NO_IDENTITY.test(read) || onTheMachine(repo));
 }
 
 /** The repository to act on, host/owner/name, and how a line names it when the helper
@@ -129,7 +137,7 @@ function unnamed(repo) {
  *  it; one that is `unnamed` by "", which no line names; any other as it is read. */
 async function repository(args, checkout, gh) {
   if (args.repo) {
-    const repo = repoIdentity(args.repo)?.canonical ?? "";
+    const repo = typedRepository(args.repo);
     return { repo, named: repo || (unnamed(args.repo) ? "" : withoutUserInfo(args.repo)) };
   }
   let viewed = "";
@@ -211,15 +219,19 @@ function parts(codes) {
 }
 
 /** Why there is nothing to show, the first line to follow the head: every decision kept
- *  private (with the commands that let the private ones in), none current, or none
- *  recorded. */
+ *  private (with the commands that let the private ones in) or drawn on items only some
+ *  readers may open, none current, or none recorded. */
 function nothingToShow(answer) {
   const withheld = answer.withheld ?? {};
   const priv = Number(withheld.private) || 0;
   const sensitive = Number(withheld.sensitive) || 0;
+  const restricted = Number(withheld.restricted) || 0;
+  if (!(priv + sensitive) && restricted)
+    return [fill(L.all_restricted, { decisions: countNoun(restricted, "decision") })];
   if (priv + sensitive) {
     const text = fill(L.all_private, { decisions: countNoun(priv + sensitive, "decision"), private: priv, sensitive });
-    if (!priv) return [text];
+    const also = restricted ? [fill(L.also_restricted, { count: restricted })] : [];
+    if (!priv) return [text, ...also];
     const keys = list(withheld.private_keys).filter((k) => k && typeof k === "object");
     const spaces = new Set(keys.map((k) => String(k.namespace)));
     const where = spaces.size === 1 ? [...spaces][0] : L.private_where_many;
@@ -227,7 +239,7 @@ function nothingToShow(answer) {
     const out = [text + fill(L.all_private_apply, { where })];
     for (const k of shown) out.push(fill(L.helper_apply_everywhere, { key: k.key, namespace: k.namespace }));
     if (priv > shown.length) out.push(fill(L.and_more, { count: priv - shown.length }));
-    return out;
+    return [...out, ...also];
   }
   const gone = answer.not_current ?? {};
   const counts = Object.keys(PR_TEXT.reason_words).map((why) => [why, Number(gone[why]) || 0]);
@@ -261,7 +273,7 @@ function paste(args, ask, answer) {
 }
 
 /** dry_header: the decisions shown, the runs by how they were found, and the decisions
- *  kept private. */
+ *  kept private or drawn on items only some readers may open. */
 function header(ask, answer) {
   const groups = new Map();
   const sources = list(answer.runs_from);
@@ -278,7 +290,10 @@ function header(ask, answer) {
     .join(" and ");
   const priv = Number(answer.withheld?.private) || 0;
   const sensitive = Number(answer.withheld?.sensitive) || 0;
-  const kept = priv + sensitive ? fill(L.kept_tail, { count: priv + sensitive, private: priv, sensitive }) : "";
+  const restricted = Number(answer.withheld?.restricted) || 0;
+  const kept =
+    (priv + sensitive ? fill(L.kept_tail, { count: priv + sensitive, private: priv, sensitive }) : "") +
+    (restricted ? fill(L.restricted_tail, { count: restricted }) : "");
   return fill(L.dry_header, { decisions: countNoun(list(answer.decisions).length, "decision"), runs, kept });
 }
 

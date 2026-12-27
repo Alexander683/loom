@@ -59,7 +59,9 @@ import type { Turn } from "./assistant/conversations";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { saveText } from "../lib/download";
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("../lib/download", () => ({ saveText: vi.fn() }));
 vi.mock("../api/structure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/structure")>();
   return {
@@ -108,6 +110,9 @@ vi.mock("../api/structure", async (importOriginal) => {
     listOntologyNames: vi.fn(async () => []),
     setInherited: vi.fn(),
     ontologyVerbs: vi.fn(async () => ({ verbs: [], truncated: false, stored_forms: {} })),
+    exportOntology: vi.fn(),
+    planOntology: vi.fn(),
+    applyOntology: vi.fn(),
     // The term dialog's line stays in flight: the page's tests read the dialog's fields.
     previewOntologyEntry: vi.fn(() => new Promise(() => {})),
     tryOntology: vi.fn(),
@@ -323,6 +328,160 @@ describe("StructureTab", () => {
     expect(button).toHaveAccessibleDescription("An answer is still coming in.");
     await userEvent.click(button);
     expect(tuneNamespace).toHaveBeenCalledTimes(1);
+  });
+
+  it("exports the vocabulary from More, says it in the status line and gives the focus back to More", async () => {
+    signIn("viewer");
+    vi.mocked(api.exportOntology).mockResolvedValueOnce({
+      document: "terms: []\n",
+      format: "yaml",
+      terms: 2,
+      partial: { code_refs_hidden: 1, unreadable: [] },
+    });
+    render(<StructureTab />);
+    const more = await screen.findByRole("button", { name: "More" });
+    await userEvent.click(more);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Export vocabulary" }));
+    const dialog = await screen.findByRole("dialog", { name: "Export vocabulary" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Export" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.exportOntology).toHaveBeenCalledWith(expect.objectContaining(scope), {
+      format: "yaml",
+      withMeta: false,
+    });
+    expect(saveText).toHaveBeenCalledWith("terms: []\n", "ontology.yaml");
+    expect(screen.getByText(/^Exported 2 terms\./)).toHaveTextContent(
+      "Exported 2 terms. 1 code ref in a repository you cannot read was left out.",
+    );
+    await waitFor(() => expect(more).toHaveFocus());
+  });
+
+  it("opens Apply file from More, and from the first-run block as a preview for a viewer", async () => {
+    signIn("viewer");
+    vi.mocked(api.listOntology).mockResolvedValueOnce({ entries: [], delivery: null });
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Preview a file" }));
+    expect(await screen.findByRole("dialog", { name: "Apply file" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "More" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Apply file" }));
+    expect(await screen.findByRole("dialog", { name: "Apply file" })).toBeInTheDocument();
+  });
+
+  it("shows the latest applied file and where a file or a starter last set each term", async () => {
+    signIn("viewer");
+    vi.mocked(api.listOntology).mockResolvedValueOnce({
+      entries: [
+        term("entity_type", "customer", { source: "file:acme/shop:ontology.yaml@3f2a1c9e4b7d9a1b" }),
+        term("entity_type", "deal", { source: "file:" }),
+        term("entity_type", "lead", { source: "starter:engineering@1" }),
+      ],
+      delivery: null,
+      files: [
+        {
+          source: "acme/shop:ontology.yaml",
+          commit: "3f2a1c9e4b7d9a1b",
+          at: "2026-11-02T10:00:00Z",
+          by: "ci-bot",
+          terms_written: 3,
+        },
+      ],
+    });
+    render(<StructureTab />);
+    expect(await screen.findByText("Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d")).toBeInTheDocument();
+    expect(screen.getByText("Applied from a file")).toBeInTheDocument();
+    expect(screen.getByText("From starter engineering@1")).toBeInTheDocument();
+    expect(screen.getByText(/^Applied from acme\/shop:ontology\.yaml at 3f2a1c9e4b7d by ci-bot, /)).toBeInTheDocument();
+  });
+
+  it("asks before retiring a parent type and retires it with its subtypes in one apply", async () => {
+    signIn("admin");
+    const service = term("entity_type", "service");
+    const micro = term("entity_type", "microservice", { parent_type: "service" });
+    const edge = term("entity_type", "edge_service", { status: "pending", parent_type: "microservice" });
+    vi.mocked(api.listOntology).mockResolvedValue({ entries: [service, micro, edge], delivery: null });
+    const doc = {
+      format: "loom-ontology/1",
+      terms: [
+        { kind: "entity_type", name: "service" },
+        { kind: "entity_type", name: "microservice", parent_type: "service" },
+        { kind: "entity_type", name: "edge_service", status: "pending", parent_type: "microservice" },
+      ],
+    };
+    vi.mocked(api.exportOntology).mockResolvedValue({
+      document: JSON.stringify(doc),
+      format: "json",
+      terms: 3,
+      partial: { code_refs_hidden: 0, unreadable: [] },
+    });
+    const planned = { rows: [], totals: {}, plan_sha256: "x", expect: [] };
+    vi.mocked(api.planOntology).mockResolvedValue(planned);
+    vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 3, skipped: [] } });
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Retire service" }));
+    const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+    expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its 2 subtypes" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired service and its 2 subtypes.", "ok"));
+    const sent = vi.mocked(api.planOntology).mock.calls[0][1];
+    expect(JSON.parse(sent.document).terms.map((t: { name: string; status: string }) => [t.name, t.status])).toEqual([
+      ["service", "retired"],
+      ["microservice", "retired"],
+      ["edge_service", "retired"],
+    ]);
+    expect(sent.keepSource).toBe(true);
+    expect(vi.mocked(api.applyOntology).mock.calls[0][2]).toEqual([]);
+  });
+
+  it("asks what becomes of a parent type's subtypes when its dialog sets it to Retired", async () => {
+    signIn("admin");
+    const service = term("entity_type", "service");
+    const micro = term("entity_type", "microservice", { parent_type: "service" });
+    vi.mocked(api.listOntology).mockResolvedValue({ entries: [service, micro], delivery: null });
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit service" }));
+    await userEvent.click(await screen.findByLabelText("Status"));
+    const list = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(list).getByText("Retired"));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+    expect(within(dialog).getByRole("button", { name: "Retire service and its subtype" })).toBeInTheDocument();
+    expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+  });
+
+  it("accepts a pending subtype with its pending parent type in one apply", async () => {
+    signIn("admin");
+    const service = term("entity_type", "service", { status: "pending" });
+    const micro = term("entity_type", "microservice", { status: "pending", parent_type: "service" });
+    vi.mocked(api.listOntology).mockResolvedValue({ entries: [service, micro], delivery: null });
+    vi.mocked(api.exportOntology).mockResolvedValue({
+      document: JSON.stringify({
+        format: "loom-ontology/1",
+        terms: [
+          { kind: "entity_type", name: "service", status: "pending" },
+          { kind: "entity_type", name: "microservice", status: "pending", parent_type: "service" },
+        ],
+      }),
+      format: "json",
+      terms: 2,
+      partial: { code_refs_hidden: 0, unreadable: [] },
+    });
+    const planned = { rows: [], totals: {}, plan_sha256: "x", expect: [] };
+    vi.mocked(api.planOntology).mockResolvedValue(planned);
+    vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
+    render(<StructureTab />);
+    const both = await screen.findByRole("button", { name: "Accept microservice and its parent type service" });
+    expect(both).toHaveTextContent("Accept service too");
+    await userEvent.click(both);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted service and microservice.", "ok"));
+    expect(vi.mocked(confirmAction).mock.calls.at(-1)?.[0].title).toBe("Accept service and microservice?");
+    const sent = vi.mocked(api.planOntology).mock.calls[0][1];
+    expect(sent.only).toEqual([
+      { kind: "entity_type", name: "service" },
+      { kind: "entity_type", name: "microservice" },
+    ]);
+    expect(JSON.parse(sent.document).terms.every((t: { status: string }) => t.status === "accepted")).toBe(true);
   });
 
   it("lets a writer add a category", async () => {
@@ -761,7 +920,19 @@ describe("StructureTab", () => {
 
   // Fails if today's records, answered by a server that did not read the time, are shown
   // as the records of the time in the address.
-  it("shows no record when the answer for a time carries no coverage", async () => {
+  it.each([
+    ["no coverage", undefined],
+    ["today's coverage", { complete: true, summary: "Searched memory." }],
+  ])("shows no record when the answer for a time carries %s", async (_, coverage) => {
+    // Every records answer carries a block; a read of today's has no `clock`.
+    if (coverage) {
+      const row = { record_id: "r1", memory_key: "inv-1", record: { number: "A-1" }, status: "active" };
+      vi.mocked(api.queryRecords).mockResolvedValueOnce({
+        truncated: false,
+        rows: [{ ...row, valid_at: null, valid_to: null }],
+        coverage,
+      });
+    }
     signIn("viewer");
     window.history.replaceState(null, "", "/?known_as_of=" + THEN);
     render(<StructureTab />);
@@ -906,6 +1077,35 @@ describe("StructureTab team vocabulary", () => {
     await waitFor(() =>
       expect(screen.getAllByRole("status").some((s) => s.textContent === "No term matches vendor.")).toBe(true),
     );
+  });
+
+  it("lists each entity type under its parent type, pending roots first, named with its parent type", async () => {
+    listed(
+      term("entity_type", "microservice", { parent_type: "service" }),
+      term("entity_type", "service"),
+      term("entity_type", "worker", { status: "pending", parent_type: "microservice" }),
+      term("entity_type", "draft", { status: "pending" }),
+    );
+    signIn("admin");
+    render(<StructureTab />);
+    await openButton("draft");
+    const named = screen
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label") ?? "")
+      .filter((label) => label.startsWith("Edit "));
+    expect(named).toEqual([
+      "Edit draft",
+      "Edit service",
+      "Edit microservice, a kind of service",
+      "Edit worker, a kind of microservice",
+    ]);
+    // Each subtype is indented by the parent types above it among the rows.
+    const indents = await Promise.all(
+      ["service", "microservice, a kind of service", "worker, a kind of microservice"].map(async (name) =>
+        (await rowOf(name)).style.getPropertyValue("--depth"),
+      ),
+    );
+    expect(indents).toEqual(["", "1", "2"]);
   });
 
   it("lists retired and rejected terms under their own filter, which the address keeps", async () => {
@@ -1167,6 +1367,73 @@ describe("StructureTab team vocabulary", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
+  // Fails if a refused Undo leaves the focus on the page's body: its opener, the toast, left
+  // as it ran, and the retired row is not drawn to take it. Any refusal moves the focus, not
+  // the 409 alone.
+  const moved = new ApiError({
+    status: 409,
+    code: "PRECONDITION_FAILED",
+    message: "Customer changed since it was read",
+    detail: { reason: "ontology_entry_moved", changed_by: "ann@acme.com", changed_at: "" },
+  });
+  const broken = new ApiError({ status: 500, code: "INTERNAL", message: "boom" });
+  it.each([
+    [
+      "as moved",
+      moved,
+      () => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^ann@acme.com changed Customer/), "info"),
+    ],
+    ["by a server error", broken, () => expect(toastError).toHaveBeenCalledWith("Couldn't change Customer", broken)],
+  ])("gives the focus of an Undo refused %s to the row drawn where the retired row was", async (_, refused, said) => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    const order = term("entity_type", "Order");
+    listed(customer, order);
+    signIn("admin");
+    vi.mocked(api.registerOntologyTerm)
+      .mockResolvedValueOnce({ registered: true, sha256: "b".repeat(64) })
+      .mockRejectedValueOnce(refused);
+    render(<StructureTab />);
+    const retire = await screen.findByRole("button", { name: "Retire Customer" });
+    listed({ ...customer, status: "tombstoned", sha256: "c".repeat(64) }, order);
+    await userEvent.click(retire);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Edit Customer" })).toBeNull());
+    // The toast leaves as its Undo runs.
+    (document.activeElement as HTMLElement | null)?.blur();
+    toastAction("Retired Customer.").run();
+    await waitFor(said);
+    expect(screen.getByRole("button", { name: "Edit Order" })).toHaveFocus();
+  });
+
+  // Fails if an Undo that went through leaves the focus on the page's body: its opener, the
+  // toast, left as it ran, and only the read after it draws the restored row. A focus the
+  // person moved elsewhere meanwhile stays there.
+  it.each([
+    ["on the page's body", null, "Actions for Customer"],
+    ["on Find", "Find a term", "Find a term"],
+  ])("gives the focus of a retire's Undo, when %s, to the restored row's menu button", async (_, at, focused) => {
+    const customer = term("entity_type", "Customer");
+    const order = term("entity_type", "Order");
+    listed(customer, order);
+    signIn("admin");
+    render(<StructureTab />);
+    const retire = await screen.findByRole("button", { name: "Retire Customer" });
+    listed({ ...customer, status: "tombstoned" }, order);
+    await userEvent.click(retire);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Edit Customer" })).toBeNull());
+    // The toast leaves as its Undo runs.
+    if (at) screen.getByLabelText(at).focus();
+    else (document.activeElement as HTMLElement | null)?.blur();
+    listed(customer, order);
+    toastAction("Retired Customer.").run();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored Customer.", "ok"));
+    await screen.findByRole("button", { name: "Edit Customer" });
+    const target = at ? screen.getByLabelText(focused) : screen.getByRole("button", { name: focused });
+    expect(target).toHaveFocus();
+    // Given back as a closing menu gives it: no tooltip covers the row's inline action.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   // Fails if a retire that wrote nothing, because another change had already retired the
   // term, offers an Undo: that Undo would restore the term over the other change.
   it("says a row action the term already stood as changed nothing, with no Undo", async () => {
@@ -1246,6 +1513,29 @@ describe("StructureTab team vocabulary", () => {
     expect(vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => c[1].name)).toEqual(["Alpha", "Beta"]);
     finish();
     await waitFor(() => expect(alpha).not.toHaveAttribute("aria-busy"));
+  });
+
+  // Fails if the server's words, which name the setting an operator raises, reach the toast.
+  it("says a restore past the namespace's live terms in the dashboard's words", async () => {
+    vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        message: "Not saved: … (namespace_ontology_entries_max) …",
+        detail: { reason: "ontology_entries_max", count: 5000, limit: 5000 },
+      }),
+    );
+    listed(term("entity_type", "Old", { status: "tombstoned" }));
+    signIn("admin");
+    render(<StructureTab />);
+    await pick("Retired, rejected and hidden");
+    await userEvent.click(within(await rowOf("Old")).getByRole("button", { name: "Restore Old" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        `${scope.namespace} holds 5,000 live terms, the limit; retire terms first, or ask an operator to raise the limit.`,
+        "info",
+      ),
+    );
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("restores a retired term as accepted and a rejected one as pending, with no dialog", async () => {
@@ -1615,7 +1905,8 @@ describe("StructureTab team vocabulary", () => {
     });
 
     // Fails if a pending copy offers no way to drop it but Accept or a hide of the whole
-    // relation, or if its follow offers an Undo: a register stores no row as pending.
+    // relation, or if its follow offers an Undo: over the followed row a register refuses a
+    // pending status.
     it("drops a pending seed copy with Follow the seed, with no Undo", async () => {
       const pending = causedBy({ status: "pending", copy_of: "seed", inverse: "causes", sha256: "e".repeat(64) });
       const followed = causedBy({ sha256: "f".repeat(64) });
@@ -1661,6 +1952,68 @@ describe("StructureTab team vocabulary", () => {
         expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^bob@acme.com changed caused_by/), "info"),
       );
       await waitFor(() => expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads));
+    });
+
+    // Fails if an Undo refused as moved leaves the focus on the page's body: its opener, the
+    // toast, left as it ran.
+    it("gives the focus of an Undo refused as moved to the row's menu button", async () => {
+      const before = causedBy({ memory_facts: true });
+      const after = causedBy({ memory_facts: false, memory_facts_own: true, sha256: "e".repeat(64) });
+      listed(before);
+      vi.mocked(api.setInherited)
+        .mockResolvedValueOnce(answered(after, before))
+        .mockRejectedValueOnce(
+          new ApiError({
+            status: 409,
+            code: "PRECONDITION_FAILED",
+            message: "moved",
+            detail: { reason: "ontology_entry_moved", changed_by: "bob@acme.com", changed_at: "" },
+          }),
+        );
+      signIn("admin");
+      render(<StructureTab />);
+      const menu = await menuOf("caused_by");
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Stop using for memory facts" }));
+      const done = "caused_by is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      // The toast leaves as its Undo runs.
+      (document.activeElement as HTMLElement | null)?.blur();
+      toastAction(done).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^bob@acme.com changed caused_by/), "info"),
+      );
+      expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([after, "inherit_memory_facts"]);
+      expect(screen.getByRole("button", { name: "Actions for caused_by" })).toHaveFocus();
+      // Given back as a closing menu gives it: no tooltip covers the row's inline action.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    // Fails if an Undo that went through leaves the focus on the page's body: its opener, the
+    // toast, left as it ran.
+    it("gives the focus of an Undo that went through to the row's menu button", async () => {
+      const before = causedBy({ memory_facts: true });
+      const after = causedBy({ memory_facts: false, memory_facts_own: true, sha256: "e".repeat(64) });
+      listed(before);
+      vi.mocked(api.setInherited)
+        .mockResolvedValueOnce(answered(after, before))
+        .mockResolvedValueOnce(answered(before, after));
+      signIn("admin");
+      render(<StructureTab />);
+      const menu = await menuOf("caused_by");
+      listed(after);
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Stop using for memory facts" }));
+      const done = "caused_by is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      // The toast leaves as its Undo runs.
+      (document.activeElement as HTMLElement | null)?.blur();
+      listed(before);
+      toastAction(done).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith("caused_by takes the seed's memory-facts use in team again.", "ok"),
+      );
+      await waitFor(() => expect(screen.getByRole("button", { name: "Actions for caused_by" })).toHaveFocus());
+      expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([after, "inherit_memory_facts"]);
     });
 
     it("says a server without the op does not support the change yet", async () => {
@@ -2287,6 +2640,54 @@ describe("StructureTab team vocabulary", () => {
       expect(vi.mocked(api.setInherited).mock.lastCall?.[1].sha256).toBe(ROW);
     });
 
+    // Fails if an Undo refused as moved on a decision relation's row, which has no open
+    // button, leaves the focus anywhere but on the row's menu button, or, when the row is
+    // not drawn (here the re-read leaves it out, as a Show more cut can), on the row drawn
+    // where it was.
+    it.each([
+      ["the row's menu button", true, "Actions for supersedes"],
+      ["the row drawn where it was", false, "Edit Order"],
+    ])("gives the focus of an Undo refused as moved to %s", async (_, drawn, focused) => {
+      const used = decision("supersedes", "superseded_by", { memory_facts: true, memory_facts_own: true, sha256: ROW });
+      const stopped = decision("supersedes", "superseded_by", { memory_facts_own: true, sha256: "e".repeat(64) });
+      const [account, order] = [term("entity_type", "Account"), term("entity_type", "Order")];
+      listed(account, used, order);
+      vi.mocked(api.setInherited)
+        .mockResolvedValueOnce({
+          entry: stopped,
+          previous: used,
+          written: true,
+          consequence: "supersedes is no longer used for memory facts in team.",
+          folds: [],
+        })
+        .mockRejectedValueOnce(
+          new ApiError({
+            status: 409,
+            code: "PRECONDITION_FAILED",
+            message: "moved",
+            detail: { reason: "ontology_entry_moved", changed_by: "bob@acme.com", changed_at: "" },
+          }),
+        );
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+      // The read after the change.
+      listed(...(drawn ? [account, stopped, order] : [account, order]));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Stop using for memory facts" }));
+      const done = "supersedes is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      await waitFor(() =>
+        expect(screen.queryAllByRole("button", { name: "Actions for supersedes" })).toHaveLength(drawn ? 1 : 0),
+      );
+      // The toast leaves as its Undo runs.
+      (document.activeElement as HTMLElement | null)?.blur();
+      toastAction(done).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^bob@acme.com changed supersedes/), "info"),
+      );
+      expect(screen.getByRole("button", { name: focused })).toHaveFocus();
+    });
+
     // Fails if a decision relation's row an earlier build retired cannot be shown, or its
     // show offers an Undo, a hide the server refuses.
     it("shows the namespace's retired row of its name again, with no Undo", async () => {
@@ -2571,5 +2972,23 @@ describe("StructureTab derived rules", () => {
     render(<StructureTab />);
     await userEvent.click(await screen.findByRole("button", { name: "Add rule" }));
     expect(await screen.findByRole("dialog", { name: "Add derived rule" })).toBeInTheDocument();
+  });
+
+  // Fails if a relation accepted in the vocabulary is missing from the Add rule dialog until
+  // the page reloads.
+  it("reads the relations a step may follow again after a vocabulary change", async () => {
+    vi.mocked(api.listDerivedRules)
+      .mockResolvedValueOnce({ rules: [], relations: ["fixes"], maxPath: 3 })
+      .mockResolvedValue({ rules: [], relations: ["fixes", "works_at"], maxPath: 3 });
+    vi.mocked(api.listOntology).mockResolvedValue(vocabulary(term("relation_verb", "works_at", { status: "pending" })));
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept works_at" }));
+    await waitFor(() => expect(api.listDerivedRules).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: "Add rule" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add derived rule" });
+    await userEvent.click(within(dialog).getByLabelText("Step 1 relation"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    expect(await within(options).findByText("works_at")).toBeInTheDocument();
   });
 });

@@ -187,8 +187,8 @@ async def test_a_record_the_profile_cannot_be_applied_to_is_refused() -> None:
 
 
 async def test_a_removal_check_reads_and_counts_nothing_for_the_turn() -> None:
-    """Fails when a removal check of a profiled mapping, a version 2 one that proves no
-    removal, calls the upstream or adds to the counts of the turn's fetches."""
+    """Fails when a removal check of a profiled mapping adds to the counts of the turn's
+    fetches: the record it reads is no document of the turn."""
     raw = _profiled()
     gone = {"is_error": True, "text_prefix": "gone"}
     raw["removed"] = {"mode": "fetch_not_found", "not_found": gone}
@@ -199,8 +199,8 @@ async def test_a_removal_check_reads_and_counts_nothing_for_the_turn() -> None:
     fetched = copy.deepcopy(reader.field_counts)
     assert fetched == FieldCounts(fields_dropped=2, redactions=Counter(domain=1))
     calls = len(upstream.calls)
-    assert await reader.removed("d2", deadline=_deadline()) == "unknown"
-    assert reader.field_counts == fetched and len(upstream.calls) == calls
+    assert await reader.removed("d2", deadline=_deadline()) == "present"
+    assert reader.field_counts == fetched and len(upstream.calls) == calls + 1
 
 
 def _engine(fields: dict[str, Any] | None = None) -> tuple[_Upstream, MappedReader]:
@@ -233,7 +233,7 @@ async def test_nothing_the_profile_keeps_out_reaches_a_put() -> None:
         "profile_refused": 0,
     }
     assert report.counts == counts
-    assert server.commits[-1]["counts"] == counts
+    assert server.commits[-1]["counts"] == {**counts, "pages": 1, "passed": 2}
     # Each copy's revision names the profile it was read through.
     tail = "~f" + reader.fields_digest[:16]
     assert all(put["revision"].endswith(tail) for put in puts)

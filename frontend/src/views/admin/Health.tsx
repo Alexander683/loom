@@ -298,8 +298,8 @@ export function Health() {
   }, []);
   // A tab the role does not see opens the home tab. The index methods are ORG_ADMIN's
   // (knowledge.vector_search_report), as the operation mix.
-  const open =
-    (at.tab === "sources" && !seesSources) || (at.tab === "indexmethods" && !seesOrg) ? home : (at.tab ?? home);
+  const hidden = (at.tab === "sources" && !seesSources) || (at.tab === "indexmethods" && !seesOrg);
+  const open = hidden ? home : (at.tab ?? home);
   const selectTab = (tab: HealthTab) => {
     setAt({ tab, section: null });
     setViewParam("tab", tab === home ? null : tab);
@@ -406,8 +406,11 @@ export function Health() {
           <Tabs.Content value="indexmethods">
             <p className="m-0 mb-3 text-sm text-text-muted">
               The vector scopes whose search method is near or past the size it keeps its latency target at, or whose
-              graph serves few of their searches, ranked by their share of the scan CPU. Nothing changes on its own: a
-              namespace admin sets one of the recommended methods.
+              graph serves few of their searches, ranked by their share of the scan CPU. Nothing changes on its own: an
+              admin of a namespace sets a recommended method for its documents on the Vector search tab of its settings,
+              where brute force sets the class's scan, and for its memory with{" "}
+              <code>loom knowledge vector-search set &lt;method&gt; --namespace &lt;ns&gt; --class memory --apply</code>
+              . Every other scope follows its stored method or its class's default.
             </p>
             <Suspense fallback={<TableSkeleton label="Loading the index methods" />}>
               <HealthIndexMethods />

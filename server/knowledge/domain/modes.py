@@ -4,13 +4,15 @@ clocks. Pure: no I/O and no settings."""
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Literal
+from typing import Any, Final, Literal, get_args
 
+from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain.source_contract import (
     ACCESS_WORDS,
     NAMESPACE_COPIES,
@@ -44,8 +46,9 @@ class Rung:
         return self.name
 
 
-def _key(rung: Rung) -> tuple[int, float, float]:
-    """Rank, then the tighter rolling window or cache TTL is lower."""
+def rung_key(rung: Rung) -> tuple[int, float, float]:
+    """The ladder's order of `rung`: rank, then the tighter rolling window or cache TTL is
+    lower."""
     return (_RANK[rung.name], rung.days or math.inf, rung.ttl_s or math.inf)
 
 
@@ -81,7 +84,7 @@ def required(rung: RungName, *, team_namespace: bool, access: str) -> tuple[froz
     return tuple(alt | extra for alt in REQUIRES[rung])
 
 
-def _held(caps: Capabilities, data_set: DataSet) -> frozenset[Word]:
+def held(caps: Capabilities, data_set: DataSet) -> frozenset[Word]:
     """The words the data set declares and the source proved."""
     return frozenset(word for word in data_set.declared if caps.proven(word))
 
@@ -101,11 +104,13 @@ def provable(
 ) -> frozenset[RungName]:
     """The rungs whose words, in one alternative, are all declared by the data set and
     proven. `none` is always provable."""
-    held = _held(caps, data_set)
+    proven = held(caps, data_set)
     return frozenset(
         rung
         for rung in ORDER
-        if any(alt <= held for alt in required(rung, team_namespace=team_namespace, access=access))
+        if any(
+            alt <= proven for alt in required(rung, team_namespace=team_namespace, access=access)
+        )
     )
 
 
@@ -170,7 +175,7 @@ def mode_for(
     other two and reads as `none`, so it never serves more than the admin chose."""
     if admin is not None and admin.name not in _RANK:
         admin = Rung("none")
-    lowest = min((r for r in (capability, terms, admin) if r is not None), key=_key)
+    lowest = min((r for r in (capability, terms, admin) if r is not None), key=rung_key)
     if lowest.name in provable_rungs:
         return lowest
     below = [n for n in ORDER if _RANK[n] < _RANK[lowest.name] and n in provable_rungs]
@@ -191,9 +196,8 @@ def mode(
     capability = _ceiling(rungs)
     by_terms = terms_ceiling(terms)
     above = _RANK[capability.name] + 1
-    held = _held(caps, data_set)
     missing = (
-        _missing(ORDER[above], held, team_namespace=team_namespace, access=access)
+        _missing(ORDER[above], held(caps, data_set), team_namespace=team_namespace, access=access)
         if above < len(ORDER)
         else ()
     )
@@ -208,7 +212,7 @@ def mode(
 
 def check_choice(
     choice: Rung,
-    ceiling: Rung,
+    ceiling: Rung | None,
     caps: Capabilities,
     data_set: DataSet,
     *,
@@ -222,16 +226,18 @@ def check_choice(
     `mode_for` uses: on the ceiling's rung, a longer rolling window or cache TTL than the
     ceiling's, or none, is above it. A copy rung over an `access` this build does not know
     names nothing missing and is above the capability ceiling, which is at most `live`. A
-    kept choice is therefore always provable and computes as itself."""
+    kept choice is therefore always provable and computes as itself. With no `ceiling`
+    the capability ceiling alone bounds the choice."""
     if choice.name not in _RANK:  # a reserved rung on no step of the ladder
         raise ModeNotBuilt(f"{choice.name} is not built")
-    held = _held(caps, data_set)
-    missing = _missing(choice.name, held, team_namespace=team_namespace, access=access)
+    missing = _missing(
+        choice.name, held(caps, data_set), team_namespace=team_namespace, access=access
+    )
     if missing:
         raise RungUnproven(choice.name, missing)
     capability = capability_ceiling(caps, data_set, team_namespace=team_namespace, access=access)
-    bound = min(ceiling, capability, key=_key)
-    if _key(choice) > _key(bound):
+    bound = capability if ceiling is None else min(ceiling, capability, key=rung_key)
+    if rung_key(choice) > rung_key(bound):
         raise RungAboveCeiling(choice, bound)
 
 
@@ -274,6 +280,27 @@ class Clocks:
     deletion: Clock
 
 
+_CLOCK_NAMES: Final[tuple[ClockName, ...]] = get_args(ClockName)
+
+
+def _evidence(clock: Any) -> tuple[datetime | None, int]:
+    """A stored clock's time and bound; raises KeyError, TypeError or ValueError for one
+    this build cannot read."""
+    return parse_iso_aware(clock["at"]), int(clock["bound_s"])
+
+
+def clocks_from_body(body: str) -> Clocks | None:
+    """The four clocks of a clocks row's body (`catalog_stats.clocks_body` writes it);
+    None for a body this build cannot read."""
+    try:
+        raw = json.loads(body)["clocks"]
+        return Clocks(
+            **{name: Clock(*_evidence(raw[name]), raw[name]["state"]) for name in _CLOCK_NAMES}
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)  # ClickHouse reads naive UTC
 
@@ -312,3 +339,39 @@ def clock_state(
 def deletion_incident(at: datetime | None, bound_s: int, now: datetime) -> bool:
     """Past twice the deletion bound, or unreadable: a namespace-wide source's incident."""
     return not _within(at, 2 * bound_s, now)
+
+
+# not a setting: four governance cadences (4 x catalog_stats.REFRESH_AFTER_S). A clocks row
+# older than this and than its deletion bound says nothing of the deletion clock now: a
+# bound changed since it was written is trusted that long at most.
+CLOCKS_KNOWN_MIN_S: Final = 3_600
+
+
+def native_withheld(body: str | None, computed_at: datetime | None, now: datetime) -> bool:
+    """Whether a native source whose admin chose `withhold` leaves its documents out of
+    reads at `now`, from its newest clocks row, `body` written at `computed_at`: with no
+    row, no deletion time, a row older than max(CLOCKS_KNOWN_MIN_S, the deletion bound)
+    (the clock is unknown), or a deletion time past its bound at `now`. Decided from the
+    stored time and bound, never the row's stored state, which was judged when the row
+    was written: the stored time only moves forward, so a row within its bound serves the
+    source until the bound passes, however late the next refresh. Only the deletion clock
+    is read, its time and bound alone: a body whose deletion time or bound this build
+    cannot read is no row."""
+    try:
+        at, bound_s = _evidence(json.loads(body or "")["clocks"]["deletion"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    if computed_at is None or (
+        (_utc(now) - _utc(computed_at)).total_seconds() > max(CLOCKS_KNOWN_MIN_S, bound_s)
+    ):
+        return True
+    state = clock_state(
+        "deletion",
+        at,
+        bound_s,
+        now,
+        applies=True,
+        deletion_action="withhold",
+        always_withhold=False,
+    )
+    return state == "withheld"

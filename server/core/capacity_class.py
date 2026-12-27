@@ -34,4 +34,5 @@ TARGETS: Final[Mapping[VectorClass, Target]] = MappingProxyType(
 )
 # The write-time conflict check's p95 bound, in milliseconds: a memory scope whose
 # conflict check's wall time passes it reads past its threshold.
+# not a setting: the capacity class's target, which the report's words name as 200 ms
 CONFLICT_P95_MS: Final = 200.0

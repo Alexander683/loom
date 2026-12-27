@@ -1,9 +1,10 @@
-// The Contract section: its words, link pattern, terms, each data set's mode with the
-// admin's choice, the deletion action, Qualify with its wait, and the Revision panel.
+// The Contract section: a table or push source's contract line and its failed check, its
+// words, link pattern, terms, each data set's mode with the admin's choice, the deletion
+// action, Qualify with its wait, and the Revision panel.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContractView, RevisionView } from "../../api/catalog";
-import type { KnowledgeSourceDetail } from "../../lib/knowledgeSources";
+import type { KnowledgeSourceDetail, KnowledgeSourceTableContract } from "../../lib/knowledgeSources";
 import { ApiError } from "../../lib/errors";
 import { listTimeTitle } from "../../lib/format";
 import { revisionRefusalLine, wordLine } from "../../lib/sourceContract";
@@ -179,6 +180,74 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.resetAllMocks();
+});
+
+const TABLE: KnowledgeSourceTableContract = {
+  contract: 1,
+  kind: "table",
+  access: "per_document",
+  deletion_mode: "snapshot",
+  permission_lag_s: 3600,
+  checked_at: "2026-01-05T00:00:00+00:00",
+  kit_passed: true,
+  kit_check: "",
+  kit_detail: "",
+};
+
+describe("Contract: a table or push source's contract line", () => {
+  // Fails when the line leaves out the contract's kind, version, access or deletion mode,
+  // or words a mode the server may send as anything but its words.
+  it("says how a table source and a push source are read", async () => {
+    const { container, rerender } = show(detail(contract(), { table_contract: TABLE }));
+    const again = (table: KnowledgeSourceTableContract) =>
+      rerender(
+        <main>
+          <Contract
+            org="acme"
+            namespace="docs"
+            name="tracker"
+            detail={detail(contract(), { table_contract: table })}
+            rolling={false}
+            headingId="contract-heading"
+            onChanged={() => {}}
+            onReread={() => {}}
+          />
+        </main>,
+      );
+    expect(container).toHaveTextContent("Table contract 1 · Access: per document · Deletion: snapshot");
+    expect(screen.queryByText(/Contract check failed/)).toBeNull();
+    again({ ...TABLE, kind: "push", access: "namespace", deletion_mode: "listing" });
+    expect(container).toHaveTextContent("Push contract 1 · Access: namespace · Deletion: complete listing");
+    again({ ...TABLE, deletion_mode: "column" });
+    expect(container).toHaveTextContent("Deletion: marked rows");
+    again({ ...TABLE, deletion_mode: "feed" });
+    expect(container).toHaveTextContent("Deletion: feed");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a failed check is not shown under the line with what it found, or when a
+  // check that did not run reads as failed, or a source with no table contract shows one.
+  it("shows the check that failed and what it found", () => {
+    const failed = {
+      ...TABLE,
+      kit_passed: false,
+      kit_check: "grants",
+      kit_detail: "the user holds INSERT ON feed.documents; a table source reads with SELECT only",
+    };
+    const { container, unmount } = show(detail(contract(), { table_contract: failed }));
+    expect(container).toHaveTextContent(
+      "Contract check failed: grants — the user holds INSERT ON feed.documents; a table source reads with SELECT only",
+    );
+    unmount();
+    const bare = show(detail(contract(), { table_contract: { ...failed, kit_check: "", kit_detail: "" } }));
+    expect(screen.getByText("Contract check failed")).toBeInTheDocument();
+    bare.unmount();
+    show(detail(contract(), { table_contract: { ...TABLE, kit_passed: null } }));
+    expect(screen.queryByText(/Contract check failed/)).toBeNull();
+    cleanup();
+    show(detail(contract()));
+    expect(screen.queryByText(/contract 1/)).toBeNull();
+  });
 });
 
 describe("Contract: what the source claims", () => {

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import ch as core_ch
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
 from server.memory.domain.instruction_lines import NIL_ID
@@ -16,6 +18,7 @@ from server.memory.store.instructions import LocateTooBroad, MemoryRef, RefRow
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, server_error
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.schema_ddl import column_names
 
 ORG, REPO, TAG = "acme", "0123456789", "repo:0123456789"
@@ -187,6 +190,7 @@ async def test_locate_reads_tagged_keys_under_a_row_ceiling(
                 "head_tags": [TAG],
                 "head_status": "active",
                 "head_live": 1,
+                "head_pinned": 1,
                 "head_reinforcement": 2,
                 "last_updated": datetime(2026, 12, 1, tzinfo=UTC),
             }
@@ -194,9 +198,10 @@ async def test_locate_reads_tagged_keys_under_a_row_ceiling(
 
     ch = RecordingCH().on("FROM loom.memory", answer)
     (found,) = await store.locate_repo_keys(ORG, ["P"], TAG, scope=WHOLE_NAMESPACE, ch=ch)
-    assert (found.memory_id, found.tags, found.live, found.reinforcement_count) == (
+    assert (found.memory_id, found.tags, found.live, found.pinned, found.reinforcement_count) == (
         MID,
         (TAG,),
+        True,
         True,
         2,
     )
@@ -298,3 +303,61 @@ async def test_a_failed_read_serves_the_memory_without_refs(
     degradations.begin()
     assert await instructions.instruction_refs_of(ORG, "P", MID, "a" * 64, op="memory.get") == []
     assert any("memory.get: instruction_refs_unread" in n for n in degradations.current())
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_locate_per_item_keys_judges_each_keys_newest_version_and_its_removals(
+    tmp_path: Path,
+) -> None:
+    """The keys of the shadow whose newest version is tagged, live, active and stored under
+    a set that carries items the caller is admitted to. Fails when a version the key
+    replaced decides (a later one dropped the tag, moved to another set or was deleted), or
+    when a key whose newest version carries a lapsed removal the caller does not hold, or,
+    while the removals are unread, an entry it does not hold, is named."""
+    shadow = "P~derived"
+    ch = KeptCH(tmp_path, ddl("memory"))
+    base = {"org": ORG, "namespace": shadow, "agent": "a", "user_id": "-", "session_id": "-"}
+    base |= {"memory_type": "preference", "value": "v", "tags": [TAG], "label_set_id": 21}
+    removed = ["acme/ops#0:everyone"]
+    versions: dict[str, list[dict[str, Any]]] = {
+        "plain": [{}],
+        "removed": [{"reach_removed": removed}],
+        "removal-cleared": [{"reach_removed": removed}, {}],
+        "tag-dropped": [{}, {"tags": []}],
+        "other-set": [{"label_set_id": 22}],
+        "moved-away": [{}, {"label_set_id": 22}],
+        "moved-in": [{"label_set_id": 22}, {}],
+        "deleted": [{}, {"tombstoned_at": "2026-12-01 00:00:00"}],
+        "another-user": [{"user_id": "u9"}],
+    }
+    for n, (key, rows) in enumerate(versions.items(), start=1):
+        for version, over in enumerate(rows, start=1):
+            row = {**base, "memory_key": key, "version": version, **over}
+            row["memory_id"] = f"00000000-0000-0000-0000-{n:06d}{version:06d}"
+            await ch.insert("loom.memory", [row])
+
+    async def keys(**label: Any) -> list[str]:
+        found = LabelScope(("P",), per_item={shadow: frozenset({21})}, **label)
+        located = await store.locate_per_item_keys(
+            ORG, found, TAG, user_id="-", scope=WHOLE_NAMESPACE, cap=20, ch=ch
+        )
+        return sorted(key for _, key, _ in located)
+
+    assert await keys() == ["moved-in", "plain", "removal-cleared", "removed"]
+    held = ["moved-in", "plain", "removal-cleared"]
+    assert await keys(unheld={"P": ("acme/ops#0:everyone",)}) == held
+    assert await keys(summary_unread=True) == held
+    ((namespace, key, memory_id),) = await store.locate_per_item_keys(
+        ORG,
+        LabelScope(("P",), per_item={shadow: frozenset({21})}),
+        TAG,
+        user_id="u9",
+        scope=ReadFilters(scope="own_user", user_id="u9", session_id=None),
+        cap=20,
+        ch=ch,
+    )
+    assert (namespace, key, memory_id) == (
+        shadow,
+        "another-user",
+        "00000000-0000-0000-0000-000009000001",
+    )

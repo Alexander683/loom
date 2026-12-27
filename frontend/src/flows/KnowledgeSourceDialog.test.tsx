@@ -36,6 +36,7 @@ import {
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
+import { DUPLICATE_REASON_LABEL } from "../lib/sourceCovering";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import {
@@ -217,6 +218,36 @@ describe("AddSourceDialog", () => {
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true));
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[2]).toBe(false);
     expectKeyNowhere();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a check of an upstream another source already reads does not say so, when
+  // typing the reason for keeping both throws the check away, or when Add does not send it.
+  it("warns of an upstream already registered and sends the reason for keeping both", async () => {
+    const warning = {
+      code: "already_registered",
+      message: "this upstream is already registered as eng/wiki",
+      registrations: [{ namespace: "eng", name: "wiki" }],
+      hidden: 0,
+    };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      warnings: [warning],
+    }));
+    renderAdd();
+    await fill();
+    expect(screen.queryByLabelText(DUPLICATE_REASON_LABEL)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(warning.message)).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(DUPLICATE_REASON_LABEL), { target: { value: " a second path " } });
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    await waitFor(() => expect(vi.mocked(addKnowledgeSource)).toHaveBeenCalledTimes(2));
+    const sent = vi.mocked(addKnowledgeSource).mock.calls[1]?.[1];
+    expect(sent && sourceAddBody("acme", "x", sent, false)).toMatchObject({ duplicate_reason: "a second path" });
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
   });
@@ -562,6 +593,60 @@ describe("AddSourceDialog", () => {
     expect(screen.queryByLabelText("Repository its documents describe")).toBeNull();
   });
 
+  // Fails when a tier of the source's own is not sent, the reason field shows before the
+  // deployment's tier is known, a tier refusal shows the server's words in place of the
+  // alert composed from its tiers, or the check sent again leaves the reason out.
+  it("asks for an override reason once a refused check names the deployment's tier", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, f, dryRun) => {
+      if (f.tier === "staging" && !f.tierReason.trim())
+        throw new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "the server's own words",
+          detail: { reason: "tier_mismatch", tier: "staging", deployment_tier: "production" },
+        });
+      return addResult(dryRun);
+    });
+    renderAdd();
+    await fill();
+    const select = await screen.findByLabelText("Environment tier");
+    expect(select).toHaveTextContent("This deployment's tier");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("tier");
+    await pickTier("Staging");
+    expect(screen.queryByLabelText(/^Override reason/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(
+      await screen.findByText(
+        "This source's tier is staging and this deployment's tier is production. Choose tier production, or record why it belongs here.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/the server's own words/)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.change(screen.getByLabelText(/^Override reason/), { target: { value: "kept for a drill" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(3));
+    expect(sentBody(2)).toMatchObject({ tier: "staging", tier_override_reason: "kept for a drill", dry_run: true });
+  });
+
+  // Fails when a check's answer, which names the deployment's tier, leaves the reason field
+  // hidden for a tier that differs from it, or shows it for the deployment's own tier.
+  it("shows the reason field for a tier other than the one a check named", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      tier_check: { state: "inherited", tier: "production", deployment_tier: "production" },
+    }));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    await pickTier("Development");
+    expect(screen.getByLabelText(/^Override reason/)).toBeInTheDocument();
+    await pickTier("Production");
+    expect(screen.queryByLabelText(/^Override reason/)).toBeNull();
+  });
+
   it("says the source was added without the repository, as a warning with Close", async () => {
     vi.mocked(sharedCodeRepos).mockResolvedValue([codeRepo("api")]);
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
@@ -808,6 +893,13 @@ const EDITED: KnowledgeSource = {
 };
 
 /** The request body the dialog's `n`th add call sends. */
+/** Picks `label` in the add form's environment tier select. */
+async function pickTier(label: string) {
+  await userEvent.click(screen.getByLabelText("Environment tier"));
+  const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+  await userEvent.click(within(options).getByText(label));
+}
+
 function sentBody(n: number) {
   const call = vi.mocked(addKnowledgeSource).mock.calls[n];
   if (!call) throw new Error(`no add call ${n}`);
@@ -1676,7 +1768,14 @@ describe("RetireSourceDialog", () => {
     const before = useStore.getState().whoami;
     onTestFinished(() => useStore.setState({ whoami: before }));
     useStore.setState({
-      whoami: { authenticated: true, subject: "ana@example.com", org: "acme", roles: ["admin"] },
+      whoami: {
+        authenticated: true,
+        subject: "ana@example.com",
+        org: "acme",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
     });
     vi.mocked(removeKnowledgeSource)
       .mockRejectedValueOnce(

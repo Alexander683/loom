@@ -5,15 +5,18 @@ the worker loads no HTTP server.
 A session lists the server's tools and calls them, nothing else. It opens with
 `initialize` and the `initialized` notice, then sends each request with the protocol
 version the server answered and the session id it gave, if any. It keeps the version the
-server names in `serverInfo` (`server_version`). An answer is one JSON
-body, or an event stream read up to the event that answers the request. Every request
-ends by its deadline and is read to a bound. A failure raises `ReaderError` with the
-reader's code; no text of the server leaves the session.
+server names in `serverInfo` (`server_version`). An answer is one JSON body, or an event
+stream read up to the event that answers the request. Every request waits for its start
+by the session's `Spacing`, so the requests that open the session and list its tools
+keep the upstream's rate as its tool calls do, and then ends by its own deadline, which
+starts once that wait is over, and is read to a bound. A request whose wait would reach
+the deadline of the listing or call it serves is not sent (`sync_types.StepSpent`). A
+failure raises `ReaderError` with the reader's code; no text of the server leaves the
+session.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any, Final, NoReturn
 
@@ -21,17 +24,17 @@ from ._syntax import visible_ascii
 from .sync_types import ReaderError, ToolDefinition, ToolResult
 from .upstream_http import (
     AGENT,
-    REQUEST_TIMEOUT_S,
     Answer,
     PinnedOrigin,
+    Spacing,
     Token,
     classify,
-    is_path,
     media_type,
 )
 
-# The protocol versions the session speaks, the newest first: it asks for that one.
-PROTOCOL_VERSIONS: Final = ("2025-06-18", "2025-03-26")
+# The protocol versions the session speaks, the newest first: it asks for that one. The
+# tool listing and the tool call it reads are the same in each.
+PROTOCOL_VERSIONS: Final = ("2025-11-25", "2025-06-18", "2025-03-26")
 # The bytes of an answer that is no tool result, and the pages of the tool list, read at
 # most.
 LIST_BYTES: Final = 4 * 1024 * 1024
@@ -48,29 +51,35 @@ _ENDPOINT_CODES: Final = frozenset({"denied", "not_found", "protocol"})
 class _Body:
     """The body of one answer as it arrives, read until it holds the answer to the
     request `request_id`: an event stream stops being read at the event that holds it,
-    and a JSON body is read whole."""
+    and a JSON body is read whole. A message of the stream that names a `method` is a
+    request or a notice of the server's own, whose id the server numbers itself, so it
+    answers no request even under the same id. `data` is the body with its carriage
+    returns dropped: a line of an event stream may end with one, and in JSON one is
+    whitespace outside a string and never written inside one, so no valid body reads
+    otherwise."""
 
     def __init__(self, request_id: int) -> None:
         self._id = request_id
         self.data = bytearray()
-        # The stream with its carriage returns dropped, and how far its events were read.
-        self._stream = bytearray()
+        # Where the event being read starts in `data`.
         self._read = 0
         self.event: dict[str, Any] | None = None
 
     def feed(self, chunk: bytes) -> bool:
-        self.data += chunk
-        self._stream += chunk.replace(b"\r", b"")
-        while self.event is None and (end := self._stream.find(b"\n\n", self._read)) >= 0:
-            lines = bytes(self._stream[self._read : end]).split(b"\n")
-            self._read = end + 2
+        # Only the new bytes, and the line end right before them, can end an event: the
+        # bytes before were searched when they came.
+        start = max(self._read, len(self.data) - 1)
+        self.data += chunk.replace(b"\r", b"")
+        while self.event is None and (end := self.data.find(b"\n\n", start)) >= 0:
+            lines = bytes(self.data[self._read : end]).split(b"\n")
+            self._read = start = end + 2
             data = b"\n".join(
                 line.removeprefix(b"data:").removeprefix(b" ")
                 for line in lines
                 if line.startswith(b"data:")
             )
             message = _message(data) if data else None
-            if message is not None and message.get("id") == self._id:
+            if message is not None and message.get("id") == self._id and "method" not in message:
                 self.event = message
         return self.event is None
 
@@ -83,11 +92,11 @@ def _message(data: bytes) -> dict[str, Any] | None:
     return message if isinstance(message, dict) else None
 
 
-def _refuse(answer: Answer) -> NoReturn:
-    """Raise for an answer of the endpoint that is no success. A code that would cost
-    one document is `upstream_unavailable`: the endpoint itself refused."""
+def _refuse(answer: Answer, *, keep: bool) -> NoReturn:
+    """Raise for an answer of the endpoint that is no success. Unless `keep`, a code
+    that would cost one document is `upstream_unavailable`: the endpoint itself refused."""
     refusal = classify(answer) or ReaderError("protocol")
-    if refusal.code in _ENDPOINT_CODES:
+    if not keep and refusal.code in _ENDPOINT_CODES:
         raise ReaderError("upstream_unavailable")
     raise refusal
 
@@ -107,9 +116,15 @@ def _definition(entry: Any) -> ToolDefinition:
 
 
 class McpSession:
-    """`ToolCaller` for the server at `path` of `origin`, for one turn. `token` answers
-    the bearer token each request carries; `limit` is the bound of one tool result; a
-    tool listing ends `call_timeout_s` after it starts."""
+    """`ToolCaller` for the server at `path` of `origin`, a path `McpSite` checked, for
+    one turn. `token` answers the bearer token each request carries; `limit` is the
+    bound of one tool result. `spacing` says when each request starts and by when it
+    ends; the requests of a tool listing or call, the ones that open the session
+    included, end by the deadline it is given as well.
+
+    A caller that makes one call passes `keep_refusals`, so the endpoint's own refusal
+    keeps its code (a 403 stays `denied`), and `wire_bytes`, which bounds the bytes of
+    every answer of the session together, past which an answer is `too_large`."""
 
     def __init__(
         self,
@@ -118,12 +133,15 @@ class McpSession:
         *,
         token: Token | None = None,
         limit: int,
-        call_timeout_s: float = REQUEST_TIMEOUT_S,
+        spacing: Spacing,
+        keep_refusals: bool = False,
+        wire_bytes: int | None = None,
     ) -> None:
-        if not is_path(path) or "?" in path:
-            raise ValueError("a server's path is a path at its origin")
         self._origin, self._path, self._token = origin, path, token
-        self._limit, self._call_timeout_s = limit, call_timeout_s
+        self._limit, self._spacing = limit, spacing
+        self._keep_refusals = keep_refusals
+        # The bytes its answers may still hold; None for no bound past each answer's own.
+        self._wire_left = wire_bytes
         self._version: str | None = None
         self._session = ""
         self._sent = 0
@@ -136,8 +154,7 @@ class McpSession:
             await self._open(deadline)
         return self._server_version
 
-    async def list_tools(self) -> list[ToolDefinition]:
-        deadline = asyncio.get_running_loop().time() + self._call_timeout_s
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         tools: list[ToolDefinition] = []
         params: dict[str, Any] = {}
         for _ in range(TOOL_PAGES):
@@ -196,18 +213,19 @@ class McpSession:
         named = info.get("version") if isinstance(info, dict) else None
         self._server_version = named if isinstance(named, str) else ""
         self._version = version
-        sent = await self._origin.request(
-            "POST",
-            self._path,
-            limit=0,
-            deadline=deadline,
-            headers=self._headers(),
-            json_body={"jsonrpc": "2.0", "method": "notifications/initialized"},
-            token=self._token,
-            every_status=True,
-        )
+        async with self._spacing.slot(deadline) as ends:
+            sent = await self._origin.request(
+                "POST",
+                self._path,
+                limit=0,
+                deadline=ends,
+                headers=self._headers(),
+                json_body={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                token=self._token,
+                every_status=True,
+            )
         if sent.status not in (200, 202, 204):
-            _refuse(sent)
+            _refuse(sent, keep=self._keep_refusals)
 
     def _headers(self) -> dict[str, str]:
         headers = {"accept": _ACCEPT}
@@ -223,18 +241,23 @@ class McpSession:
         self._sent += 1
         request_id = self._sent
         body = _Body(request_id)
-        answer = await self._origin.request(
-            "POST",
-            self._path,
-            limit=limit,
-            deadline=deadline,
-            headers=self._headers(),
-            json_body={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
-            token=self._token,
-            feed=body.feed,
-        )
+        if self._wire_left is not None:
+            limit = min(limit, self._wire_left)
+        async with self._spacing.slot(deadline) as ends:
+            answer = await self._origin.request(
+                "POST",
+                self._path,
+                limit=limit,
+                deadline=ends,
+                headers=self._headers(),
+                json_body={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                token=self._token,
+                feed=body.feed,
+            )
+        if self._wire_left is not None:
+            self._wire_left -= len(body.data)
         if answer.status != 200:
-            _refuse(answer)
+            _refuse(answer, keep=self._keep_refusals)
         if answer.cut:
             raise ReaderError("too_large")
         if method == "initialize":

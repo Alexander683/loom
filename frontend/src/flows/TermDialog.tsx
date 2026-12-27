@@ -25,12 +25,13 @@ import {
   type VocabularyDelivery,
 } from "../api/structure";
 import { docsText, type DocsTextKey } from "../lib/docsText";
-import { firstFieldError, humanizeError } from "../lib/errorWords";
+import { firstFieldError, humanizeError, refusalLine } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import { isRecord } from "../lib/guards";
 import { useMounted } from "../lib/hooks";
 import { NotAppliedError } from "../lib/notApplied";
+import { entriesMax } from "../lib/ontologyRefusals";
 import { isOpAbsent } from "../lib/opAbsent";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -44,6 +45,8 @@ import { CodeRefField, type RefRepo, refRepos } from "../views/structure/CodeRef
 import { LinePreview, type PreviewAsk, useLinePreview, whyWords } from "../views/structure/LinePreview";
 import { MovedNotice } from "../views/structure/MovedNotice";
 import { NOTE_MAX, NoteCount } from "../views/structure/NoteCount";
+import { liveChildren } from "../views/structure/SubtypesDialog";
+import { subtreeOf, treeOrder } from "../views/structure/treeOrder";
 
 const t = docsText;
 
@@ -61,6 +64,12 @@ export function statusWord(e: Pick<OntologyEntry, "status" | "rejected" | "hidde
 
 /** A term's key in the page: `<kind>/<name>`. */
 export const termKey = (e: Pick<OntologyEntry, "kind" | "name">) => `${e.kind}/${e.name}`;
+
+/** The live subtypes a `type_has_children` refusal names; none for any other failure. */
+const refusedChildren = (e: unknown): string[] =>
+  e instanceof ApiError && e.detail.reason === "type_has_children" && Array.isArray(e.detail.children)
+    ? (e.detail.children as string[])
+    : [];
 
 /** The register's limits (server/identity/domain/vocabulary.py, models_namespace_catalog.py). */
 const DESCRIPTION_MAX = 4000;
@@ -84,6 +93,9 @@ const CARDINALITY: [string, DocsTextKey][] = [
 const ATTRIBUTE_TYPES: RelationAttributeType[] = ["keyword", "enum", "number", "datetime", "boolean", "address"];
 // A Select item's value cannot be empty: the form's "" travels as this.
 const NONE = "-";
+// An entity type name may be any text, NONE included: a parent type's item value carries this
+// prefix, which NONE does not, so a type named "-" stays a choice.
+const PARENT = "type:";
 // The endpoint types a direction offers when its end allows any.
 const ANY_END = ["item", "entity"];
 // The shortest endpoint type the wire takes (`item`).
@@ -109,6 +121,8 @@ interface TermForm extends RelationFields {
   status: OntologyStatus;
   usage_notes: string;
   transitive: boolean;
+  /** An entity type's parent type, "" for a top-level type. */
+  parent_type: string;
 }
 
 function formOf(entry: OntologyEntry | null, verb: string | null): TermForm {
@@ -121,6 +135,7 @@ function formOf(entry: OntologyEntry | null, verb: string | null): TermForm {
     status: entry?.status ?? "accepted",
     usage_notes: entry?.usage_notes ?? "",
     transitive: entry?.transitive ?? false,
+    parent_type: entry?.parent_type ?? "",
     inverse: entry?.inverse ?? "",
     direction: entry?.direction ?? "",
     authority_class: entry?.authority_class ?? "",
@@ -162,6 +177,7 @@ interface Refused {
   status?: string;
   description?: string;
   aliases?: string;
+  parent?: string;
   refs?: string;
   ref?: Record<number, string>;
   line?: string;
@@ -348,6 +364,7 @@ export function TermDialog({
   onClose,
   onSaved,
   onOpenOther,
+  onSubtypes,
   onCloseAutoFocus,
 }: {
   scope: { org: string; namespace: string };
@@ -366,6 +383,10 @@ export function TermDialog({
   /** Opens the term a new name already belongs to, or this term as read again after a
    *  change, in place of this dialog. */
   onOpenOther: (other: OntologyEntry) => void;
+  /** Retired on an entity type with live subtypes, by the list or by the server's refusal:
+   *  the page asks what becomes of them (`SubtypesDialog`) in place of this dialog, which
+   *  saves nothing. */
+  onSubtypes: (entry: OntologyEntry, children: string[]) => void;
   onCloseAutoFocus?: (e: Event) => void;
 }) {
   const id = useId();
@@ -389,7 +410,8 @@ export function TermDialog({
   );
   const [repos, setRepos] = useState<RefRepo[]>([]);
   const [refused, setRefused] = useState<Refused>({});
-  // The line preview's server refused `cardinality` (a release behind): later asks leave it out.
+  // The line preview's server refused `cardinality` or `parent_type` (a release behind): later
+  // asks leave both out.
   const [tryOld, setTryOld] = useState(false);
   const [busy, setBusy] = useState(false);
   // The digest a save sends: the term's as listed, `absent` for a new term; Save mine over
@@ -407,6 +429,7 @@ export function TermDialog({
   const missing = entry?.code_refs_unread ? -1 : refs.findIndex((r) => followedOf(r)?.state === "missing");
   const missingWords = (i: number) => t("ui.structure.ref_missing", { n: String(i + 1) });
   const kind = form.kind;
+  const parentChanged = kind === "entity_type" && form.parent_type !== loaded.parent_type;
   // A seed term: register keeps its status (it is hidden or shown from its row), except a
   // pending copy's, which it accepts; a copy follows the seed again through its own action.
   const seed = entry?.origin === "seed";
@@ -548,8 +571,9 @@ export function TermDialog({
     if (!same(sentRefs, entry?.code_refs_declared ?? [])) out.code_refs = sentRefs;
     // A relation's aliases are one of its relation fields, sent with the others below.
     if (kind === "entity_type" && !same(list(aliases), loaded.aliases)) out.aliases = list(aliases);
-    // A server a release behind refuses the key: once it did, the line is asked without it.
+    // A server a release behind refuses the keys: once it did, the line is asked without them.
     if (form.cardinality !== loaded.cardinality && !tryOld) out.cardinality = form.cardinality;
+    if (parentChanged && !tryOld) out.parent_type = form.parent_type;
     if (kind !== "relation_verb") return out;
     if (form.transitive !== loaded.transitive) out.transitive = form.transitive;
     const fields = relationFields();
@@ -557,8 +581,12 @@ export function TermDialog({
     return out;
   };
 
-  /** Every field a save sends: the checked ones and the cardinality. */
-  const changes = (): TermChanges => ({ ...checkedChanges(), cardinality: form.cardinality });
+  /** Every field a save sends: the checked ones, the cardinality and a changed parent type. */
+  const changes = (): TermChanges => ({
+    ...checkedChanges(),
+    cardinality: form.cardinality,
+    ...(parentChanged ? { parent_type: form.parent_type } : {}),
+  });
 
   /** Where a refusal of `sent` shows: its field, else the dialog's line. `sentKeys` are the
    *  form keys of the refs `sent` holds, in order. */
@@ -576,7 +604,13 @@ export function TermDialog({
     const otherKind = KINDS.find((k) => k === d.other_kind);
     if (d.reason === "description_too_long")
       return { description: t("ui.structure.description_long", { n: str(d.count) }) };
+    // The server's words name the chain, or the subtypes a move to pending leaves above
+    // accepted ones (a retire asks what becomes of them instead).
+    if (d.field === "parent_type") return { parent: refusalLine(e) };
+    if (d.reason === "type_has_children") return { status: refusalLine(e) };
     if (d.reason === "code_refs_max") return { refs: refsMax(Number(d.hidden) || 0) };
+    const full = entriesMax(e, scope.namespace);
+    if (full) return { line: full };
     if (d.reason === "relation_fields_on_kind" && kind === "entity_type" && sent.aliases)
       return { aliases: t("ui.structure.aliases_older_server") };
     if ((d.reason === "alias_taken" || d.reason === "name_taken") && other && otherKind) {
@@ -613,6 +647,7 @@ export function TermDialog({
     if (r.status) return { control: "status", label: t("ui.structure.status"), words: r.status };
     if (r.description) return { control: "description", label: t("ui.structure.description"), words: r.description };
     if (r.aliases) return { control: "aliases", label: t("ui.structure.aliases"), words: r.aliases };
+    if (r.parent) return { control: "parent", label: t("ui.structure.parent_type"), words: r.parent };
     if (r.refs) return { control: "ref-add", label: t("ui.structure.refs"), words: r.refs };
     for (const [i, x] of refs.entries()) {
       const words = r.ref?.[x.key];
@@ -630,11 +665,10 @@ export function TermDialog({
     scope,
     ask,
     (e, a) => {
-      if (
-        firstFieldError(e)
-          ?.loc.filter((at) => at !== "body")
-          .join(".") === "entry.cardinality"
-      ) {
+      const at = firstFieldError(e)
+        ?.loc.filter((part) => part !== "body")
+        .join(".");
+      if (at === "entry.cardinality" || at === "entry.parent_type") {
         setTryOld(true);
         return {};
       }
@@ -684,6 +718,14 @@ export function TermDialog({
         if (mounted.current) setMoved((m) => m && { ...m, now });
       });
   };
+  // A retire of a type, which the page asks about when live types name it as their parent.
+  const retiring =
+    !creating && kind === "entity_type" && form.status === "tombstoned" && loaded.status !== "tombstoned";
+  const askSubtypes = (children: string[]) => {
+    if (!entry) return;
+    onSubtypes(entry, children);
+    onClose();
+  };
   const save = async (sent: TermChanges) => {
     setBusy(true);
     setRefused({});
@@ -704,11 +746,19 @@ export function TermDialog({
       if (!mounted.current) return;
       const by = termMoved(e);
       if (by) readMoved(by);
-      else if (e instanceof NotAppliedError) {
+      else if (e instanceof NotAppliedError && e.fields.every((f) => f === "parent_type")) {
+        // The rest was stored, and no retry can store the parent type before the upgrade.
+        toast(t("ui.structure.parent_not_saved"), "info");
+        onSaved();
+        onClose();
+      } else if (e instanceof NotAppliedError) {
         // The rest was stored: the list shows it, and the dialog stays for another try.
         if (creating) setOwnKey(termKey(term));
         onSaved();
         setRefused({ line: e.message });
+      } else if (retiring && refusedChildren(e).length > 0) {
+        // a list read before a subtype was added
+        askSubtypes(refusedChildren(e));
       } else refuse(refusalOf(e, sent, refKeys));
     } finally {
       if (mounted.current) setBusy(false);
@@ -716,6 +766,8 @@ export function TermDialog({
   };
   const submit = () => {
     if (busy || blocked || descriptionLong || missing >= 0) return;
+    const children = retiring ? liveChildren(entries, loaded.name) : [];
+    if (children.length > 0) return askSubtypes(children);
     const sent = changes();
     const blank = refs.find((r) => !r.text.trim());
     if (blank) return refuse({ ref: { [blank.key]: t("ui.structure.ref.empty") } });
@@ -789,6 +841,19 @@ export function TermDialog({
       : "ui.structure.description_count",
     { n: String(form.description.length) },
   );
+  // The accepted entity types the parent type can be, in tree order: never the type itself or
+  // one below it. A stored parent type not among them (a pending one) stays a choice.
+  const below = subtreeOf(entries, creating ? name : loaded.name);
+  const parents = treeOrder(entries.filter((x) => x.kind === "entity_type" && x.status === "accepted"))
+    .map((p) => p.entry)
+    .filter((x) => !below.has(x.name));
+  const parentChoices: [string, string][] = parents.map((x) => [
+    x.name,
+    x.parent_type ? t("ui.structure.parent_option", { name: x.name, parent: x.parent_type }) : x.name,
+  ]);
+  if (form.parent_type && !parents.some((x) => x.name === form.parent_type))
+    parentChoices.push([form.parent_type, form.parent_type]);
+  const parentError = refused.parent ?? checked.parent;
   // A seed term is hidden from its row, never retired.
   const statusChoices: [OntologyStatus, string][] = [
     ["accepted", t("ui.structure.status.accepted")],
@@ -934,6 +999,35 @@ export function TermDialog({
                   {t(
                     kind === "entity_type" ? "ui.structure.aliases_help_entity" : "ui.structure.aliases_help_relation",
                   )}
+                </p>
+              </div>
+            )}
+            {kind === "entity_type" && (
+              <div>
+                <Select
+                  id={`${id}parent`}
+                  label={t("ui.structure.parent_type")}
+                  value={form.parent_type ? PARENT + form.parent_type : NONE}
+                  onSelect={(v) => {
+                    edit({ parent_type: v === NONE ? "" : v.slice(PARENT.length) });
+                    if (refused.parent) setRefused(({ parent: _, ...rest }) => rest);
+                  }}
+                  showSearch
+                  error={parentError ? <span id={`${id}parent-error`}>{parentError}</span> : undefined}
+                  triggerProps={{
+                    "aria-invalid": parentError ? true : undefined,
+                    "aria-describedby": `${id}parent-help${parentError ? ` ${id}parent-error` : ""}`,
+                  }}
+                >
+                  <Select.Item value={NONE}>{t("ui.structure.parent_none")}</Select.Item>
+                  {parentChoices.map(([name, label]) => (
+                    <Select.Item key={name} value={PARENT + name}>
+                      {label}
+                    </Select.Item>
+                  ))}
+                </Select>
+                <p id={`${id}parent-help`} className="mt-1.5 text-xs text-text-muted">
+                  {t(parents.length ? "ui.structure.parent_help" : "ui.structure.parent_empty")}
                 </p>
               </div>
             )}

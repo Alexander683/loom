@@ -16,7 +16,9 @@ stops the cascade at the next pass; the backfill goes on.
 Before the ring, the review leg (`decision_review.review_records_leg`) brings each
 org's decision attestations in line with their review records and stores an upgrade
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
-pass."""
+pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties the
+extractor from the decision maker of the records an older build mined, for at most
+MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it."""
 
 from __future__ import annotations
 
@@ -41,7 +43,13 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import json_object
-from server.memory.app import decision_causes, decision_lineage, decision_purge, decision_review
+from server.memory.app import (
+    decision_backfill,
+    decision_causes,
+    decision_lineage,
+    decision_purge,
+    decision_review,
+)
 from server.memory.app.decision_cascade_acts import (
     Batch,
     act,
@@ -49,6 +57,7 @@ from server.memory.app.decision_cascade_acts import (
     retire_for_privacy,
     verdict_of,
 )
+from server.memory.domain import protection
 from server.memory.domain.delete_marks import is_cascade
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
@@ -57,6 +66,7 @@ from server.memory.domain.lineage import (
     MEMORY_RESTORE_WINDOW,
     LineageEdge,
     MemoryKey,
+    Verdict,
     cited_section,
     item_time_of,
     item_type_of,
@@ -89,9 +99,18 @@ CASCADE_BATCH: Final = 500  # not a setting: the keys one cascade batch reads an
 ROTATE_EVERY_S: Final = 300  # not a setting: the pass interval; re-seeds the page order
 # The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
 PUBLIC: Final = frozenset(
-    {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+    {
+        "retired",
+        "deleted",
+        "derived_deleted",
+        "kept",
+        "backfilled",
+        "namespaces",
+        "review_records_backfilled",
+    }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
+MAKER_SHARE: Final = 0.2  # not a setting: the share the decision maker backfill may use
 
 Docs = tuple[tuple[str, int, int], ...]  # (doc namespace, newest version, rows), sorted
 
@@ -171,8 +190,9 @@ class Backfill(NamedTuple):
 
 async def run(worker: str = WORKER) -> dict[str, Any]:
     """One pass; its outcome counts the edges backfilled, the decisions retired, deleted
-    and kept, and the namespaces reached. A candidate page cut at its bound or a stop at
-    the deadline share marks the pass behind; purges waiting on a mutation do not."""
+    and kept, the decision makers emptied, and the namespaces reached. A candidate page
+    cut at its bound or a stop at the deadline share marks the pass behind; purges waiting
+    on a mutation do not."""
     from server.workers.registry import pass_deadline_seconds
 
     global _first_pass_at
@@ -189,12 +209,18 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         _PASS_ID.set(uuid.uuid4().hex)
         _UNPARSABLE.set(set())
         # {"discovered_at": epoch, "retry_at": epoch, "after": [org, namespace],
-        # "review_after": org}: under 512 characters, an org and a namespace being at most
+        # "review_after": org, "maker": {"org": org, "after": [namespace, record id]} or
+        # {"done_at": epoch}}: under 1,024 characters, an org and a namespace being at most
         # 128 each.
         cursor = json_object(pass_context.resume_cursor())
         namespaces = await _namespaces(refused, cursor)
         counts: Counter[str] = Counter()
         await _review_leg(refused, namespaces, cursor, counts, started + REVIEW_SHARE * deadline)
+        maker_stop = min(
+            started + (REVIEW_SHARE + MAKER_SHARE) * deadline,
+            time.monotonic() + MAKER_SHARE * deadline,
+        )
+        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         order = sorted(namespaces)
         after = _after(cursor)
         start = bisect.bisect_right(order, after) if after else 0
@@ -659,6 +685,15 @@ async def _decide_batch(
             res.leave([row])
     if not deletes:
         return
+    # What is mined goes with a source its owner took away, whoever stands behind it.
+    with protection.exempt("source_purge"):
+        await _delete_batch(batch, deletes, now, res)
+
+
+async def _delete_batch(
+    batch: Batch, deletes: Sequence[tuple[Candidate, Verdict]], now: datetime, res: SweepResult
+) -> None:
+    """The deletes of `_decide_batch`: out of every read at once, then purged."""
     done = await retire_for_privacy(batch, [(r.memory_key, v) for r, v in deletes])
     res.leave([r for r, _v in deletes if r.memory_key not in done])
     ready = [(r, v) for r, v in deletes if r.memory_key in done]

@@ -17,14 +17,18 @@ from mapped_fakes import (
     DIGEST,
     HTTP_MAPPING,
     Bound,
+    Caller,
     Origin,
     PagesApi,
+    PageTools,
     bound_to,
     errored,
+    page_record,
     profile,
     structured,
+    tool_mapping,
+    tool_reader,
 )
-from test_mcp_mapped_v2 import _mapping, _Pages, _reader, _record, _Tools
 from turn_fakes import Loom
 
 _ACTION = "An admin turns API access on in the workspace settings."
@@ -47,11 +51,13 @@ class _Upstream:
     def __init__(self, transport: str, text: str, status: int = 403) -> None:
         self.transport = transport
         if transport == "tool":
-            pages = _Pages(["one", "two"])
+            pages = PageTools(["one", "two"])
             pages.answers["get"] = lambda arguments: (
-                errored(text) if arguments["id"] == "one" else structured(_record(arguments["id"]))
+                errored(text)
+                if arguments["id"] == "one"
+                else structured(page_record(arguments["id"]))
             )
-            self._tools = _Tools(pages)
+            self._tools = Caller(pages)
         else:
             api = PagesApi(["one", "two"])
             api.refusals["/v1/pages/one"] = httpx.Response(status, text=text)
@@ -67,8 +73,8 @@ class _Upstream:
     def reader(self, **changed: Any) -> SourceReader:
         """The reader of a mapping with `_STATES`, and `changed` over its keys."""
         if self.transport == "tool":
-            raw = _mapping(**{"error_states": _STATES, **changed})
-            return _reader(self._tools, raw)
+            raw = tool_mapping(**{"error_states": _STATES, **changed})
+            return tool_reader(self._tools, raw)
         raw = {**copy.deepcopy(HTTP_MAPPING), "error_states": _STATES, **changed}
         held = profile("http_mapped", raw)
         return HttpSite(held, **self._origin.options()).reader(bound_to("http_mapped", raw))
@@ -137,20 +143,24 @@ async def test_the_first_state_that_matches_wins(transport: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("transport", "denied", "status"),
-    [("tool", None, 403), ("tool", "Forbidden", 403), ("http", None, 403), ("http", None, 500)],
+    ("transport", "denied", "status", "reason"),
+    [
+        ("tool", None, 403, "protocol"),
+        ("tool", "Forbidden", 403, "denied"),
+        ("http", None, 403, "denied"),
+        ("http", None, 500, "upstream_unavailable"),
+    ],
 )
 async def test_an_answer_no_state_matches_keeps_its_class(
-    transport: str, denied: str | None, status: int
+    transport: str, denied: str | None, status: int, reason: str
 ) -> None:
     """Fails when an error answer that matches no state ends the turn when it concerns
     one document, or loses the class it has: a mapped denial and an HTTP 403 cost the
-    document, as does a tool error; an HTTP outage still ends the turn."""
+    document, as does a tool error, and an HTTP outage costs it under
+    `upstream_unavailable`."""
     upstream = _Upstream(transport, "Forbidden: this page is archived", status)
     changed = {"denied": {"is_error": True, "text_prefix": denied}} if denied else {}
     loom, report = await _turn(upstream.reader(**changed), ["upstream_disabled"])
-    if status == 500:
-        assert report.error == "upstream_unavailable"
-        return
     assert (report.error, report.counts["failed"], report.counts["uploaded"]) == ("", 1, 1)
+    assert report.failed_reasons == {reason: 1}
     assert upstream.log()[-1] == ("get two" if transport == "tool" else "/v1/pages/two")

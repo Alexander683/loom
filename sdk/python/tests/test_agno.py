@@ -1,7 +1,11 @@
 """Agno MemoryManager reads, revises and clears its bound user's Loom memories."""
 
+import ast
+import inspect
 import json
 import os
+import textwrap
+from abc import ABC
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -10,9 +14,11 @@ from typing import Any
 
 import httpx
 import pytest
+from agno.db.base import BaseDb
 from agno.db.schemas.memory import UserMemory
 from agno.memory.manager import MemoryManager
-from loom import SyncAgent
+from loom import LoomKeptWriteWarning, SyncAgent
+from loom.errors import from_response
 from loom.integrations.agno import LoomMemoryDb
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
@@ -28,12 +34,19 @@ class _TransportState:
 
 
 class FakeAgent:
+    namespace = "support"
+
     def __init__(self, cap=100, unserved=0):
         self.rows = {}
         self.calls = []
+        self.reads = []
         self.cap = cap
         self.unserved = unserved
         self.transport = _TransportState()
+
+    def automatic_read(self, op, body, **scope):
+        self.reads.append(op)
+        return self.call(op, body, **scope)
 
     def call(self, op, body, **scope):
         self.calls.append((op, body, scope))
@@ -86,6 +99,31 @@ def test_native_manager_roundtrip_update_metadata_and_clear():
     assert all(
         body.get("memory_type") == "episodic" for op, body, _ in agent.calls if op == "memory.set"
     )
+
+
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class RefusingAgent(FakeAgent):
+    """Refuses each memory.set that declares no `labels` with `UNDECLARED`."""
+
+    def call(self, op, body, **scope):
+        if op == "memory.set" and "labels" not in body:
+            self.calls.append(("refused", body, scope))
+            raise from_response({"detail": UNDECLARED}, 422)
+        return super().call(op, body, **scope)
+
+
+def test_a_write_refused_for_declaring_nothing_goes_once_more_declaring_outside_content():
+    agent = RefusingAgent()
+    db = LoomMemoryDb(agent, user_id="alice")
+    MemoryManager(db=db).add_user_memory(UserMemory(memory="aisle"), user_id="alice")
+    writes = [(op, body) for op, body, _ in agent.calls if op in ("refused", "memory.set")]
+    assert [op for op, _ in writes] == ["refused", "memory.set"]
+    assert writes[1][1] == {**writes[0][1], "labels": []}
+    [memory] = MemoryManager(db=db).get_user_memories(user_id="alice")
+    assert memory.memory == "aisle"
 
 
 def test_same_native_id_is_separate_for_users_and_stores():
@@ -191,14 +229,47 @@ def test_pagination_without_limit_is_refused_before_read(method):
         ("get_runs", {"deserialize": False}),
         ("delete_run", {"run_id": "run"}),
         ("delete_runs", {"run_ids": ["run"]}),
+        ("record_source_read", {}),
     ],
 )
-def test_inherited_run_operations_refuse_without_another_store(method, kwargs):
+def test_inherited_no_op_defaults_refuse_without_another_store(method, kwargs):
     agent = FakeAgent()
     db = LoomMemoryDb(agent, user_id="alice")
     with pytest.raises(NotImplementedError, match="user memories only"):
         getattr(db, method)(**kwargs)
     assert not agent.calls
+
+
+# BaseDb defaults that neither store nor drop anything: each inherited on purpose.
+_INHERITED_HELPERS = {
+    "close",
+    "from_dict",
+    "get_latest_configs",
+    "get_metrics_by_date",
+    "search_sessions",
+    "stop_metrics_refresh_on_read",
+    "sync_routine_declarations",
+    "to_dict",
+}
+
+
+def test_every_other_inherited_default_raises_not_implemented():
+    """A BaseDb default that quietly does nothing would hide a missing store, so a method a
+    newer Agno adds fails here until the adapter refuses it or it is reviewed."""
+    # The loop reads BaseDb's own methods, so a new base class's defaults would pass unseen.
+    assert BaseDb.__bases__ == (ABC,)
+    for name, member in vars(BaseDb).items():
+        func = getattr(member, "__func__", member)
+        if name.startswith("_") or name in vars(LoomMemoryDb) or not callable(func):
+            continue
+        if name in _INHERITED_HELPERS:
+            continue
+        body = ast.parse(textwrap.dedent(inspect.getsource(func))).body[0].body
+        statements = [
+            s for s in body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+        ]
+        assert statements and isinstance(statements[0], ast.Raise), name
+        assert "NotImplementedError" in ast.unparse(statements[0]), name
 
 
 @pytest.mark.parametrize("method", ["get_user_memories", "get_user_memory_stats"])
@@ -279,6 +350,44 @@ def _protection_reply(op: str, body: dict[str, Any]) -> dict[str, Any]:
     if op == "memory.set":
         return {"stored": True}
     raise AssertionError(op)
+
+
+def test_every_read_is_an_automatic_read_and_a_kept_save_warns() -> None:
+    kept = {
+        "withheld": {
+            "kept_in": {"namespace": "personal", "user_id": "alice"},
+            "ways_forward": [{"route": "isolates_contexts", "link": "https://example.com/c"}],
+        }
+    }
+
+    def reply(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        return kept if op == "memory.set" else _protection_reply(op, body)
+
+    with _protection_sync_agent(None, reply) as (agent, posts):
+        db = LoomMemoryDb(agent, user_id="alice")
+        with pytest.warns(LoomKeptWriteWarning) as caught:
+            db.upsert_user_memory(UserMemory(memory_id="one", memory="aisle"))
+        assert db.get_user_memories() == []
+    assert str(caught[0].message) == (
+        "LoomMemoryDb: 1 saved row was kept in namespace 'personal' under user 'alice', "
+        "a scope it does not read back; ways forward: "
+        "isolates_contexts (https://example.com/c)"
+    )
+    # The client's setting on every read of the memories, none on the save.
+    assert [(op, body.get("include_per_item")) for op, body in posts] == [
+        ("memory.get", "own"),
+        ("memory.set", None),
+        ("memory.list", "own"),
+    ]
+
+
+def test_the_fake_db_reads_only_through_automatic_reads() -> None:
+    agent = FakeAgent()
+    db = LoomMemoryDb(agent, user_id="alice")
+    db.upsert_user_memory(UserMemory(memory_id="one", memory="aisle"))
+    db.get_user_memories()
+    reads = [op for op, _, _ in agent.calls if op in ("memory.get", "memory.list")]
+    assert agent.reads == reads == ["memory.get", "memory.list"]
 
 
 def test_protection_db_observes_constructor_family_after_binding_changes(tmp_path: Path) -> None:

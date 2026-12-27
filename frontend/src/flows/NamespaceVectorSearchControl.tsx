@@ -21,6 +21,7 @@ import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { useStore, viewHref } from "../lib/state";
 import { useOpReason } from "../lib/useOpReason";
+import { percent, size } from "../lib/vectorMethods";
 
 // The four methods, in the order the docs list them, and their names on the dashboard.
 const METHODS = ["exact", "codes_first", "hnsw", "ivf"] as const;
@@ -59,16 +60,6 @@ const COUNTED_BY: Record<string, string> = {
   block_capacity: " loaded (block model)",
 };
 
-/** A byte count as the server and the command line print it: `1.3 GiB`. */
-function size(bytes: number): string {
-  let value = bytes;
-  for (const unit of ["B", "KiB", "MiB", "GiB"]) {
-    if (value < 1024) return unit === "B" ? `${value} B` : `${value.toFixed(1)} ${unit}`;
-    value /= 1024;
-  }
-  return `${value.toFixed(1)} TiB`;
-}
-
 /** A duration in one unit, rounded, as the command line prints it: `45 s`, `12 min`,
  *  `4 h`, `7 days`. */
 export function durationText(seconds: number): string {
@@ -82,13 +73,12 @@ export function durationText(seconds: number): string {
   return days === 1 ? "1 day" : `${days} days`;
 }
 
-const percent = (share: number) => `${Math.round(share * 100)}%`;
-
 /** A scope's state in words: its phase with its progress, the server's sentence, and for
- *  a graph that serves, its checked recall and its sizes. */
+ *  a graph that serves, its checked recall and its sizes. A scope that follows a default
+ *  no build reads waits for no build: the server's sentence says so without the phase. */
 function stateText(scope: VectorScopeStatus): string {
   const progress = typeof scope.progress === "number" ? ` ${scope.progress}%` : "";
-  const words = [`${PHASE_TEXT[scope.phase] ?? scope.phase}${progress}.`];
+  const words = scope.reason === "default_not_built" ? [] : [`${PHASE_TEXT[scope.phase] ?? scope.phase}${progress}.`];
   if (scope.detail) words.push(scope.detail);
   if (scope.phase === "ready" && scope.serving === scope.configured && typeof scope.recall === "number") {
     words.push(
@@ -164,6 +154,37 @@ function IndexLine({ docs, scope }: { docs: VectorClassStatus; scope: VectorScop
   );
 }
 
+/** Each ClickHouse replica of a graph searches can read, and whether it has loaded the
+ *  graph: searches use it only once every replica has. A scope with no replicas draws
+ *  nothing. */
+function ReplicaLines({ scope }: { scope: VectorScopeStatus }) {
+  const replicas = scope.replicas ?? [];
+  if (replicas.length === 0) return null;
+  return (
+    <ul className="m-0 list-none space-y-0.5 p-0 text-xs text-text-muted" data-testid="vector-search-replicas">
+      {replicas.map((r) => (
+        <li key={r.replica} className="break-words">
+          Replica {r.replica}:{" "}
+          {r.warm ? (
+            <>
+              loaded
+              {parseChTime(r.warmed_at) && (
+                <>
+                  {" "}
+                  <ListTime time={r.warmed_at} />
+                </>
+              )}
+              {typeof r.warmup_seconds === "number" && `, ${fmtInt(Math.round(r.warmup_seconds))} s after a restart`}
+            </>
+          ) : (
+            "not loaded yet, searches scan"
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** The coded copy's line, with the status's own progress figure, as the command line
  *  prints it: `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since …`, or
  *  `Vector copy: ready`. Nothing for a class with no copy. */
@@ -215,9 +236,9 @@ export function dryRunLines(dry: VectorDryRun): string[] {
         : "";
     lines.push(`Search p95: ${fmtInt(Math.round(dry.p95_ms))} ms${cpu}`);
   }
-  if (typeof dry.org_share === "number") lines.push(`Organization share of loaded memory: ${percent(dry.org_share)}`);
+  if (typeof dry.org_share === "number") lines.push(`Organization share of loaded memory: ${percent(dry.org_share)}%`);
   if (typeof dry.deployment_share === "number") {
-    lines.push(`Deployment share of loaded memory: ${percent(dry.deployment_share)}`);
+    lines.push(`Deployment share of loaded memory: ${percent(dry.deployment_share)}%`);
   }
   if (typeof dry.clusters === "number") lines.push(`Clusters: ${fmtInt(dry.clusters)}`);
   for (const w of dry.warnings) lines.push(`Warning: ${w.text}${w.setting ? ` (${w.setting})` : ""}`);
@@ -263,10 +284,11 @@ type Dry = { method: VectorSearchMethod; answer: VectorSearchSetAnswer };
 
 /** A namespace's document vector search method, in the settings dialog: the method of the
  *  whole namespace's documents, its state (with its clusters, for a scope read through
- *  them), the coded copy's progress and each class's default. A pick sends a dry run and
- *  shows what the change would cost; only Confirm sends the change, and Cancel sends
- *  nothing. A namespace with no documents, a server that does not serve the operations
- *  and a caller who may not read the status show `empty`. */
+ *  them, and one line a ClickHouse replica of a graph searches can read), the coded
+ *  copy's progress and each class's default. A pick sends a dry run and shows what the
+ *  change would cost; only Confirm sends the change, and Cancel sends nothing. A
+ *  namespace with no documents, a server that does not serve the operations and a caller
+ *  who may not read the status show `empty`. */
 export function NamespaceVectorSearchControl({
   org,
   namespace,
@@ -411,6 +433,7 @@ export function NamespaceVectorSearchControl({
         {stateText(scope)}
       </p>
       <IndexLine docs={docs} scope={scope} />
+      <ReplicaLines scope={scope} />
       {scope.ivf && (
         <p className="m-0 break-words text-xs text-text-muted" data-testid="vector-search-ivf">
           {ivfText(scope)}

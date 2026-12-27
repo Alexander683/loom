@@ -2,6 +2,7 @@
 // Authorization on every request; in paste mode, we use the token from
 // localStorage.
 
+import { version } from "../package.json";
 import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
 import { claimsFromToken } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
@@ -11,6 +12,8 @@ export { ApiError } from "./lib/errors";
 // The code-plane shape the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
+import type { ReadCoverage } from "./api/knowledge";
+import type { LabelView } from "./api/labels";
 import type { NamesReplaced } from "./api/namesReplaced";
 import type { UpstreamChange } from "./api/upstream";
 
@@ -227,6 +230,8 @@ export interface WhoAmI {
   /** The token carries a `creator` and acts within that account's live grants; absent from
    *  an older replica. */
   delegated?: boolean;
+  /** Whether a bot is acting for the caller on this request. */
+  acting_for_mode?: "own" | "delegated" | "strict" | "attribution";
   /** A token scoped per namespace: its role on each, as minted (the gate caps each at a grant
    *  the subject holds there); absent for a flat token and from an older replica. */
   ns_roles?: Record<string, string>;
@@ -239,6 +244,10 @@ export interface WhoAmI {
   /** Whether the caller can keep a note private to them (`setMemory`'s `private`), and if not,
    *  why and what to do; `fix` holds commands in backticks. Absent from an older replica. */
   private_notes?: { available: boolean; why: string; fix: string } | null;
+  /** The caller has labelled outputs to review: it holds the declassify role of a namespace
+   *  a label names, or answers for a target that holds derived rows or asks for review.
+   *  Absent from an older replica, which reads as false. */
+  declassifies?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -292,6 +301,10 @@ export interface MemoryListEntry extends FactScopeFields {
   tombstoned_at?: string | null;
   /** Its expiry has passed and its deletion is not written yet: no read serves it. */
   expired?: boolean;
+  /** A deleted row whose text is refused, so no restore brings it back: only on a list of
+   *  deleted rows, for someone with the role a restore needs. Absent says nothing: a server
+   *  a release behind sends none, and neither does a row the list did not check. */
+  restore_refused?: boolean;
   pinned: boolean;
   tags: string[];
   // Writer identity, so cross-agent list views can re-issue memory.get
@@ -344,6 +357,9 @@ export interface MemoryListEntry extends FactScopeFields {
   /** The worst state of the code this memory is linked to; absent when it has none the
    *  caller may read, when the links could not be read, and on a list of another time. */
   code_state?: string;
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
 }
 
 /** One repository's instruction-file state of a memory: `present` while a line on its
@@ -421,10 +437,11 @@ export interface MemoryListResponse {
   private_namespace?: string;
   /** What the read left out, each `source: effect (kind)`. */
   degraded?: string[];
-  // Only on a list with `known_as_of` or `as_of`: what the page covers, and the cursor of
-  // the next page while more keys follow. An answer to such a list without `coverage` is
-  // not an answer for the time asked.
-  coverage?: Coverage | null;
+  // What the page covers, on every answer: the past-time block (with `clock`) on a list
+  // with `known_as_of` or `as_of`. An answer to such a list with no block, or with one
+  // without `clock`, is not an answer for the time asked (`pastCoverage`).
+  coverage?: Coverage | ReadCoverage | null;
+  // Only on a list at another time: the cursor of the next page while more keys follow.
   next_cursor?: string | null;
 }
 
@@ -593,6 +610,10 @@ export function boundedSignal(signal?: AbortSignal): AbortSignal | undefined {
   }
 }
 
+/** The dashboard's build, which the server reads to serve each read the defaults of the
+ *  release it was built for (`server/core/client_build.py`). It carries the server's version. */
+export const BUILD_HEADERS: Readonly<Record<string, string>> = { "X-Loom-SDK": `loom-dashboard/${version}` };
+
 /** The dashboard's consumer: usage reports leave out a person's reads through it
  *  (`namespace.audit` and `namespace.summary` still count a change the person makes). */
 export const UI_CONSUMER = "loom-ui";
@@ -601,10 +622,46 @@ export const UI_CONSUMER = "loom-ui";
 // (`/v1/admin/...`, `/v1/me/...`) have their own bodies, and some refuse an unknown field.
 const OP_PATH = /^\/v1\/[^/]+$/;
 
+/** The bulk and recall reads, and the reads an earlier client made on its own that can
+ *  serve a labelled row: with no `include_per_item` they serve a person less than their
+ *  access admits, so the dashboard asks for all of it. No collection limit binds a
+ *  dashboard session.
+ *  `namespace.snapshot` is left out: a download keeps no per-item content.
+ *  `tests/unit/test_per_item_scope.py` holds this equal to the server's census. */
+export const PER_ITEM_READS: ReadonlySet<string> = new Set([
+  "code.callers",
+  "code.enclosing",
+  "code.impact",
+  "code.outline",
+  "code.search",
+  "code.symbol",
+  "context.pack",
+  "conversation.get",
+  "conversation.threads",
+  "knowledge.get",
+  "knowledge.list",
+  "knowledge.search",
+  "memory.bulk_get",
+  "memory.export_evidence",
+  "memory.for_file",
+  "memory.get",
+  "memory.keys",
+  "memory.list",
+  "memory.proposals",
+  "memory.search",
+  "memory.user_corrections.list",
+  "namespace.validate",
+  "session.brief_get",
+  "session.brief_list",
+  "tracker.duplicate_check",
+]);
+
 function asDashboardCall(path: string, body: unknown): unknown {
   if (!OP_PATH.test(path) || body === null || typeof body !== "object" || Array.isArray(body)) return body;
-  // A body's own `consumer` is kept: some ops take it as an input (a cost summary's filter).
-  return { consumer: UI_CONSUMER, ...(body as Record<string, unknown>) };
+  // A body's own `consumer` and `include_per_item` are kept: some ops take `consumer` as an
+  // input (a cost summary's filter).
+  const perItem = PER_ITEM_READS.has(path.slice("/v1/".length)) ? { include_per_item: true } : {};
+  return { consumer: UI_CONSUMER, ...perItem, ...(body as Record<string, unknown>) };
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's
@@ -674,6 +731,7 @@ async function send(
           headers: {
             "Content-Type": raw ? "application/octet-stream" : "application/json",
             ...headers,
+            ...BUILD_HEADERS,
             ...DECLARATION,
             ...authHeader(),
           },
@@ -681,7 +739,11 @@ async function send(
           signal: boundedSignal(signal),
           ...(keepalive ? { keepalive } : {}),
         }
-      : { method, headers: { ...headers, ...DECLARATION, ...authHeader() }, signal: boundedSignal(signal) },
+      : {
+          method,
+          headers: { ...headers, ...BUILD_HEADERS, ...DECLARATION, ...authHeader() },
+          signal: boundedSignal(signal),
+        },
   );
   if (r.status === 401 && sent) {
     // The first refusal of the stored token ends the session, before any await, so
@@ -888,6 +950,9 @@ export interface DecisionTrustFields {
 export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   found: boolean;
   memory_id?: string;
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
   value: unknown;
   memory_type: string | null;
   confidence: number | null;
@@ -936,6 +1001,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** Entity names on the row (memory.get returns them; the drill-down into the Graph
    *  starts from one). */
   entities?: string[];
+  /** Only with with_entity_types: the served type of each entity that has one. null when
+   *  the type read failed; absent from a server that does not read them. */
+  entity_types?: Record<string, string> | null;
   status?: string;
   /** For a `status='superseded'` row, the memory_id of the row it retired behind. */
   superseded_by?: string;
@@ -983,12 +1051,14 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** The repositories whose instruction files carry this memory, or whose review declined
    *  its line; absent when there is none. */
   instruction_refs?: InstructionRef[];
+  /** What the answer covers, on every answer: the past-time block (with `clock`) on a read
+   *  with `known_as_of` or `as_of`. An answer to such a read with no block, or with one
+   *  without `clock`, is not an answer for the time asked (`pastCoverage`). */
+  coverage?: Coverage | ReadCoverage | null;
   /** Only on a read with `known_as_of` or `as_of`: what the key answers at that time
    *  (`value`, `no_recorded_assertion`, `not_retained`, `withdrawn`, `ended`, `redacted`,
-   *  `pending`), the served version's times, and what the answer covers. An answer to
-   *  such a read without `coverage` is not an answer for the time asked. */
+   *  `pending`) and the served version's times. */
   verdict?: string;
-  coverage?: Coverage | null;
   recorded_at?: string | null;
   superseded_at?: string | null;
   /** When the content of the version served starts to hold; null when it held from an
@@ -1176,6 +1246,10 @@ export interface GrantEntry {
   pending_since?: string | null;
   granted_at: string;
   granted_by: string;
+  /** When the grant ends; none for one that lasts until it is revoked. */
+  expires_at?: string | null;
+  /** Why the grant was given, as its granter wrote it. */
+  reason?: string;
   /** The person's other spellings whose rows folded onto this one. */
   also?: string[];
   /** The field classes the person's grants let them read unmasked; an admin reads every
@@ -1264,10 +1338,17 @@ export async function countNewAgents(
 
 export interface ConflictRow {
   memory_id: string;
+  claim_order?: {
+    effective_ns: string;
+    asserted_ns: string;
+    dated_day?: string;
+    restored?: Record<string, string>;
+  } | null;
   memory_key: string;
   memory_type: string;
   value: unknown;
   version: number;
+  version_text?: string;
   pinned: boolean;
   created_at: string;
   conflict_with: string[];

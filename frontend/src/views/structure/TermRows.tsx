@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useRef } from "react";
+import { type CSSProperties, memo, useId, useLayoutEffect, useRef } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { ConfirmAnswer, InheritedAction, OntologyEntry } from "../../api/structure";
@@ -6,7 +6,7 @@ import { ListRow, ListTime, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { RowMenu, type RowMenuItem } from "../../components/ui/RowMenu";
 import { kindLabel, statusWord, termKey } from "../../flows/TermDialog";
-import { docsText, type DocsTextKey } from "../../lib/docsText";
+import { docsText, type DocsTextKey, shortCommit } from "../../lib/docsText";
 import { fmtInt } from "../../lib/format";
 import { entityKindNamed, entitySummary } from "../EntityKindEditor";
 import { CodeRefChip, refParts } from "./CodeRefChip";
@@ -30,6 +30,22 @@ export interface Settled {
 /** A status write a row makes, and how its toast words the answer. */
 export type RowAction = "accept" | "reject" | "retire" | "restore" | "restore_pending";
 
+/** Where a file or a starter last set the term, as its row says it; "" for a term no file
+ *  or starter set. */
+export function sourceLine(source: string | undefined): string {
+  if (!source) return "";
+  if (source.startsWith("starter:")) return docsText("ui.structure.source_starter", { starter: source.slice(8) });
+  if (!source.startsWith("file:")) return "";
+  const label = source.slice(5);
+  if (!label) return docsText("ui.structure.source_file_unnamed");
+  // A commit is hex after the last `@`; a label may hold an `@` of its own.
+  const at = label.lastIndexOf("@");
+  const commit = at > 0 ? label.slice(at + 1) : "";
+  if (/^[0-9a-f]{7,40}$/.test(commit))
+    return docsText("ui.structure.source_file_at", { source: label.slice(0, at), commit: shortCommit(commit) });
+  return docsText("ui.structure.source_file", { source: label });
+}
+
 /** One term's row: its kind, name (the open button, which edits it), status, whether it is
  *  possibly stale, whether agents are told it, and a relation's origin, inverse and last
  *  change; its description, usage notes, aliases, last confirmation and code refs (each with
@@ -47,6 +63,7 @@ export type RowAction = "accept" | "reject" | "retire" | "restore" | "restore_pe
 export const TermRow = memo(function TermRow({
   scope,
   entry: e,
+  depth = 0,
   namesakes,
   decisions,
   registerReason,
@@ -63,9 +80,13 @@ export const TermRow = memo(function TermRow({
   onConfirmed,
   onChanged,
   onDropCopy,
+  pendingParent = "",
+  onAcceptWithParent,
 }: {
   scope: { org: string; namespace: string };
   entry: OntologyEntry;
+  /** The parent types above the term among the listed rows: its indent. */
+  depth?: number;
   namesakes: ReadonlySet<string>;
   /** The decision relations' names and inverses (`decisionSpellings`). */
   decisions: ReadonlySet<string>;
@@ -86,9 +107,15 @@ export const TermRow = memo(function TermRow({
   onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => void;
   onChanged: () => void;
   onDropCopy: (e: OntologyEntry) => void;
+  /** A pending subtype's parent type when it is pending too: Accept takes both. */
+  pendingParent?: string;
+  onAcceptWithParent?: (e: OntologyEntry, parent: string) => void;
 }) {
   const name = e.name;
   const key = termKey(e);
+  // A subtype is named with its parent type: the indent says it only to the eye.
+  const parent = e.kind === "entity_type" ? e.parent_type : "";
+  const openName = parent ? docsText("ui.structure.parent_option", { name, parent }) : name;
   const panelId = useId();
   const openButton = useRef<HTMLButtonElement>(null);
   // "What changed", or the sentence in its place, is in the row.
@@ -177,23 +204,36 @@ export const TermRow = memo(function TermRow({
       })),
   ];
   return (
-    <li>
+    <li className="term-depth" style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
       <ListRow
         trailing={
           <div className="list-row-control flex shrink-0 items-center gap-2">
             {action && (
               <Unavailable reason={action === "show" ? inheritedReason : registerReason}>
-                <BusyButton
-                  type="secondary"
-                  htmlType="button"
-                  busy={busy}
-                  aria-label={docsText(named, { name })}
-                  // The button a term listed as retired, rejected or hidden is found by.
-                  data-restore={action.startsWith("restore") || action === "show" ? termKey(e) : undefined}
-                  onClick={() => (action === "show" ? onInherited(e, "show") : onAct(e, action))}
-                >
-                  {docsText(label)}
-                </BusyButton>
+                {action === "accept" && pendingParent && onAcceptWithParent ? (
+                  // An accepted type takes an accepted parent type: both are accepted at once.
+                  <BusyButton
+                    type="secondary"
+                    htmlType="button"
+                    busy={busy}
+                    aria-label={docsText("ui.structure.accept_parent_named", { name, parent: pendingParent })}
+                    onClick={() => onAcceptWithParent(e, pendingParent)}
+                  >
+                    {docsText("ui.structure.accept_parent", { parent: pendingParent })}
+                  </BusyButton>
+                ) : (
+                  <BusyButton
+                    type="secondary"
+                    htmlType="button"
+                    busy={busy}
+                    aria-label={docsText(named, { name })}
+                    // The button a term listed as retired, rejected or hidden is found by.
+                    data-restore={action.startsWith("restore") || action === "show" ? termKey(e) : undefined}
+                    onClick={() => (action === "show" ? onInherited(e, "show") : onAct(e, action))}
+                  >
+                    {docsText(label)}
+                  </BusyButton>
+                )}
               </Unavailable>
             )}
             {menu.length > 0 && <RowMenu name={name} items={menu} />}
@@ -221,7 +261,7 @@ export const TermRow = memo(function TermRow({
                 data-key={key}
                 // A worklist link's arrival focuses it, and Back returns to it.
                 data-focus-key={`term:${key}`}
-                aria-label={docsText("ui.structure.edit", { name })}
+                aria-label={docsText("ui.structure.edit", { name: openName })}
                 className="list-row-open min-w-0 break-all font-mono text-sm text-text"
                 onClick={() => onEdit(e)}
               >
@@ -243,6 +283,7 @@ export const TermRow = memo(function TermRow({
           {e.kind === "entity_type" && e.entity && (
             <Badge text={docsText("ui.structure.entity_kind")} state="info" size="sm" />
           )}
+          {parent && <span className="text-xs text-text-muted">{docsText("ui.structure.row_parent", { parent })}</span>}
           {relation && e.inverse && (
             <span className="font-mono text-xs text-text-muted">
               {docsText("ui.structure.relation_inverse_shown", { inverse: e.inverse })}
@@ -263,6 +304,7 @@ export const TermRow = memo(function TermRow({
           )}
         </div>
         {e.description && <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">{e.description}</p>}
+        {sourceLine(e.source) && <p className="m-0 mt-1 break-all text-xs text-text-muted">{sourceLine(e.source)}</p>}
         {/* Off here, a hidden relation is used for nothing. */}
         {typeof e.memory_facts === "boolean" && !e.hidden && (
           <p className="m-0 mt-1 text-xs text-text-muted">

@@ -1,0 +1,43 @@
+{
+  "clients": {
+    "loom-go": "0.1.0",
+    "loom-py": "1.4.2",
+    "loom-ruby": "0.1.0",
+    "loom-rust": "0.1.2",
+    "loom-ts": "1.4.2"
+  },
+  "reads": {
+    "tag": "v1.4.2",
+    "ops": [
+      "code.callers",
+      "code.enclosing",
+      "code.impact",
+      "code.index_status",
+      "code.map",
+      "code.outline",
+      "code.repos",
+      "code.search",
+      "code.symbol",
+      "code.test_gate",
+      "collection.list",
+      "context.fetch",
+      "context.pack",
+      "conversation.get",
+      "knowledge.get",
+      "knowledge.list",
+      "knowledge.search",
+      "memory.bulk_get",
+      "memory.for_file",
+      "memory.get",
+      "memory.list",
+      "memory.search",
+      "namespace.audit",
+      "namespace.get",
+      "namespace.validate",
+      "ops.capabilities",
+      "session.brief_list",
+      "task.counts",
+      "tracker.duplicate_check"
+    ]
+  }
+}

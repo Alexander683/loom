@@ -911,7 +911,7 @@ describe("Health tabs", () => {
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
-  it("has a tab per question, and Sources for whoever administers a source", () => {
+  it("has a tab per question, Sources for whoever administers a source, and an org admin's Index methods", () => {
     as(["PLATFORM_ADMIN"]);
     render(<Health />);
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
@@ -920,6 +920,10 @@ describe("Health tabs", () => {
       "Sources",
       "Index methods",
     ]);
+    cleanup();
+    as(["VIEWER"]);
+    render(<Health />);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Is it working", "Is it good"]);
   });
 
   // Fails when the Sources tab shows to a role that reads no source's health, or hides from

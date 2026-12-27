@@ -12,12 +12,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth.reader_identity import ReaderIdentity
-from server.core import pg, request_work
+from server.core import per_item_scope, pg, request_work
 from server.knowledge.app import (
     hit_documents,
     pg_serving,
     search,
     source_access,
+    source_search,
     source_search_passes,
     synced_from,
 )
@@ -29,7 +30,7 @@ from server.memory.api.models_lifecycle import MemoryStackInput, _StackEntry
 from server.memory.app import stack
 from server.observability import degradations
 from server.settings import settings
-from tests.unit.test_knowledge_search_synced_from import _address, _copy, _state, _Store
+from tests.unit.synced_from_world import Reads, copy_address, sync_state, upload_row
 
 NS = "acl-" + "1" * 24
 SID = "11111111-1111-4111-8111-111111111111"
@@ -187,6 +188,134 @@ async def test_marked_stack_uses_exact_separate_widths_and_one_seed_embedding(wo
     assert world.state.prefix_calls == 1
 
 
+async def test_a_stack_whose_scope_leaves_its_sources_out_counts_their_copies(world, monkeypatch):
+    """A pack that serves no item gives the stack a plan that leaves its sources out: the
+    stack serves its ordinary passages and counts the copies its first width ranks, a
+    plan that leaves nothing out still answers the entry, and a plan prepared without the
+    count (`memory.stack`'s own) counts nothing, so another read's count names no number."""
+    counted = []
+
+    async def count_left_out(plan, query, *, legs, ordinary):
+        counted.append((plan, query.namespaces, query.top_k, legs, ordinary))
+        per_item_scope.note_left_out([(NS, URI)])
+
+    monkeypatch.setattr(source_search, "count_left_out", count_left_out)
+    left_out = source_access.ReadPlan(
+        "acme", left_out_sources={(NS, SID): "docs"}, counts_left_out=True
+    )
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.NONE, per_item_scope.Rows.NONE, counts=True
+    )
+    with per_item_scope.bound(scope):
+        checked = await stack.run_checked_stack(request(), left_out)
+        entry = per_item_scope.applied_entry()
+    assert [e.value for e in checked.output.entries] == ["prefix", "first-a", "first-b"]
+    # The documents of the first width's ordinary passages shadow their copies.
+    ordinary = {("docs", "first-a"), ("docs", "first-b")}
+    assert counted == [(left_out, ("docs",), 2, ("semantic",), ordinary)]
+    assert entry is not None and entry.left_out == 1
+    with per_item_scope.bound(scope):
+        await stack.run_checked_stack(
+            request(), source_access.ReadPlan("acme", counts_left_out=True)
+        )
+        entry = per_item_scope.applied_entry()
+    assert len(counted) == 1 and entry is not None and entry.left_out == 0
+    with per_item_scope.bound(scope):
+        await stack.run_checked_stack(request(), source_access.ReadPlan("acme"))
+        assert per_item_scope.applied_entry() is None
+        per_item_scope.note_left_out()  # another read of the request counts
+        entry = per_item_scope.applied_entry()
+    assert len(counted) == 1 and entry is not None and entry.left_out is None
+
+
+async def test_a_stack_that_serves_copies_counts_those_a_collection_limit_left_out(
+    world, monkeypatch
+):
+    """A clamped plan serves one collection's copies and leaves another's out: the stack
+    serves the first and counts the second's from its first width."""
+    counted = []
+
+    async def count_left_out(plan, query, *, legs, ordinary):
+        counted.append((plan.left_out_sources, query.top_k, legs))
+
+    monkeypatch.setattr(source_search, "count_left_out", count_left_out)
+    refused = {("acl-" + "2" * 24, SID): "refused"}
+    world.plan.left_out_sources, world.plan.counts_left_out = refused, True
+    world.state.admit = True
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED,
+        per_item_scope.Rows.ADMITTED,
+        clamp=frozenset({per_item_scope.RECALL_LIMIT}),
+        counts=True,
+    )
+    with per_item_scope.bound(scope):
+        checked = await stack.run_checked_stack(request(), world.plan)
+    assert "private" in [e.value for e in checked.output.entries]
+    assert counted == [(refused, 2, ("semantic",))]
+
+
+async def test_memory_stack_under_a_refusing_limit_counts_nothing_and_answers_no_entry(
+    world, monkeypatch
+):
+    """`memory.stack` prepares its plan without the count: the collection a limit refuses
+    leaves the plan with no source to count, so the stack runs no count and its answer
+    carries no entry, as under a limit that admits the caller."""
+    counted = []
+
+    async def count_left_out(plan, query, *, legs, ordinary):
+        counted.append(plan)
+
+    async def prepare(org, namespaces):
+        # `prepare`'s clamp step over the fixture's mapped sources.
+        await source_access._clamp(world.plan, per_item_scope.current())
+        source_access._bind(world.plan)
+        return world.plan
+
+    limits = {per_item_scope.RECALL_LIMIT: "off", per_item_scope.BULK_LIMIT: "off"}
+    monkeypatch.setattr(source_search, "count_left_out", count_left_out)
+    monkeypatch.setattr(
+        source_access.per_item_limits, "limits_for", AsyncMock(return_value={"docs": limits})
+    )
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED,
+        per_item_scope.Rows.ADMITTED,
+        clamp=frozenset({per_item_scope.RECALL_LIMIT}),
+        counts=True,
+    )
+    with per_item_scope.bound(scope):
+        await stack.handle_memory_stack(request())
+        entry = per_item_scope.applied_entry()
+    assert world.plan.discovery_sources == world.plan.left_out_sources == {}
+    assert counted == [] and entry is None
+
+
+async def test_a_stacks_count_is_shadowed_by_the_ordinary_heads_a_served_pass_reads(
+    world, monkeypatch
+):
+    """An ordinary passage the serving rule leaves out of the pools shadows no copy in the
+    stack's count, as it shadows none in a pass that served the copies."""
+    counted = []
+
+    async def count_left_out(plan, query, *, legs, ordinary):
+        counted.append(ordinary)
+
+    async def keep_served_apart(_org, page, pools, *, by_date=False):
+        return page, [h for h in pools if h.source_uri != "first-b"]
+
+    monkeypatch.setattr(source_search, "count_left_out", count_left_out)
+    monkeypatch.setattr(pg_serving, "keep_served_apart", keep_served_apart)
+    left_out = source_access.ReadPlan(
+        "acme", left_out_sources={(NS, SID): "docs"}, counts_left_out=True
+    )
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.NONE, per_item_scope.Rows.NONE, counts=True
+    )
+    with per_item_scope.bound(scope):
+        await stack.run_checked_stack(request(), left_out)
+    assert counted == [{("docs", "first-a")}]
+
+
 @pytest.mark.parametrize("loss", ["revoked", "chunk_gone", "failed", "unread"])
 async def test_later_loss_rebuilds_the_whole_stack_without_retrieval_or_prefix_replay(world, loss):
     checked = await stack.run_checked_stack(request(), world.plan)
@@ -220,9 +349,9 @@ async def test_a_lost_proof_serves_the_ordinary_copy_with_its_source_state(world
     the ordinary one together. Fails when the read covers the mixed selection alone: a
     worker's copy only the ordinary selection holds reads `unknown` once the proof is
     lost."""
-    copy = replace(hit(_address("page-1")), source_class="imported")
+    copy = replace(hit(copy_address("page-1")), source_class="imported")
     world.state.first = [hit("first-a"), copy]
-    store = _Store([_copy("docs", "page-1")], {"docs": {"notes": _state(status="blocked")}})
+    store = Reads([upload_row("docs", "page-1")], {"docs": {"notes": sync_state(status="blocked")}})
     monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
     monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
     reads = ([("acme", [("docs", copy.source_uri)])], [("acme", "docs", ["notes"])])
@@ -257,9 +386,9 @@ async def test_a_copy_only_the_mixed_selection_holds_is_served_with_its_source_s
     copy ranked ahead of the rule is in the mixed selection alone. Fails when the read
     covers the ordinary selection alone: no document is read and the served copy reads
     `unknown`."""
-    copy = replace(hit(_address("page-1"), distance=0.2), source_class="imported")
+    copy = replace(hit(copy_address("page-1"), distance=0.2), source_class="imported")
     world.state.first = [copy, hit("rule", tags=("source-kind:assistant_turn", "agent:other"))]
-    store = _Store([_copy("docs", "page-1")], {"docs": {"notes": _state(status="blocked")}})
+    store = Reads([upload_row("docs", "page-1")], {"docs": {"notes": sync_state(status="blocked")}})
     monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
     monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
     reads = ([("acme", [("docs", copy.source_uri)])], [("acme", "docs", ["notes"])])

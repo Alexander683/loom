@@ -40,6 +40,10 @@ Name one or more of `cursor`, `copilot`, `gemini` and `opencode`. The command:
 | Gemini CLI          | entries merged under `hooks` in `~/.gemini/settings.json`                                             | `~/.gemini/settings.json`          |
 | OpenCode            | `~/.config/opencode/plugins/loom-code-hook/server.js`, a directory of its own, which loads the bundle | `~/.config/opencode/opencode.json` |
 
+The MCP entry is user-wide and names no repository. To bind a client to the repository a
+project works in, see
+[Bind a client to a repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository).
+
 Restart the client afterwards. The entries name the Node binary and the bundle by absolute
 path. Running the command again with the same `loom` changes no file and prints one
 `code hook unchanged` line. A newer `loom` moves the entries to its own bundle and removes
@@ -107,6 +111,12 @@ these four clients is experimental. Under OpenCode, the model calls Loom's tools
 Code Mode, so an answer names them as `tools.loom.<tool>`, and a read, search or shell
 call a Code Mode program makes is only observed: a refusal would reach the program, not
 the model.
+
+The hook's index lookups are reads it makes on its own: each asks per-item content as
+`LOOM_AUTOMATIC_PER_ITEM` says, else `automatic_per_item` in `~/.loom/config.json`, else
+`own`, with the header `X-Loom-Read: automatic`. Once an answer serves per-item content,
+the hook sends nothing more from that session
+([per-item content in automatic reads](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)).
 
 ## What is recorded
 

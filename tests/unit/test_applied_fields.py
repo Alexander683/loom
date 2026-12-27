@@ -15,9 +15,9 @@ import pytest
 from loom.ops import APPLIED_FIELDS as SDK_APPLIED_FIELDS
 from pydantic import BaseModel
 
-from scripts.codegen.common import applied_fields
+from scripts.codegen.common import applied_fields, contract_fields
 from server.operations import applied_fields as table
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD = "expected_revision"
@@ -57,13 +57,31 @@ def _guards(model: type[BaseModel]) -> Iterator[tuple[str, str]]:
 def test_every_entry_names_real_fields() -> None:
     """Fails when the table names an op the registry does not serve, a request field the
     op's input (or each of its entries) does not have, or a proof its output does not
-    answer: the SDKs would then check a field nobody sends, or raise on every answer."""
-    rows = applied_fields()
-    assert {
-        name: {f: proof for f, proof in fields.items() if f != "audience"}
-        for name, fields in rows.items()
-        if set(fields) != {"audience"}
-    } == table.APPLIED_FIELDS
+    answer: the SDKs would then check a field nobody sends, or raise on every answer.
+    The generators' table is the server's with the continuation field of every op that
+    takes `ReplyResume`, the audience echo of every content read, and the fields of every
+    op with a contract (`contract_fields`), after it."""
+    generated = applied_fields()
+    added = {
+        name: fields
+        for name, fields in generated.items()
+        if fields != table.APPLIED_FIELDS.get(name)
+    }
+
+    def appended(name: str) -> set[str]:
+        op = OPERATIONS_BY_NAME[name]
+        return {"reply_offset", "audience", *(contract_fields(op) if op.contract else ())}
+
+    assert {name: dict(table.APPLIED_FIELDS.get(name, {})) for name in added} == {
+        name: {
+            k: v
+            for k, v in fields.items()
+            if k in table.APPLIED_FIELDS.get(name, {}) or k not in appended(name)
+        }
+        for name, fields in added.items()
+    }
+    assert all(fields.get("reply_offset", "") == "" for fields in added.values())
+    assert list(generated)[: len(table.APPLIED_FIELDS)] == list(table.APPLIED_FIELDS)
 
 
 def test_every_content_read_checks_its_audience_echo() -> None:
@@ -147,7 +165,7 @@ def _block(path: str, start: str, end: str) -> str:
 
 
 def test_every_generated_sdk_carries_the_table() -> None:
-    """Fails when a generated SDK table drifts from the server's, its rows' order
+    """Fails when a generated SDK table drifts from the generators', its rows' order
     included, which is the order of an error's fields (run the generators)."""
     want = {name: list(fields.items()) for name, fields in applied_fields().items()}
     assert {name: list(fields.items()) for name, fields in SDK_APPLIED_FIELDS.items()} == want
@@ -185,3 +203,19 @@ def test_a_slack_source_s_attestation_and_window_are_checked() -> None:
     )
     for op in ("knowledge.source.add", "knowledge.source.update"):
         assert SDK_APPLIED_FIELDS[op] == applied_fields()[op]
+
+
+def test_a_recording_source_s_new_config_is_checked() -> None:
+    """An older server stores a source update without `config`: the people it reads would
+    stay as they were while the caller reads the change as applied."""
+    assert "config" in table.APPLIED_FIELDS["knowledge.source.update"]
+    assert "config" in SDK_APPLIED_FIELDS["knowledge.source.update"]
+
+
+def test_a_dry_run_of_an_assignment_is_checked() -> None:
+    """A server without `dry_run` on `stewardship.assign` stores the assignment a dry run
+    asks it to judge: every SDK must raise rather than report it as one that was not
+    stored. `dry_run` in the answer is the proof, which only a server that read the
+    field sends."""
+    assert table.APPLIED_FIELDS["stewardship.assign"] == {"dry_run": "dry_run"}
+    assert SDK_APPLIED_FIELDS["stewardship.assign"]["dry_run"] == "dry_run"

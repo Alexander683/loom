@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -27,6 +28,7 @@ from server.core.ch import get_client
 from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value as _content_sha256
+from server.core.instances import fleet_at_cached
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_observe import (
     ObserveCrystallizeInput,
@@ -34,6 +36,7 @@ from server.memory.api.models_observe import (
     ObserveRecordInput,
     ObserveRecordOutput,
 )
+from server.memory.app import private_echo
 from server.memory.app.provenance import capture_origin, writer_actor
 from server.memory.domain.observation_tags import (
     BLACKLISTED_REASON,
@@ -46,10 +49,17 @@ from server.memory.domain.observation_tags import (
     is_self_referential,
 )
 from server.memory.store.inserts import insert_memory_versions
-from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
+from server.memory.store.rows import (
+    Identity,
+    MemoryRow,
+    build_memory_version_row,
+    version_over,
+)
+from server.observability import degradations
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
+_CAPTURE_DEMOTION_MIGRATION = 414
 # 16 rows take 16 key fences and one refusal stripe of each scope.
 _ROWS_PER_WRITE = 16
 
@@ -276,11 +286,12 @@ async def _blacklisted(input: ObserveRecordInput, texts: tuple[str, ...]) -> boo
 
 
 class _Step(NamedTuple):
-    """What one tool call stores, and what a build without the call fields would have
-    stored for it: the observation key is taken from the second."""
+    """What one tool call stores, and what the observation key is taken from: the call as
+    it was sent, as a build without the call fields stored it."""
 
     narrative: str
     paths: list[str]
+    error: str | None
     skipped: str
     key_narrative: str
     key_paths: list[str]
@@ -295,14 +306,30 @@ async def _step_content(input: ObserveRecordInput, kind: str) -> _Step:
     but no narrative, so the ids alone are checked for it, and the ids are checked only
     after the narrative. An id a pattern matches alone leaves the narrative and paths out
     of the row, but the `key_*` fields keep them: the build before the call fields never
-    read `metadata`, so it keyed the whole narrative."""
+    read `metadata`, so it keyed the whole narrative. They keep, too, what the row leaves
+    out because it repeats a private note of the caller's: a hook that fires again after
+    the note was saved lands on the same key."""
     step_only = f"[{kind}] tool={input.tool_name}"
     call_ids = tuple(v for v in _call_fields(input.metadata).values() if isinstance(v, str))
     if is_self_referential(input.tool_name):
         skipped = (
             BLACKLISTED_REASON if await _blacklisted(input, call_ids) else SELF_REFERENTIAL_REASON
         )
-        return _Step(step_only, [], skipped, step_only, [], True)
+        return _Step(step_only, [], None, skipped, step_only, [], True)
+    narrative, paths = _narrated(input, kind)
+    if await _blacklisted(input, (narrative,)):
+        return _Step(step_only, [], None, BLACKLISTED_REASON, step_only, [], True)
+    if await _blacklisted(input, call_ids):
+        return _Step(step_only, [], None, BLACKLISTED_REASON, narrative, paths, False)
+    texts = (input.tool_input, input.tool_output, input.error)
+    sent, answered, error = await private_echo.unechoed(input.org, input.namespace, texts)
+    cut = {"tool_input": sent, "tool_output": answered, "error": error}
+    kept, kept_paths = _narrated(input.model_copy(update=cut), kind)
+    return _Step(kept, kept_paths, error, "", narrative, paths, False)
+
+
+def _narrated(input: ObserveRecordInput, kind: str) -> tuple[str, list[str]]:
+    """The narrative of a tool call and the files it names."""
     narrative = _build_narrative(
         tool_name=input.tool_name,
         kind=kind,
@@ -310,12 +337,18 @@ async def _step_content(input: ObserveRecordInput, kind: str) -> _Step:
         tool_output=input.tool_output,
         error=input.error,
     )
-    if await _blacklisted(input, (narrative,)):
-        return _Step(step_only, [], BLACKLISTED_REASON, step_only, [], True)
-    paths = _extract_paths(input.tool_input, input.file_paths, narrative)
-    if await _blacklisted(input, call_ids):
-        return _Step(step_only, [], BLACKLISTED_REASON, narrative, paths, False)
-    return _Step(narrative, paths, "", narrative, paths, False)
+    return narrative, _extract_paths(input.tool_input, input.file_paths, narrative)
+
+
+async def _capture_demote_days(input: ObserveRecordInput) -> int | None:
+    """Schedule only once every live worker can carry the timer."""
+    from server.settings import settings
+
+    if input.demote_after_capture and await fleet_at_cached(_CAPTURE_DEMOTION_MIGRATION):
+        days = max(0, settings.memory_run_complete_expire_days)
+        # A setting outside the UInt32 interval cannot be stored. Still record the step.
+        return days if days < 2**32 else None
+    return None
 
 
 async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutput:
@@ -348,7 +381,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         "file_paths": paths,
     }
     if has_error:
-        value["error"] = _coerce_str(error, _ERROR_LIMIT)
+        value["error"] = _coerce_str(step.error, _ERROR_LIMIT)
     # The key hashes the value as it was before the call fields existed, so a request
     # lands on the same key on a build without them: a replay across a rolling upgrade is
     # one observation. `content_sha256` is the hash of the whole stored value, which is
@@ -393,17 +426,20 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     # An observation with no date is dated at the request time.
     from server.core.datetimes import parse_iso_dt
     from server.memory.domain.observation_date import resolve_observation_date
-    from server.settings import settings as _od_settings
+    from server.settings import settings
 
     observation_date, _od_source = resolve_observation_date(
         input.observation_date or input.observed_at,
-        default=str(_od_settings.memory_extract_observation_date_default),
+        default=str(settings.memory_extract_observation_date_default),
     )
     valid_at: datetime | None = parse_iso_dt(observation_date) if observation_date else None
 
     serialized = _json.dumps(value)
     import server.memory.store as memory_repo
 
+    # Keep confidence independent of expires_at. A later table TTL would otherwise
+    # turn this timer into a deletion deadline.
+    days = await _capture_demote_days(input)
     row = memory_repo.build_first_version_row(
         {
             "org": input.org,
@@ -417,6 +453,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
             "value": serialized,
             "value_json": serialized,
             "confidence": 1.0,
+            "capture_demote_days": days,
             "source_trace": "observe.record",
             "actor": writer_actor(),
             "source_class": "observed",
@@ -443,6 +480,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         has_error=has_error,
         narrative_chars=len(narrative),
         skipped_reason=skipped,
+        capture_demote_days=days,
     )
 
 
@@ -452,6 +490,29 @@ def _ready_version(existing: MemoryRow) -> dict[str, Any]:
     if CRYSTALLIZE_READY_TAG not in new_tags:
         new_tags.append(CRYSTALLIZE_READY_TAG)
     return build_memory_version_row(existing, version=version_over(existing), tags=new_tags)
+
+
+async def _mark_ready(identity: Identity, read: Sequence[MemoryRow], *, ch: Any) -> int:
+    """Tag the pending observations `read` READY in one write, and how many were: with one
+    deleted since the read, the rest are read again and written without it."""
+    import server.memory.store as memory_repo
+
+    keys = [row.memory_key for row in read]
+    heads: Sequence[MemoryRow] | None = read
+
+    async def write() -> int:
+        nonlocal heads
+        rows, heads = heads, None
+        if rows is None:
+            rows = await memory_repo.get_many_by_keys(
+                identity, keys, scope=WHOLE_NAMESPACE, strong=True
+            )
+        if rows:
+            ready = [_ready_version(existing) for existing in rows]
+            await memory_repo.insert_versions_over_heads(ready, rows, ch=ch)
+        return len(rows)
+
+    return await memory_repo.past_deletions(write)
 
 
 async def handle_observe_crystallize(
@@ -464,9 +525,16 @@ async def handle_observe_crystallize(
     then writes a new RMT version of each with the READY tag added. Every
     column is mirrored via build_memory_version_row (the RMT
     mirror-every-column discipline) so the collapse keeps the row whole.
+
+    Under LOOM_LLM_PROVIDER=none no worker distills them: nothing is marked, and the
+    answer's `degraded` note says why. The observations stay pending, as recorded.
     """
     import server.memory.store as memory_repo
+    from server.settings import settings
 
+    if settings.llm_disabled():
+        degradations.partial("llm", "crystallize_skipped", "LOOM_LLM_PROVIDER=none")
+        return ObserveCrystallizeOutput(enqueued=0, session_id=input.session_id)
     ch = get_client()
 
     # FINAL collapses the RMT so we read current tag state.
@@ -521,8 +589,6 @@ async def handle_observe_crystallize(
                 identity, part, scope=WHOLE_NAMESPACE, strong=True
             )
             for group in itertools.batched(heads, _ROWS_PER_WRITE):
-                version_rows = [_ready_version(existing) for existing in group]
-                await memory_repo.insert_versions_over_heads(version_rows, group, ch=ch)
-                enqueued += len(version_rows)
+                enqueued += await _mark_ready(identity, group, ch=ch)
 
     return ObserveCrystallizeOutput(enqueued=enqueued, session_id=input.session_id)

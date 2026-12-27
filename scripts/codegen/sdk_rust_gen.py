@@ -27,7 +27,9 @@ from scripts.codegen.common import (  # noqa: E402
     applied_fields,
     pascal,
     past_time_ops,
+    reason_classes,
     session_content_ops,
+    stores_content_ops,
 )
 from scripts.codegen.rust_identity import (  # noqa: E402
     CONVERSATION_TARGETS,
@@ -55,6 +57,10 @@ MODEL_NAMES = {
     "_MemorySearchHit": "MemorySearchHit",
     "_SearchHit": "KnowledgeSearchHit",
 }
+# Shared request models no struct is named after: each op that takes one has a struct
+# named after the op. A struct's `send` calls one op, so a name that sent another op is
+# never reused: code that still names it fails to compile instead of calling a new op.
+RETIRED_REQUEST_NAMES = frozenset({"TaskReasonInput"})
 
 # These numeric types and string labels are part of the crate's public API.
 FIELD_TYPES = {
@@ -90,6 +96,9 @@ FIELD_TYPES = {
     ("MemorySearchHit", "code_state"): "String",
 }
 
+# Fields many inputs share one type for: the type is named once, not once per input.
+SHARED_FIELD_TYPES = {"include_per_item": "IncludePerItem"}
+
 FIELD_NAMES = {
     ("MemorySearchInput", "agent"): "agent_id",
     ("ProfileReplaceInput", "new"): "new_value",
@@ -101,11 +110,19 @@ FIELD_NAMES = {
 # the whole response.
 OPEN_ENUMS = frozenset(
     {
+        "AssistantAskOutputScreenWithheld",
+        "CatalogCardState",
+        "CatalogCardType",
+        "CatalogSearchHitState",
+        "CatalogSearchHitType",
         "ChainNodeDirection",
         "ChainSuggestionWhat",
+        "ChartDroppedReason",
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "ConversationAppendOutputNotIndexed",
+        "DryRunWarningCode",
         "KindAssessmentOutcome",
         "KindAssessmentSource",
         "KindStateKind",
@@ -113,8 +130,11 @@ OPEN_ENUMS = frozenset(
         "KnowledgeSearchHitEvidence",
         "KnowledgeSearchHitMatchedByItem",
         "KnowledgeSourceRateState",
+        "KnowledgeSourceRepositoryStateStatus",
         "LiveSourceOutcomeStatus",
         "OpsIncidentKind",
+        "ProbeOutStatus",
+        "ScopeWarningCode",
         "SessionBriefCloseOutputState",
         "SetAsideReason",
         "SettledNoteChange",
@@ -175,7 +195,9 @@ def rust_string(value: str) -> str:
 def factory_defaults() -> dict[tuple[str, str], object]:
     """Read constants without invoking model factories or validators."""
     from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
-    from server.memory.domain.webhook_events import EVENT_TYPES
+    from server.insights.domain.compliance import Section
+    from server.knowledge.domain.reference_rules import TextField
+    from server.memory.domain.webhook_events import MEMORY_EVENT_TYPES
     from server.tasks.api.models_task import Disclosure
 
     return {
@@ -186,10 +208,12 @@ def factory_defaults() -> dict[tuple[str, str], object]:
         ("TrackerSimilarInput", "kinds"): ["issue", "pr"],
         ("CodeBisectCandidatesInput", "wideners"): ["patterns", "component", "fix_candidate"],
         ("CodeOutlineInput", "kinds"): list(OUTLINE_DEFAULT_KINDS),
-        ("WebhookRegisterInput", "events"): list(EVENT_TYPES),
+        ("WebhookRegisterInput", "events"): list(MEMORY_EVENT_TYPES),
         ("CostSummaryInput", "group_by"): ["operation"],
         ("InboxRegisterInput", "accept_disclosure"): list(get_args(Disclosure)),
         ("NamespaceTuneInput", "sources"): ["memories"],
+        ("ComplianceExportInput", "sections"): list(get_args(Section)),
+        ("AppliesTo", "fields"): list(get_args(TextField)),
     }
 
 
@@ -340,7 +364,10 @@ class Emitter:
         return True
 
     def wire_type(self, schema: dict[str, Any], hint: str) -> str:
-        if any(k in schema for k in ("oneOf", "allOf", "if", "then", "else", "not")):
+        models = schema.get("oneOf")
+        if any(k in schema for k in ("allOf", "if", "then", "else", "not")) or (
+            models is not None and not all(set(m) == {"$ref"} for m in models)
+        ):
             raise ValueError(f"{hint}: unsupported composition")
         if "$ref" in schema:
             ref = schema["$ref"]
@@ -362,7 +389,9 @@ class Emitter:
         base, nullable = split_nullable(schema)
         if nullable and base != schema:
             return f"Option<{self.wire_type(base, hint)}>"
-        choices = schema.get("anyOf")
+        # A union of models (`oneOf`, each branch a `$ref`) reads as any other union: its
+        # branches tried in order.
+        choices = schema.get("anyOf") or models
         if choices:
             types = {c.get("type") for c in choices}
             if types == {"object", "array", "string", "integer", "number", "boolean"} and all(
@@ -479,7 +508,8 @@ class Emitter:
             if not all(choice.get("type") == expected for choice in choices):
                 raise ValueError(f"{model}.{wire}: public type override disagrees with schema")
         # JSON value uses Value::Null directly, without an extra Option.
-        raw = override or self.wire_type(base, model + pascal(wire))
+        hint = SHARED_FIELD_TYPES.get(wire) or model + pascal(wire)
+        raw = override or self.wire_type(base, hint)
         nullable = nullable and raw != "Value"
         optional = request and not required
         ty = f"Option<{raw}>" if nullable else raw
@@ -668,6 +698,8 @@ class Emitter:
         # Serde's untagged buffer loses arbitrary-precision decimal JSON tokens.
         return (
             "#[derive(Debug, Clone, PartialEq, Serialize)]\n"
+            # Boxing a large variant to quiet clippy would change its public type.
+            "#[allow(clippy::large_enum_variant)]\n"
             f"#[serde(untagged)]\npub enum {hint} {{\n{variants}\n}}\n"
             f"impl<'de> Deserialize<'de> for {hint} {{\n"
             "fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) "
@@ -836,11 +868,12 @@ def operation_type(op: Any, *, request: bool) -> str:
     from server.operations.registry import ALL_OPERATIONS
 
     model = op.input_model if request else op.output_model
+    name = type_name(model.__name__)
     if request:
         owner = next(item for item in ALL_OPERATIONS if item.input_model is model)
-        if owner.name != op.name:
+        if owner.name != op.name or name in RETIRED_REQUEST_NAMES:
             return pascal(op.name.replace(".", "_")) + "Input"
-    return type_name(model.__name__)
+    return name
 
 
 def build(selected: tuple[str, ...] | None = None) -> str:
@@ -918,6 +951,20 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "/// on its own refuses each of them once its session protection store reads protected.\n"
         "pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[\n"
         + "\n".join(f"{rust_string(name)}," for name in session_content_ops())
+        + "\n];\n"
+        + "\n/// The operations that store content under a label the server computes: a client\n"
+        "/// built with `require_write_labels` sends one only once the server reports labels\n"
+        "/// enforced.\n"
+        "pub(crate) const STORES_CONTENT: &[&str] = &[\n"
+        + "\n".join(f"{rust_string(name)}," for name in stores_content_ops())
+        + "\n];\n"
+        + "\n/// Each refusal reason with an error kind of its own, with the kind's name: the\n"
+        "/// kind extends the kind of the reason's code.\n"
+        "pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[\n"
+        + "\n".join(
+            f"({rust_string(reason)}, {rust_string(name)}),"
+            for reason, name in reason_classes().items()
+        )
         + "\n];\n"
         + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
         "/// keyed call, so a resend under the same key runs the operation again.\n"

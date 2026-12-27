@@ -14,7 +14,7 @@ import pytest
 from starlette.requests import Request
 
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
-from server.tasks.api.models_task import TaskUpdatesInput
+from server.tasks.api.models_task import SEQ_MAX, TaskUpdatesInput
 from server.tasks.app import common, reads, watch_routes
 from server.tasks.store import repo
 from tests.unit.principals import acting_as, principal
@@ -119,6 +119,20 @@ async def test_pinned_updates_hide_other_users_and_namespace_warnings(event_sql:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", [SEQ_MAX + 1, 2**64], ids=["signed", "unsigned"])
+async def test_a_cursor_past_the_largest_seq_reads_no_event(event_sql: EventSQL, cursor: int):
+    """Fails when `task.updates` hands its store a cursor past `SEQ_MAX`, where no event
+    is after the cursor: this file's stand-in refuses a value a signed 64-bit integer
+    cannot hold, the second as the first. The second is past an unsigned 64-bit cursor
+    too: the op takes a cursor of any size and answers it back as `next_seq`, as for
+    any read with no event."""
+    event_sql.add(1)
+    with acting_as(principal("viewer")):
+        out = await updates(since_seq=cursor)
+    assert out.events == [] and out.next_seq == cursor
+
+
+@pytest.mark.asyncio
 async def test_session_updates_hide_warnings_outside_the_session(event_sql: EventSQL):
     event_sql.add(1, user_id="alice")
     event_sql.add(2)
@@ -189,7 +203,8 @@ async def test_pinned_watch_filters_warning_payloads(
     )
 
     async def one_page(*, read, **_):
-        for row in await read(0):
+        rows, _ = await read(0)
+        for row in rows:
             yield watch_routes.frame_event(row)
 
     monkeypatch.setattr(watch_routes, "event_stream", one_page)

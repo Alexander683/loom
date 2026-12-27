@@ -1,8 +1,9 @@
-"""The worker's one HTTP call to an upstream origin, which every reader that asks an
-origin itself builds on: the sitemap reader, the mapped reader's HTTP transport and the
-minimal protocol session over it (`upstream_mcp`).
+"""The pinned HTTP call to an upstream origin that the sitemap reader, the mapped
+reader's HTTP transport and the minimal protocol session over it (`upstream_mcp`) build
+on.
 
-The rules hold for every request and nothing relaxes one:
+The rules hold for every request and nothing relaxes one, a header a caller names
+included:
 
 - The origin's name is resolved once, before the first request, and every request goes
   to that one address under the origin's name, so the certificate is verified for the
@@ -11,19 +12,25 @@ The rules hold for every request and nothing relaxes one:
 - No redirect is followed, no proxy setting is read, no request is retried, and an
   answer is read uncompressed, so its bound counts the bytes that are parsed.
 - A call ends by its deadline: the connection, the headers and every piece of the body.
+  Each wait for a connection or for the next bytes ends by `wait_s` as well.
 - A credential is a bearer token sent to the origin alone. An origin that answers 401
   is asked once more only when the token's source holds another token than the one it
   refused: a minted token it dropped, or a token file rotated since. That one retry is
   part of the call that got the 401: it takes no step of the turn's budget share of its
   own, and waits only the delay between requests.
+
+`Spacing` says when each request of a mapped reader may start and by when it ends, and
+`SiteTransport` is the transport a reader class sends every request through.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import json
-from collections.abc import Awaitable, Callable, Mapping
+import math
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 from urllib.parse import unquote, urlencode
@@ -33,16 +40,25 @@ import httpx
 from . import budget
 from ._mcp_transport import AddressResolutionError, _is_public
 from ._syntax import MAX_METADATA_BYTES, visible_ascii
-from .sync_types import ReaderError
+from .sync_types import ReaderError, StepSpent
 
 # The worker's name in `User-Agent`.
 AGENT: Final = "loom-source-worker"
-# How long a call waits for a connection, and for the next bytes of an answer, at most:
-# the default of a call's own deadline.
+# How long a call waits for a connection, and for the next bytes of an answer, at most
+# by default; and the default of a mapped reader's call deadline.
 REQUEST_TIMEOUT_S: Final = 30.0
 Method = Literal["GET", "HEAD", "POST"]
-_Address = ipaddress.IPv4Address | ipaddress.IPv6Address
-Resolver = Callable[[str], Awaitable[_Address | None]]
+Address = ipaddress.IPv4Address | ipaddress.IPv6Address
+Resolver = Callable[[str], Awaitable[Address | None]]
+# The character sets an answer may declare, by name; any other is not decoded.
+_CHARSETS: Final = {
+    "utf-8": "utf-8",
+    "utf8": "utf-8",
+    "us-ascii": "ascii",
+    "iso-8859-1": "iso-8859-1",
+    "latin1": "iso-8859-1",
+    "windows-1252": "cp1252",
+}
 
 
 class Token(Protocol):
@@ -63,6 +79,157 @@ _STATUS_CODES: Final[Mapping[int, Literal["reconnect_required", "denied", "not_f
 }
 
 
+def loop_time() -> float:
+    """The running loop's clock, which a deadline is measured on."""
+    return asyncio.get_running_loop().time()
+
+
+@contextlib.contextmanager
+def reader_errors() -> Iterator[None]:
+    """Raise the failure of a call to an upstream as the `ReaderError` the turn reads:
+    `timeout` for a deadline or a wait that passed, or a name that did not resolve in
+    time, and `upstream_unavailable` for any other failure of the name or the
+    connection."""
+    try:
+        yield
+    except (TimeoutError, httpx.TimeoutException):
+        raise ReaderError("timeout") from None
+    except AddressResolutionError as error:
+        code: Literal["timeout", "upstream_unavailable"] = (
+            "timeout" if error.code == "timeout" else "upstream_unavailable"
+        )
+        raise ReaderError(code) from None
+    except (httpx.HTTPError, OSError):
+        raise ReaderError("upstream_unavailable") from None
+
+
+@dataclass(slots=True)
+class _Schedule:
+    """The starts of the requests to one upstream, which every spacing shared from one
+    keeps: the interval between two starts, the requests that may be in flight at once
+    (None for no bound), when the next may start, how many starts were reserved, and
+    when the last request started."""
+
+    interval_s: float
+    flights: asyncio.Semaphore | None
+    next: float = -math.inf
+    reserved: int = 0
+    started: float = -math.inf
+
+
+class Spacing:
+    """When each request to one upstream may start and by when it ends: `interval_s`
+    after the one before it started at the soonest, at most `concurrency` of them in
+    flight at once (None for no bound), and `timeout_s` after it starts at the latest.
+    A request reserves its start before it waits, so the turns a service runs at once
+    keep the one pace. The start of the request reserved last is read on `clock` once
+    its wait is over, so the next one is counted from the start it had, never further
+    ahead of `clock` than `interval_s`; a request whose wait ended less than `interval_s`
+    after the last start, as after one that woke late, waits out the rest. `share`
+    answers a spacing on the same schedule that counts its own starts alone (`paced_s`).
+    A replay of a recording, which answers each request at once, is spaced with no
+    interval and no bound."""
+
+    def __init__(
+        self,
+        interval_s: float = 0.0,
+        *,
+        concurrency: int | None = None,
+        timeout_s: float = REQUEST_TIMEOUT_S,
+        clock: Callable[[], float] = loop_time,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        flights = None if concurrency is None else asyncio.Semaphore(concurrency)
+        self._schedule = _Schedule(interval_s, flights)
+        self.timeout_s = timeout_s
+        # The clock its deadlines are read on and the wait it waits with, which a reader
+        # pausing on the same deadlines uses too.
+        self.clock, self.sleep = clock, sleep
+        # The requests this spacing let start.
+        self._started = 0
+
+    def share(self) -> Spacing:
+        """A spacing on this one's schedule that counts the starts it lets alone: one
+        turn's, beside the other turns of one reader class."""
+        shared = Spacing(timeout_s=self.timeout_s, clock=self.clock, sleep=self.sleep)
+        shared._schedule = self._schedule
+        return shared
+
+    def paced_s(self) -> float:
+        """`interval_s` for each request it let start: over a run of requests, how long
+        after the first of them the pace alone lets the next start at the soonest."""
+        return self._started * self._schedule.interval_s
+
+    @contextlib.asynccontextmanager
+    async def slot(self, deadline: float) -> AsyncIterator[float]:
+        """Hold one request in flight from its start, and answer when it ends:
+        `timeout_s` after it starts, never past `deadline`. A wait for another request
+        in flight to end raises TimeoutError at `deadline`. A request whose start would
+        come at or past `deadline` raises `StepSpent` with its wait and `timeout_s` at
+        once, and does not wait."""
+        flights = self._schedule.flights
+        if flights is None:
+            yield await self._start(deadline)
+            return
+        async with asyncio.timeout_at(deadline):
+            await flights.acquire()
+        try:
+            yield await self._start(deadline)
+        finally:
+            flights.release()
+
+    async def _start(self, deadline: float) -> float:
+        """Reserve the next start, wait for it, and answer when the request ends."""
+        schedule = self._schedule
+        now = self.clock()
+        start = max(now, schedule.next)
+        if start > now and start >= deadline:
+            raise StepSpent(start - now, self.timeout_s)
+        schedule.next = start + schedule.interval_s
+        schedule.reserved += 1
+        reserved = schedule.reserved
+        if start > now:
+            await self.sleep(start - now)
+            now = self.clock()
+        # A clock that moved past the start reserved can read the last start too close:
+        # the request before this one woke late.
+        while now >= start and (rest := schedule.started + schedule.interval_s - now) > 0:
+            if now + rest >= deadline:
+                if schedule.reserved == reserved:
+                    # The start this request reserved goes back to the schedule.
+                    schedule.next = schedule.started + schedule.interval_s
+                raise StepSpent(rest, self.timeout_s)
+            await self.sleep(rest)
+            now = self.clock()
+        if schedule.reserved == reserved:
+            # No request reserved a later start meanwhile.
+            schedule.next = now + schedule.interval_s
+        schedule.started = now
+        self._started += 1
+        return min(deadline, now + self.timeout_s)
+
+
+class SiteTransport:
+    """The transport of a reader class's requests: the one it was given, or one built on
+    the first request that reads no proxy setting and retries no request, so `--check`,
+    which builds every class and sends nothing, opens nothing. `aclose` closes the one
+    it built; one it was given stays open."""
+
+    def __init__(self, given: httpx.AsyncBaseTransport | None) -> None:
+        self._transport = given
+        self._owned = given is None
+
+    def get(self) -> httpx.AsyncBaseTransport:
+        if self._transport is None:
+            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+        return self._transport
+
+    async def aclose(self) -> None:
+        if self._owned and self._transport is not None:
+            transport, self._transport = self._transport, None
+            await transport.aclose()
+
+
 def is_path(value: str) -> bool:
     """Whether `value` is a request path at an origin: one `/`, then visible ASCII
     with no backslash, no fragment and, once decoded, no `.` or `..` segment."""
@@ -77,6 +244,19 @@ def is_path(value: str) -> bool:
 def media_type(headers: httpx.Headers) -> str:
     declared: str = headers.get("content-type", "")
     return declared.split(";", 1)[0].strip().lower()
+
+
+def charset(headers: httpx.Headers) -> str:
+    """The codec of the character set an answer declares, UTF-8 when it declares none.
+    A character set outside `_CHARSETS` is not decoded: `protocol`."""
+    for parameter in headers.get("content-type", "").split(";")[1:]:
+        name, _, value = parameter.partition("=")
+        if name.strip().lower() == "charset":
+            codec = _CHARSETS.get(value.strip().strip("\"'").lower())
+            if codec is None:
+                raise ReaderError("protocol")
+            return codec
+    return "utf-8"
 
 
 @dataclass(frozen=True, repr=False)
@@ -97,7 +277,8 @@ class Answer:
             )
 
     def refuse(self) -> None:
-        """Raise for an answer that ends the turn: the origin asks for a wait, or fails."""
+        """Raise `rate_limited` for an answer that asks for a wait (`pace`), and
+        `upstream_unavailable` for a 5xx."""
         self.pace()
         if self.status >= 500:
             raise ReaderError("upstream_unavailable")
@@ -122,7 +303,8 @@ def classify(answer: Answer) -> ReaderError | None:
 class PinnedOrigin:
     """The requests of one turn to one origin, one at a time, `delay_s` apart. The
     origin's name is resolved before the first, and each request goes to that address
-    under the origin's name. A failure raises `ReaderError`."""
+    under the origin's name. Each wait for a connection or for the next bytes of an
+    answer ends after `wait_s`. A failure raises `ReaderError`."""
 
     def __init__(
         self,
@@ -131,11 +313,13 @@ class PinnedOrigin:
         resolve: Resolver,
         sleep: Callable[[float], Awaitable[None]],
         delay_s: float = 0.0,
+        *,
+        wait_s: float = REQUEST_TIMEOUT_S,
     ) -> None:
         self.origin = origin
         self._url = httpx.URL(origin)
         self._transport, self._resolve, self._sleep = transport, resolve, sleep
-        self._delay_s = delay_s
+        self._delay_s, self._wait_s = delay_s, wait_s
         self._pinned: httpx.URL | None = None
         self._asked = False
         self._one = asyncio.Lock()
@@ -194,10 +378,12 @@ class PinnedOrigin:
         answer, or into `feed` until it answers False. With `media_types`, a body of
         another type is not read. `token` answers the bearer token sent with the
         request, and once more after a 401 (`Token`). `deadline` is on the running
-        loop's clock and bounds the whole call."""
+        loop's clock and bounds the whole call. A header the call sets itself, the
+        credential and the body's type among them, replaces one of `headers` in any
+        spelling."""
         if not is_path(path):
             raise ReaderError("protocol")
-        sent = dict(headers or {})
+        sent = httpx.Headers(headers)
         body = b""
         if json_body is not None:
             body = json.dumps(json_body).encode()
@@ -205,7 +391,7 @@ class PinnedOrigin:
         elif form is not None:
             body = urlencode(form).encode()
             sent["content-type"] = "application/x-www-form-urlencoded"
-        try:
+        with reader_errors():
             async with asyncio.timeout_at(deadline), self._one:
                 if self._asked:
                     await self._sleep(self._delay_s)
@@ -227,15 +413,6 @@ class PinnedOrigin:
                 return await self._send(
                     method, path, sent, body, limit, deadline, media_types, every_status, feed
                 )
-        except (TimeoutError, httpx.TimeoutException):
-            raise ReaderError("timeout") from None
-        except AddressResolutionError as error:
-            code: Literal["timeout", "upstream_unavailable"] = (
-                "timeout" if error.code == "timeout" else "upstream_unavailable"
-            )
-            raise ReaderError(code) from None
-        except (httpx.HTTPError, OSError):
-            raise ReaderError("upstream_unavailable") from None
 
     async def _pin(self) -> httpx.URL:
         """The origin at the one address this turn asks."""
@@ -252,7 +429,7 @@ class PinnedOrigin:
         self,
         method: Method,
         path: str,
-        headers: dict[str, str],
+        headers: httpx.Headers,
         body: bytes,
         limit: int,
         deadline: float,
@@ -261,20 +438,19 @@ class PinnedOrigin:
         feed: Callable[[bytes], bool] | None,
     ) -> Answer:
         # Each wait of the transport ends by the call's deadline too.
-        left = max(deadline - asyncio.get_running_loop().time(), 0.001)
+        left = max(deadline - loop_time(), 0.001)
+        # Assigned, each replaces a caller's header of that name in any spelling.
+        headers["host"] = self._url.netloc.decode("ascii")
+        headers["user-agent"] = AGENT
+        headers["accept-encoding"] = "identity"
         request = httpx.Request(
             method,
             (await self._pin()).copy_with(raw_path=path.encode("ascii")),
-            headers={
-                **headers,
-                "host": self._url.netloc.decode("ascii"),
-                "user-agent": AGENT,
-                "accept-encoding": "identity",
-            },
+            headers=headers,
             content=body or None,
             extensions={
                 "timeout": dict.fromkeys(
-                    ("connect", "read", "write", "pool"), min(REQUEST_TIMEOUT_S, left)
+                    ("connect", "read", "write", "pool"), min(self._wait_s, left)
                 ),
                 "sni_hostname": self._url.host,
             },

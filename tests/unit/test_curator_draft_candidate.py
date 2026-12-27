@@ -48,6 +48,7 @@ from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
     CURATOR_DRAFT_MIGRATION,
     DEFINITION_DRAFT_KINDS,
+    LIVE_OPERATION_DRAFT_KIND,
     PRIVATE_CANDIDATE_KINDS,
 )
 from server.memory.store import learnings as repository
@@ -212,7 +213,11 @@ async def test_every_visibility_use_takes_the_private_tuple(
 ) -> None:
     """Fails when a list, quality, erasure or scrub statement, the queue's erasure fence
     or the lineage gate still filters on the definition kinds alone."""
-    assert PRIVATE_CANDIDATE_KINDS == (*DEFINITION_DRAFT_KINDS, CURATOR_DRAFT_KIND)
+    assert PRIVATE_CANDIDATE_KINDS == (
+        *DEFINITION_DRAFT_KINDS,
+        CURATOR_DRAFT_KIND,
+        LIVE_OPERATION_DRAFT_KIND,
+    )
     private = list(PRIVATE_CANDIDATE_KINDS)
     ch = RecordingCH(strict=False)
     ch.install(monkeypatch)
@@ -809,13 +814,13 @@ async def test_a_committed_write_awaiting_publication_closes_the_draft_with_the_
 
 
 def test_the_audit_subject_holds_no_rewrite_text() -> None:
-    """Fails when the audit row of a rewrite keeps the reviewer's text and not its hash
-    and length."""
+    """Fails when the audit row of a rewrite keeps the reviewer's text, or a hash of it,
+    and not its length alone: the text is marked `LedgerWithheld`."""
     with acting_as(ALICE):
         subject = learnings.learnings_review_audit_subject(
             request("rewrite", approved_sha256=SHA, value=REWRITE), None
         )
-    assert subject["value"] == {"sha256": served_content_sha256(REWRITE), "chars": len(REWRITE)}
+    assert subject["value"] == {"chars": len(REWRITE)}
     assert (subject["decision"], subject["approver"]) == ("rewrite", "human:Alice")
     assert REWRITE not in json.dumps(subject)
 

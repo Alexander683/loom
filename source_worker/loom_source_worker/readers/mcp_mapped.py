@@ -19,31 +19,18 @@ none, and are held to the tool pins alone.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import abc
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-import httpx
-
-from .._mcp_transport import resolve_public_address
-from .._syntax import canonical
 from ..mapping import PLACEHOLDER, Call, Mapping, ToolCall, definition_digest, fill
-from ..mapping_read import size, transport
-from ..sync_binding import SyncBinding
-from ..sync_types import (
-    ONE_DOCUMENT,
-    ReaderError,
-    ServesVersion,
-    SourceReader,
-    ToolCaller,
-    ToolDefinition,
-    ToolResult,
-)
-from ..upstream_http import REQUEST_TIMEOUT_S, PinnedOrigin, Resolver, is_path
+from ..mapping_read import sized, transport
+from ..sync_types import ONE_DOCUMENT, ReaderError, ServesVersion, ToolCaller, ToolDefinition
+from ..upstream_http import PinnedOrigin, Spacing, Token, is_path
 from ..upstream_mcp import McpSession
-from .mapped import MappedReader, Reply, bound_reader, check_version, profiled_mapping
+from .mapped import MappedReader, MappedSite, Reply, check_version
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
@@ -51,39 +38,29 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-async def _advertised(caller: ToolCaller) -> dict[str, ToolDefinition]:
+async def _advertised(caller: ToolCaller, deadline: float) -> dict[str, ToolDefinition]:
     """The tools the caller advertises, by name; a name advertised twice refuses."""
     advertised: dict[str, ToolDefinition] = {}
-    for tool in await caller.list_tools():
+    for tool in await caller.list_tools(deadline=deadline):
         if tool.name in advertised:
             raise ReaderError("mapping_changed")
         advertised[tool.name] = tool
     return advertised
 
 
-def _sized(result: ToolResult, most: int) -> ToolResult:
-    """`result`, refused `too_large` when its texts and structured content pass `most`
-    bytes."""
-    try:
-        total = sum(map(size, result.texts))
-        if result.structured is not None:
-            total += len(canonical(result.structured))
-    except (TypeError, ValueError):
-        raise ReaderError("protocol") from None
-    if total > most:
-        raise ReaderError("too_large")
-    return result
-
-
 class McpBinder:
     """`Binder` over `caller`: a call of the mapping is a call of the tool it names,
-    its arguments filled from the template. A mapping with an HTTP call is refused with
-    `ValueError`."""
+    its arguments filled from the template. `spaces_requests` says that the caller
+    spaces and ends each of its requests itself (`Binder.spaces_requests`). A mapping
+    with an HTTP call is refused with `ValueError`."""
 
-    def __init__(self, mapping: Mapping, caller: ToolCaller) -> None:
+    def __init__(
+        self, mapping: Mapping, caller: ToolCaller, *, spaces_requests: bool = False
+    ) -> None:
         if transport(mapping) != "tool":
             raise ValueError("the mcp_mapped reader calls tools only")
         self._mapping, self._caller = mapping, caller
+        self.spaces_requests = spaces_requests
         # Each tool with every definition a call of the mapping pins it by.
         self._pins: dict[str, set[str]] = {}
         for call in mapping.calls():
@@ -95,13 +72,14 @@ class McpBinder:
         mapping's, and `mapping_changed` unless every tool the mapping names is
         advertised read-only, under the definition each of its calls pins. A session or
         a listing that fails for a code of one document is `upstream_unavailable`: it
-        reads no document, and counted on the document whose call it came first in, it
-        would repeat for every other one while the turn ended without an error."""
+        reads no document, so it is an outage, which ends the turn once it failed that
+        many fetches in a row (`sync.CONSECUTIVE_TRANSIENT_MAX`) rather than costing
+        every document of the turn."""
         version, caller = self._mapping.api_version, self._caller
         try:
             if version is not None and version.server_info and isinstance(caller, ServesVersion):
                 check_version(version.value, await caller.server_version(deadline))
-            advertised = await _advertised(caller)
+            advertised = await _advertised(caller, deadline)
         except ReaderError as e:
             if e.code not in ONE_DOCUMENT:
                 raise
@@ -123,78 +101,57 @@ class McpBinder:
         deadline: float,
         *,
         marker: str = PLACEHOLDER,
-        at: str = "",
+        link: str = "",
     ) -> Reply:
         # The walk names only the mapping's tools: anything else is a defect, refused.
-        if not isinstance(call, ToolCall) or call.tool not in self._pins or at:
+        if not isinstance(call, ToolCall) or call.tool not in self._pins or link:
             raise ReaderError("tool_not_allowed")
         arguments = fill(call.arguments, values, marker)
         result = await self._caller.call_tool(call.tool, arguments, deadline=deadline)
-        _sized(result, self._mapping.limits.max_result_bytes)
+        sized(result, self._mapping.limits.max_result_bytes)
         refusal = ReaderError("protocol") if result.is_error else None
         return Reply(result.structured, result.texts, result.is_error, refusal)
 
 
 def mcp_reader(
-    mapping: Mapping, caller: ToolCaller, *, items: list[str], scope: str, **options: Any
+    mapping: Mapping,
+    caller: ToolCaller,
+    *,
+    items: list[str],
+    scope: str,
+    now: Callable[[], datetime] | None = None,
+    spacing: Spacing | None = None,
 ) -> MappedReader:
-    """The mapped reader of `mapping` over `caller`."""
-    return MappedReader(mapping, McpBinder(mapping, caller), items=items, scope=scope, **options)
+    """The mapped reader of `mapping` over `caller` (`MappedReader`)."""
+    binder = McpBinder(mapping, caller)
+    return MappedReader(mapping, binder, items=items, scope=scope, now=now, spacing=spacing)
 
 
-class McpSite:
+class McpSite(MappedSite):
     """The reader class of a mapped profile over a protocol server: `origin`, an
     optional `credential_file` or `credential` block, the server's `path` at the origin
-    and the `mapping`. A profile it does not admit raises `ValueError`. `transport`,
-    `resolve` and `sleep` are what each request is sent with, the origin's name resolved
-    with and a wait of the mapping's pacing waited with; `call_timeout_s` bounds each
-    call."""
+    and the `mapping`, each of whose calls is a tool call (`MappedSite`)."""
 
-    def __init__(
-        self,
-        profile: Profile,
-        *,
-        transport: httpx.AsyncBaseTransport | None = None,
-        resolve: Resolver = resolve_public_address,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        call_timeout_s: float = REQUEST_TIMEOUT_S,
-    ) -> None:
-        self._mapping = profiled_mapping(profile, "tool", own_keys=frozenset({"path"}))
-        # The upstream API version the mapping was reviewed against, which a
-        # qualification report names.
-        self.api_version = self._mapping.approved_api_version
+    kind = "tool"
+    own_keys = frozenset({"path"})
+    _path: str
+
+    def _admit(self, profile: Profile) -> Mapping:
+        mapping = super()._admit(profile)
         path = profile.config.get("path")
         if not isinstance(path, str) or not is_path(path) or "?" in path:
             raise ValueError("an mcp_mapped profile names the server's path at its origin")
-        assert profile.upstream is not None  # checked by `profiled_mapping`
-        self._upstream, self._path = profile.upstream, path
-        self._transport, self._resolve, self._sleep = transport, resolve, sleep
-        self._owns_transport = transport is None
-        self._call_timeout_s = call_timeout_s
+        self._path = path
+        return mapping
 
-    async def aclose(self) -> None:
-        """Close the transport this class built. One it was given stays open."""
-        if self._owns_transport and self._transport is not None:
-            transport, self._transport = self._transport, None
-            await transport.aclose()
-
-    def reader(self, binding: SyncBinding) -> SourceReader:
-        if self._transport is None:
-            # Built on the first turn: `--check` opens nothing.
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
-        upstream = self._upstream
-        origin = PinnedOrigin(upstream.origin, self._transport, self._resolve, self._sleep)
+    def binder(self, origin: PinnedOrigin, token: Token | None, spacing: Spacing) -> McpBinder:
+        # The session spaces and ends every request by the mapping's pacing, the ones
+        # that open it and list its tools inside the turn's first call included.
         session = McpSession(
             origin,
             self._path,
-            token=upstream.token if upstream.sends_credential else None,
-            limit=self._mapping.limits.max_result_bytes,
-            call_timeout_s=self._call_timeout_s,
+            token=token,
+            limit=self.mapping.limits.max_result_bytes,
+            spacing=spacing,
         )
-        return bound_reader(
-            self._mapping,
-            McpBinder(self._mapping, session),
-            binding,
-            sleep=self._sleep,
-            call_timeout_s=self._call_timeout_s,
-        )
+        return McpBinder(self.mapping, session, spaces_requests=True)

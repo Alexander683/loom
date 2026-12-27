@@ -8,6 +8,7 @@ import type {
   LabelPreview,
   LabelSettings,
   OptOutEntry,
+  PerItemLimit,
   PersonGrouping,
   RequestOpts,
   SharedSettingsFields,
@@ -58,16 +59,34 @@ export interface CollectionEntry {
   archived_on?: string | null;
   preferred_namespaces?: string[];
   archived_down_rank_factor?: number | null;
+  /** The namespaces an answer here reads when its request names none: whole to its admin,
+   *  else only those the caller reaches; absent from a server a release behind. */
+  assistant_default_namespaces?: string[];
   /** Its attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
-  /** Its label settings; null while each holds its default. */
-  label_settings?: LabelSettings | null;
   /** "deny" when facet counts and group-by on its person facets are refused; null when it
    *  could not be read, absent from a server a release behind. */
   facet_person_grouping?: PersonGrouping | null;
   /** Whether people's writes into it are labelled from what their runs read; null when it
    *  could not be read, absent from a server a release behind. */
   label_person_writes?: boolean | null;
+  /** The categories its mined decisions take; [] while it holds none, null when they were
+   *  not read. */
+  decision_categories?: string[] | null;
+  /** Its label settings; null while each holds its default. */
+  label_settings?: LabelSettings | null;
+  /** Its limits on the per-item content agents, bots, tokens and the CLI are served from
+   *  it, "" for the deployment's default; null when they could not be read, absent from a
+   *  server a release behind. */
+  recall_per_item?: PerItemLimit | null;
+  bulk_per_item?: PerItemLimit | null;
+}
+
+/** The settings `collection.settings_set` takes: those a namespace takes too, and the
+ *  collection's own limits on per-item content, each sent only when set. */
+export interface CollectionSettingsFields extends SharedSettingsFields {
+  recall_per_item?: PerItemLimit;
+  bulk_per_item?: PerItemLimit;
 }
 
 /** `collection.settings_set`'s answer: the archive as stored, the count of the call's
@@ -78,11 +97,15 @@ export interface CollectionSettingsResult {
   archived_on: string | null;
   preferred_namespaces: string[];
   archived_down_rank_factor: number | null;
+  decision_categories?: string[];
   attribution_preview?: AttributionPreview | null;
-  label_preview?: LabelPreview | null;
-  label_settings?: LabelSettings | null;
   /** The labelling of people's writes as the call stored it; null when it sent none. */
   label_person_writes?: boolean | null;
+  label_preview?: LabelPreview | null;
+  label_settings?: LabelSettings | null;
+  /** The per-item limits as the call stored them; null when it sent none. */
+  recall_per_item?: PerItemLimit | null;
+  bulk_per_item?: PerItemLimit | null;
   ignored_args?: string[];
 }
 
@@ -90,7 +113,7 @@ export interface CollectionSettingsResult {
 export async function setCollectionSettings(
   org: string,
   namespace: string,
-  values: SharedSettingsFields,
+  values: CollectionSettingsFields,
 ): Promise<CollectionSettingsResult> {
   return post("/v1/collection.settings_set", { ...values, org, namespace });
 }

@@ -69,6 +69,8 @@ describe("HealthIndexMethods", () => {
       recommended: [],
       cost: null,
       scan_cpu_share: 0.1,
+      projected_p95_ms: 1234.4,
+      cpu_ms_per_search: 24680.2,
     };
     vi.mocked(api.vectorSearchReport).mockResolvedValue(page({ entries: [ENTRY, mirror] }));
     render(<HealthIndexMethods />);
@@ -77,6 +79,9 @@ describe("HealthIndexMethods", () => {
     expect(screen.getByText("Mirrored sources")).toBeInTheDocument();
     expect(screen.getByText(NO_RECOMMENDATION.mirror)).toBeInTheDocument();
     expect(screen.getByText("1.2 GiB, 40 min")).toBeInTheDocument();
+    // Milliseconds are whole, with the thousands grouped.
+    expect(screen.getByText("1,234 ms")).toBeInTheDocument();
+    expect(screen.getByText("24,680 ms")).toBeInTheDocument();
     // An org admin sees no organization toggle.
     expect(screen.queryByRole("button", { name: "Every organization" })).toBeNull();
   });
@@ -100,8 +105,32 @@ describe("HealthIndexMethods", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
     expect(await screen.findByText("billing")).toBeInTheDocument();
     expect(screen.getByText("support")).toBeInTheDocument();
-    expect(api.vectorSearchReport).toHaveBeenLastCalledWith({ org: "acme", page_size: 50, cursor: "c1" });
+    expect(api.vectorSearchReport).toHaveBeenLastCalledWith(
+      { org: "acme", page_size: 50, cursor: "c1" },
+      expect.anything(),
+    );
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("drops a page of the selection it left", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "p@example.com", org: "acme", roles: ["PLATFORM_ADMIN"] },
+    });
+    let late: (p: VectorSearchReport) => void = () => {};
+    vi.mocked(api.vectorSearchReport)
+      .mockResolvedValueOnce(page({ next_cursor: "c1" }))
+      .mockReturnValueOnce(new Promise((resolve) => (late = resolve)))
+      .mockResolvedValueOnce(page({ entries: [{ ...ENTRY, org: "globex", namespace: "ledger" }] }));
+    render(<HealthIndexMethods />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    const [, sent] = vi.mocked(api.vectorSearchReport).mock.calls[1];
+    fireEvent.click(screen.getByRole("button", { name: "Every organization" }));
+    expect(await screen.findByText("ledger")).toBeInTheDocument();
+    expect(sent?.signal?.aborted).toBe(true);
+    late(page({ entries: [{ ...ENTRY, namespace: "billing" }] }));
+    await Promise.resolve();
+    expect(screen.queryByText("billing")).toBeNull();
+    expect(screen.queryByText("support")).toBeNull();
   });
 
   it("shows the server's refusal", async () => {

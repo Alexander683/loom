@@ -19,7 +19,16 @@ from urllib.parse import urlencode
 
 import httpx
 import pytest
-from conformance_fakes import PAIRS, RAN_AT, block, outcome, qualified, subject
+from conformance_fakes import (
+    PAIRS,
+    RAN_AT,
+    STEP_PAIRS,
+    WORD_PAIRS,
+    block,
+    outcome,
+    qualified,
+    subject,
+)
 from loom_source_worker.budget import observation
 from loom_source_worker.conformance import criteria
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
@@ -61,10 +70,13 @@ def _sets(kind: str) -> list[tuple[str, str]]:
 
 
 def test_every_word_with_a_criterion_has_its_pair() -> None:
-    assert sorted(path.name for path in PAIRS.iterdir()) == sorted(criteria.CRITERIA)
-    for word in criteria.CRITERIA:
+    assert WORD_PAIRS == sorted(criteria.CRITERIA)
+    assert sorted(path.name for path in PAIRS.iterdir()) == sorted(WORD_PAIRS + STEP_PAIRS)
+    for word in WORD_PAIRS:
         names = {path.name for path in (PAIRS / word).iterdir()}
         assert "meets" in names and any(name.startswith("breaks") for name in names), word
+    for step in STEP_PAIRS:
+        assert sorted(path.name for path in (PAIRS / step).iterdir()) == ["breaks", "meets"]
     assert len(_sets("meets")) + len(_sets("breaks")) == sum(
         len(list((PAIRS / word).iterdir())) for word in criteria.CRITERIA
     )
@@ -151,10 +163,11 @@ class _Items:
     """A reader that lists `/items` a page a request, following each page's `next`, and
     reads a document at `/item?id=`: a 404 is gone, a 200 present, a 429 raises
     `rate_limited` as the service's readers do, and any other answer is unknown. A
-    listing call that fails raises."""
+    listing call that fails raises. A listed `<id>@<revision>` is that id at that
+    revision."""
 
     budgeted: ClassVar[bool] = False
-    removal_needs_proof = False
+    absence_retires = True
     # Whether a listing whose call failed ends complete anyway: the mistake
     # `complete_enumeration` catches.
     complete_on_error: ClassVar[bool] = False
@@ -185,7 +198,8 @@ class _Items:
                     yield Page([], [], "", True)
                     return
                 body = answer.json()
-                items = [Listed(item, "", "", "", "") for item in body["ids"]]
+                listed = (item.partition("@") for item in body["ids"])
+                items = [Listed(key, revision, "", "", "") for key, _, revision in listed]
                 number = body["next"] or ""
                 yield Page(items, [], number, not number, more=bool(number))
 
@@ -220,7 +234,7 @@ class _UpstreamItems:
     `gone_on` reads gone."""
 
     budgeted: ClassVar[bool] = True
-    removal_needs_proof = False
+    absence_retires = True
 
     def __init__(self, upstream: Upstream, gone_on: frozenset[int]) -> None:
         self._upstream, self._gone_on = upstream, gone_on
@@ -528,6 +542,24 @@ def _endless(walk: int, number: str) -> dict[str, Any]:
     return {"ids": [f"n{number}"], "next": str(int(number) + 1)}
 
 
+def _written(walk: int, number: str) -> dict[str, Any]:
+    """Newest first: between the walks `n` is written and `c` edited to its revision 2."""
+    pages = [["a", "b"], ["c"]] if walk == 0 else [["c@2", "n"], ["a", "b"]]
+    return {"ids": pages[int(number) - 1], "next": "2" if number == "1" else None}
+
+
+def _moved(walk: int, number: str) -> dict[str, Any]:
+    """Newest first: `a` is edited during the first walk, which lists it again."""
+    pages = [["a", "b"], ["c", "a@2"]] if walk == 0 else [["a@2", "b"], ["c"]]
+    return {"ids": pages[int(number) - 1], "next": "2" if number == "1" else None}
+
+
+def _touched(walk: int, number: str) -> dict[str, Any]:
+    """`c` moves to the head between the walks, listed as it was."""
+    pages = [["a", "b"], ["c"]] if walk == 0 else [["c", "a"], ["b"]]
+    return {"ids": pages[int(number) - 1], "next": "2" if number == "1" else None}
+
+
 @pytest.mark.parametrize(
     ("pages", "expected", "listed"),
     [
@@ -536,6 +568,10 @@ def _endless(walk: int, number: str) -> dict[str, Any]:
         (_reordered, ("failed", "live:unstable_ids"), ["1", "2", "1", "2"]),
         # A listing that never ends is read LIVE_PAGES pages a walk.
         (_endless, ("proven", ""), ["1", "2", "1", "2"]),
+        # Rows written while the walks ran enter, leave or move in their pages.
+        (_written, ("proven", ""), ["1", "2", "1", "2"]),
+        (_moved, ("proven", ""), ["1", "2", "1", "2"]),
+        (_touched, ("failed", "live:unstable_ids"), ["1", "2", "1", "2"]),
     ],
 )
 async def test_the_live_listing_check_reads_two_pages_twice(
@@ -545,7 +581,9 @@ async def test_the_live_listing_check_reads_two_pages_twice(
     listed: list[str],
 ) -> None:
     """Fails when a listing proven on its recording is not walked live, a live failure
-    does not fail the word `live:<rule>`, or a live walk reads past LIVE_PAGES pages."""
+    does not fail the word `live:<rule>`, a live walk reads past LIVE_PAGES pages, a row
+    written while the walks ran fails the word, or a row listed alike by both walks in
+    another order does not."""
     _items_recording(tmp_path / "fixtures")
     now = _Now(pages)
     result = await qualified(_items_subject(tmp_path / "fixtures", ["listing"], now=now), "live")

@@ -32,8 +32,16 @@ import {
 import { retireEffects } from "../lib/deletedDocuments";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
+import { tierRefusal } from "../lib/environmentTiers";
 import { NotAppliedError, notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
+import {
+  DUPLICATE_REASON_CHARS,
+  DUPLICATE_REASON_HINT,
+  DUPLICATE_REASON_LABEL,
+  type KnowledgeSourceWarning,
+  registeredWarnings,
+} from "../lib/sourceCovering";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useReadableRepos } from "../lib/readableRepos";
@@ -338,6 +346,9 @@ type AddSourceProps = DialogProps & {
   /** `knowledge.source.list`'s `slack_private_channels`: a slack source may read private
    *  channels of a restricted place. */
   slackPrivateChannels?: boolean;
+  /** `knowledge.source.list`'s `slack_private_channel_members`: such a source may keep its
+   *  private channels for each channel's members. */
+  slackPrivateChannelMembers?: boolean;
   /** `knowledge.source.list`'s `linear_private_team_members`: a tracker source of teams may
    *  keep its private teams for each team's members. With a `destination`, the answer of the
    *  list of the place picked. */
@@ -363,6 +374,7 @@ function SourceRegistration({
   allowShared: fixedShared = true,
   destination,
   slackPrivateChannels = false,
+  slackPrivateChannelMembers = false,
   linearPrivateTeamMembers = false,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
@@ -419,6 +431,8 @@ function SourceRegistration({
     /** A source with media: what transcribing it would take, or that it could not be read. */
     transcription: KnowledgeSourceTranscription | null;
     transcriptionUnread: boolean;
+    /** Another registration of the same upstream already exists in the org. */
+    warnings: KnowledgeSourceWarning[];
   } | null>(null);
   // A refused slack check or add, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
@@ -449,6 +463,9 @@ function SourceRegistration({
   const [error, setError] = useState<string | null>(null);
   // A database's id pasted as an excluded data source: its data sources, to put in its place.
   const [database, setDatabase] = useState<{ database: string; dataSources: string[] } | null>(null);
+  // The deployment's tier, as a check's answer or a tier refusal named it: a tier of the
+  // source's own that differs from it shows the override reason field.
+  const [deploymentTier, setDeploymentTier] = useState("");
   // An add an older server stored without some of the fields it was sent: the source
   // exists, so the dialog says what it lacks and offers Close, never Add again.
   const [addedWithout, setAddedWithout] = useState<NotAppliedError | null>(null);
@@ -573,10 +590,15 @@ function SourceRegistration({
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
       setForm((f) => noticeFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
   }, [privateOffered, form.privateChannels, form.audienceAttested]);
-  // Member access to a tracker's private teams goes with the list that offered it.
+  // Member access to a tracker's private teams, or to a chat source's private channels, goes
+  // with the list that offered it.
   useEffect(() => {
     if (!linearPrivateTeamMembers && form.privateTeams === "members") setForm((f) => ({ ...f, privateTeams: "" }));
   }, [linearPrivateTeamMembers, form.privateTeams]);
+  useEffect(() => {
+    if (!slackPrivateChannelMembers && form.privateChannels === "members")
+      setForm((f) => noticeFormChange(f, { ...f, privateChannels: "" }));
+  }, [slackPrivateChannelMembers, form.privateChannels]);
   const audience = form.privateChannels !== "namespace" || form.audienceAttested;
   // A recording source read by scope needs the statement that its notice was given.
   const participantsNotice = needsParticipantsNotice(form);
@@ -662,6 +684,7 @@ function SourceRegistration({
       if (!dryRun && destination) destination.adding.current = namespace;
       const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
       if (!current()) return;
+      if (out.tier_check) setDeploymentTier(out.tier_check.deployment_tier);
       if (dryRun && currentFingerprint.current !== fingerprint) {
         setDropped(true);
         return;
@@ -675,6 +698,7 @@ function SourceRegistration({
           channels: out.channels ?? out.probe.channels ?? [],
           transcription: out.transcription ?? null,
           transcriptionUnread: out.transcription_unread ?? false,
+          warnings: registeredWarnings(out.warnings),
         });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
@@ -708,12 +732,16 @@ function SourceRegistration({
       }
       // A refused add preserves the draft; it never switches account or content.
       if (dryRun) setChecked(null);
-      const lines = slack ? slackRefusalLines(e) : null;
+      const channelLines = slack ? slackRefusalLines(e) : null;
       const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
       const said = form.kind === "recording" ? recordingRefusal(e, form) : null;
-      if (lines) setRefusal(lines);
+      // A tier that differs from the deployment's: the alert names both tiers, and the
+      // override reason field, or the line for a person who is no admin, shows.
+      const tiers = tierRefusal(e);
+      if (tiers) setDeploymentTier(tiers.deploymentTier);
+      if (channelLines) setRefusal(channelLines);
       else if (pasted) setDatabase(pasted);
-      else setError(said ?? humanizeError(e));
+      else setError(tiers?.text ?? said ?? humanizeError(e));
       if (github) setRefusedChecks(checkLines(e));
     } finally {
       running.current = false;
@@ -822,6 +850,7 @@ function SourceRegistration({
         repos={repos}
         restricted={restricted}
         teamMembers={linearPrivateTeamMembers}
+        deploymentTier={deploymentTier}
         slackPrivate={
           <SlackPrivateChannels
             form={form}
@@ -829,6 +858,7 @@ function SourceRegistration({
             namespace={namespace}
             title={label}
             classification={classification}
+            members={slackPrivateChannelMembers}
           />
         }
       />
@@ -910,7 +940,32 @@ function SourceRegistration({
           <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
       )}
-      {!worker && lines && <SourceChecklist lines={lines} />}
+      {/* Another source already reads this upstream: the add goes ahead, with a reason. */}
+      {!worker && checked && answered && checked.warnings.length > 0 && (
+        <div className="space-y-2">
+          {checked.warnings.map((w) => (
+            <Alert key={w.message} state="warning" text={w.message} />
+          ))}
+          {!connected && (
+            <div>
+              <TextField
+                id="ksrc-duplicate-reason"
+                label={DUPLICATE_REASON_LABEL}
+                value={form.duplicateReason}
+                maxLength={DUPLICATE_REASON_CHARS}
+                disabled={busy !== null}
+                onChange={(v) => set("duplicateReason", v)}
+                aria-describedby="ksrc-duplicate-reason-help"
+              />
+              <p id="ksrc-duplicate-reason-help" className="mt-1 text-xs text-text-muted">
+                {DUPLICATE_REASON_HINT}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+      {/* A refused add's checklist replaces the one of the check before it. */}
+      {!worker && <SourceChecklist lines={refusedChecks ?? lines} />}
       {/* The statement a github source's private repositories need, for this check's. */}
       {!worker && privateAsked && checked && (
         <Checkbox
@@ -978,7 +1033,6 @@ function SourceRegistration({
           }}
         />
       )}
-      {refusedChecks && <SourceChecklist lines={refusedChecks} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -1038,7 +1092,7 @@ export function CheckSourceDialog({
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {/* A github source's checklist, reached or refused. */}
-      {lines && <SourceChecklist lines={lines} />}
+      <SourceChecklist lines={lines} />
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

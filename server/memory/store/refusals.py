@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
 from collections.abc import (
     AsyncIterator,
-    Awaitable,
     Callable,
     Iterable,
     Iterator,
@@ -24,7 +24,6 @@ from contextlib import (
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC
-from functools import partial
 from typing import Any
 
 from server.core import (
@@ -41,7 +40,13 @@ from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
-from server.core.hashing import hash_text, served_row_value, sha256_value
+from server.core.hashing import (
+    canonical_json,
+    clickhouse_row_value,
+    hash_text,
+    served_row_value,
+    sha256_value,
+)
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import state as index_state
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
@@ -438,16 +443,20 @@ async def _shared_values_refused(
 
 
 def _readings(row: Mapping[str, Any]) -> list[Any]:
-    """The value `row` serves and, where its JSON column alone parses to another value,
-    that one too. A build that reads the column alone records a deleted row under the
-    digest of the column's object and checks a row by it, so a record holds the digests
-    of both readings and a check inspects both."""
+    """The value `row` serves and, where its JSON column holds another text, each other
+    value it reads as: under Postgres the one a ClickHouse read serves, which a deletion
+    made while ClickHouse held live memory recorded, and the column's object alone, which
+    a build that reads the column alone records and checks by. A record holds the digest
+    of every reading and a check inspects each."""
     served = served_row_value(row)
     encoded = row.get("value_json")
     if not isinstance(row.get("value"), str) or encoded == row["value"]:
         return [served]
-    column = served_row_value({"value_json": encoded})
-    return [served] if column is None or column == served else [served, column]
+    others = (clickhouse_row_value(row), clickhouse_row_value({"value_json": encoded}))
+    # By the text a digest covers: `1` equals `1.0` and hashes otherwise.
+    readings = {canonical_json(v): v for v in others if v is not None}
+    readings.pop(canonical_json(served), None)
+    return [served, *readings.values()]
 
 
 def _policy(
@@ -717,23 +726,18 @@ async def check_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> 
                 raise _refused()
 
 
-_Member = tuple[int, Any]
-
-
 async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list[int]:
-    """The positions in `rows` of the rows the policy refuses, for a caller that writes
-    the rest: the write fence refuses an insert whole and names no row, so this asks the
-    ledger as the fence does: one probe per `(org, namespace, user_id)` group, then by
-    halves inside a refusing group, which costs about `2 * k * log2(n)` probes for `k`
-    refused rows of `n`. The answer only says which rows to leave out: the insert's own
-    fence still decides what is written."""
-    groups: dict[tuple[_Key, bool], list[_Member]] = {}
+    """Return the positions to omit before the caller writes the remaining rows.
+
+    Probe each user's live and retired rows separately, as the write fence does.
+    When a group matches and has several rows, the batch matcher for historical
+    reads identifies each match. Fenced inserts still check the remaining rows.
+    """
+    groups: dict[tuple[_Key, bool], dict[int, list[Any]]] = {}
     sessions: dict[tuple[_Key, bool], set[str]] = {}
     for at, row in enumerate(rows):
         group = (_group_key(row), row.get("tombstoned_at") is not None)
-        groups.setdefault(group, []).extend(
-            (at, refusals.inspect(value)) for value in _readings(row)
-        )
+        groups.setdefault(group, {})[at] = [refusals.inspect(value) for value in _readings(row)]
         sessions.setdefault(group, set()).add(str(row.get("session_id") or "-"))
     refused: list[int] = []
     async with AsyncExitStack() as stack:
@@ -744,36 +748,31 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
         else:
             stack.enter_context(sequential_reads())
 
-        async def refuses(key: _Key, retired: bool, part: Sequence[_Member]) -> bool:
-            inspected = [value for _, value in part]
+        for (key, retired), members in groups.items():
+            inspected = [v for own in members.values() for v in own]
             ids = frozenset(sessions[(key, retired)])
+            # The group probe also waits for unfinished erasures.
             if conn is not None:
-                return await _matches_postgres(
+                found = await _matches_postgres(
                     conn, key, inspected, erasure_only=retired, sessions=ids
                 )
-            return await _matches_clickhouse(ch, key, inspected, erasure_only=retired, sessions=ids)
-
-        for group, members in groups.items():
-            if await refuses(*group, members):
-                refused += await _refused_members(partial(refuses, *group), members)
-    # A row with two readings is a member twice.
-    return sorted(set(refused))
-
-
-async def _refused_members(
-    probe: Callable[[Sequence[_Member]], Awaitable[bool]], members: Sequence[_Member]
-) -> list[int]:
-    """The positions of the refused members of a set a probe refused. Each half is probed
-    in turn; a set whose first half is clean refuses in its second, which takes no probe:
-    the ledger only gains rows."""
-    if len(members) == 1:
-        return [members[0][0]]
-    half = len(members) // 2
-    first = await probe(members[:half])
-    found = await _refused_members(probe, members[:half]) if first else []
-    if not first or await probe(members[half:]):
-        found += await _refused_members(probe, members[half:])
-    return found
+            else:
+                found = await _matches_clickhouse(
+                    ch, key, inspected, erasure_only=retired, sessions=ids
+                )
+            if not found:
+                continue
+            if len(members) == 1:
+                refused.extend(members)
+                continue
+            probes = [ReadProbe(key, retired, tuple(own)) for own in members.values()]
+            if conn is not None:
+                named = await _matched_many_postgres(conn, probes)
+            else:
+                sizes = await _read_sizes(ch, probes)
+                named = await refused_sized(ch, list(zip(probes, sizes, strict=True)))
+            refused += [at for at, hit in zip(members, named, strict=True) if hit]
+    return sorted(refused)
 
 
 async def record_clickhouse(
@@ -1032,16 +1031,27 @@ def content_policy_row(row: Mapping[str, Any], value: Any) -> dict[str, Any]:
     }
 
 
+async def check_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Answer `rows` what the refused-value check of their commit would, for a caller
+    that inserts none of them here: 422 `forgotten` for a value its writer deleted, 503
+    while an unfinished erasure may reach them. On ClickHouse it is the write fence's
+    check; under Postgres the commit's, on a transaction that holds the rows' refusal
+    locks. It takes no fence and writes nothing, so the commit still checks a deletion
+    that lands after it."""
+    if not rows:
+        return
+    if pg.enabled():
+        async with pg.transaction() as conn:
+            await lock_postgres(conn, rows)
+            await check_postgres(conn, rows)
+    else:
+        await check_clickhouse(ch, rows)
+
+
 async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> None:
     """Refuse content its writer deleted before any of it is stored. Each value is checked
     as the write fence checks one row, in one policy read."""
-    policy = [content_policy_row(row, value) for value in values]
-    if pg.enabled():
-        async with pg.transaction() as conn:
-            await lock_postgres(conn, policy)
-            await check_postgres(conn, policy)
-    else:
-        await check_clickhouse(ch, policy)
+    await check_rows(ch, [content_policy_row(row, value) for value in values])
 
 
 async def refused_values(
@@ -1126,17 +1136,17 @@ def _scopes_params(probes: Sequence[ReadProbe], uids: Sequence[str]) -> dict[str
 
 
 def read_sizes_leg(probes: Sequence[ReadProbe], uids: Sequence[str]) -> tuple[str, dict[str, Any]]:
-    """One ` UNION ALL` leg for a statement of four columns (`units` and three strings)
-    and what it binds: each literal length, anchor and whole-value hash the refusal
-    scopes of the users `uids` hold, with the scope that holds it. `sizes_of` gives
-    each of `probes` the rows of its own scope. The leg reads one range of the table
-    for any number of users: a leg for each probe costs a page of many users more
-    than its other statements together."""
+    """A `SELECT` of four columns (`units` and three strings), sent alone or as one leg
+    of a `UNION ALL`, and what it binds: each literal length, anchor and whole-value
+    hash the refusal scopes of the users `uids` hold, with the scope that holds it.
+    `sizes_of` gives each of `probes` the rows of its own scope. The leg reads one
+    range of the table for any number of users: a leg for each probe costs a page of
+    many users more than its other statements together."""
     # A literal too long to look for everywhere is found through its anchor once it
     # carries the `anchored` mark (`refusals.literal`). The filter names the table's
     # `units`: the bare name is the Int64 output alias.
     leg = (
-        f" UNION ALL SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
+        f"SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
         f"toString(kind) AS held {_IN_SCOPES} AND (kind = 'value' OR (kind IN ('literal', "
         "'anchor') AND memory_refusals.units <= {max:UInt32})) AND (kind != 'literal' OR "
         "memory_refusals.units <= {anchor:UInt32} OR (scope_kind, scope_value, user_id, "
@@ -1164,6 +1174,19 @@ def sizes_of(
             elif units <= longest[at]:
                 sizes[at].add(0 if kind == "anchor" else units)
     return [sorted(own) for own in sizes]
+
+
+async def _read_sizes(ch: _CHClient, probes: Sequence[ReadProbe]) -> list[list[int]]:
+    """The sizes each of `probes`, all of one namespace, finds in its own scope
+    (`sizes_of`): `read_sizes_leg` as a statement of its own, for a caller with no
+    statement to add the leg to. User ids past one parameter's size take a statement
+    for each batch."""
+    held: list[tuple[str, str, str, int]] = []
+    for uids in chunks(sorted({probe.key[2] for probe in probes})):
+        leg, binds = read_sizes_leg(probes, uids)
+        for r in await ch.query_all(leg, binds):
+            held.append((str(r["held_kind"]), str(r["holder"]), str(r["held"]), int(r["units"])))
+    return sizes_of(probes, held)
 
 
 async def _found_in_scopes(
@@ -1564,13 +1587,81 @@ async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
         return await _matched_many_postgres(conn, probes)
 
 
+# The texts `refused_whole_texts` hashes between two yields to the event loop: a page's
+# hashes hold the loop for one such stretch at a time, and a caller's time bound can
+# cut them.
+# not a setting: it bounds how long the event loop is held, never what is answered.
+_HASHED_AT_ONCE = 100
+
+
+async def refused_whole_texts(
+    ch: _CHClient, org: str, ns: str, texts: Sequence[tuple[str, str]]
+) -> list[bool]:
+    """For each `(user_id, text)`, whether the refusal scopes of that user in `ns` hold
+    `text` as a whole deleted value: the `value` fingerprint a deletion records a row
+    under, in the scopes `_IN_SCOPES` reads, a point deletion's among them. An exact
+    lookup, for a read: no run of a text is hashed and no size or anchor is read, so a
+    text that respells or only contains a deleted one is not held here, though the
+    write fence refuses it. Each text is hashed once, the event loop yielded every
+    `_HASHED_AT_ONCE` of them. One ClickHouse statement for every text, and one more
+    for each further 64 KB of fingerprints or of user ids; under Postgres one
+    connection, and one statement for each `_PG_PAIRS` pairs of user and fingerprint.
+    It takes no lease, lock or transaction and does not wait on an unfinished
+    erasure."""
+    if not texts:
+        return []
+    # Where each digest stands in `texts`: under its user, and under any user.
+    own: dict[tuple[str, str], list[int]] = {}
+    shared: dict[str, list[int]] = {}
+    for at, (user, text) in enumerate(texts):
+        if at and at % _HASHED_AT_ONCE == 0:
+            await asyncio.sleep(0)
+        digest = sha256_value(text)
+        own.setdefault((user, digest), []).append(at)
+        shared.setdefault(digest, []).append(at)
+    users = sorted({user for user, _ in own})
+    # Each scope that holds one of the digests, as `_HOLDER` names it.
+    held: list[tuple[str, str, str]] = []
+    if pg.enabled():
+        pairs: dict[_Pair, bool] = {(user, ("value", 0, digest)): True for user, digest in own}
+        every = {("namespace", "")} | {
+            (kind, user) for kind in ("identity", "erased_identity", "user_id") for user in users
+        }
+        async with pg.connection() as conn:
+            for chunk in _chunked(pairs):
+                legs = _legs(pairs, chunk, every, width=3)
+                for r in await conn.fetch(_PG_CANDIDATES, org, ns, *legs):
+                    held.append((str(r["held_kind"]), str(r["holder"]), str(r["digest"])))
+    else:
+        with sequential_reads():
+            for uids in chunks(users):
+                among = set(uids)
+                asked = {("value", 0, digest) for user, digest in own if user in among}
+                for batch in chunks(sorted(asked)):
+                    rows = await ch.query_all(
+                        f"SELECT DISTINCT {_HOLDER}, toString(digest) AS hash {_IN_SCOPES} "
+                        "AND (kind, memory_refusals.units, digest) IN "
+                        "{candidates:Array(Tuple(String,UInt32,FixedString(64)))}",
+                        params={"org": org, "ns": ns, "uids": uids, "candidates": batch},
+                    )
+                    held += [(str(r["held_kind"]), str(r["holder"]), str(r["hash"])) for r in rows]
+    refused = [False] * len(texts)
+    for held_kind, holder, digest in held:
+        # The namespace's own scope reaches every user, any other scope its holder
+        # (`_reached`, for a probe that is not erasure-only).
+        places = shared.get(digest) if held_kind == "namespace" else own.get((holder, digest))
+        for at in places or ():
+            refused[at] = True
+    return refused
+
+
 async def without_forgotten[T](
     ch: _CHClient, items: Sequence[T], rows: Sequence[Mapping[str, Any]]
 ) -> tuple[list[T], list[T]]:
     """`items` split into those the fence admits and those whose row in `rows` holds a
     value its writer deleted (`refused_rows`). The fence refuses a whole write for one
     such value; a deletion is a decision, so a caller skips those and writes the rest.
-    The fence still checks what is written: a deletion after this read raises there."""
+    A fenced insert also checks for deletions that land after this read."""
     refused = set(await refused_rows(ch, rows)) if items else set()
     return (
         [item for at, item in enumerate(items) if at not in refused],
@@ -1604,13 +1695,20 @@ def _raw_content_values(row: Mapping[str, Any]) -> list[Any]:
     return values
 
 
+def raw_content_policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The policy row `insert_content_rows` checks for a raw content `row`: a caller that
+    leaves out the rows a deletion refuses (`without_forgotten`) asks about the same values
+    under the same identity as the insert's fence."""
+    return content_policy_row(row, _raw_content_values(row))
+
+
 async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     """Refuse raw content under the same policy checks as canonical memory. Under Postgres
     the send commits a content delivery row (`content_deliveries`) and takes no fence;
     under ClickHouse alone it holds the refusal fence."""
     if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
-    policy = [content_policy_row(row, _raw_content_values(row)) for row in rows]
+    policy = [raw_content_policy_row(row) for row in rows]
     if policy:
         async with publication(ch, policy, content=True):
             if table == "loom.memory_evidence":
@@ -1633,15 +1731,16 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                 )
 
 
-def _holds(head: Mapping[str, Any], digest: str) -> bool:
-    """Whether `digest` is the hash of the value `head` holds: as a read serves it (a
-    verification, a restore) or as its text holds it (every write), which differ where
-    the JSON column does not render the object as written. Never the head's stored hash:
-    a redaction keeps it. A text nested past what the parser reads has one form."""
-    if digest == sha256_value(served_row_value(head)):
+def holds(head: Mapping[str, Any], digest: str) -> bool:
+    """Whether `digest` is the hash of the value `head` holds: as a ClickHouse read serves
+    it (a verification or a restore there) or as its text holds it (every write, and every
+    read under Postgres), which differ where the JSON column does not render the object as
+    written. Never the head's stored hash: a redaction keeps it. A text nested past what
+    the parser reads has one form."""
+    if digest == sha256_value(clickhouse_row_value(head)):
         return True
     try:
-        return digest == sha256_value(served_row_value({"value": head.get("value")}))
+        return digest == sha256_value(clickhouse_row_value({"value": head.get("value")}))
     except RecursionError:
         return False
 
@@ -1678,7 +1777,7 @@ async def _embedding_sources(
         if (
             head is not None
             and head.get("tombstoned_at") is None
-            and _holds(head, digest)
+            and holds(head, digest)
             and row.get("status", "active") == head.get("status", "active")
         ):
             accepted.append(row)
@@ -1828,16 +1927,17 @@ async def _embedding_retirements(
         values = _readings(head) if head is not None else []
         if row.get("content_excerpt"):
             values.append(row["content_excerpt"])
-        inspected = refusals.inspect(values)
+        # Each value has a work budget of its own, as in the check of a write.
+        inspected: list[Any] = [refusals.inspect(value) for value in values]
         digest = hash_text(row.get("content_sha256"))
         if is_content_hash(digest):
-            inspected[0].add(("value", 0, digest))
+            inspected.append(({("value", 0, digest)}, []))
         key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
         with sequential_reads():
             erased = (
-                await _matches_postgres(conn, key, [inspected], erasure_only=True)
+                await _matches_postgres(conn, key, inspected, erasure_only=True)
                 if conn is not None
-                else await _matches_clickhouse(ch, key, [inspected], erasure_only=True)
+                else await _matches_clickhouse(ch, key, inspected, erasure_only=True)
             )
             if head is None or erased:
                 mark(True)
@@ -1848,9 +1948,9 @@ async def _embedding_retirements(
                     retired.append(dict(row))
                 continue
             refused = (
-                await _matches_postgres(conn, key, [inspected])
+                await _matches_postgres(conn, key, inspected)
                 if conn is not None
-                else await _matches_clickhouse(ch, key, [inspected])
+                else await _matches_clickhouse(ch, key, inspected)
             )
         accepted.append(
             _bare_tombstone(dict(row), int(row["version"]), naive_utc_now()) if refused else row

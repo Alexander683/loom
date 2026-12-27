@@ -12,7 +12,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.pr_block import MAX_BODY_CHARS, Stage
 from server.memory.domain.pr_block_select import ELSEWHERE_PRS_MAX, RemovedWhy, RunsFrom
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 from server.tasks.domain.repo_ref import REF_MAX
 from server.tasks.domain.run_states import BRANCH_CHARS
 
@@ -23,7 +23,7 @@ PRIVATE_KEYS_MAX: Final = 10  # not a setting: the private keys an answer names
 Forge = Literal["github", "forgejo", ""]
 
 
-class DecisionPrBlockInput(ReplyChars, AudienceInput):
+class DecisionPrBlockInput(ReplyResume, AudienceInput):
     """Render the Loom decisions block of a pull request's description: the current
     decisions of the runs linked to the PR that the caller may read, spliced into `body`.
     Nothing is stored; the caller writes the description to the forge."""
@@ -98,6 +98,9 @@ class PrBlockWithheld(BaseModel):
     private: int = 0
     # Decisions of sensitivity medium or high.
     sensitive: int = 0
+    # Decisions that drew on items only some readers may open: left out for every caller,
+    # counted only for one every item's list admits, never named and never in the footer.
+    restricted: int = 0
     # The first 10 decisions kept for a person, session or branch, for apply-everywhere.
     private_keys: list[PrBlockKey] = Field(default_factory=list, max_length=PRIVATE_KEYS_MAX)
 
