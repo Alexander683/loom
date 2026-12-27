@@ -21,13 +21,14 @@ from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.trail import TRAIL_KEYS
 from server.code.api.models_symbol import CodeSymbolInput
 from server.core import request_work
+from server.core.diagnostics import private_work
 from server.core.errors import AssistantUpstreamError, classified
 from server.core.read_envelope import RESUME_ARGS, ReplyBudget
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.llm.billing import Usage
-from server.observability import cost_accumulator, ledger
+from server.observability import cost_accumulator, events, ledger
 from server.observability.event_args import coverage_columns, request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -1847,7 +1848,9 @@ def _whole_answer(
 ) -> tuple[runtime.Answer, list[bytes]]:
     """An answer of `text` to `question`, read as the whole-answer route and
     `assistant.ask` read it (no live events), mirrored when asked: the answer and the
-    frames it sent."""
+    frames it sent. Its ticket holds the bag bound when it opens, as `open_answer` takes
+    it."""
+    work = request_work.current()
 
     class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
@@ -1865,7 +1868,15 @@ def _whole_answer(
             frame
             async for frame in runtime.stream(
                 runtime.Ticket(
-                    "org", "ns", "t", 1, "viewer", ALONE, mirrored, reader_digest="reader"
+                    "org",
+                    "ns",
+                    "t",
+                    1,
+                    "viewer",
+                    ALONE,
+                    mirrored,
+                    reader_digest="reader",
+                    work=work,
                 ),
                 [{"role": "user", "content": question}],
                 answer,
@@ -1929,8 +1940,8 @@ def _trailed(
     mirrored: bool = False,
 ) -> tuple[runtime.Answer, request_work.RequestWork, list[dict[str, str]]]:
     """An answer of `text` run inside a request's work bag, as `assistant.ask` runs it, each
-    read returning `found` when given: the answer, the bag and its `loom.answer.support`
-    ticks."""
+    read returning `found` when given, the bag marked as a mirrored answer's is: the answer,
+    the bag and its `loom.answer.support` ticks."""
     ticks = _support_ticks(monkeypatch)
     if found is not None:
 
@@ -1940,6 +1951,8 @@ def _trailed(
         monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     bag = request_work.RequestWork()
     with request_work.bind(bag):
+        if mirrored:
+            assert request_work.mark_mirrored()
         answer, received = _whole_answer(monkeypatch, text, mirrored=mirrored)
     assert received[-1] == b"data: [DONE]\n\n"
     return answer, bag, ticks
@@ -1952,6 +1965,26 @@ TRAIL_COLUMNS = tuple(f"out_{key}" for key in TRAIL_KEYS)
 def _trail(bag: request_work.RequestWork) -> dict[str, str]:
     """The trail figures the bag puts on the answer's ledger row."""
     return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_COLUMNS}
+
+
+def _answer_row(
+    monkeypatch: pytest.MonkeyPatch, bag: request_work.RequestWork, **ended: Any
+) -> Any:
+    """The ledger row the answer's request writes with `bag` current, as the ledger builds
+    it, held at its dispatch; `ended` is how the request ended."""
+    rows: list[Any] = []
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    identity = {"org": "org", "namespace": "ns", "agent": "-", "user_id": "-", "session_id": "-"}
+    with request_work.bind(bag):
+        ledger.emit_agent_event(
+            op_name=runtime.ASSISTANT_OP,
+            identity=identity,
+            request_id="r-1",
+            latency_ms=1,
+            **ended,
+        )
+    (row,) = rows
+    return row
 
 
 def test_a_verified_answer_writes_its_trail(offline, monkeypatch):
@@ -1989,13 +2022,32 @@ def test_an_unverified_citation_or_an_unknown_name_is_on_the_trail(offline, monk
 
 
 def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch):
-    """A mirrored answer's checks run as private work: the row's bag takes nothing from them
-    and the counter, which drops what private work records, does not tick."""
+    """A mirrored answer's row is marked and keeps none of its facts, the trail among them;
+    its checks run as private work, and the counter, which drops what private work
+    records, does not tick."""
     answer, bag, ticks = _trailed(
         monkeypatch, "The policy is weekly [memory:unread@v1].", mirrored=True
     )
     assert answer.mirrored and answer.support == "unsupported"
-    assert _trail(bag) == {} and ticks == []
+    assert ticks == []
+    # The trail reaches the bag; the row's marking alone keeps it off the row written.
+    assert _trail(bag).keys() == set(TRAIL_COLUMNS)
+    event = _answer_row(monkeypatch, bag, success=True, error_code=None)
+    assert event.mirror_marked is True
+    inserted: list[dict[str, Any]] = []
+
+    class Private:
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_kw: Any) -> None:
+            inserted.extend(rows)
+
+    async def commit() -> None:
+        with private_work():
+            await events.write_marked_request_event(event)
+
+    monkeypatch.setattr(events, "get_client", lambda: Private())
+    asyncio.run(commit())
+    (row,) = inserted
+    assert row["mirror_marked"] == 1 and not row["args"].keys() & set(TRAIL_COLUMNS)
 
 
 def _keys_stored(function: Any) -> set[str]:
@@ -2037,24 +2089,7 @@ def test_the_row_of_a_request_that_fails_after_the_checks_keeps_the_trail(offlin
     """A client that leaves once the checks ran: its error row carries the trail, which
     rides the request's bag and not the result."""
     _, bag, _ = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
-    rows: list[Any] = []
-    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
-    with request_work.bind(bag):
-        ledger.emit_agent_event(
-            op_name=runtime.ASSISTANT_OP,
-            identity={
-                "org": "org",
-                "namespace": "ns",
-                "agent": "-",
-                "user_id": "-",
-                "session_id": "-",
-            },
-            request_id="r-1",
-            latency_ms=1,
-            success=False,
-            error_code="HTTP_499",
-        )
-    (row,) = rows
+    row = _answer_row(monkeypatch, bag, success=False, error_code="HTTP_499")
     assert (row.success, row.error_code) == (False, "HTTP_499")
     assert {k: row.args[k] for k in TRAIL_COLUMNS} == _trail(bag)
     assert row.args["out_check_failed"] == "true"
@@ -2090,11 +2125,14 @@ def _provider_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict
             yield ""
 
     monkeypatch.setattr(model, "model_for", lambda *_: Fails())
+    work = request_work.current()
 
     async def scenario() -> AssistantUpstreamError:
         with pytest.raises(AssistantUpstreamError) as raised:
             async for _ in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
+                runtime.Ticket(
+                    "org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader", work=work
+                ),
                 [{"role": "user", "content": "policy"}],
                 runtime.Answer(ALONE),
             ):

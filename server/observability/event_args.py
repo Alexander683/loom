@@ -1261,16 +1261,16 @@ def request_work_columns(work: Any) -> dict[str, str]:
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
     JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
-    answered it (`replayed`, `committed` or `refused`);
-    `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
-    `out_screen_verdict`, `out_screen_spans` and `out_screen_revision`, the outbound screen
-    it ran (never its text or a term); `reply_chars` and `cut`, the reply budget and its cut
-    (`_reply_columns`); each of an assistant answer's facts as `out_<key>`
-    (`_answer_fact_columns`), the five figures of its quality trail among them, on its row
-    however the request ends once its checks ran; and, when the handler marked stages of
-    its own and the result carries no `retrieval_work` partition (memory.ask), the
-    `out_stage_ms` stage columns from the bag's partition. Pure; anything odd yields
-    nothing; a bag that recorded nothing yields nothing."""
+    answered it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`,
+    the writer rule and kind of the label a write computed; `out_screen_verdict`,
+    `out_screen_spans` and `out_screen_revision`, the outbound screen it ran (never its text
+    or a term); `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`);
+    each of an assistant answer's facts as `out_<key>` (`_answer_fact_columns`), the five
+    figures of its quality trail among them on its row however the request ends once its
+    checks ran; and, when the handler marked stages of its own and the result carries no
+    `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the
+    bag's partition. Pure; anything odd yields nothing; a bag that recorded
+    nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}

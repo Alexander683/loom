@@ -265,9 +265,9 @@ class RequestWork:
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
-    # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`) and, once its
-    # checks ran, its quality trail (`server.assistant.domain.trail`): counts, states and
-    # codes, never text, each flattened onto the row as `out_<key>`.
+    # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`), its quality
+    # trail among them once its checks ran (`server.assistant.domain.trail`): counts,
+    # states and codes, never text, each flattened onto the row as `out_<key>`.
     answer_facts: dict[str, str] = field(default_factory=dict)
     # What the handler adds to its call's audit row beyond its answer (`note_audit`).
     audit_notes: dict[str, Any] = field(default_factory=dict, repr=False)

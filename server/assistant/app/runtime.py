@@ -1208,7 +1208,7 @@ async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> No
         )
     else:
         answer.citations, answer.unknown_names, answer.support = [], [], NONE
-    _note_trail(text, answer)
+    _note_trail(ticket.work, text, answer)
     if _may_keep_proven(ticket, answer.state):
         _keep_proven(ticket, answer.run_id, checked.receipts, answer.citations)
     if answer.state is not None:
@@ -1247,24 +1247,26 @@ def _citations_event(answer: Answer, *, held: bool) -> bytes:
     )
 
 
-def _note_trail(text: str, answer: Answer) -> None:
-    """Put the checked answer's quality trail on its ledger row and count it in
-    `loom.answer.support`: a citation or a name failed its check when a citation is
-    unverified or a name unknown. An answer held for the outbound screen is graded as the
-    model wrote it, as its row's searches and coverage are taken before the screen; its
-    row's outcome (`completion.build`) is the answer as sent. A mirrored answer's checks
-    run as private work, which notes and counts nothing. Never raises."""
+def _note_trail(work: request_work.RequestWork | None, text: str, answer: Answer) -> None:
+    """Put the checked answer's quality trail among the ledger facts of `work`, its
+    ticket's request work bag (`ledger_facts`), and count it in `loom.answer.support`: a
+    citation or a name failed its check when a citation is unverified or a name unknown.
+    An answer held for the outbound screen is graded as the model wrote it, as its row's
+    searches and coverage are taken before the screen; its row's outcome
+    (`completion.build`) is the answer as sent. A mirrored answer's row is marked and keeps
+    none of its facts, and its checks run as private work, which counts nothing. Never
+    raises."""
     try:
         abstained = is_abstention(text)
-        failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
-        if (work := request_work.current()) is not None:
+        check_failed = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
+        if work is not None:
             work.answer_facts.update(
                 trail.trail_args(
-                    text, support=answer.support, abstained=abstained, check_failed=failed_check
+                    text, support=answer.support, abstained=abstained, check_failed=check_failed
                 )
             )
         metrics.record_answer_support(
-            grade=answer.support, check_failed=failed_check, abstain=abstained
+            grade=answer.support, check_failed=check_failed, abstain=abstained
         )
     except Exception as e:  # noqa: BLE001 — the trail must not fail an answer
         log.warning("assistant answer: trail not recorded: %s", type(e).__name__)
