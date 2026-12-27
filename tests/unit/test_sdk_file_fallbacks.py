@@ -120,6 +120,15 @@ def test_checked_retry_and_range_are_available_on_first_local_read() -> None:
         assert not eager.shortlist(ask, expected_commit=_HEAD)
 
 
+@pytest.mark.parametrize("name", ["filterList", "filterChain"])
+def test_a_retry_can_name_the_contents_of_the_collection(name: str) -> None:
+    texts = {**_TEXT, _CALLER: _SOURCE.replace("filters", name)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    for question in _ASK, _WIDE:
+        assert local.shortlist(question, expected_commit=_HEAD) == (_CALLER, _HELPER)
+
+
 def test_checked_wrapper_may_forward_to_a_local_static_method() -> None:
     source = _SOURCE.replace("for (Filter", "synchronized (filters) {\n    for (Filter").replace(
         "    return Beacon2Decoder.unpack(payload);",
@@ -282,6 +291,8 @@ def test_a_decimal_alone_cannot_establish_the_requested_operations() -> None:
 def test_a_decimal_needs_a_matching_source_path() -> None:
     for path, old, new in (
         (_CALLER, "Engine engine, ", ""),
+        (_CALLER, "class Envelope", "class Envelope<Engine>"),
+        (_CALLER, "private Envelope(", "private <Engine> Envelope("),
         (_CALLER, "timeFormats.add", "otherFormats.add"),
         (_CALLER, "timeFormats.add", "timePattern = defaultPattern; timeFormats.add"),
         (_CALLER, "format.parse", "format.format"),
@@ -320,6 +331,11 @@ def test_an_imported_front_end_must_be_tied_to_the_reader() -> None:
         texts = {**_DECIMAL, _CALLER: source.replace("return new Envelope(spec);", body)}
         local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
         assert local and local.shortlist(_OBSERVED, expected_commit=_HEAD) == expected
+
+    shadowed = source.replace("public static Envelope", "public static <Engine> Envelope")
+    texts = {**_DECIMAL, _CALLER: shadowed}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
 
 
 def test_the_returned_factory_must_receive_the_configured_constructor() -> None:

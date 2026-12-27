@@ -261,10 +261,11 @@ def _class(catalog: FileCatalog, root: Node, row: _Declaration) -> _Class | None
         return None
     # Fields, parameters and nested types may shadow a static receiver.
     names = {"Math", "String", row.name}
+    type_names = names | imports.keys()
     for node in _walk(cls):
         if node == cls or node.type in {"constructor_declaration", "method_invocation"}:
             continue
-        if _name(node) in names or _shadows(node, names):
+        if _name(node) in names or _shadows(node, type_names):
             return None
     members = [n for n in _body(cls) if n.type == "method_declaration"]
     counts = Counter(map(_name, members))
@@ -985,7 +986,7 @@ def _sites(
                 (caller.path, target.path),
                 target.name,
                 frozenset(map(digest, _parts(actor))),
-                frozenset(map(digest, _setting_names(attempts))),
+                frozenset(map(digest, _parts(attempts))),
                 frozenset(map(digest, (result, cls.imports[result]))),
                 digest(unit),
                 digest(field),
