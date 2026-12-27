@@ -161,17 +161,20 @@ closure serves its fact, the verb's name for an alias, and a fact stored under t
 inverse is written as the closure reads it, its arrow naming the inverse:
 `cart -depends_on (read from needed_by)-> pricing` for `pricing needed_by cart`.
 
-`--json` prints the operation's answer: the term as listed for `show`, the document in
-`document` for `export`, the starters for `starters`, the plan for `apply`, `accept` and
-`retire` with a subtypes flag without --apply and the apply's answer with it, the `files`
-list for `applied` (with --source its one file, or null), for a run without --apply
-`{"register_ontology": <the body --apply sends>}`, with `new` for `set`, and with
-`preview`, which is the try answer for the term for `set` in a namespace (null from a
-server that cannot try one, and beside it `preview_without`, the fields a server a release
-behind could not try, which the preview leaves out; absent when none) and the org
-register's dry run for `set`, `retire` and `restore` with --scope org, and for `stale`
-`{"namespace": ..., "terms": [...]}`, each term as listed with its `confirm_command`, or
-null and the `confirm_refusal` that says why the server would refuse it.
+`--json` prints the operation's answer. `show` prints the term as listed, `export` the
+document in `document`, `starters` the starters, and `applied` the `files` list (with
+--source its one file, or null). `apply`, `accept` and `retire` with a subtypes flag print
+the plan without --apply and the apply's answer with it. `hide`, `unhide`, `follow` and
+the memory-facts flags of `set` print the `set_inherited_ontology` answer, without --apply
+its dry run's, which holds `reach` with --scope org.
+
+Without --apply, `set`, `retire` and `restore` print `{"register_ontology": <the body
+--apply sends>}`, with `new` for `set`, and with `preview`: for `set` in a namespace the
+try answer for the term (null from a server that cannot try one, and beside it
+`preview_without`, the fields a server a release behind could not try, absent when none),
+and with --scope org the org register's dry run. `stale` prints `{"namespace": ...,
+"terms": [...]}`, each term as listed with its `confirm_command`, or null and the
+`confirm_refusal` that says why the server would refuse it.
 
 Exit 0 when the command did what it printed, a run without --apply, a save that changes
 nothing and a prompt that delivers nothing included; 1 when the server refused or did not
