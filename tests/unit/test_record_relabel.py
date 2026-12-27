@@ -425,7 +425,7 @@ async def test_a_page_sends_again_its_own_heads_the_projection_shows_with_anothe
     other = _head(9, "vendor:a", identity_agent="agent-2")
     state = stores([drifted, equal, pending])
     state.heads = {
-        (str(n),): pg_records.Prior(row, [], _LABEL)
+        (str(n),): pg_records.Prior(row, [], _LABEL, _LABEL)
         for n, row in enumerate((drifted, equal, pending, other))
     }
     state.active = [drifted, equal | _LABEL, pending | {"version": 3}, other]
@@ -446,13 +446,26 @@ async def test_a_page_sends_again_its_own_heads_the_projection_shows_with_anothe
     )
 
 
+async def test_a_page_sends_again_a_head_its_projection_shows_with_another_stored_label(
+    stores: Any,
+) -> None:
+    """A head the projection shows with its writer's label but not with the label the head
+    stores, as a restore of one store leaves them, is sent again too."""
+    head = _head(1, "vendor:a")
+    state = stores([head])
+    state.heads = {("1",): pg_records.Prior(head, [], _LABEL, {})}
+    state.active = [head | _LABEL]
+    await records_boot.relabel_page(START, [], since=SINCE, ch=None)
+    assert state.sent == [("acme", "team", [head["record_id"]])]
+
+
 async def test_a_page_skips_an_org_that_takes_no_work_and_holds_at_a_shut_cell_gate(
     stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = _head(1, "vendor:a", org="beta")
     second = _head(2, "vendor:a", org="gamma")
     state = stores([first, second])
-    state.heads = {("b",): pg_records.Prior(first, [], _LABEL)}
+    state.heads = {("b",): pg_records.Prior(first, [], _LABEL, _LABEL)}
     state.active = [first, second]
     page = await records_boot.relabel_page(START, ["beta", "gamma"], since=SINCE, ch=None)
     assert state.sent == [] and (page.skipped, page.held) == (2, False)
@@ -483,7 +496,9 @@ async def test_a_page_skips_an_org_holding_a_job_older_than_the_walk_and_no_othe
     beta = _head(2, "vendor:a", org="beta")
     gamma = _head(3, "vendor:a", org="gamma")
     state = stores([acme, beta, gamma])
-    state.heads = {(r["org"],): pg_records.Prior(r, [], _LABEL) for r in (acme, beta, gamma)}
+    state.heads = {
+        (r["org"],): pg_records.Prior(r, [], _LABEL, _LABEL) for r in (acme, beta, gamma)
+    }
     state.active = [acme, beta, gamma]
     state.open_jobs = {"beta", "gamma"}
     page = await records_boot.relabel_page(START, ["beta"], since=SINCE, ch=None)
