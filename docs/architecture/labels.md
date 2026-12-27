@@ -124,13 +124,29 @@ ClickHouse take that row's columns, which a record write, a retirement and
 record and field rows the columns of its own writer's row, whichever op writes the record,
 with the removals the op names added; the closed version it publishes of the head it
 replaces, and the one a retirement publishes of each head it deletes, those of the head's
-writer's row; and a head `loom reconcile` sends again those of its writer's row. The
-closes the first boot's copy of the heads publishes, and those `loom reconcile` sends,
-take the columns of the ClickHouse row they close. A close takes the row's label as it is
-at the write that publishes it, not the label its version was published with: when a
-writer's row has lost a removal since (a declassification, or a rewrite whose label kept
-none of the replaced row's), the closed version is published without it, and the record
-history serves it to the readers the removal left out. A row with a new key takes the
+writer's row; and a head `loom reconcile` sends again those of its writer's row, above
+the projection's newest version of the record when the projection holds no active row of
+it, and at the head's own version when the projection's active row of it is that version
+with other label columns. Both record tables keep the last row inserted of a version under
+`FINAL`, with which `memory.record.query` and `memory.record.history` read them, so the
+row sent again replaces the other, and a head whose row already carries its writer's label
+is not sent. The closes the first
+boot's copy of the heads publishes, and those `loom reconcile` sends, take the columns of
+the ClickHouse row they close. A published version keeps the label it was published with,
+which can differ from its writer's row. A close takes the row's label as it is at the
+write that publishes it, not the label its version was published with: when a writer's
+row has lost a removal since (a declassification, or a rewrite whose label kept none of
+the replaced row's), the closed version is published without it, and the record history
+serves it to the readers the removal left out. A writer's row that takes a removal after
+its record was published leaves the published active version as it was, as does a build
+whose record jobs carried no label, whose versions carry the defaults, until the record is
+written again or a `loom reconcile` after a restore covers its key (one written since the
+restore point) and sends it again. While
+the record's head stands, `memory.record.query`, at present and at a past time, and
+`memory.record.history` still leave it out for a reader that row hides: they check the
+head's writer's row too (`pg_records.heads_by_ids`, `pg_records.hidden_heads`). The other
+reads of the projection (the search's records leg, the counts, the history of a record no
+head holds) judge such a version by the label it carries. A row with a new key takes the
 defaults, but a document written with `moved_from` takes the label of the document it
 replaces, which is in the same org and namespace. A build that knows the columns therefore
 keeps a label a later build wrote through its own appends, replacements and deletes. A
@@ -712,7 +728,8 @@ The other labelled tables follow the same placement:
   live and verbatim.
 - A record query takes the condition on each record after `FINAL`, and reads its field
   rows by the names alone. A query at a past record bound applies it to the version at
-  the bound, so a hidden one is absent, and a record history to each version. About a
+  the bound, so a hidden one is absent, and a record history to each version after
+  `FINAL`, which keeps the last row inserted of a version. About a
   world time it applies to the record that applied, once it is chosen, so a hidden record
   hides its key instead of bringing back the record it superseded. The decision reads
   serve a record's writer's row beside it (`kind_records.writer_heads`) only when the
@@ -721,8 +738,10 @@ The other labelled tables follow the same placement:
   (`held_writer_heads`).
 - A Postgres record head holds no label column. Its record is a typed copy of its
   writer's memory row at the key, so the head reads that serve (`pg_records.kind_heads`,
-  `writer_records`, `heads_of_pairs`) leave out a head whose writer's `memory_current`
-  head carries an entry the request does not hold. A write reads every head
+  `writer_records`, `heads_of_pairs`, and `heads_by_ids` for a record query) leave out a
+  head whose writer's `memory_current` head carries an entry the request does not hold,
+  and a record history or a record query at a past time serves nothing of a record whose
+  head is left out that way (`hidden_heads`). A write reads every head
   (`live_writer_head`).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
@@ -2596,11 +2615,12 @@ decision's removals in both modes), and the declassification rewrites the row al
 the Postgres authority it rewrites `memory_current`, so a read of the record's head, which
 judges the head by that row, serves the record, while `memory.record.query` and
 `memory.record.history` leave its published versions out until the record is written
-again. The record stays hidden, never served sooner than its row. The other labelled
-tables keep the label columns of the head they are built from, so no selection finds a
-labelled row there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose
-label carries [per-item entries](#per-item-entries) is never selected: a narrowed label
-holds entries alone, so it would serve the row to readers its items refuse.
+again or a `loom reconcile` over its key sends its head again with the row's label. The
+record stays hidden, never served sooner than its row. The other labelled tables keep the
+label columns of the head they are built from, so no selection finds a labelled row there
+(`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
+[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
+alone, so it would serve the row to readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read

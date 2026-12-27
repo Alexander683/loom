@@ -534,17 +534,24 @@ _WRITER_HIDDEN = (
 )
 
 
-async def _served(org: str, namespace: str, args: list[Any]) -> str:
-    """The term that keeps a read of `namespace`'s heads (`r`) to those the request may
-    read, its values appended to `args`. A head holds no label column: its record is a
-    typed copy of its writer's memory row at the key, so it is left out when that row's
-    head carries a removal the request's label scope leaves out
-    (`label_scope.pg_namespaces`). '' when the scope leaves out no row of the namespace."""
+async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
+    """The term that holds for a head (`r`) of `namespace` the request may not read, its
+    values appended to `args`. A head holds no label column: its record is a typed copy of
+    its writer's memory row at the key, so it is hidden when that row's head carries a
+    removal the request's label scope leaves out (`label_scope.pg_namespaces`). '' when
+    the scope leaves out no row of the namespace."""
     scope = await label_scope.scope(org, [namespace])
     if not scope.narrows:
         return ""
     admits = label_scope.pg_namespaces(scope, label_scope.binder(args), alias="m")
-    return " AND NOT " + _WRITER_HIDDEN.format(admits=admits)
+    return _WRITER_HIDDEN.format(admits=admits)
+
+
+async def _served(org: str, namespace: str, args: list[Any]) -> str:
+    """The term that keeps a read of `namespace`'s heads (`r`) to those the request may
+    read (`_hidden`), its values appended to `args`; '' when it reads them all."""
+    hidden = await _hidden(org, namespace, args)
+    return f" AND NOT {hidden}" if hidden else ""
 
 
 def head_key(row: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1083,19 +1090,23 @@ async def kind_heads(
 async def heads_by_ids(
     org: str, namespace: str, record_ids: Sequence[str]
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
-    """The heads of `record_ids`, newest update first, as memory.record.query hydrates
-    them, and their field states by record id. An id no head holds is not answered."""
+    """The heads of `record_ids` the request may read (`_served`), newest update first, as
+    memory.record.query hydrates them, and their field states by record id. An id no head
+    holds, or one whose writer's row the request's label scope leaves out, is not
+    answered: the scan judged the record by the label its published version carries,
+    which a version published before its writer's row took a removal lacks."""
     ids = _uuids(record_ids)
     if not ids or not _storable(org, namespace):
         return [], {}
+    args: list[Any] = [org, namespace, ids]
+    served = await _served(org, namespace, args)
     rows = await pg.fetch(
-        "SELECT record_id::text AS rid, schema_name, memory_key, memory_id::text AS mid, "
-        "record_json, valid_at, valid_to, updated_at, version::text AS version, source_class "
-        "FROM loom.records WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
-        "ORDER BY updated_at DESC",
-        org,
-        namespace,
-        ids,
+        "SELECT r.record_id::text AS rid, r.schema_name, r.memory_key, "
+        "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, r.updated_at, "
+        "r.version::text AS version, r.source_class FROM loom.records r "
+        f"WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]){served} "
+        "ORDER BY r.updated_at DESC",
+        *args,
     )
     states: dict[str, dict[str, str]] = {}
     if rows:
@@ -1109,6 +1120,26 @@ async def heads_by_ids(
         for f in found:
             states.setdefault(f["rid"], {})[f["field_name"]] = f["value_state"]
     return [_times(r) for r in rows], states
+
+
+async def hidden_heads(org: str, namespace: str, record_ids: Sequence[str]) -> set[str]:
+    """The ids of `record_ids` whose head the request may not read (`_hidden`), which
+    memory.record.history serves no version of: the label a version was published with
+    is that of its writer's row at the time, and a version published before its writer's
+    row took a removal lacks it."""
+    ids = _uuids(record_ids)
+    if not ids or not _storable(org, namespace):
+        return set()
+    args: list[Any] = [org, namespace, ids]
+    hidden = await _hidden(org, namespace, args)
+    if not hidden:
+        return set()
+    rows = await pg.fetch(
+        "SELECT r.record_id::text AS rid FROM loom.records r WHERE r.org = $1 "
+        f"AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) AND {hidden}",
+        *args,
+    )
+    return {str(r["rid"]) for r in rows}
 
 
 async def heads_of_pairs(

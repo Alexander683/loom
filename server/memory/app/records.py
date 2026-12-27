@@ -1496,15 +1496,19 @@ async def _records_by_ids(
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
+    if pg.enabled() and await pg_records.hidden_heads(org, namespace, record_ids):
+        return []  # history reads one record: its head's writer's row hides it
     final = "" if history else "FINAL"
-    # History reads the append-only mirror: loom.memory_records is a
+    # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
     # record's superseded row and the version that was active is gone. The
-    # mirror can hold an exact replay of one version (its seed overlapping a
-    # write), which LIMIT 1 BY folds.
+    # mirror keeps one row of each version, the last inserted, under FINAL: an
+    # exact replay (its seed overlapping a write), or the same version sent again
+    # with its writer's label (`records_copy.republish`), which the label
+    # condition then judges.
     if history:
-        source = "loom.memory_record_versions"
-        order = "ORDER BY updated_at DESC, version DESC LIMIT 1 BY record_id, version"
+        source = "loom.memory_record_versions FINAL"
+        order = "ORDER BY updated_at DESC, version DESC"
         # Serves the tombstoned version a decision delete wrote; hides any other row with
         # tombstoned_at set.
         visible = "AND (status = 'tombstoned' OR tombstoned_at IS NULL)"

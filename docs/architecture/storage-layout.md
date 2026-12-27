@@ -770,11 +770,13 @@ beside the row. A record's label columns sit beside its rows the same way, one o
 the entry (`label`), stored only when it is not the defaults: the head a write supersedes
 or a retirement closes carries its writer's memory row's label, the new record its own
 writer's row's with the write's removals, a head `loom reconcile` sends again its writer's
-row's, and a version the first boot's copy or `loom reconcile` closes the label of the
-ClickHouse row it closes. A decode gives every record row the four label columns and every
-field row the two, the row's own first (a restamp copies them with ClickHouse's row), then
-the entry's, then the defaults, so the rows of a batch share their columns whichever build
-enqueued each job; a build that predates the entry sends the rows without them.
+row's (at the head's own version when the projection holds that version with another
+label, so the row sent last replaces it under `FINAL`), and a version the first boot's
+copy or `loom reconcile` closes the label of the ClickHouse row it closes. A decode gives
+every record row the four label columns and every field row the two, the row's own first
+(a restamp copies them with ClickHouse's row), then the entry's, then the defaults, so the
+rows of a batch share their columns whichever build enqueued each job; a build that
+predates the entry sends the rows without them.
 
 A record write commits under the key's record lock: it draws its version under the lock,
 reads the head it replaces (its writer's, for a requirement, hypothesis or experiment)

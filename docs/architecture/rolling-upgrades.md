@@ -22826,24 +22826,35 @@ in ClickHouse as before.
      `tools/list` naming its revisions and serves the same client's session.
 
 936. **Under the Postgres authority the record versions a write, a retirement, the first
-     boot's copy and `loom reconcile` publish carry their label columns** (no migration; a
+     boot's copy and `loom reconcile` publish carry their label columns, and the record
+     reads judge a record whose head stands by its writer's row** (no migration; a
      `record.publish` payload entry added). N's record write reads its writer's memory row
      at the key in its transaction and publishes the new record and its field rows with
      that row's label, the op's removals added, whichever op writes the record, and the
      closed version of the head it replaces with the label of the head's writer's row; N's
      retirement publishes each closed version with its writer's row's label; N's first
      boot's copy and `loom reconcile` close a ClickHouse row with its own label, and
-     `loom reconcile` sends a head again with its writer's row's. The label sits beside
-     the rows of the record's entry (`label`), not in them, so N-1 decodes the rows alone
-     and sends them without it: a job N-1 publishes, its own or N's, lands with the
-     defaults, as every version a Postgres record write published before N, and
-     `memory.record.history` and `memory.record.query` serve such a version to a reader a
-     removal of the writer's row leaves out. N gives the rows of an N-1 job the defaults,
-     or the label a restamped row holds itself, so a batch's rows share their columns in
-     either build. **Rollback**: the versions N published keep their label columns, which
-     N-1 reads; N-1's next write of such a record publishes its versions without them.
-     `tests/unit/test_pg_records.py` checks N's side; the mixed-version gate does not
-     check this rule.
+     `loom reconcile` sends a head again with its writer's row's, at the head's version
+     when the projection holds that version with another label. N's
+     `memory.record.history` reads the versions with `FINAL`, which keeps the row sent
+     last of a version, and N's `memory.record.query`, at present and at a past time, and
+     `memory.record.history` leave out a record whose Postgres head the request may not
+     read (`pg_records.heads_by_ids`, `hidden_heads`). The label sits beside the rows of
+     the record's entry (`label`), not in them, so N-1 decodes the rows alone and sends
+     them without it: a job N-1 publishes, its own or N's, lands with the defaults, as
+     every version a Postgres record write published before N. N's record reads leave
+     such a record out while its head stands; N-1's `memory.record.history` and
+     `memory.record.query` serve such a version to a reader a removal of the writer's row
+     leaves out, and N-1's history can serve a version `loom reconcile` sent again at its
+     version twice, once with each label, until a merge folds them. N's decode gives each
+     row the label it holds itself (a restamped row), else its entry's, else the defaults,
+     so the rows of a batch N's publisher sends share their columns whichever build
+     enqueued each job.
+     N-1's publisher still refuses a batch in which a restamped row carries its label
+     columns beside bare rows, as it does before N. **Rollback**: the versions N published
+     keep their label columns, which N-1 reads; N-1's next write of such a record
+     publishes its versions without them. `tests/unit/test_pg_records.py` checks N's side;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

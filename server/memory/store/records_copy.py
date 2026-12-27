@@ -302,30 +302,38 @@ async def republish(
     namespace: str,
     heads: Sequence[tuple[pg_records.Prior, int]],
     closed: Sequence[tuple[Mapping[str, Any], str | None]],
+    relabelled: Sequence[pg_records.Prior] = (),
 ) -> tuple[int, int]:
     """The reconcile's repair of one namespace, in one transaction under the keys' record
     locks, its rows in a ready `record.publish` job. Each of `heads` (with the newest
     version the projection holds of it) is raised above that version and sent again with
-    its field rows and its writer's label, unless a write replaced it since. Each `closed`
-    version is sent with its own label unless its key's head changed since the repair read
-    it (it comes with that head's record id, None for none). Returns the heads sent and the
-    records closed."""
+    its field rows and its writer's label, unless a write replaced it since. Each of
+    `relabelled` is sent again at its version with its field rows and its writer's label
+    as the key's head holds them now, unless a write replaced it since: both record tables
+    keep the last row inserted of a version under FINAL. Each `closed` version is sent
+    with its own label unless its key's head changed since the repair read it (it comes
+    with that head's record id, None for none). Returns the heads sent and the records
+    closed."""
     closed_keys = [_key_of(r) for r, _ in closed]
+    reread = closed_keys + [_key_of(p.record) for p in relabelled]
     records: list[dict[str, Any]] = []
     fields: list[dict[str, Any]] = []
     labels: dict[str, Mapping[str, Any] | None] = {}
     async with pg.transaction() as conn:
-        locked = [_key_of(p.record) for p, _ in heads] + closed_keys
+        locked = [_key_of(p.record) for p, _ in heads] + reread
         await pg_records.lock_keys(conn, org, namespace, locked)
-        if closed:
-            now = await heads_of_keys(org, namespace, closed_keys, conn=conn)
-            ids = {key: head.record["record_id"] for key, head in now.items()}
-            bare, own = pg_records.labels_beside(
-                [r for r, seen in closed if ids.get(pg_records.head_key(r)) == seen]
-            )
-            records += bare
-            labels.update(own)
+        now = await heads_of_keys(org, namespace, reread, conn=conn) if reread else {}
+        ids = {key: head.record["record_id"] for key, head in now.items()}
+        bare, own = pg_records.labels_beside(
+            [r for r, seen in closed if ids.get(pg_records.head_key(r)) == seen]
+        )
+        records += bare
+        labels.update(own)
         shut = len(records)
+        for prior in relabelled:
+            held = now.get(pg_records.head_key(prior.record))
+            if held is not None and _same_version(held.record, prior.record):
+                _send(held, held.record["version"], records, fields, labels)
         for prior, above in heads:
             version = max(next_version(), above + 1)
             raised = await conn.fetchval(
@@ -336,28 +344,43 @@ async def republish(
                 prior.record["record_id"],
                 version,
             )
-            if raised is None:
-                continue  # replaced since the read: its writer's job carries it
-            record = {**prior.record, "version": version}
-            records.append(record)
-            labels[str(record["record_id"])] = prior.label
-            fields += [
-                {
-                    **f,
-                    "org": org,
-                    "namespace": namespace,
-                    "schema_name": record["schema_name"],
-                    "record_id": record["record_id"],
-                    "version": version,
-                    "created_at": record["created_at"],
-                    "tombstoned_at": None,
-                }
-                for f in prior.fields
-            ]
+            if raised is not None:  # else replaced since the read: its writer's job carries it
+                _send(prior, version, records, fields, labels)
         if records:
             payload = pg_records.encode_payload(records, fields, labels=labels)
             await jobs.enqueue(org, pg_records.KIND, payload, namespace=namespace, conn=conn)
     return len(records) - shut, shut
+
+
+def _same_version(held: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
+    return (held["record_id"], held["version"]) == (read["record_id"], read["version"])
+
+
+def _send(
+    head: pg_records.Prior,
+    version: int,
+    records: list[dict[str, Any]],
+    fields: list[dict[str, Any]],
+    labels: dict[str, Mapping[str, Any] | None],
+) -> None:
+    """`head` at `version`, with its field rows and its writer's label, added to the
+    rows of a `record.publish` job."""
+    record = {**head.record, "version": version}
+    records.append(record)
+    labels[str(record["record_id"])] = head.label
+    fields.extend(
+        {
+            **f,
+            "org": record["org"],
+            "namespace": record["namespace"],
+            "schema_name": record["schema_name"],
+            "record_id": record["record_id"],
+            "version": version,
+            "created_at": record["created_at"],
+            "tombstoned_at": None,
+        }
+        for f in head.fields
+    )
 
 
 def _key_of(record: Mapping[str, Any]) -> tuple[str, str]:
