@@ -2346,9 +2346,9 @@ async def _fill_mailboxes(
 ) -> None:
     """Each mail source's mailboxes, to a namespace admin: the card's mailboxes decided on
     the evidence and the facts of the last check, with the card's attestations as they are
-    now, and its Terms line and outside senders' rule under its declared terms and the
-    card's (`contracts`, by name). One read of the sources' cards, none for a namespace
-    with no assigned source."""
+    now, its sender fields as stored, and its Terms line and outside senders' rule under
+    its declared terms and the card's (`contracts`, by name). One read of the sources'
+    cards, none for a namespace with no assigned source."""
     assigned = [s for s in found if domain.is_assigned(s)]
     if not assigned or not await viewer.admin(assigned[0]):
         return
@@ -2370,6 +2370,10 @@ async def _fill_mailboxes(
         stored = mail_guard.stored_entries(detail)
         verdicts = mail_guard.decide_all(config, stored, mail_guard.last_facts(stored))
         entry.mailboxes = mail_guard.shown(config, stored, verdicts)
+        entry.external_senders = config.external_senders
+        entry.sender_exclusions = list(config.sender_exclusions)
+        entry.automated_senders = config.automated_senders
+        entry.attachment_names = config.attachment_names
         card = contracts.get(src.name)
         terms = mail_access.terms_answer(
             config, conformance.declared_terms(src, detail), card.terms if card else None

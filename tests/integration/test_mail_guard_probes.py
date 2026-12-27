@@ -29,7 +29,12 @@ from server.knowledge.app import mail_access, mail_guard
 from server.knowledge.domain import email_thread
 from server.knowledge.domain import mail_guard as rules
 from tests.integration import _in_process
-from tests.integration._resources import register_rows, seed_namespaces, unique_org
+from tests.integration._resources import (
+    register_rows,
+    require_mirrored_sources,
+    seed_namespaces,
+    unique_org,
+)
 from tests.integration.test_source_worker_turn_ch import (
     DIGEST,
     HOME,
@@ -69,7 +74,13 @@ def _home(base: str, mint: Any, ch_client: Any, worker_source_org: Any, label: s
     return org, host, worker, writer
 
 
-def _assignment(org: str, *boxes: str, **mail: Any) -> dict[str, Any]:
+def _assignment(
+    org: str, *boxes: str, access: str | None = "namespace", **mail: Any
+) -> dict[str, Any]:
+    """The mail source's assignment, sent `access` (none for None, which a new mail source
+    reads as mirrored). The guard's cases check the mailboxes, not who reads a thread, so
+    they assign a source every reader of the namespace reads: it holds its threads to no
+    list, and a server with mirrored sources off takes it too."""
     return {
         "org": org,
         "namespace": HOME,
@@ -83,13 +94,24 @@ def _assignment(org: str, *boxes: str, **mail: Any) -> dict[str, Any]:
         "items": [{"id": "inbox"}],
         "shape": "email_thread",
         "mailboxes": list(boxes),
+        **({"access": access} if access is not None else {}),
         **mail,
     }
 
 
+def _confirmed(base: str, host: str, assignment: dict[str, Any]) -> dict[str, Any]:
+    """`assignment` with the preview_sha256 its preview answers, which a new mail source
+    every reader of the namespace reads is confirmed by."""
+    preview = _post(base, host, "knowledge.source.worker_assign_preview", assignment)
+    assert preview.status_code == 200, preview.text[:400]
+    return {**assignment, "preview_sha256": preview.json()["preview_sha256"]}
+
+
 def _assigned(base: str, host: str, org: str, *boxes: str) -> list[dict[str, Any]]:
-    """The mail source assigned with `boxes`: the mailboxes its answer shows."""
-    made = _post(base, host, "knowledge.source.worker_assign", _assignment(org, *boxes))
+    """The mail source assigned with `boxes`, confirmed by its preview: the mailboxes its
+    answer shows."""
+    sent = _confirmed(base, host, _assignment(org, *boxes))
+    made = _post(base, host, "knowledge.source.worker_assign", sent)
     assert made.status_code == 200, made.text[:400]
     return list(made.json()["mailboxes"])
 
@@ -194,7 +216,8 @@ def test_a_persons_address_in_any_store_is_refused_at_assignment(
     _erased(ch_client, org, erased)
     local, domain = person.split("@")
     for box in (person, f"{local}+desk@{domain}", departed, erased):
-        answer = _post(base, host, "knowledge.source.worker_assign", _assignment(org, shared, box))
+        sent = _confirmed(base, host, _assignment(org, shared, box))
+        answer = _post(base, host, "knowledge.source.worker_assign", sent)
         assert _refused(answer, "personal_mailbox") == {box: "person_address"}, box
         assert handle not in answer.text
     listed = _post(base, host, "knowledge.source.list", {"org": org, "namespace": HOME})
@@ -265,7 +288,8 @@ def test_an_erased_persons_email_and_alias_stay_refused(
     ).result_rows[0][0]
     assert kept == 1
     for box in (email, alias):
-        answer = _post(base, host, "knowledge.source.worker_assign", _assignment(org, shared, box))
+        sent = _confirmed(base, host, _assignment(org, shared, box))
+        answer = _post(base, host, "knowledge.source.worker_assign", sent)
         assert _refused(answer, "personal_mailbox") == {box: "person_address"}, box
         assert handle not in answer.text
 
@@ -431,9 +455,14 @@ def test_a_mirrored_thread_is_stored_only_with_the_list_its_mailboxs_report_name
     with that list beside its copy."""
     base = control_plane_url
     org, host, worker, writer = _home(base, mint_test_token, ch_client, worker_source_org, "mm")
+    require_mirrored_sources(base, host)
     shared = _box("help")
     members = ("ana@example.com", "ben@example.com")
-    _assigned(base, host, org, shared)  # a new mail source sent no access is mirrored
+    # A new mail source sent no access is mirrored.
+    made = _post(
+        base, host, "knowledge.source.worker_assign", _assignment(org, shared, access=None)
+    )
+    assert made.status_code == 200, made.text[:400]
     turn = _claimed(base, worker, org)
     assert mail_access.FEATURE in turn["server_features"]
     report = {
