@@ -118,9 +118,30 @@ approves. Another org's registration of the same URL is never read, shown or use
 page records nothing before Approve. The code is a signed artifact for an audience of its
 own, `<LOOM_JWT_AUDIENCE>#delegation-public-code`, that names the client, the redirect URI
 and the PKCE challenge. The client redeems it with the verifier alone, once
-(`consent.redeem_public_code`), for a token that reads as the person under the consent and
-carries no refresh token. A build that knows only dynamically registered clients answers
-`invalid_client` to such a `client_id`, and finds no such code in its store.
+(`consent.redeem_public_code`), for a token that reads as the person under the consent
+and, once every live replica can read one, the first refresh token of a session of its
+own. A build that knows only dynamically registered clients answers `invalid_client` to
+such a `client_id`, and finds no such code in its store.
+
+The refresh token rotates in that session as a sign-in session's does
+(`oauth._refresh_delegation`): a spent one presented again ends the session, and a logout
+at `/oauth/revoke` ends it too. Every access token of the session names the session among
+its `parents`, never as its `sid`, which reads as the person's own sign-in session, so
+ending the session revokes them. The refresh grant, stored under its own record type
+`public_delegation_refresh`, names the consent it was issued under, and each refresh mints
+only while that very consent is live, read strongly, and the URL is still registered in the
+person's org to an active public client (`consent.refresh_public`): a newer consent of the
+same person continues no older device's session, and a lapsed one answers
+`delegation_required`, so the client shows the person the approval page again. The bot and
+the person are checked for revocation since the grant's issue on each refresh. A revoked
+consent also ends its live access tokens on every replica within the revocation list's
+refresh: `jwt` refuses a token whose `delegation_id` is revoked with
+`delegation_required`, and with `revoked` when its bot or person is revoked too. A public
+client reads for the person who signed in to it and no other: `reach.resolve` refuses a
+content read under `user:<another person>` with 403 `audience_not_permitted`, reading the
+bot's row (`bot_flags.is_public_client`) rather than the token, since a token minted from
+a delegation token keeps its bot but names its own kind; a row that cannot be read
+answers 503. A public client has no `client_credentials` grant.
 
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`
@@ -5016,7 +5037,10 @@ SHA-256 over the canonical JSON of timestamp, event type, org, namespace, actor,
 and request id. Every memory write leaves a hash-only row; ops that declare `audit=True`
 leave one per successful call. An op whose input carries a credential (a tracker source's
 password, a repository's access token) declares an `audit_subject` that leaves it out, since
-the audit log outlives the source, the repository and every erasure.
+the audit log outlives the source, the repository and every erasure. `audit.list` answers a
+row's `row_hash` beside the subject it covers, or beside that subject without its labels
+alone: a row whose answered subject leaves a name, a count or an error's text out answers
+`row_hash` as `''` ([the row](../features/observability/audit.md#the-row)).
 
 The `audit_verifier` worker recomputes the hash of every row once its window has
 closed, oldest window first under a durable watermark, and seals closed windows into
@@ -5866,9 +5890,13 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `knowledge.source.exclude`, the rules of `knowledge.source.set_rules`, the cases of
   `knowledge.suites.publish` and `knowledge.suites.add_draft`, the `crawl_options` of
   `knowledge.source.add` and `knowledge.source.update`, the `preview_sha256` of
-  `grants.create`, and the `alias_id` of `person.alias_confirm`. The op's audit row holds an address or a text of such a field
-  only as a hash keyed by the root secret (a principal requester, `user:<id>`, it names in
-  clear, as it names its actor). An alias's id is an unkeyed hash of the org, the person
+  `grants.create`, the `alias_id` of `person.alias_confirm`, and the lists of
+  `namespace.register` and `collection.settings_set` that name namespaces or people
+  (`default_label`, `preferred_namespaces`, `assistant_default_namespaces`,
+  `attribution_opt_out_add`, `attribution_opt_out_remove`). The op's audit row holds an
+  address or a text of such a field only as a hash keyed by the root secret (a principal
+  requester, `user:<id>`, it names in clear, as it names its actor), and such a list as
+  the number of entries it names. An alias's id is an unkeyed hash of the org, the person
   and the address (`alias_rows.alias_id`). The audit rows of the alias's add and removal
   hold that address only keyed, so the ledger leaves the id out as it does the address,
   and the proof's audit row holds nothing of either. The ledger row has other readers and
