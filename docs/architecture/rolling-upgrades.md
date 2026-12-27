@@ -23990,7 +23990,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_email_thread_put.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-972. **Under the Postgres authority each record head whose projection shows its version
+973. **Under the Postgres authority each record head whose projection shows its version
      with other label columns than its writer's row is sent again once, after every live
      process publishes record labels** (no migration; a `loom.mode_step_passes` row,
      `records_relabelled`; [labels](labels.md#every-rewrite-carries-them)). N's
