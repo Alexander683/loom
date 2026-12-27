@@ -1835,9 +1835,9 @@ async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: 
     training that sampled it would write centroids the erasure did not see. The back-fill
     records each one's start on the namespace's `copy/documents` row first, and a shadow's
     fill on its target's row of it."""
-    shadows = None if namespaces is None else sorted(shadow_targets(namespaces).values())
+    targets = None if namespaces is None else sorted(shadow_targets(namespaces).values())
     copy_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
-    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, shadows)
+    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
     if (wait_s := max(copy_s, shadow_s)) > 0:
         await sleep(wait_s)
 

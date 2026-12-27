@@ -3791,8 +3791,8 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   re-stamp of a derived shadow's copy (`vector_copy.DELETE_RESTAMPED`) deletes the set-0
   rows it inserted again in their label set, by literal key, `RESTAMP_BATCH` keys a
   statement, waiting until every replica applied it before the next batch reads, and the
-  fill and the re-stamp delete the copy rows they wrote of a chunk deleted while they
-  ran (`vector_copy.DELETE_GONE`), by literal key ([the shadow's
+  fill and the re-stamp delete the copy rows they wrote of a chunk deleted, or stamped by
+  an erasure, while they ran (`vector_copy.DELETE_GONE`), by literal key ([the shadow's
   copy](vector-index-methods.md#the-shadows-copy)). The `ivf` build's rewrite and the
   assignment of the fresh tier delete the rows they inserted again under their cluster,
   by literal key and former `cid`, the rewrite the rows of consecutive batches in one

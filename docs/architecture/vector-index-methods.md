@@ -541,14 +541,16 @@ what it lacks (`shadow_copy.fill`). A write to a shadow while the processes' ver
 cannot be read stores nothing and answers a retryable 503, since a chunk it wrote with
 no copy row would be missing from a filled copy. The fill runs after the daily copy
 count, for each counted shadow of an org that takes work, once no process below the
-migration has beaten within its live window and the fleet read's cache
-(`shadow_copy.lag_ms`). It copies the rows the shadow's chunks lack, `FILL_ROWS` chunk
+migration has beaten within the lag: its live window, the fleet read's cache, and a
+write's deadline and insert limit, the longest a writer that read the fleet then takes
+to commit its chunks (`shadow_copy.lag_ms`). It copies the rows the shadow's chunks lack, `FILL_ROWS` chunk
 rows a statement along their key, then re-stamps: the shadow's copy rows that no writer
 stamped (set 0, such as those the copy back-fill of a build before derived shadows
 wrote) move into their label set, `RESTAMP_BATCH` keys a turn, inserted again in it and
 then deleted from set 0 by literal key, applied on every replica before the next read. A
-copy row either writes of a chunk deleted while it ran is deleted after it. Both run
-under the query tag `vector.shadow.restamp`. Then the target's `copy/documents/derived`
+copy row either writes of a chunk deleted while it ran, or of one an erasure stamped, is
+deleted after it. The fill runs under the query tag `vector.shadow.fill`, the re-stamp
+under `vector.shadow.restamp`. Then the target's `copy/documents/derived`
 row says `ready` for the serving model (`methods.SHADOW_COPY_SLOT`). Each statement
 records its start on that row first (`vi.FILL_STARTED_AT`), with the place the walk goes
 on from, which an erasure waits out before it deletes copy rows, as it waits out the
@@ -559,7 +561,8 @@ stops at the worker's stop. The same shadows are filled again after
 `COUNT_RETRY_SECONDS`, each from its place, with no count. A shadow whose walk began less
 than that lag after the newest beat of a process below the migration, or before it, may
 lack a chunk written with no copy row (`shadow_copy.stale`): a search scans its chunks,
-and the next fill writes its row unfilled and walks it again from the start. A search
+and the next fill walks it again from the start, whose first statement writes its row
+unfilled with the new walk's start. A search
 reads a shadow through its copy where that row says `ready` for its model and is not
 stale, read with the beats first and kept `vi.STATE_CACHE_SECONDS`, and scans its chunks
 otherwise. An embedding rebuild's publication marks every shadow unfilled

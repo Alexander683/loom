@@ -26624,6 +26624,7 @@ async def test_shadow_label_ranges(
         " WHERE org = {org:String} AND namespace = {ns:String}",
         params=scope,
     )
+    # The shadow marked filled with its walk's start, which a search needs to read it.
     await index_state.write_slot(
         DOCUMENT_INDEX,
         s.org,
@@ -26631,7 +26632,7 @@ async def test_shadow_label_ranges(
         methods.SHADOW_COPY_SLOT,
         vi.READY,
         detail=json.dumps({"model": get_embedder().model_name}),
-        stamp=(vi.READY_AT,),
+        stamp=(vi.READY_AT, vi.STARTED_AT),
         actor=DOCUMENT_INDEX.actor,
     )
     # The key ranges each read of the shadow's copy binds: the control must read them.

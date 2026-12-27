@@ -283,7 +283,8 @@ async def _shadow_copy_rows(s: Served) -> list[tuple[int, int]]:
 
 async def _mark_filled(s: Served) -> None:
     """The target's row of its shadow's copy, `ready` for the serving model, as a fill
-    writes it."""
+    whose walk sent no statement writes it: its walk's start stamped with its mark, since
+    a row that records none is stale (`shadow_copy.stale`)."""
     await index_state.write_slot(
         DOCUMENT_INDEX,
         s.org,
@@ -291,7 +292,7 @@ async def _mark_filled(s: Served) -> None:
         methods.SHADOW_COPY_SLOT,
         vi.READY,
         detail=json.dumps({"model": get_embedder().model_name}),
-        stamp=(vi.READY_AT,),
+        stamp=(vi.READY_AT, vi.STARTED_AT),
         actor=DOCUMENT_INDEX.actor,
     )
     index_state.forget(DOCUMENT_INDEX, s.org)

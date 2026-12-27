@@ -1165,10 +1165,14 @@ RANGE_KEYS: Final = (
     f"AND {copy_fill.FILL_RANGE} AND {copy_fill.FILLABLE}"
 )
 # The chunk rows still stored at the keys of a re-stamp batch, read once its insert
-# committed, for the same reason.
+# committed, for the same reason, but those an erasure stamped (`doc_superseded_at`),
+# which the fill's `copy_fill.FILLABLE` leaves out too. The insert reads copy rows, not
+# chunks: one sent after an erasure's wait for the fill can commit a stamped chunk's copy
+# row after the erasure deleted that chunk's copy rows.
 CHUNKS_AT: Final = (
     f"SELECT source_uri, chunk_idx, doc_version FROM loom.chunks WHERE {copy_fill.FILL_NS} "
-    "AND (source_uri, chunk_idx, doc_version) IN {at:Array(Tuple(String, UInt32, UInt64))}"
+    "AND (source_uri, chunk_idx, doc_version) IN {at:Array(Tuple(String, UInt32, UInt64))} "
+    "AND doc_superseded_at IS NULL"
 )
 # The copy rows of every set at the keys of chunks gone while a fill or re-stamp statement
 # ran, by literal key: no chunk row is left that they copy.
@@ -1269,7 +1273,7 @@ async def fill_shadow(
         before = _keys(await client.query_all(RANGE_KEYS, params))
         await started()
         copied = await client.execute(
-            FILL_SHADOW, params=params, settings=committed_insert_settings()
+            FILL_SHADOW, params=params, settings=committed_insert_settings(), dedup=False
         )
         gone = before - _keys(await client.query_all(RANGE_KEYS, params))
         await _delete_gone(client, org, shadow, model, gone)
@@ -1287,9 +1291,9 @@ async def restamp_shadow(
     """Move one batch of the derived shadow's copy rows of `model` that no writer stamped,
     `RESTAMP_BATCH` keys, into their label set: inserted again in it (`RESTAMP_ROWS`,
     whose start `started` records first, as `fill_shadow`'s), the copy rows of a chunk
-    deleted meanwhile deleted (`CHUNKS_AT`), then the set-0 rows at those keys deleted,
-    each delete applied on every replica before the next read. The keys the batch read:
-    fewer than `RESTAMP_BATCH` once none is left."""
+    deleted or erased meanwhile deleted (`CHUNKS_AT`), then the set-0 rows at those keys
+    deleted, each delete applied on every replica before the next read. The keys the batch
+    read: fewer than `RESTAMP_BATCH` once none is left."""
     client = ch or _default_client()
     scope = _ns(org, shadow, model)
     with own_write_reads(), decision_reads(), statement_timeout(FILL_SECONDS):
@@ -1310,7 +1314,9 @@ async def restamp_shadow(
         ):
             bound = {**scope, "keys": [k[1:] for k in some], "stamped": some}
             await started()
-            await client.execute(RESTAMP_ROWS, params=bound, settings=committed_insert_settings())
+            await client.execute(
+                RESTAMP_ROWS, params=bound, settings=committed_insert_settings(), dedup=False
+            )
             at = [k[2:] for k in some]
             gone = set(at) - _keys(await client.query_all(CHUNKS_AT, {**scope, "at": at}))
             await _delete_gone(client, org, shadow, model, gone)

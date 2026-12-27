@@ -22809,7 +22809,9 @@ in ClickHouse as before.
      the place the row keeps, then re-stamps the shadow's set-0 rows into their label
      sets and writes that row; the same shadows are filled again after
      `COUNT_RETRY_SECONDS` while one is left unfilled, or while a process below 479 beat
-     within its live window and the fleet read's cache before (the lag). A row left in
+     within the lag before: its live window, the fleet read's cache, and a write's
+     deadline and insert limit, by which a writer that read the fleet then has committed
+     its chunks (`shadow_copy.lag_ms`). A row left in
      set 0 is served before the re-stamp and after it, since every read's ranges take
      set 0. Each walk from the start stamps its start on the row (`vi.STARTED_AT`). A
      beat of a process below 479 less than the lag after that start, or after it, as in
@@ -22818,8 +22820,8 @@ in ClickHouse as before.
      with no copy row: N reads a shadow through the copy only where the target's
      `copy/documents/derived` row says `ready` for the search's model and is not stale,
      from a read of the beats and the rows kept `vi.STATE_CACHE_SECONDS`, and scans its
-     chunks, which keep their vectors, otherwise; N's next fill writes a stale row
-     unfilled and walks the shadow again from the start. The check holds on the store's
+     chunks, which keep their vectors, otherwise; N's next fill walks a stale shadow
+     again from the start, its first statement writing the row unfilled. The check holds on the store's
      clock whichever N process makes it, so a restart or a lease move refills nothing a
      beat did not make stale. A rollback leaves the shadow copy rows N wrote: N-1 ranks
      each such chunk from its copy row and from its chunk, so the chunk can take two

@@ -3144,7 +3144,6 @@ def _hold_shadow_copied(
 ) -> None:
     """Mark `namespace`'s shadow's copy filled, its target's row `ready` for `model`, of a
     walk no beat of a process below the shadow copy's migration followed."""
-    from server.knowledge.app import shadow_copy
 
     async def no_beat(ch: Any, migration: int) -> tuple[int, bool]:
         return 10**12, False
@@ -3160,7 +3159,6 @@ def _hold_shadow_copied(
             {"org": ORG, "namespace": namespace, "value": vi.READY, "detail": detail, "age_ms": 0}
         ]
 
-    shadow_copy.reset()
     monkeypatch.setattr(instances, "read_below", no_beat)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     row = {
