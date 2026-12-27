@@ -13,7 +13,8 @@ sample or label of a version the profile no longer runs, a label written as its 
 stops running left counting, a mirrored source left out of its audit, waiting samples
 read past those a call answers, a sample whose owner or match is gone read again by every
 call, a link of a retired sample that a later draw cannot take again, a draw that keeps
-two samples of one arm in a round or opens the same starts first in every call, draw
+two samples of one arm in a round while as many starts as samples wanted have links left,
+or opens the same starts first in every call, draw
 positions kept past the hour from the first draw or moved by a draw whose samples were
 not stored, a serving index read per source or with no source to list, a due index read
 on a links read's path or answering past its life, an index read begun before a label

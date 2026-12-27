@@ -1365,12 +1365,11 @@ output is compared with the stored row as the write path stores it, its addresse
 stored form, its relation under its registered name and its ends swapped for an inverse
 spelling. The matching of a round's owners runs in one worker thread once their text
 passes 16,384 characters, as the derive's does. An arm keeps its share of the round's
-samples and stops at the last of them, and each link it examines before that moves it past
-the link, left out (an owner or end the caller cannot read, an end Loom does not store, a
+samples and stops at the last of them, and each link it examines moves it past the link,
+kept or left out (an owner or end the caller cannot read, an end Loom does not store, a
 match no longer in the text), so a draw reads on for up to three rounds (`DRAW_ROUNDS`)
 until it has the samples wanted, and the next draw reads on from there; an arm that reads
-to the end of the version's links is not read again
-until the positions expire. The positions are kept per replica, by owner namespace and
+to the end of the version's links is not read again until the positions expire. The positions are kept per replica, by owner namespace and
 asserter, for the hour from the draw that first moved them, however often later draws move
 them, so a link one admin's draw left out waits at most that hour for another admin. They
 move once the draw's samples are stored, so a failed insert leaves them where they were. A

@@ -797,9 +797,9 @@ async def _draw(
     draws spread their samples over every start before one gives a second. An arm keeps
     its share of the samples still wanted a round, one while the starts with links left
     are at least as many, and stops at the last; every arm reads PER_START links for each
-    sample of the round's largest share. Each link an arm examines before its last sample
-    moves it past the link, left out (an owner or end the caller cannot read, an end Loom
-    does not store, a match no longer in the text). The rounds run until `want` are kept,
+    sample of the round's largest share. Each link an arm examines moves it past the link,
+    kept or left out (an owner or end the caller cannot read, an end Loom does not store, a
+    match no longer in the text). The rounds run until `want` are kept,
     the arms run out or DRAW_ROUNDS have read, and the next call within the hour from the
     first draw reads on from there. The arms move once the samples kept are stored, so a
     failed insert leaves them where they were."""
