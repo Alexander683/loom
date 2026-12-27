@@ -12,7 +12,14 @@ from typing import Any
 from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
-from loom.file_intent import _COMMAND, Sentence, inline_names, sentences, source_command
+from loom.file_intent import (
+    _COMMAND,
+    Sentence,
+    inline_names,
+    join_locations,
+    sentences,
+    source_command,
+)
 from loom.file_intervals import names_boundary
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
@@ -283,6 +290,7 @@ class FileCatalog:
                 if len(set(owners)) != len(parts):
                     return ()
                 return _locations(query, tuple(owners))
+        query = join_locations(query)
         if (
             response_header(query, self)
             or reports_tie(query, self._owners)
