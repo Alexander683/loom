@@ -521,7 +521,8 @@ def _refusal(
 ) -> ValidationError:
     key: str = why.reason
     scope = input.namespace
-    # a hidden copy is shown before it follows; a hidden term that keeps no copy has none
+    # a hidden copy is shown before it follows; a hidden term that keeps no copy has
+    # nothing to follow once shown
     if term.hidden and (key == "pending_copy" or key == "not_copied" and term.copy_of):
         key += "_hidden"
     if key in ("not_copied", "not_copied_hidden") and term.origin == "org":
