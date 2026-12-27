@@ -19601,6 +19601,7 @@ type MemoryGetOutput struct {
 	NamesReplacedMore       *int64                        `json:"names_replaced_more,omitempty"`
 	Quote                   Optional[QuoteOut]            `json:"quote,omitempty"`
 	SourceGone              *bool                         `json:"source_gone,omitempty"`
+	LineageFolded           Optional[int64]               `json:"lineage_folded,omitempty"`
 	Reviews                 Optional[[]ReviewEntry]       `json:"reviews,omitempty"`
 	ReviewActions           Optional[[]string]            `json:"review_actions,omitempty"`
 	ReviewKinds             Optional[[]string]            `json:"review_kinds,omitempty"`
@@ -20832,6 +20833,7 @@ type MemoryRecordQueryOutput struct {
 // MemoryRecordRow is a model used by Loom operations.
 type MemoryRecordRow struct {
 	RecordID     string                      `json:"record_id"`
+	SchemaName   *string                     `json:"schema_name,omitempty"`
 	MemoryKey    *string                     `json:"memory_key,omitempty"`
 	MemoryID     *string                     `json:"memory_id,omitempty"`
 	Record       *map[string]json.RawMessage `json:"record,omitempty"`
@@ -22377,6 +22379,7 @@ type ModelMemoryGetOutput struct {
 	NamesReplacedMore       *int64                        `json:"names_replaced_more,omitempty"`
 	Quote                   Optional[QuoteOut]            `json:"quote,omitempty"`
 	SourceGone              *bool                         `json:"source_gone,omitempty"`
+	LineageFolded           Optional[int64]               `json:"lineage_folded,omitempty"`
 	Reviews                 Optional[[]ReviewEntry]       `json:"reviews,omitempty"`
 	ReviewActions           Optional[[]string]            `json:"review_actions,omitempty"`
 	ReviewKinds             Optional[[]string]            `json:"review_kinds,omitempty"`

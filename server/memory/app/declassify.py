@@ -18,8 +18,8 @@ the confirm's selection was read is left as it was (`declassified` then counts f
 rows than `count`), and the next dry run shows the rest under a new hash. The audit row
 and the journal record count the rows written, and are written for those rows even when
 a later row fails. A journal record that cannot be written is logged and counted
-(`governance_journal.FAILED`), as for any widening record written after its change: the
-rows stand, and the answer, or a row's refusal, is what the caller gets.
+(`governance_journal.record_widening`), as for any widening record written after its
+change: the rows stand, and the answer, or a row's refusal, is what the caller gets.
 
 `Reader` and `note_read` are what this op and the labelled lists share: what the caller
 reads, decided once per request, the title an answer gives a row, a document's as a read
@@ -44,7 +44,6 @@ from server.core.datetimes import as_aware_utc, iso_utc_ms, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
-    GovernanceOutboxUnavailable,
     NotFoundError,
     PreconditionFailedError,
     ScopeTooLargeError,
@@ -750,29 +749,23 @@ async def _record(
     """The confirm's audit row, then its widening record in the governance journal, each
     counting the rows written. The audit row also names each row written by its kind and
     id, which names no content: at most `declassify_rows_max` ids, more than a journal
-    record holds. A record the journal refuses is logged and counted, as `governed_write`
-    does after a widening write: the rows are written, so it neither fails the confirm nor
-    replaces a later row's refusal."""
+    record holds. A record that fails is logged and counted and leaves the rows rewritten
+    (`governance_journal.record_widening`), so the confirm answers what it wrote, or the
+    refusal that stopped it."""
     count, moved = len(written), _moved(written)
     body = _body(input, preview, drop=drop, count=count, moved=moved)
     await _audit(input, {**body, "rows": _ids(written)})
     body.pop("reason")
-    try:
-        await governance_journal.record(
-            governance_journal.Change(
-                kind=OP,
-                effect="widening",
-                org=input.org,
-                namespace=input.namespace,
-                filed_on="namespace",
-                body=body,
-                actor=writer_actor() or "",
-            )
-        )
-    # ValueError: a body `canonical` refuses, which the rows written must not answer for
-    except (GovernanceOutboxUnavailable, ValueError) as e:
-        governance_journal.FAILED["widening_after_write"] += 1
-        log.error("governance widening record not written for %s: %s", OP, type(e).__name__)
+    change = governance_journal.Change(
+        kind=OP,
+        effect="widening",
+        org=input.org,
+        namespace=input.namespace,
+        filed_on="namespace",
+        body=body,
+        actor=writer_actor() or "",
+    )
+    await governance_journal.record_widening(change, what=OP)
 
 
 __all__ = [
