@@ -1633,6 +1633,7 @@ def _guarded_reader(
     duplicate=False,
     exact="readFrame",
     card=True,
+    deferred=False,
 ):
     nested = (
         "export function openReader() {\n"
@@ -1691,7 +1692,11 @@ def _guarded_reader(
     )
     catalog = from_files("org", "code-a", answer, include_links=card)
     assert catalog
-    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    local = (
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+        if deferred
+        else catalog.with_sources(sources, expected_commit=_COMMIT)
+    )
     assert local
     return local
 
@@ -2516,3 +2521,45 @@ def test_an_error_requires_the_named_action_object_and_context(object_name, acto
     query = _DENIAL.replace("worker", actor).replace("stream buffer", object_name)
     view = _guarded_reader(action=f'throw new Error("{message}")')
     assert not view.shortlist(query, expected_commit=_COMMIT)
+
+
+_INLINE_DENIAL = (
+    "Point me to the guard in readFrame that lets a reader read the stream buffer "
+    "but throws if a worker attempts the same direct read."
+)
+
+
+def _inline_guard(query, expected=()):
+    for deferred in (False, True):
+        view = _guarded_reader(
+            action='throw new Error("Cannot read the stream buffer in a worker")', deferred=deferred
+        )
+        assert view.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+def test_one_sentence_can_name_the_successful_actor_and_the_denied_action():
+    _inline_guard(_INLINE_DENIAL, ("src/stream.ts",))
+    _inline_guard(
+        _INLINE_DENIAL.replace("guard", "check").replace("same direct", "same"), ("src/stream.ts",)
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("a reader", "a worker"),
+        ("a worker", "a reader"),
+        ("a worker", "a manager"),
+        ("readFrame", "writeFrame"),
+        ("direct read", "direct write"),
+        ("direct read", "indirect read"),
+        ("stream buffer", "output buffer"),
+        ("reader read", "reader write"),
+        ("throws if", "passes if"),
+        ("throws if", "never throws if"),
+        ("lets", "blocks"),
+        ("read.", "read and logs it."),
+    ],
+)
+def test_a_guard_must_agree_with_both_actors_and_the_repeated_action(before, after):
+    _inline_guard(_INLINE_DENIAL.replace(before, after))
