@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from loom.file_intent import sentences
 from loom.file_lookups import _body
-from loom.file_selection import _locations, _parts, _root
+from loom.file_selection import _locations, _root
 from loom.file_validators import _bindings, _member, _name
 
 if TYPE_CHECKING:
@@ -18,9 +18,22 @@ if TYPE_CHECKING:
 _ERROR = r"(?:errors?|failures?|exceptions?)"
 _POSITION = r"(?:index|indices|indexes|positions?)"
 _PARTIAL = r"partial (?:values?|data|results?|outputs?)"
-_CHILD = _parts("inner child nested item element component subfield member entry")
-_PROBLEM = _parts("error exception problem message detail fault reason failure issue diagnostic")
-_RESULT = _parts("result data value output valid recovered partial successful")
+# Check the complete role, including any qualifier, in snake case or camel case.
+_CHILD = re.compile(
+    r"_?(?:inner|child|nested|item|element|component|subfield|member|entry)"
+    r"(?:_?(?:field|decoder|parser|validator))?",
+    re.I | re.ASCII,
+)
+_PROBLEM = re.compile(
+    r"_?(?:(?:error|exception|failure|fault)_?)?"
+    r"(?:errors?|exceptions?|problems?|messages?|details?|faults?|reasons?|failures?|issues?|diagnostics?)",
+    re.I | re.ASCII,
+)
+_RESULT = re.compile(
+    r"_?(?:partial|recovered|(?:(?:valid|partial|recovered|successful)_?)?"
+    r"(?:results?|data|values?|outputs?))",
+    re.I | re.ASCII,
+)
 _FAILURE = (
     r"(?:some|several|multiple|many|two) (?:elements|items|entries|records|inputs) "
     r"(?:fail|raise errors)"
@@ -36,18 +49,26 @@ _ASK = re.compile(
     r"(?:where|how) (?:does )?(the loop|its loop|it|\w+) (.+)",
     re.I,
 )
+_LINK = r"(?:associate|link|map|match|key|record|store|track|group)s?"
+_RETAIN = r"(?:(?:keep|retain|collect|append)(?:s|ing)?|(?:preserv|sav)(?:es?|ing))"
+_DROP = (
+    r"(?:(?:discard|drop|skip|ignore|remove|lose|omit|unlink)s?"
+    r"|discarding|dropping|skipping|ignoring|removing|losing|omitting|unlinking)"
+)
+_ERROR_AT = rf"(?:(?:each|every|the) )?{_ERROR} (?:with|to|by|at|under)"
+_VALUES = rf"(?:(?:any|the|their) )?{_PARTIAL}"
 _INDEX = re.compile(
-    r"(?:associate|link|map|match|key|record|store|track|group)s? "
-    rf"(?:(?:each|every|the) )?{_ERROR} "
-    r"(?:with|to|by|at|under) (?:(?:the|its|their) )?"
+    rf"{_LINK} {_ERROR_AT} (?:(?:the|its|their) )?"
     rf"(?:original )?(?:(?:input|element|item) )?{_POSITION}"
 )
 _KEEP = re.compile(
-    r"(?:(?:keep|retain|collect|append)(?:s|ing)?|(?:preserv|sav)(?:es?|ing)) "
-    rf"(?:(?:any|the|their) )?{_PARTIAL}"
+    rf"{_RETAIN} {_VALUES}"
     r"(?: (?:from|(?:produced|returned) by) (?:the )?(?:inner|child|nested) "
     r"(field|decoder|parser|validator))?"
 )
+# Veto conflicting claims about the two actions, leaving unrelated prose to ordinary ranking.
+_INDEX_CLAIM = re.compile(rf"\b(?:{_LINK}|{_DROP}) {_ERROR_AT} (?:\w+ ){{0,4}}{_POSITION}\b", re.I)
+_KEEP_CLAIM = re.compile(rf"\b(?:{_RETAIN}|{_DROP}) {_VALUES}\b", re.I)
 
 
 def _operation(name: str) -> str:
@@ -89,9 +110,8 @@ def sequence_paths(
     if (
         len(query) > 256
         or "partial" not in query.lower()
-        or not re.search(rf"\b{_PARTIAL}\b", query, re.I)
-        or not re.search(rf"\b{_ERROR}\b", query, re.I)
-        or not re.search(rf"\b{_POSITION}\b", query, re.I)
+        or not _INDEX_CLAIM.search(query)
+        or not _KEEP_CLAIM.search(query)
         or any(not m.path.endswith(".py") for m in catalog._modules)
     ):
         return None
@@ -125,7 +145,7 @@ def _indexed(step: ast.stmt, index: str, error: str, partial: str) -> str:
         or isinstance(value, ast.Attribute)
         and _name(value.value) == error
         and value.attr != partial
-        and not _PROBLEM.isdisjoint(_parts(value.attr))
+        and _PROBLEM.fullmatch(value.attr)
     ):
         return table
     return ""
@@ -184,11 +204,7 @@ def _loop(
                 )
             ],
             [],
-        ) if (
-            item == arg
-            and action.lstrip("_") == fn.name.lstrip("_")
-            and not _CHILD.isdisjoint(_parts(child))
-        ):
+        ) if item == arg and action.lstrip("_") == fn.name.lstrip("_") and _CHILD.fullmatch(child):
             if kw and not (
                 fn.args.kwarg
                 and len(kw) == 1
@@ -208,7 +224,7 @@ def _loop(
                 failure == kind
                 and (table, data) == collections
                 and data == output
-                and not _RESULT.isdisjoint(_parts(partial))
+                and _RESULT.fullmatch(partial) is not None
                 and _indexed(steps[1], index, exc, partial) == table
                 and _recovered(steps[0], exc, output, partial, cast)
             )
@@ -236,7 +252,9 @@ def _sequence(fn: ast.FunctionDef, cast: bool) -> bool:
                 )
             ] if len(fn.args.args) >= 2 and arg == fn.args.args[1].arg:
                 check = test.attr if isinstance(test, ast.Attribute) else _name(test)
-                if not check.startswith("is_"):
+                while isinstance(test, ast.Attribute):
+                    test = test.value
+                if not isinstance(test, ast.Name) or not check.startswith("is_"):
                     return False
             case _:
                 return False

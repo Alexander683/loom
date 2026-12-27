@@ -112,6 +112,12 @@ def test_dictionary_update_and_a_type_cast_preserve_both_values():
         ("enumerate(packets)", "enumerate(reversed(packets))"),
         ("self.child.decode(packet)", "self.child.decode(packets)"),
         ("self.child", "self.parent"),
+        ("self.child", "self.parent_item"),
+        ("self.child", "self.ownerItem"),
+        ("partial", "partial_count"),
+        ("partial", "partial2"),
+        ("failure.details", "failure.error_count"),
+        ("failure.details", "failure.errorId"),
         ("self.child.decode(packet)", "self.child.encode(packet)"),
         ("issues[offset]", "issues[packet]"),
         ("issues[offset]", "issues[offset + 1]"),
@@ -174,6 +180,8 @@ def test_duplicate_or_replaced_declarations_do_not_choose_a_loop():
         _DIRECT.replace("preserve", "discard"),
         _DIRECT.replace("PacketBatch", "Unknown"),
         _DIRECT.replace("record", "never record"),
+        _DIRECT.replace("record", "ignore"),
+        _DIRECT.replace("preserve", "drop"),
         _DIRECT.replace("preserve", "skip"),
     ],
 )
@@ -187,6 +195,8 @@ def test_a_comment_cannot_supply_a_false_premise(question):
         ("exc.reason", "exc.timestamp"),
         ("recovered", "trace_id"),
         ("is_sequence(parts)", "reorder(parts)"),
+        ("is_sequence(parts)", "(parts.reverse() or checks).is_sequence(parts)"),
+        ("is_sequence(parts)", "checks.reset(parts).is_sequence(parts)"),
         ('"Item"', "failures.clear()"),
         ("import typing", "import typing\ntyping.cast = convert"),
     ],
@@ -194,3 +204,25 @@ def test_a_comment_cannot_supply_a_false_premise(question):
 def test_incidental_metadata_and_mutating_calls_do_not_count(old, new):
     assert old in _CAST
     _check(question=_LOAD, source=_CAST.replace(old, new))
+
+
+def test_role_names_can_include_relevant_qualifiers():
+    source = (
+        _SOURCE.replace("self.child", "self.item_decoder")
+        .replace("failure.details", "failure.errorMessages")
+        .replace("partial", "recovered_values")
+    )
+    _check((_FILES[1],), source=source)
+
+
+def test_an_error_position_in_a_log_is_not_an_indexed_collection():
+    source = """class PacketBatch:
+    def parse(self, parser, partial_results):
+        parser.log_error_position(partial_results)
+"""
+    _check(
+        (_FILES[1],),
+        source=source,
+        reads=1,
+        question="Where does the parser log the error position for partial results?",
+    )
