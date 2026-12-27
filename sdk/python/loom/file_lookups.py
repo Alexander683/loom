@@ -100,7 +100,7 @@ def _example(catalog: FileCatalog, query: str) -> tuple[str, bool, str] | None:
         for edge in catalog._links
         if edge.kind == "calls"
         and edge.caller.qualified.rpartition("::")[0] == owner
-        and edge.caller.name.endswith("_" + keyword)
+        and edge.caller.name.partition("_")[2] == keyword
     }
     if len(callers) != 1:
         return None
@@ -306,7 +306,7 @@ def _function(
     return None
 
 
-def _callback(loop: ast.For, result: str, accessor: str) -> bool:
+def _callback(loop: ast.For, result: str, accessor: str, record: str) -> bool:
     """A method on the current item receives the accessor and supplies the returned value."""
     collection = loop.iter
     match collection:
@@ -323,7 +323,7 @@ def _callback(loop: ast.For, result: str, accessor: str) -> bool:
         case [
             ast.Assign(
                 [ast.Name(value)],
-                ast.Call(ast.Attribute(ast.Name(receiver)), _, [ast.keyword(str(), argument)]),
+                ast.Call(ast.Attribute(ast.Name(receiver)), args, [ast.keyword(str(), argument)]),
             ),
             *middle,
             ast.Assign([ast.Subscript(ast.Name(output))], ast.Name(saved)),
@@ -337,6 +337,7 @@ def _callback(loop: ast.For, result: str, accessor: str) -> bool:
                 return False
             return (
                 _name(item) == receiver
+                and record in map(_name, args)
                 and _attr(argument) == accessor
                 and result == output
                 and value == saved
@@ -344,24 +345,53 @@ def _callback(loop: ast.For, result: str, accessor: str) -> bool:
     return False
 
 
+def _transform(step: ast.stmt, source: str, result: str) -> bool:
+    """A guarded transform must consume the value it replaces and preserve it on bypass."""
+    match step:
+        case ast.If(
+            ast.Subscript(table, ast.Name(tag)),
+            [ast.Assign([ast.Name(out)], ast.Call(func, [ast.Name(key), ast.Name(arg)]))],
+            other,
+        ) if _attr(table) and _attr(func) and tag == key and arg == source and out == result:
+            if source == result:
+                return not other
+            match other:
+                case [ast.Assign([ast.Name(left)], ast.Name(right))]:
+                    return left == result and right == source
+    return False
+
+
 def _returned_member(fn: ast.FunctionDef, accessor: str, arity: int) -> str:
-    """Consider only calls contributing to the result, never nested definitions or dead branches."""
-    if not isinstance(fn.body[-1], ast.Return):
+    """Follow only the statement that supplies the return value."""
+    if not isinstance(fn.body[-1], ast.Return) or len(fn.args.args) < 2:
         return ""
+    record = fn.args.args[1].arg
     returned = fn.body[-1].value
+    steps = fn.body[:-1]
     if result := _name(returned):
-        for step in reversed(fn.body[:-1]):
-            if isinstance(step, ast.For) and _callback(step, result, accessor):
-                return accessor
-            if isinstance(step, ast.Assign) and any(_name(t) == result for t in step.targets):
-                returned = step.value
-                break
+        if steps and _transform(steps[-1], result, result):
+            steps = steps[:-1]
+        if not steps:
+            return ""
+        last = steps.pop()
+        if isinstance(last, ast.For) and _callback(last, result, accessor, record):
+            return accessor
+        if not isinstance(last, ast.Assign) or list(map(_name, last.targets)) != [result]:
+            return ""
+        returned = last.value
     if not isinstance(returned, ast.Call) or not returned.args:
         return ""
     name = _attr(returned.func)
-    if name == accessor and (
-        len(returned.args) != arity or not isinstance(returned.args[1], (ast.Name, ast.Attribute))
-    ):
+    source = _name(returned.args[0])
+    if name == accessor:
+        if source != record or len(returned.args) != arity or returned.keywords:
+            return ""
+        key = returned.args[1]
+        if not isinstance(key, ast.Attribute) or _name(key.value) != record:
+            return ""
+        if key.attr != accessor.partition("_")[2]:
+            return ""
+    elif source != record and not (steps and _transform(steps[-1], record, source)):
         return ""
     return name
 
@@ -392,7 +422,12 @@ def _operations(
         if len(rows) != 1 or not _member(tree, cls, rows[0]):
             continue
         bindings = _bindings(fn)
-        if bindings["self"] == 1 and not bindings[target]:
+        if (
+            bindings["self"] == bindings[fn.args.args[1].arg] == 1
+            and not bindings[target]
+            and not bindings[accessor]
+            and not bindings[accessor.partition("_")[2]]
+        ):
             calls[fn.name] = target
     direct = {name for name, target in calls.items() if target == accessor}
     return direct | {name for name, target in calls.items() if target in direct}

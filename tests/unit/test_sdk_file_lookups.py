@@ -195,17 +195,61 @@ def test_a_reported_method_can_delegate_one_step_to_a_callback():
     _check((), query=_EXAMPLE, wrapper=_DELEGATE + "\n    def entries(self): pass\n")
 
 
+def test_guarded_transforms_keep_the_input_and_the_result():
+    wrapper = _DELEGATE.replace(
+        "result = self.entries(record)",
+        """if self.filters[BEFORE]:
+            item = self.apply(BEFORE, record)
+        else:
+            item = record
+        result = self.entries(item)
+        if self.filters[AFTER]:
+            result = self.apply(AFTER, result)""",
+    )
+    _check((_HELP,), query=_EXAMPLE, wrapper=wrapper)
+    for before, after in [
+        ("BEFORE, record", "BEFORE, other"),
+        ("item = record", "item = None"),
+        ("AFTER, result", "AFTER, record"),
+        ("AFTER, result", "BEFORE, result"),
+    ]:
+        _check((), query=_EXAMPLE, wrapper=wrapper.replace(before, after))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("record.field", "record.unrelated"),
+        ("record.field", "other.field"),
+        ("record, record.field", "other, record.field"),
+        (
+            "return self.read_field(record, record.field",
+            'label = "constant"\n        return self.read_field(record, label',
+        ),
+        ("return self.read_field", 'record.field = "fixed"\n        return self.read_field'),
+    ],
+)
+def test_the_accessor_must_read_the_reported_field_on_the_input(change):
+    _check((), query=_EXAMPLE, wrapper=_EXPORT.replace(*change))
+
+
 @pytest.mark.parametrize(
     "change",
     [
         ("self.entries(record)", "other.entries(record)"),
+        ("self.entries(record)", "self.entries(None)"),
+        ("result = self.entries", "self.read_field = record.fetch\n        result = self.entries"),
         ("return result", "return record"),
+        ("return result", "result: dict = {}\n        return result"),
+        ("return result", "result.clear()\n        return result"),
+        ("return result", "if record:\n            result = {}\n        return result"),
         ("self.entries(record)", "self.unrelated(record)"),
         ("def entries", "@staticmethod\n    def entries"),
         ("output = {}", "self = other\n        output = {}"),
         ("output = {}", "self.read_field = other\n        output = {}"),
         ("self.columns", "()"),
         ("column.render", "logger.render"),
+        ("column.render(record", "column.render(None"),
         ("fetch=self.read_field", "fetch=other.read_field"),
         ("fetch=self.read_field", "fetch=self.no_such_field"),
         ("fetch=self.read_field", "fetch=lambda: self.read_field"),
@@ -213,6 +257,8 @@ def test_a_reported_method_can_delegate_one_step_to_a_callback():
         ("output[column.name]", "continue\n            output[column.name]"),
         ("output[column.name] = value", "output[column.name] = 1"),
         ("return output", "return {}"),
+        ("return output", "output.clear()\n        return output"),
+        ("return output", "output: dict = {}\n        return output"),
     ],
 )
 def test_an_unrelated_sibling_or_unused_callback_is_not_an_accessor(change):

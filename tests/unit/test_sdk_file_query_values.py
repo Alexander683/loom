@@ -157,6 +157,36 @@ def test_the_decoder_skips_failures_and_returns_an_accepted_value(query):
 
 
 @pytest.mark.parametrize(
+    "method",
+    ["Board.Scores (in Go)", 'Board.Scores("id") configured', 'Board.Scores("id") (on startup)'],
+)
+def test_qualified_registrations_allow_incidental_prose(method):
+    _check(_REPORT.replace("Board.Scores", method) + _ACTION, answer=("reading.go",))
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "Board.Scores(id)",
+        "Board.Scores (id)",
+        'Board.Scores("size") configured',
+        'Board.Scores("id") and Board.Names',
+        'Board.Scores("id"',
+        'Board.Scores("id")()',
+    ],
+)
+def test_unverified_or_conflicting_qualified_calls_abstain(method):
+    _check(_REPORT.replace("Board.Scores", method) + _ACTION, read=False)
+
+
+def test_grouped_parameters_require_more_than_one_argument():
+    public = _PUBLIC.replace("Scores(field string)", "Scores(field, extra string)")
+    _check(
+        'I use Scores("id") with ?id=%qx&id=3. Which file skips invalid parameters?', public=public
+    )
+
+
+@pytest.mark.parametrize(
     "change",
     [
         ("%x0", "%20"),

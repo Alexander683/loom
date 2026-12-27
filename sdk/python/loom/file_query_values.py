@@ -78,22 +78,24 @@ def _example(report: str) -> _Sample | None:
 def _registration(context: str, sample: _Sample, catalog: FileCatalog) -> tuple[str, int] | None:
     """A receiver in prose can disambiguate an unqualified call with literal arguments."""
     call = _CALL.search(context)
-    if not call:
-        names = _ordered_anchors(context)
-        if len(names) == 1 and not re.search(r'[()"=]', context):
-            return names[0], 0
+    if call and (call[2] != sample.key or (call[3] and call[3] != sample.first_valid)):
         return None
-    name, key, value = call.groups()
+    if not call or "." in call[1]:
+        # Keep the original qualified-name context. Only a complete, checked call
+        # can consume arguments. A separate parenthetical phrase is prose.
+        prose = context if not call else context[: call.start()] + call[1] + context[call.end() :]
+        names = _ordered_anchors(prose)
+        prose = re.sub(r" \([a-zA-Z]+(?: [a-zA-Z]+)+\)", "", prose)
+        if len(names) != 1 or re.search(r'[()"=]', prose) or (call and names[0] != call[1]):
+            return None
+        return names[0], (2 if call[3] else 1) if call else 0
     before = context[: call.start()].strip(" `")
     after = context[call.end() :].strip(" `,.").lower()
-    if (
-        key != sample.key
-        or (value and value != sample.first_valid)
-        or after not in {"", "with", "for", "on", "i get", "i receive"}
-        or not (subject := _USE.fullmatch(before))
+    if after not in {"", "with", "for", "on", "i get", "i receive"} or not (
+        subject := _USE.fullmatch(before)
     ):
         return None
-    rows = catalog._matches(name)
+    rows = catalog._matches(call[1])
     if subject[1] and subject[1].lower() not in {"i", "we", "it"}:
         rows = [
             r
@@ -103,7 +105,7 @@ def _registration(context: str, sample: _Sample, catalog: FileCatalog) -> tuple[
         ]
     if len(rows) != 1 or rows[0].qualified.count("::") != 2:
         return None
-    return rows[0].qualified.partition("::")[2].replace("::", "."), 2 if value else 1
+    return rows[0].qualified.partition("::")[2].replace("::", "."), 2 if call[3] else 1
 
 
 def _operand(phrase: str, verb: re.Pattern[str]) -> list[str]:
@@ -601,7 +603,10 @@ def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> tuple[int
             return ()
         if [_text(n) for n in steps[i + 1 :]] not in ([], ["return nil"], ["return " + recv]):
             return ()
-        if _child(params[0], "type") == "string":
+        if (
+            len(params[0].children_by_field_name("name")) == 1
+            and _child(params[0], "type") == "string"
+        ):
             if pair and key.replace(" ", "") == pair:
                 return 0, 2
             if not i and params[0].type == "parameter_declaration" and key == source:
