@@ -23227,7 +23227,7 @@ in ClickHouse as before.
      namespace incomplete, and once N-1 stops N rebuilds the rows with their removals and
      tombstones a link retracted after N-1's tail.
 
-948. **Under the Postgres authority the record versions a write, a retirement, the first
+949. **Under the Postgres authority the record versions a write, a retirement, the first
      boot's copy and `loom reconcile` publish carry their label columns, and the record
      reads judge a record whose head stands by its writer's row** (no migration; a
      `record.publish` payload entry added). N's record write reads its writer's memory row
