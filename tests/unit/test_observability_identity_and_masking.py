@@ -214,8 +214,8 @@ def test_mcp_sets_span_identity_before_running_the_handler() -> None:
     # A replay's span needs the tenant's tags for erasure; the handler runs after both.
     steps = ("_stamp_call_span", "_idempotency_gate", "_handled_within_budget")
     assert [name for name in calls("_call_tool") if name in steps] == list(steps), (
-        "_call_tool must set span identity BEFORE awaiting the handler, or the "
-        "provider spans created inside it are unattributed"
+        "_call_tool must stamp the span before the idempotency gate and the handler: a "
+        "replay's span needs the tenant's tags, and the handler's provider spans too"
     )
     assert "gates.handled" in calls("_handled_within_budget")
 

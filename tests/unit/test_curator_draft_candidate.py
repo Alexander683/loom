@@ -342,7 +342,7 @@ async def test_reject_needs_admin_only(
 
 
 @pytest.mark.parametrize("unread", [True, False], ids=["classification unread", "no grant"])
-async def test_an_admin_check_that_could_not_be_verified_hides_the_draft_and_marks(
+async def test_an_admin_review_marks_the_hidden_draft_only_when_its_check_could_not_be_verified(
     monkeypatch: pytest.MonkeyPatch, unread: bool
 ) -> None:
     """Fails when an administrator's review, whose admin check through the real gate could
