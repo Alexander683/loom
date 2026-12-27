@@ -49,6 +49,7 @@ from server.core.ttl_cache import TtlCache
 from server.knowledge.app.namespace_reads import NamespaceReads
 from server.knowledge.app.sync_health import health_rows
 from server.knowledge.domain.sources import NAMESPACE_ACCESS
+from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
@@ -91,6 +92,8 @@ class _Listed:
     state: SourceState
     last_synced_at: datetime | None
     lag_bound_s: int | None
+    # Its documents queued for its daily mining budget.
+    mining_queued: int = 0
 
 
 # What one read answers: the judged sources of each namespace it read.
@@ -188,6 +191,7 @@ async def coverage_sources(
             state=src.state,
             last_synced_at=src.last_synced_at,
             lag_bound_s=src.lag_bound_s,
+            mining_queued=src.mining_queued or None,
         )
         for namespace in asked
         for src in found[namespace]
@@ -251,9 +255,10 @@ async def _shared_read(org: str, namespaces: list[str], tag: str) -> _Read:
 
 
 async def _read(org: str, namespaces: list[str]) -> _Read:
-    """Read the active sources of `namespaces` and their states, and judge each source:
-    two statements for the names one parameter carries. Raises `SourcesOverBound` past
-    `SOURCE_READ_ROWS` sources, and keeps that for the set read."""
+    """Read the active sources of `namespaces`, their states and their documents queued
+    for a mining budget, and judge each source: three statements for the names one
+    parameter carries. Raises `SourcesOverBound` past `SOURCE_READ_ROWS` sources, and keeps
+    that for the set read."""
     began = time.monotonic()
     sources = await store.coverage_sources_in(org, namespaces, limit=SOURCE_READ_ROWS + 1)
     if len(sources) > SOURCE_READ_ROWS:
@@ -266,6 +271,7 @@ async def _read(org: str, namespaces: list[str]) -> _Read:
         if sources
         else {}
     )
+    queued = await mining_store.queued_counts(org, [src.source_id for src in sources])
     # No budget pause: a search never reads the budget store.
     healths = health_rows(sources, states, {}, utc_now())
     judged: dict[str, list[_Listed]] = {ns: [] for ns in namespaces}
@@ -280,6 +286,7 @@ async def _read(org: str, namespaces: list[str]) -> _Read:
                 state=health.state,
                 last_synced_at=health.last_synced_at,
                 lag_bound_s=health.lag_bound_s,
+                mining_queued=queued.get(src.source_id, 0),
             )
         )
     return {namespace: tuple(listed) for namespace, listed in judged.items()}

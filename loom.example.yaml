@@ -4887,6 +4887,17 @@ settings:
   # source's own mining option overrides it. 0 mines a thread at once. [live]
   # knowledge_mining_quiet_period_seconds: 21600
 
+  # USD a source's decision mining may spend in a UTC day, counted over the extraction's
+  # and the lineage's model calls; a source's own mining option overrides it. A spent
+  # budget queues the source's documents for the next day and drops none; 0 pauses
+  # mining. The namespace's cap share and the org's quota still apply. [live]
+  # knowledge_source_mining_daily_budget_usd: 25.0
+
+  # Days a source's oldest document queued for its spent mining budget may wait before
+  # LoomDecisionMiningBudgetSpent fires: the worker compares each source's oldest queued
+  # document with it and publishes the count, so the alert rule reads no setting. [live]
+  # knowledge_mining_queue_alert_days: 3
+
   # Days a Slack source's token may stay revoked before its copies are deleted for good;
   # a rotation before then deletes nothing. [live]
   # knowledge_source_revoked_purge_days: 10

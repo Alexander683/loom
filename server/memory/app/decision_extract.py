@@ -177,7 +177,7 @@ from server.memory.store import (
     memory_rows_by_identity_keys,
     records,
 )
-from server.observability import degradations
+from server.observability import cost_accumulator, degradations
 from server.observability.genai import llm_stage
 from server.operations.base import Role
 from server.settings.budgets import llm_max_tokens
@@ -346,6 +346,10 @@ class ExtractReport:
     out_of_time: bool = False
     # `may_write` said no before a write: the run stopped there; what it wrote stays.
     write_stopped: bool = False
+    # What the placement's model calls spent (`_lineage_call`), part of the run's spend:
+    # the mining worker books it to the source apart from the extraction's.
+    lineage_usd: float = 0.0
+    lineage_calls: int = 0
 
     def reads_stopped(self) -> bool:
         return self.held is not None or self.out_of_time
@@ -2966,16 +2970,19 @@ async def _lineage_call(report: ExtractReport, system: str, user: str, section: 
     stops the run's writes, and the run retires nothing."""
     from server.llm.client import get_llm_client
 
-    got = await _call(
-        get_llm_client(),
-        system,
-        user,
-        section,
-        report,
-        cap=llm_max_tokens("decision_support"),
-        stage="decision_support",
-        deadline=None,
-    )
+    with cost_accumulator.watch_costs() as watch:
+        got = await _call(
+            get_llm_client(),
+            system,
+            user,
+            section,
+            report,
+            cap=llm_max_tokens("decision_support"),
+            stage="decision_support",
+            deadline=None,
+        )
+    report.lineage_usd += watch.cost_usd
+    report.lineage_calls += 1
     if got is None and report.held is not None:
         raise report.held
     return None if got is None else got[0]

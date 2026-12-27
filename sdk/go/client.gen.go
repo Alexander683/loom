@@ -3422,6 +3422,15 @@ type KnowledgeSourceMailboxAttestation = wire.KnowledgeSourceMailboxAttestation
 // KnowledgeSourceMailboxEvidence is a model used by Loom operations.
 type KnowledgeSourceMailboxEvidence = wire.KnowledgeSourceMailboxEvidence
 
+// KnowledgeSourceMiningExclusion is a model used by Loom operations.
+type KnowledgeSourceMiningExclusion = wire.KnowledgeSourceMiningExclusion
+
+// KnowledgeSourceMiningOptions is a model used by Loom operations.
+type KnowledgeSourceMiningOptions = wire.KnowledgeSourceMiningOptions
+
+// KnowledgeSourceMiningSelect is a model used by Loom operations.
+type KnowledgeSourceMiningSelect = wire.KnowledgeSourceMiningSelect
+
 // KnowledgeSourceMissingScope is a model used by Loom operations.
 type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope
 

@@ -643,12 +643,18 @@ _watch: contextvars.ContextVar[CostWatch | None] = contextvars.ContextVar(
 
 @contextmanager
 def watch_costs() -> Iterator[CostWatch]:
+    """Observe the spend of the model calls made inside, in this context; a watch around
+    this one still sees it once it ends."""
+    outer = _watch.get()
     watch = CostWatch()
     token = _watch.set(watch)
     try:
         yield watch
     finally:
         _watch.reset(token)
+        if outer is not None:
+            outer.cost_usd += watch.cost_usd
+            outer.unknown |= watch.unknown
 
 
 def _observed(model: str, dollars: float, *, estimated: bool = False) -> None:

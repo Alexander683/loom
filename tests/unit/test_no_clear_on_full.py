@@ -293,7 +293,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_lineage_lags": "code-keyed: one per decision cascade gauge",
     "server/observability/metrics_gauges.py::_erasure_sagas": "code-keyed: one per erasure scope type and state, replaced whole at each recovery pass",
     "server/observability/pg_pipeline.py::_content_keys": _CODE_KEYED,
-    "server/observability/metrics_gauges.py::_pass_counts": "code-keyed: one per pass-count gauge (TAGS_PENDING, CARDS_PROBE_FAILING, DECISION_OWNERS_INACTIVE)",
+    "server/observability/metrics_gauges.py::_pass_counts": "code-keyed: one per pass-count gauge (TAGS_PENDING, CARDS_PROBE_FAILING, DECISION_OWNERS_INACTIVE, DECISION_MINING_QUEUED_PAST)",
     "server/observability/pg_pipeline.py::_database": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_journal": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_lane_checks": _CODE_KEYED,

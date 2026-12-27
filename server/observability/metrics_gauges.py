@@ -75,11 +75,14 @@ _stt_queue_age: dict[str, tuple[float, bool, float, float]] = {}
 # whose newest card probe flags their card, both by `knowledge_source_governance`
 # (`server/knowledge/app/catalog_leg.py`), and the open decisions whose owner left longer
 # than memory_decision_owner_inactive_alert_days ago, by `decision_cascade`
-# (`server/memory/app/decision_cascade.py`).
+# (`server/memory/app/decision_cascade.py`), and the sources with a document queued for a
+# spent mining budget longer than knowledge_mining_queue_alert_days, by
+# `decision_mining` (`server/knowledge/app/decision_mining.py`).
 _pass_counts: dict[str, tuple[int, float]] = {}
 TAGS_PENDING = "loom.source.tags_pending"
 CARDS_PROBE_FAILING = "loom.catalog.cards_probe_failing"
 DECISION_OWNERS_INACTIVE = "loom.decision.owners_inactive"
+DECISION_MINING_QUEUED_PAST = "loom.decision.mining.sources_queued_past_alert"
 # The revocation purge entries past their due time, and when the revocation leg's pass
 # counted them (Unix seconds), set and reported as the pass counts.
 _revocation_overdue: list[tuple[int, float]] = []
@@ -1711,6 +1714,16 @@ def _register_decision_cascade_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name=DECISION_MINING_QUEUED_PAST,
+        callbacks=[_pass_count(DECISION_MINING_QUEUED_PAST)],
+        description="Sources with a document queued for a spent daily mining budget longer "
+        "than knowledge_mining_queue_alert_days, as the decision_mining pass last counted them "
+        "over every org it mined; a source paused at a budget of 0 is not counted. Reported "
+        "for an hour after that pass, by its process.",
+        unit="{source}",
+    )
+
+    meter.create_observable_gauge(
         name=DECISION_OWNERS_INACTIVE,
         callbacks=[_pass_count(DECISION_OWNERS_INACTIVE)],
         description="Open decisions whose owner's account was deactivated or removed longer "
@@ -2687,7 +2700,8 @@ def set_stt_queue_age(fmt: str, age_s: float, *, route_up: bool, fresh_s: float)
 
 def set_pass_count(gauge: str, n: int) -> None:
     """Publish the count a pass took for one of the pass-count gauges (`TAGS_PENDING`,
-    `CARDS_PROBE_FAILING`, `DECISION_OWNERS_INACTIVE`). Never raises."""
+    `CARDS_PROBE_FAILING`, `DECISION_OWNERS_INACTIVE`, `DECISION_MINING_QUEUED_PAST`).
+    Never raises."""
     try:
         with _worker_failure_lock:
             _pass_counts[gauge] = (int(n), time.time())

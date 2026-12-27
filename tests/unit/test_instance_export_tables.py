@@ -116,6 +116,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {
             "loom.agent_cost_rollup_daily",
             "loom.agent_spend_hourly",
+            "loom.decision_mining_spend",
             "loom.memory_exposure_breadth_hourly",
             "loom.memory_reinforcement",
             "loom.memory_usage_totals",

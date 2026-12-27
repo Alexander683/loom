@@ -15,19 +15,27 @@ The `decision_mining` worker mines a source's documents newest said time first. 
 (a chat, an issue or an email thread) waits the source's quiet period after its last
 message, so a conversation still going is mined once it settles; a machine-authored
 document is never mined.
+
+A source's mining options narrow what it mines (`not_mined_for`): a selection names the
+containers mined by field, a chat source's channels and a tracker's or a code host's
+projects and labels as its documents name them, and exclusion rules keep out a document
+holding one of a facet's values. Each source also spends within a daily budget; a
+document left waiting for it is queued, never dropped.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.core.ifc import machine_authored as machine_author
-from server.knowledge.domain import rolling
+from server.knowledge.domain import rolling, slack
+from server.knowledge.domain.kinds import github, linear
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
-from server.knowledge.domain.source_controls import mining_switch
+from server.knowledge.domain.source_controls import MiningOptions, mining_switch
 from server.knowledge.domain.sources import (
+    CHAT_KIND,
     NAMESPACE_ACCESS,
     KnowledgeSource,
     is_assigned,
@@ -40,6 +48,10 @@ from server.memory.domain import lineage
 # mines in its sync pass and its controls write drops the mining options
 # (schemas/migrations/468_decision_mining.sql).
 DECISION_MINING_MIGRATION: Final = 468
+# The migration that creates loom.decision_mining_spend: an update writes a source's
+# mining options only once every live process runs it, since an older one mines with no
+# budget or selection (schemas/migrations/469_decision_mining_spend.sql).
+MINING_SPEND_MIGRATION: Final = 469
 # The origins whose documents are threads that wait the quiet period.
 THREAD_ORIGINS: Final = frozenset({"chat", "email", "issue"})
 # The `ingested_format` of a document the store wrote from another one: a meeting's
@@ -57,6 +69,23 @@ ROLLING_NOT_MINED: Final = (
 # to the last.
 FIRST_WAIT_S: Final = 60  # not a setting: an embedding lag is seconds to minutes
 LAST_WAIT_S: Final = 1800  # not a setting: a backfill lag may take hours
+
+
+# Why a row waits in state `queued`: its source spent its daily budget, or the budget is 0.
+QUEUED_SPENT: Final = "budget"
+QUEUED_PAUSED: Final = "paused"
+# Why a row is skipped by its source's mining options.
+NOT_SELECTED: Final = "not_selected"
+EXCLUDED: Final = "excluded"
+# The container fields a selection names, each with the native kinds whose documents name
+# its containers and how: a chat document by the channel id its address holds (''), a
+# tracker's or a code host's by its kind tags of that prefix (a project's name, a
+# repository's owner/name, a label's name).
+SELECT_FIELDS: Final[Mapping[str, Mapping[str, str]]] = {
+    "channels": {CHAT_KIND: ""},
+    "projects": {"linear": linear.PROJECT_TAG, "github": github.REPOSITORY_TAG},
+    "labels": {"linear": linear.LABEL_TAG, "github": github.LABEL_TAG},
+}
 
 
 def refusal(src: KnowledgeSource) -> str:
@@ -138,3 +167,43 @@ def wait_s(waits: int) -> int:
     """The wait before a document that already waited `waits` times at its revision is
     chosen again."""
     return min(FIRST_WAIT_S << min(waits, 16), LAST_WAIT_S)
+
+
+def select_fields(src: KnowledgeSource) -> frozenset[str]:
+    """The fields a selection of `src`'s documents may name: those its kind's documents
+    carry, for a native source; none for another, whose documents a worker writes."""
+    if not served(src):
+        return frozenset()
+    return frozenset(f for f, kinds in SELECT_FIELDS.items() if src.kind in kinds)
+
+
+def containers(field: str, kind: str, uri: str, tags: Iterable[str]) -> frozenset[str]:
+    """The containers of `field` a document of a `kind` source at `uri` with `tags` names;
+    none for a field the kind does not carry."""
+    prefix = SELECT_FIELDS.get(field, {}).get(kind)
+    if prefix is None:
+        return frozenset()
+    if not prefix:
+        return frozenset({slack.channel_of(uri)} - {""})
+    return frozenset(t[len(prefix) :] for t in tags if t.startswith(prefix))
+
+
+def not_mined_for(
+    options: MiningOptions,
+    kind: str,
+    uri: str,
+    tags: Iterable[str],
+    facets: Mapping[str, Sequence[str]],
+) -> str:
+    """Why `options` keep a document of a `kind` source from being mined: NOT_SELECTED when
+    a field the selection names lists none of the containers the document names (each
+    field named must match), EXCLUDED when it holds a value an exclusion rule lists for
+    its facet (`facets`: the document's values by facet); '' when it is mined."""
+    kept = list(tags)
+    for name, wanted in options.select.items():
+        if not wanted & containers(name, kind, uri, kept):
+            return NOT_SELECTED
+    for facet, values in options.exclude:
+        if values.intersection(facets.get(facet, ())):
+            return EXCLUDED
+    return ""

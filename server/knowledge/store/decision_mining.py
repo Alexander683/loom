@@ -18,6 +18,7 @@ from typing import Any, Final
 from server.core import governance_journal
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.knowledge.domain.mining import QUEUED_SPENT
 
 TABLE: Final = "loom.decision_mining"
 # The states of a row not settled at its revision: chosen once ripe.
@@ -33,6 +34,10 @@ _OPEN = "state IN ('pending', 'queued', 'waiting')"
 # A chat document waiting for its channel's notice, or for the channel's entry: not counted
 # as pending, since it may not be mined yet.
 _HELD = "(state = 'waiting' AND reason IN ('pending_notice', 'no_entry'))"
+# The version of a row a statement writes again from the stored one: past it, and past
+# the version the caller read the clock for. The stored rows are filtered in an inner
+# query, so a replaced column never stands for the stored one in the filter.
+_NEXT_VERSION = "greatest(version + 1, {v:UInt64}) AS version"
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +153,8 @@ class Counts:
     # entry of their channel (`no_entry`).
     held_notice: int = 0
     held_no_entry: int = 0
+    # Documents waiting for the source's daily mining budget: counted in `pending`.
+    queued: int = 0
 
 
 async def counts(
@@ -164,7 +171,8 @@ async def counts(
         "argMaxIf(reason, version, reason != '' AND "
         f"({_OPEN} OR state = 'failed')) AS newest_reason, "
         "countIf(state = 'waiting' AND reason = 'pending_notice') AS held_notice, "
-        "countIf(state = 'waiting' AND reason = 'no_entry') AS held_no_entry "
+        "countIf(state = 'waiting' AND reason = 'no_entry') AS held_no_entry, "
+        "countIf(state = 'queued') AS queued "
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND source_id IN {{ids:Array(UUID)}} "
         "GROUP BY source_id",
         {"org": org, "ids": sorted(set(source_ids))},
@@ -178,9 +186,89 @@ async def counts(
             reason=str(r["newest_reason"]),
             held_notice=int(r["held_notice"]),
             held_no_entry=int(r["held_no_entry"]),
+            queued=int(r["queued"]),
         )
         for r in rows
     }
+
+
+async def queued_counts(
+    org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """source id -> its documents waiting for its daily mining budget, for each of
+    `source_ids` with any: one statement for every source."""
+    if not source_ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT toString(source_id) AS sid, count() AS n FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND source_id IN {ids:Array(UUID)} AND state = 'queued' "
+        "GROUP BY source_id",
+        {"org": org, "ids": sorted(set(source_ids))},
+    )
+    return {str(r["sid"]): int(r["n"]) for r in rows}
+
+
+async def queued_past(
+    org: str, source_ids: Sequence[str], before: datetime, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The sources of `source_ids` with a document queued by a spent budget since before
+    `before`: one statement for every source. A row's version is its write's wall clock in
+    nanoseconds, and a queued row is not written again while it stays queued, so its
+    version is when it was queued; `ripe_at` is not, since a backlog's documents were ripe
+    long before a budget queued them. A source paused at a budget of 0 waits on purpose
+    and is not one."""
+    if not source_ids:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT toString(source_id) AS sid FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND source_id IN {ids:Array(UUID)} "
+        "AND state = 'queued' AND reason = {spent:String} "
+        "GROUP BY source_id HAVING min(version) < {before:UInt64} "
+        "ORDER BY sid",
+        {
+            "org": org,
+            "ids": sorted(set(source_ids)),
+            "spent": QUEUED_SPENT,
+            "before": int(before.timestamp() * 1_000_000) * 1_000,
+        },
+    )
+    return [str(r["sid"]) for r in rows]
+
+
+async def queue_ripe(
+    org: str,
+    source_id: str,
+    now: datetime,
+    reason: str,
+    version: int,
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Queue every pending row of the source that is ripe at `now`, for `reason`: one
+    statement that writes each such row again whole, every column a later build added
+    included, its version past the stored one."""
+    await (ch or _default_client()).execute(
+        f"INSERT INTO {TABLE} SELECT * REPLACE ('queued' AS state, {{reason:String}} AS reason, "
+        f"{_NEXT_VERSION}) FROM (SELECT * FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND source_id = {sid:UUID} AND state = 'pending' "
+        "AND ripe_at <= {now:DateTime64(3, 'UTC')})",
+        params={"org": org, "sid": source_id, "now": now, "reason": reason, "v": version},
+    )
+
+
+async def reopen(
+    org: str, source_id: str, reasons: Sequence[str], version: int, *, ch: _CHClient | None = None
+) -> None:
+    """Make pending again every row of the source skipped for one of `reasons`, so its
+    next choice judges it by the options it then holds: one statement that writes each such
+    row again whole, its version past the stored one."""
+    await (ch or _default_client()).execute(
+        f"INSERT INTO {TABLE} SELECT * REPLACE ('pending' AS state, '' AS reason, "
+        f"{_NEXT_VERSION}) FROM (SELECT * FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND source_id = {sid:UUID} AND state = 'skipped' "
+        "AND reason IN {reasons:Array(String)})",
+        params={"org": org, "sid": source_id, "reasons": sorted(set(reasons)), "v": version},
+    )
 
 
 async def forget(
@@ -206,6 +294,10 @@ __all__ = [
     "MiningRow",
     "counts",
     "forget",
+    "queue_ripe",
+    "queued_counts",
+    "queued_past",
+    "reopen",
     "rows_of",
     "ripe_batch",
     "write",

@@ -126,8 +126,46 @@ class _Table:
                     mined=sum(r.state == "mined" for r in rows),
                     held_notice=sum(r.reason == "pending_notice" for r in rows),
                     held_no_entry=sum(r.reason == "no_entry" for r in rows),
+                    queued=sum(r.state == "queued" for r in rows),
                 )
         return out
+
+    def _rewrite(self, org: str, sid: str, match: Any, version: int, **change: Any) -> None:
+        for key, r in list(self.rows.items()):
+            if key[:2] == (org, sid) and match(r):
+                self.rows[key] = dataclasses.replace(
+                    r, version=max(r.version + 1, version), **change
+                )
+
+    async def queue_ripe(
+        self, org: str, sid: str, now: datetime, reason: str, version: int, **_: Any
+    ) -> None:
+        self._rewrite(
+            org,
+            sid,
+            lambda r: r.state == "pending" and r.ripe_at <= now,
+            version,
+            state="queued",
+            reason=reason,
+        )
+
+    async def reopen(self, org: str, sid: str, reasons: Any, version: int, **_: Any) -> None:
+        self._rewrite(
+            org,
+            sid,
+            lambda r: r.state == "skipped" and r.reason in reasons,
+            version,
+            state="pending",
+            reason="",
+        )
+
+    async def queued_past(self, org: str, ids: Any, before: datetime, **_: Any) -> list[str]:
+        cut = int(before.timestamp() * 1_000_000) * 1_000
+        oldest: dict[str, int] = {}
+        for (o, sid, *_k), r in self.rows.items():
+            if o == org and sid in ids and (r.state, r.reason) == ("queued", mining.QUEUED_SPENT):
+                oldest[sid] = min(oldest.get(sid, r.version), r.version)
+        return sorted(sid for sid, v in oldest.items() if v < cut)
 
     def of(self, uri: str, source_id: str = DECKS) -> MiningRow:
         return self.rows[(ORG, source_id, NS, uri)]
@@ -159,6 +197,18 @@ class _World:
         self.running = 0
         self.most = 0
         self.gate: asyncio.Event | None = None
+        # What each document's run spends, as its calls' accumulator totals it.
+        self.doc_usd = 0.0
+        # (org, namespace, source id, kind, usd, calls, day) for each spend row written.
+        self.spend: list[tuple[str, str, str, str, float, int, Any]] = []
+        self.spend_fails: Exception | None = None
+        self.spend_reads: list[tuple[Any, list[tuple[str, str]]]] = []
+        # (document namespace, address) -> facet -> values.
+        self.facets: dict[tuple[str, str], dict[str, list[str]]] = {}
+        self.facet_reads: list[str] = []
+        self.pass_counts: dict[str, int] = {}
+        # How far the clock the pass reads is past the wall clock.
+        self.shift = timedelta(0)
 
     def write(
         self,
@@ -320,6 +370,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             if w.gate is not None:
                 await w.gate.wait()
             cost_accumulator.report_llm("m", 10, 5)
+            if w.doc_usd:
+                cost_accumulator.report_charge("m", w.doc_usd)
         finally:
             w.running -= 1
         answer = w.answer
@@ -340,6 +392,28 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def after_mined(*a: Any) -> None:
         return None
+
+    async def spend_today(org: str, keys: Any, day: Any, **_: Any) -> dict[str, float]:
+        w.spend_reads.append((day, sorted(keys)))
+        out: dict[str, float] = {}
+        for o, ns, sid, kind, usd, _calls, d in w.spend:
+            if (o, d) == (org, day) and (ns, sid) in keys and kind in dm.mining_spend.BUDGETED:
+                out[sid] = out.get(sid, 0.0) + usd
+        return out
+
+    async def spend_add(
+        org: str, ns: str, sid: str, kind: str, usd: float, calls: int, day: Any, **_: Any
+    ) -> None:
+        if w.spend_fails is not None:
+            raise w.spend_fails
+        w.spend.append((org, ns, sid, kind, usd, calls, day))
+
+    async def items_facets(org: str, items: Any, *, limit: int, field: str, **_: Any) -> Any:
+        w.facet_reads.append(field)
+        return {i: {field: w.facets[i][field]} for i in items if field in w.facets.get(i, {})}
+
+    def pass_count(gauge: str, n: int) -> None:
+        w.pass_counts[gauge] = n
 
     store = dm.source_store
     for target, name, fn in [
@@ -362,6 +436,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (mining_store, "ripe_batch", w.table.ripe_batch),
         (mining_store, "forget", w.table.forget),
         (mining_store, "counts", w.table.counts),
+        (mining_store, "queue_ripe", w.table.queue_ripe),
+        (mining_store, "reopen", w.table.reopen),
+        (mining_store, "queued_past", w.table.queued_past),
+        (dm.mining_spend, "today", spend_today),
+        (dm.mining_spend, "add", spend_add),
+        (dm.document_facets, "items_facets", items_facets),
+        (dm.metrics_gauges, "set_pass_count", pass_count),
+        (dm, "utc_now", lambda: datetime.now(UTC) + w.shift),
         (source_ops, "sources_lease", sources_lease),
         (source_ops, "current_native_source", current),
         (slack_sources, "follow_states", follow),

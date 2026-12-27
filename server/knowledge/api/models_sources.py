@@ -64,6 +64,8 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.facets import FIELD_PATTERN as FACET_FIELD_PATTERN
+from server.knowledge.domain.facets import VALUE_CHARS_MAX as FACET_VALUE_CHARS_MAX
 from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
 from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND,
@@ -2382,6 +2384,9 @@ class KnowledgeSourceSync(BaseModel):
     # Documents whose stored revision is not yet mined for decisions: waiting to be mined,
     # a thread's quiet period included, and not held for their chat channel's notice.
     pending_extract: int = 0
+    # Of `pending_extract`, the documents queued for the source's daily mining budget:
+    # mined from the next UTC day once it is spent, or while it is 0, after it is raised.
+    mining_queued: int = 0
     # When the source's documents were last mined for decisions, ISO UTC; '' = never.
     last_extracted_at: str = ""
     # Documents mined at their stored revision, each with or without a decision.
@@ -2397,7 +2402,9 @@ class KnowledgeSourceSync(BaseModel):
     # too_large_for_pass (it ran out of a whole pass's read time) or failed:<error>; or why
     # documents wait: not_searchable (their chunks are not searchable yet),
     # pending_notice or no_entry (a chat channel's members were not told that a model
-    # reads it), over_cap, switched_off, switch_unread, no_model or held. '' when none.
+    # reads it), over_cap, switched_off, switch_unread, no_model or held; or why documents
+    # are queued: budget (the source's daily mining budget is spent) or paused (it is 0).
+    # '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -3712,6 +3719,107 @@ class UnfurlInput(ClosedModel):
     )
 
 
+MINING_SELECT_VALUES_MAX = 100  # not a setting: the wire contract, per field
+MINING_EXCLUDE_RULES_MAX = 20  # not a setting: the wire contract
+MINING_EXCLUDE_VALUES_MAX = 100  # not a setting: the wire contract, per rule
+_SelectValue = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+_SelectValues = Annotated[
+    list[_SelectValue], Field(min_length=1, max_length=MINING_SELECT_VALUES_MAX)
+]
+_FacetValue = Annotated[str, StringConstraints(min_length=1, max_length=FACET_VALUE_CHARS_MAX)]
+
+
+class KnowledgeSourceMiningSelect(ClosedModel):
+    """The containers whose documents are mined, by field: a document is mined only when,
+    for every field named, it is in one of the containers listed. Each value is matched
+    exactly as the source's items name it. A field the source's kind does not carry is
+    refused (422 `mining_select_field`)."""
+
+    channels: _SelectValues | None = Field(
+        None, description="Slack only: channel ids, as the source's items name them (C024BE91L)."
+    )
+    projects: _SelectValues | None = Field(
+        None,
+        description="Linear: project names; GitHub: repositories, as owner/name.",
+    )
+    labels: _SelectValues | None = Field(
+        None, description="Linear and GitHub: label names; a document with any of them matches."
+    )
+
+    @model_validator(mode="after")
+    def _names_a_field(self) -> KnowledgeSourceMiningSelect:
+        if all(getattr(self, f) is None for f in type(self).model_fields):
+            raise ValueError(
+                'select names at least one field; send reset: ["select"] to mine every container'
+            )
+        return self
+
+
+class KnowledgeSourceMiningExclusion(ClosedModel):
+    """A document holding any of `values` for its facet `facet` is not mined."""
+
+    facet: str = Field(pattern=FACET_FIELD_PATTERN, description="A facet field of the source.")
+    values: list[_FacetValue] = Field(
+        min_length=1,
+        max_length=MINING_EXCLUDE_VALUES_MAX,
+        description="Facet values, each matched exactly as stored.",
+    )
+
+
+class KnowledgeSourceMiningOptions(ClosedModel):
+    """A source's decision mining options. Only what is sent changes: a field absent or
+    null keeps its stored value, a value replaces it (`select` and `exclude` whole), and a
+    field named in `reset` goes back to the deployment's default (`daily_budget_usd`,
+    `quiet_period_s`) or to none (`select`: every container is mined; `exclude`: nothing is
+    excluded). A field both sent and named in `reset` is refused (422
+    `mining_reset_conflict`)."""
+
+    daily_budget_usd: float | None = Field(
+        None,
+        ge=0,
+        le=100_000,
+        description="USD the source's mining may spend in a UTC day, its model calls and "
+        "their lineage checks counted together; a document started under it finishes. Once "
+        "spent, the source's documents are queued and mined from the next UTC day, none "
+        "dropped. 0 pauses mining; reset takes "
+        "knowledge_source_mining_daily_budget_usd.",
+    )
+    quiet_period_s: int | None = Field(
+        None,
+        ge=0,
+        le=604_800,
+        description="Seconds a chat, issue or email thread waits after its last message "
+        "before it is mined; reset takes knowledge_mining_quiet_period_seconds.",
+    )
+    select: KnowledgeSourceMiningSelect | None = Field(
+        None, description="Only these containers' documents are mined; unset mines every one."
+    )
+    exclude: list[KnowledgeSourceMiningExclusion] | None = Field(
+        None,
+        max_length=MINING_EXCLUDE_RULES_MAX,
+        description="Facet rules: a document any rule matches is not mined. The rules apply "
+        "from each document's next mining; decisions already mined stay.",
+    )
+    reset: list[Literal["daily_budget_usd", "quiet_period_s", "select", "exclude"]] = Field(
+        default_factory=list,
+        max_length=4,
+        description="Fields set back to the deployment's default, or to none.",
+    )
+
+    @field_validator("exclude")
+    @classmethod
+    def _no_empty_exclude(
+        cls, v: list[KnowledgeSourceMiningExclusion] | None
+    ) -> list[KnowledgeSourceMiningExclusion] | None:
+        if v is not None and not v:
+            raise ValueError('send reset: ["exclude"] to clear the exclusions')
+        return v
+
+    def sent(self) -> dict[str, Any]:
+        """The fields sent with a value, as stored."""
+        return self.model_dump(exclude={"reset"}, exclude_none=True)
+
+
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     """Add items to a registered document source or remove them, change a gdrive source's
     file kinds, turn a source's decision mining on or off (`mine_decisions`; for a source
@@ -3841,8 +3949,18 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "mined. Default unchanged; false stops mining from the next document and leaves the "
         "decisions already mined; true is refused (BAD_CONFIG) for a mirrored source and a "
         "rolling gdrive source. For a source assigned to a worker it is sent with no other "
-        "change, by a namespace admin, and answers 503 rollout_incomplete until every Loom "
-        "process mines with the decision mining worker.",
+        "change but `mining`, by a namespace admin, and answers 503 rollout_incomplete until "
+        "every Loom process mines with the decision mining worker.",
+    )
+    mining: KnowledgeSourceMiningOptions | None = Field(
+        None,
+        description="The source's decision mining options: its daily budget, quiet period, "
+        "the containers mined and the facet rules that exclude documents. Only the fields "
+        "sent change. Sent with no other change but `mine_decisions` on a source assigned to "
+        "a worker, by a namespace admin, for a source that may mine (BAD_CONFIG otherwise); "
+        "503 rollout_incomplete until every Loom process mines with a budget. A changed "
+        "selection or exclusion judges again, at their next mining, the documents the old "
+        "ones left out.",
     )
     paused: bool | None = Field(
         None,

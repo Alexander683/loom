@@ -1536,6 +1536,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -2779,6 +2787,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -3860,6 +3876,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -4777,6 +4801,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {
@@ -6131,6 +6163,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {
@@ -8187,6 +8227,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {
@@ -16725,6 +16773,14 @@
       "string"
      ]
     },
+    "history_coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "history_coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -19734,6 +19790,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "items[].history_coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "items[].history_coverage.sources[].mode": {
@@ -25465,6 +25529,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -27092,6 +27164,14 @@
       "string"
      ]
     },
+    "calls[].coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "calls[].coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -28045,6 +28125,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "calls[].parts[].coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "calls[].parts[].coverage.sources[].mode": {
@@ -29013,6 +29101,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {
@@ -32996,6 +33092,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -36865,6 +36969,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -38838,6 +38950,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {
@@ -41144,6 +41264,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {

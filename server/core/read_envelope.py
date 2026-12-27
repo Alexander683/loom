@@ -452,6 +452,9 @@ class SourceCoverage(_NullsLeftOut):
     last_synced_at: datetime | None = None
     # Seconds the source may lag before it reads `behind`.
     lag_bound_s: int | None = Field(default=None, ge=0)
+    # Documents of the source whose decisions wait for its daily mining budget: mined from
+    # the next UTC day, none dropped. Left out when none wait.
+    mining_queued: int | None = Field(default=None, ge=1)
 
 
 # The keys a past-time block has always dumped, in their order; `as_of`,

@@ -132,6 +132,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceKindOptions,
     KnowledgeSourceListInput,
     KnowledgeSourceListOutput,
+    KnowledgeSourceMiningOptions,
     KnowledgeSourceMissingScope,
     KnowledgeSourceParsedLink,
     KnowledgeSourceParseLinksInput,
@@ -4328,9 +4329,12 @@ async def _update(
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED), and of a
         # native source as a change of its own (`paused_alone`).
         return await _set_paused(src, input, input.paused)
-    # Before the worker check: an assigned source's switch is its own change.
-    if domain.is_assigned(src) and domain.changed_fields(input) == {"mine_decisions"}:
-        return await _set_mining(src, input, bool(input.mine_decisions))
+    # Before the worker check: a source's mining options, and an assigned source's switch,
+    # are their own change.
+    if input.mining is not None or (
+        domain.is_assigned(src) and domain.changed_fields(input) == {"mine_decisions"}
+    ):
+        return await _set_mining(src, input)
     _require_mined(src, input.mine_decisions, input.kind_options)
     _require_native(src)
     if input.repo is not None and not domain.served(src):
@@ -5357,35 +5361,80 @@ def _require_mined(
         raise BadConfigError(why, reason="mine_decisions")
 
 
+# What a mining update may send: an assigned source's switch lives beside its options.
+_MINING_FIELDS = frozenset({"mine_decisions", "mining"})
+
+
 async def _set_mining(
-    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, on: bool
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Turn mining on or off for a source assigned to a worker subject, sent with no other
-    change, for a namespace administrator. Its switch lives in the source's controls row
-    (`mining_json`), since every assignment rewrites its registration row's options: written
-    under the sources lease with its other controls and mining options carried, once every
-    live process runs DECISION_MINING_MIGRATION (503 `rollout_incomplete` before: an older
-    build's controls write would drop it); a value the source holds writes nothing. Turning
-    it on is refused for a source whose documents are never mined (`mining.refusal`)."""
+    """Set a source's mining options (`mining`, merged into the stored ones by
+    `merge_mining`) and, for a source assigned to a worker subject, turn its mining on or
+    off, sent with no other change, for a namespace administrator. Both live in the
+    source's controls row (`mining_json`), since every assignment rewrites its
+    registration row's options: written under the sources lease with its other controls
+    and every stored mining key it does not change carried, once every live process runs
+    DECISION_MINING_MIGRATION, and for options MINING_SPEND_MIGRATION (503
+    `rollout_incomplete` before: an older build mines without them, and its controls write
+    drops them); what the source holds writes nothing. Turning mining on, or setting
+    options, is refused for a source whose documents are never mined (`mining.refusal`). A
+    changed selection or exclusion makes the documents the stored ones skipped pending
+    again, so their next choice judges them by the new ones."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    _require_mined(src, on, None)
+    domain.changed_alone(
+        input, _MINING_FIELDS if domain.is_assigned(src) else {"mining"}, reason="mining_alone"
+    )
+    sent = input.mining
+    _require_mined(src, bool(input.mine_decisions) or sent is not None, None)
+    if sent is not None:
+        _require_select_fields(src, sent)
     await require_source_admin(input.org, input.namespace)
-    await source_controls.require_controls_fleet(assigned=True)
+    await source_controls.require_controls_fleet(assigned=domain.is_assigned(src))
     await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
+    if sent is not None:
+        await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
         stored = await source_controls.stored_controls(fresh)
-        options = controls_domain.mining_options(stored.controls.mining_json)
-        if controls_domain.mining_switch(stored.controls.mining_json) != on:
-            value = json.dumps({**options, "mine_decisions": on}, sort_keys=True)
+        before = controls_domain.mining_options(stored.controls.mining_json)
+        after = before
+        if sent is not None:
+            after = controls_domain.merge_mining(before, sent.sent(), sent.reset)
+        if input.mine_decisions is not None:
+            after = {**after, "mine_decisions": input.mine_decisions}
+        if after != before:
             await source_controls.write_controls(
                 fresh,
-                dataclasses.replace(stored.controls, mining_json=value),
+                dataclasses.replace(stored.controls, mining_json=json.dumps(after, sort_keys=True)),
                 actor=writer_actor(),
                 raw_scope=stored.raw_scope,
             )
+            if any(before.get(f) != after.get(f) for f in ("select", "exclude")):
+                await mining_store.reopen(
+                    fresh.org,
+                    fresh.source_id,
+                    (mining.NOT_SELECTED, mining.EXCLUDED),
+                    time.time_ns(),
+                )
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+def _require_select_fields(src: KnowledgeSource, sent: KnowledgeSourceMiningOptions) -> None:
+    """Refuse a selection naming a field the source's documents do not carry (422
+    `mining_select_field`): no document of it could match."""
+    if sent.select is None:
+        return
+    allowed = mining.select_fields(src)
+    named = sorted(f for f in type(sent.select).model_fields if getattr(sent.select, f) is not None)
+    if wrong := [f for f in named if f not in allowed]:
+        takes = ", ".join(sorted(allowed)) or "no field"
+        raise ValidationError(
+            f"mining.select: a {src.kind} source's documents carry no {', '.join(wrong)}; "
+            f"it takes {takes}",
+            reason="mining_select_field",
+            fields=[f"mining.select.{f}" for f in wrong],
+        )
 
 
 def _mines(src: KnowledgeSource, view: GovernanceView | None) -> bool:
@@ -5413,6 +5462,7 @@ async def _fill_mining(
         c = counts.get(s.source_id) or mining_store.Counts()
         e.sync.pending_extract = c.pending
         e.sync.extract_error = c.reason
+        e.sync.mining_queued = c.queued
         e.sync.extracted = c.mined
         e.sync.unextracted = c.failed
         e.sync.last_extracted_at = _iso(c.last_mined_at)

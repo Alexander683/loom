@@ -4827,6 +4827,13 @@
           "type": "integer",
           "description": "Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
         },
+        "knowledge_mining_queue_alert_days": {
+          "default": 3,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a source's oldest document queued for its spent mining budget may wait before LoomDecisionMiningBudgetSpent fires: the worker compares each source's oldest queued document with it and publishes the count, so the alert rule reads no setting."
+        },
         "knowledge_mining_quiet_period_seconds": {
           "default": 21600,
           "maximum": 604800,
@@ -5194,6 +5201,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. No upper bound: a sync turn's reads of a source's stored copies are linear in them. `settings.set` refuses a value above 200,000 until every live process runs this release, and until then a repository's documents read such a value as 50,000. A repository's checked-in documents and a source assigned to a worker stay at most 200,000 whatever the value."
+        },
+        "knowledge_source_mining_daily_budget_usd": {
+          "default": 25.0,
+          "maximum": 100000.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "USD a source's decision mining may spend in a UTC day, counted over the extraction's and the lineage's model calls; a source's own mining option overrides it. A spent budget queues the source's documents for the next day and drops none; 0 pauses mining. The namespace's cap share and the org's quota still apply."
         },
         "knowledge_source_mirror_documents_per_pass": {
           "default": 40,

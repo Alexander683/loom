@@ -4291,6 +4291,17 @@ class KnowledgeSettings(BaseModel):
     knowledge_mining_quiet_period_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=0, le=604_800
     )
+    # USD a source's decision mining may spend in a UTC day, counted over the extraction's
+    # and the lineage's model calls; a source's own mining option overrides it. A spent
+    # budget queues the source's documents for the next day and drops none; 0 pauses
+    # mining. The namespace's cap share and the org's quota still apply.
+    knowledge_source_mining_daily_budget_usd: Annotated[float, LIVE] = Field(
+        default=25.0, ge=0.0, le=100_000.0
+    )
+    # Days a source's oldest document queued for its spent mining budget may wait before
+    # LoomDecisionMiningBudgetSpent fires: the worker compares each source's oldest queued
+    # document with it and publishes the count, so the alert rule reads no setting.
+    knowledge_mining_queue_alert_days: Annotated[int, LIVE] = Field(default=3, ge=1, le=30)
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
