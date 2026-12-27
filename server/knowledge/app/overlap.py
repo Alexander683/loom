@@ -25,7 +25,7 @@ from server.core.logging_config import log_value
 from server.knowledge.api.models_sources import KnowledgeSourceOverlap
 from server.knowledge.app import source_covering
 from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
+    MIRROR_ACCESS,
     KnowledgeSource,
     copy_tag,
     mirror_uri_suffix,
@@ -65,7 +65,7 @@ async def after_turn(src: KnowledgeSource, turn: Any, *, deadline: float) -> Non
         others = [r for r in found if r.source_id != src.source_id][:MAX_REGISTRATIONS]
         with sequential_reads():
             homes = await source_covering.live_homes(
-                src.org, (r.namespace for r in others if r.access == MIRRORED_ACCESS)
+                src.org, (r.namespace for r in others if r.access in MIRROR_ACCESS)
             )
         counts: dict[str, int] = {}
         for other in others:
@@ -82,9 +82,9 @@ async def after_turn(src: KnowledgeSource, turn: Any, *, deadline: float) -> Non
 
 def _copies(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:
     """Where `src`'s live copies are and how its addresses end: its namespace, or for a
-    mirrored source `mirror`, its namespace's mirror; None for a mirrored one whose
-    mirror is not known."""
-    if src.access != MIRRORED_ACCESS:
+    source whose copies live in the mirror (`MIRROR_ACCESS`) `mirror`, its namespace's
+    mirror; None for such a source whose mirror is not known."""
+    if src.access not in MIRROR_ACCESS:
         return documents.CopySet(src.namespace, copy_tag(src), "")
     if not mirror:
         return None
