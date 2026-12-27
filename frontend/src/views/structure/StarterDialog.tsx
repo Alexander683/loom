@@ -99,8 +99,8 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * vocabularies Loom ships (`namespace.list_ontology_starters`), the latest version of each,
  * one picked and planned against the namespace (`namespace.plan_ontology` with `starter`),
  * and the review table with a checkbox per term to add. A refused term starts unticked and
- * locked, so it never holds Add back, and "1 refused: show it" applies the Refused chip and
- * focuses the first refused row; Add applies the ticked terms (`only`) with the plan's
+ * locked, so it never holds Add back, and "1 refused: show it" ("{n} refused: show them")
+ * applies the Refused chip and focuses the first refused row; Add applies the ticked terms (`only`) with the plan's
  * `expect`, and a term the apply refuses comes back in the table as refused, unticked and
  * locked, for the next Add to leave out. "Add as" Accepted or Pending plans again, since a
  * pending term changes nothing until it is accepted, and the table and Add are hidden until

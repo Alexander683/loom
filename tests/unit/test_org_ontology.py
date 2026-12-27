@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
 from server.core.errors import ValidationError
@@ -145,7 +146,7 @@ _ORG_INPUTS: dict[str, tuple[frozenset[str], frozenset[str], bool]] = {
     "org.list_ontology": (frozenset({"origin", "counts"}), frozenset({"with_reach"}), True),
     "org.set_inherited_ontology": (
         frozenset({"if_match_inherited_sha256"}),
-        frozenset({"action"}),
+        frozenset({"action", "dry_run"}),
         False,
     ),
     "org.export_ontology": (frozenset(), frozenset(), True),
@@ -512,7 +513,7 @@ async def test_a_reach_links_only_the_namespaces_the_caller_reads(
 _ORG_DECLARED = {
     "org.register_ontology": {"dry_run", "if_match_sha256", "code_refs", "entity"},
     "org.list_ontology": {"with_reach"},
-    "org.set_inherited_ontology": {"action"},
+    "org.set_inherited_ontology": {"action", "dry_run"},
 }
 
 
@@ -553,6 +554,14 @@ def test_an_org_register_field_it_words_itself_keeps_its_twin_s_bounds(field: st
     mine = models.OrgRegisterOntologyInput.model_json_schema()["properties"][field]
     theirs = NamespaceRegisterOntologyInput.model_json_schema()["properties"][field]
     assert {k: v for k, v in mine.items() if k != "description"} == theirs
+
+
+@pytest.mark.parametrize(
+    "model", [models.OrgRegisterOntologyInput, models.OrgSetInheritedOntologyInput]
+)
+def test_an_org_dry_run_names_the_reach_it_answers(model: type[BaseModel]) -> None:
+    """Fails when an org op's dry_run meaning leaves out the `reach` its dry run answers."""
+    assert "reach" in model.model_fields["dry_run"].description
 
 
 def test_the_org_register_s_precondition_names_the_org_s_list() -> None:

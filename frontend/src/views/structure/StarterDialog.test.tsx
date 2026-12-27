@@ -1,7 +1,8 @@
 /**
  * Settings → Structure → More → Add starter vocabulary: the starters listed with their
  * words, the picked one planned, a refused term unticked and locked so "Add 11 terms"
- * stays available, "1 refused: show it" applying its chip and focusing the refused row, the
+ * stays available, "1 refused: show it" ("{n} refused: show them") applying its chip and
+ * focusing the refused row, the
  * ticks sent as `only` with Add as, a pick and a re-plan on Add as
  * that leave the focus on their radio and a Retry that moves it to the summary, no Add
  * while the plan of a new Add as has not answered, only the latest plan's answer shown,
