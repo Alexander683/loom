@@ -317,6 +317,9 @@ class HarborReporting(unittest.TestCase):
             "The per-attempt budget cap ended 2 coding session(s).",
             (self.root / "reports/COMPARISON.md").read_text(),
         )
+        pages = self.root / "reports/attempts"
+        self.assertIn("budget cap ended this session", (pages / "attempt-00.md").read_text())
+        self.assertNotIn("budget cap", (pages / "attempt-01.md").read_text())
 
     def test_partial_reports_keep_expected_counts_and_null_cells(self):
         self.add(4)

@@ -628,6 +628,11 @@ def _generate(
                     "Loom provider cost (USD) "
                     f"{_number(record.get('loom_provider_cost_usd'), 7)}.\n\n"
                 )
+                if record.get("budget_stopped") is True:
+                    text += (
+                        "The per-attempt budget cap ended this session; its session token totals "
+                        "are unknown, and a request it left unrun is not counted.\n\n"
+                    )
                 text += (
                     " · ".join(f"[{key}]({value})" for key, value in item["links"].items()) + "\n"
                 )
