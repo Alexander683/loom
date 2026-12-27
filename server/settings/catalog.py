@@ -8946,8 +8946,9 @@ class StorageSettings(BaseModel):
     # also leave. A change of N can leave out or count again credits between the two
     # windows' starts until the larger N has passed, never below zero.
     retention_memory_usage_events_days: int = 0
-    # Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's longest
-    # `served_to` window) to 3,650. Applied by the retention pass.
+    # Days both receipt tables, and the citation credits read against them, keep a row, for
+    # every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied by the
+    # retention pass.
     retention_read_receipts_days: Annotated[int, LIVE] = Field(default=190, ge=90, le=3650)
     # The supervisor re-applies table TTLs from settings + namespace rows on
     # this timer as metadata changes (materialize_ttl_after_modify = 0). A manual
@@ -9856,7 +9857,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # erasure-ledger read per namespace whose erasure deletes the label (eight at once)
     # and one insert.
     "assistant.feedback.close": 400,
-    # A keyed read of the answer row, the labeler's checks and one insert.
+    # A keyed read of the answer row, the labeler's checks and one insert. A person's
+    # `correct` or `partly_correct` also reads, for each namespace whose items the answer
+    # cites (eight at once), a cached gate check, the withheld copies of the cited sources,
+    # their live heads and the cited memory rows.
     "assistant.feedback.submit": 400,
     "audit.list": 200,
     # A page of read receipts: the narrow columns of the months its window touches, and
