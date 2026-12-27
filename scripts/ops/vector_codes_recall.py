@@ -77,7 +77,12 @@ EXACT_SETTINGS: dict[str, Any] = {"vector_search_use_quantized_codes": 0}
 
 # How the census finds a site's table: a string literal, a module string constant, the
 # rows label's chunk table (`code_vector_table`), or a field of a record parameter, one
-# site per record of its class the module holds (`module record`).
+# site per record of its class the module holds at module level (`module record`). A
+# private function's table parameter is followed to each caller in its module, the site
+# named by the caller. The census reads a record's table from the module's own records,
+# so it fails when a server file builds one anywhere else: by calling its class, or by
+# `_replace` on a record's name or on a name annotated with its class. It does not see a
+# record copied through a name of no stated type.
 Resolution = Literal["literal", "module constant", "code_vector_table", "module record"]
 
 
@@ -359,6 +364,23 @@ CODED_READS: tuple[Read, ...] = (
         ),
         # the statement `candidates` sends, through the copy's record
         filter_from=("server/memory/store/vector_copy.py:_fact_candidates",),
+    ),
+    Read(
+        name="memory_copy_conflict",
+        file="server/memory/store/vector_copy.py",
+        function="value_rows",
+        table="loom.memory_ivf",
+        resolved="module constant",
+        final=False,
+        # a memory.set conflict read of 50 candidates asks the clusters for twice as many
+        # value rows (`memory_vector_leg._peer_count`), over a namespace whose memory
+        # method is `ivf`, at the multiplier the `ivf` build checked
+        limit=100,
+        multiplier=_MEMORY,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0 AND leg = 'value'"
+        ),
     ),
     Read(
         name="memory_chunk_copy",

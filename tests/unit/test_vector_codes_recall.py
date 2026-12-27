@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import importlib
 import json
 import re
@@ -953,25 +954,177 @@ def _own_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
     return [n for n in ast.walk(fn) if id(n) not in nested]
 
 
-def _record_tables(
-    rel: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, table: ast.Attribute
-) -> list[str]:
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _module_of(rel: str) -> Any:
+    return importlib.import_module(rel.removesuffix(".py").replace("/", "."))
+
+
+def _record_tables(rel: str, fn: _Function, table: ast.Attribute) -> list[str]:
     """The tables a call's `table=<parameter>.<field>` names: that field of each record of
     the parameter's annotated class that `rel` holds at module level. They are read from
     the imported module, since a record names its table through another module's
-    constant."""
+    constant. A record built anywhere else would go unseen, so none may be
+    (`_record_builds`)."""
     assert isinstance(table.value, ast.Name), f"{rel}:{fn.name} names no parameter's field"
     args = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
     annotated = {a.arg: a.annotation for a in args}
     record = annotated.get(table.value.id)
     assert isinstance(record, ast.Name), f"{rel}:{fn.name}: {table.value.id} names no record"
-    module = importlib.import_module(rel.removesuffix(".py").replace("/", "."))
+    module = _module_of(rel)
     of_class = getattr(module, record.id)
-    tables = sorted(
-        {str(getattr(v, table.attr)) for v in vars(module).values() if isinstance(v, of_class)}
-    )
-    assert tables, f"{rel} holds no {record.id} at module level"
-    return tables
+    held = {k: v for k, v in vars(module).items() if isinstance(v, of_class)}
+    assert held, f"{rel} holds no {record.id} at module level"
+    built = _record_builds(module.__name__, record.id, tuple(sorted(held)))
+    assert not built, f"a {record.id} is built outside {rel}'s module-level records: {built}"
+    return sorted({str(getattr(v, table.attr)) for v in held.values()})
+
+
+def _builds_in(
+    rel: str, tree: ast.Module, module: str, of_class: str, records: set[str]
+) -> list[str]:
+    """`rel:line` of each call in `tree` that builds a record of `of_class`, the class
+    `module` defines, other than the value of a module-level assignment in `module`
+    itself, which the module then holds: a call of the class or of its `_make`, or a
+    `_replace` or `dataclasses.replace` of one of `module`'s `records` or of a name
+    annotated with the class. A record copied through a name of no stated type is not
+    seen."""
+    parent, _, leaf = module.rpartition(".")
+    own = rel == module.replace(".", "/") + ".py"
+    classes, held, modules = ({of_class}, set(records), set()) if own else (set(), set(), set())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == module:
+            classes |= {a.asname or a.name for a in node.names if a.name == of_class}
+            held |= {a.asname or a.name for a in node.names if a.name in records}
+        elif isinstance(node, ast.ImportFrom) and node.module == parent:
+            modules |= {a.asname or a.name for a in node.names if a.name == leaf}
+        elif isinstance(node, ast.Import):
+            modules |= {a.asname or a.name for a in node.names if a.name == module}
+
+    def names(expr: ast.expr, local: set[str], attrs: set[str]) -> bool:
+        if isinstance(expr, ast.Name):
+            return expr.id in local
+        return (
+            isinstance(expr, ast.Attribute)
+            and expr.attr in attrs
+            and ast.unparse(expr.value) in modules
+        )
+
+    typed = {
+        a.arg
+        for fn in ast.walk(tree)
+        if isinstance(fn, _Function)
+        for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
+        if a.annotation is not None
+        and any(
+            names(n, classes, {of_class}) for n in ast.walk(a.annotation) if isinstance(n, ast.expr)
+        )
+    } | {
+        n.target.id
+        for n in ast.walk(tree)
+        if isinstance(n, ast.AnnAssign)
+        and isinstance(n.target, ast.Name)
+        and any(
+            names(x, classes, {of_class}) for x in ast.walk(n.annotation) if isinstance(x, ast.expr)
+        )
+    }
+
+    def a_record(expr: ast.expr) -> bool:
+        return names(expr, held, records) or (isinstance(expr, ast.Name) and expr.id in typed)
+
+    kept = {id(n.value) for n in tree.body if own and isinstance(n, ast.Assign | ast.AnnAssign)}
+    found = []
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or id(call) in kept:
+            continue
+        func = call.func
+        built = names(func, classes, {of_class}) or (
+            isinstance(func, ast.Attribute)
+            and (
+                (func.attr == "_make" and names(func.value, classes, {of_class}))
+                or (func.attr == "_replace" and a_record(func.value))
+            )
+        )
+        replaced = ast.unparse(func) in ("replace", "dataclasses.replace")
+        if built or (replaced and call.args and a_record(call.args[0])):
+            found.append(f"{rel}:{call.lineno}")
+    return found
+
+
+@functools.cache
+def _record_builds(module: str, of_class: str, records: tuple[str, ...]) -> tuple[str, ...]:
+    """`_builds_in` over every file under server/ that names the class or a record."""
+    named = re.compile(rf"\b({'|'.join(map(re.escape, (of_class, *records)))})\b")
+    found: list[str] = []
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        text = path.read_text()
+        if named.search(text):
+            rel = path.relative_to(ROOT).as_posix()
+            found += _builds_in(rel, ast.parse(text), module, of_class, set(records))
+    return tuple(found)
+
+
+def _arguments(
+    rel: str, tree: ast.Module, fn: _Function, name: str
+) -> list[tuple[_Function, ast.expr]]:
+    """Each call of `fn` in `rel`, by the function it is made in, with what it passes as
+    `fn`'s parameter `name`, by keyword or by position. Only a private function called
+    by its name from functions of `rel` is followed: a public one's callers in other
+    modules, or a caller handed the function itself, would go unseen."""
+    assert fn.name.startswith("_"), f"{rel}:{fn.name} takes its table as a public parameter"
+    called = {id(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call)}
+    refs = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == fn.name]
+    assert all(id(n) in called for n in refs), f"{rel} hands {fn.name} on uncalled"
+    positional = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]
+    found = []
+    for caller in ast.walk(tree):
+        if not isinstance(caller, _Function):
+            continue
+        for call in _own_nodes(caller):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+                continue
+            if call.func.id != fn.name:
+                continue
+            passed = {k.arg: k.value for k in call.keywords}
+            if name in positional and positional.index(name) < len(call.args):
+                passed[name] = call.args[positional.index(name)]
+            assert name in passed, f"{rel}:{caller.name} passes {fn.name} no {name}"
+            found.append((caller, passed[name]))
+    assert found and len(found) == len(refs), f"{rel} calls {fn.name} outside a function"
+    return found
+
+
+def _tables(
+    rel: str,
+    tree: ast.Module,
+    fn: _Function,
+    table: ast.expr,
+    scopes: dict[int, dict[str, ast.expr]],
+) -> list[tuple[str, str, str]]:
+    """(function, resolution, table) of each site a call's `table=` argument in `fn`
+    stands for: one site for a literal, a local bound to `code_vector_table` or a module
+    string constant (its own or one it imports), one per record for a record's field, and
+    for a parameter of a private function, the sites of what each of its callers in `rel`
+    passes, named by the caller."""
+    if isinstance(table, ast.Constant):
+        return [(fn.name, "literal", str(table.value))]
+    if isinstance(table, ast.Attribute):
+        return [(fn.name, "module record", t) for t in _record_tables(rel, fn, table)]
+    assert isinstance(table, ast.Name), f"{rel}:{fn.name} names no table"
+    if table.id in {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}:
+        return [
+            site
+            for caller, passed in _arguments(rel, tree, fn, table.id)
+            for site in _tables(rel, tree, caller, passed, scopes)
+        ]
+    if table.id in scopes[id(fn)]:
+        bound = scopes[id(fn)][table.id]
+        assert isinstance(bound, ast.Call) and bound.func.id == "code_vector_table"  # type: ignore[attr-defined]
+        return [(fn.name, "code_vector_table", "")]
+    value = getattr(_module_of(rel), table.id, None)
+    assert isinstance(value, str), f"{rel}:{fn.name}: {table.id} names no table"
+    return [(fn.name, "module constant", value)]
 
 
 def _calls() -> list[tuple[str, str, str, str, str]]:
@@ -982,22 +1135,17 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
         rel = path.relative_to(ROOT).as_posix()
         if rel == "server/core/vectors/search_settings.py":
             continue
-        tree = ast.parse(path.read_text())
-        constants = {
-            t.id: n.value.value
-            for n in tree.body
-            if isinstance(n, ast.Assign | ast.AnnAssign) and isinstance(n.value, ast.Constant)
-            for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
-            if isinstance(t, ast.Name)
-        }
-        # A closure reads the names its enclosing function binds; `ast.walk` visits the
-        # enclosing function first.
-        enclosing: dict[int, dict[str, ast.expr]] = {}
-        for fn in ast.walk(tree):
-            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            locals_ = {
-                **enclosing.get(id(fn), {}),
+        text = path.read_text()
+        if "vector_search_settings(" not in text:
+            continue
+        tree = ast.parse(text)
+        # The names each function binds, with those its enclosing function binds, which a
+        # closure reads; `ast.walk` visits the enclosing function first.
+        scopes: dict[int, dict[str, ast.expr]] = {}
+        functions = [fn for fn in ast.walk(tree) if isinstance(fn, _Function)]
+        for fn in functions:
+            scopes[id(fn)] = {
+                **scopes.get(id(fn), {}),
                 **{
                     t.id: n.value
                     for n in ast.walk(fn)
@@ -1007,8 +1155,9 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
                 },
             }
             for inner in ast.walk(fn):
-                if inner is not fn and isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef):
-                    enclosing[id(inner)] = locals_
+                if inner is not fn and isinstance(inner, _Function):
+                    scopes[id(inner)] = scopes[id(fn)]
+        for fn in functions:
             for call in _own_nodes(fn):
                 if not isinstance(call, ast.Call):
                     continue
@@ -1019,21 +1168,10 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
                 kw = {k.arg: k.value for k in call.keywords}
                 assert "limit" in kw, f"{rel}:{fn.name} passes no limit"
                 column = kw["column"].value if "column" in kw else "embedding"  # type: ignore[attr-defined]
-                table = kw["table"]
-                if isinstance(table, ast.Constant):
-                    found.append((rel, fn.name, "literal", str(table.value), column))
-                elif isinstance(table, ast.Name) and table.id in constants:
-                    found.append(
-                        (rel, fn.name, "module constant", str(constants[table.id]), column)
-                    )
-                elif isinstance(table, ast.Attribute):
-                    tables = _record_tables(rel, fn, table)
-                    found += [(rel, fn.name, "module record", t, column) for t in tables]
-                else:
-                    assert isinstance(table, ast.Name), f"{rel}:{fn.name} names no table"
-                    bound = locals_[table.id]
-                    assert isinstance(bound, ast.Call) and bound.func.id == "code_vector_table"  # type: ignore[attr-defined]
-                    found.append((rel, fn.name, "code_vector_table", "", column))
+                found += [
+                    (rel, function, resolution, table, column)
+                    for function, resolution, table in _tables(rel, tree, fn, kw["table"], scopes)
+                ]
     return found
 
 
@@ -1058,6 +1196,47 @@ def test_every_codes_first_call_has_exactly_one_entry() -> None:
     calls = _calls()
     assert sorted(calls) == sorted(keys)
     assert len({s.name for s in sites}) == len(sites)
+
+
+_RECORDS = "server.memory.store.vector_copy"
+_RECORD_MODULE = """
+class Copy(NamedTuple):
+    table: str
+FACTS: Final = Copy(table="loom.a")
+MORE = FACTS._replace(table="loom.b")
+def chunks() -> Copy:
+    return Copy(table="loom.c")
+def moved(copy: Copy) -> Copy:
+    return copy._replace(table="loom.d")
+"""
+_RECORD_CALLERS = """
+import dataclasses
+import server.memory.store.vector_copy
+from server.memory.store import vector_copy as v
+from server.memory.store.vector_copy import FACTS as F, Copy
+OTHER = F._replace(table="loom.e")
+BUILT = v.Copy(table="loom.f")
+MADE = Copy._make(["loom.g"])
+FULL = server.memory.store.vector_copy.FACTS._replace(table="loom.h")
+def moved(copy: v.Copy | None) -> object:
+    return dataclasses.replace(copy, table="loom.i")
+def untyped(found):
+    return found._replace(table="loom.j"), v.FACTS.table, F.table
+"""
+
+
+def test_a_record_built_outside_its_module_level_names_fails_the_census() -> None:
+    """The census reads a record parameter's tables from the records its module holds
+    (`vars(module)`), so every other build of the class fails it, wherever it is made;
+    a copy through a name of no stated type is not seen."""
+    own = "server/memory/store/vector_copy.py"
+    built = _builds_in(own, ast.parse(_RECORD_MODULE), _RECORDS, "Copy", {"FACTS", "MORE"})
+    assert built == [f"{own}:7", f"{own}:9"]
+    rel = "server/memory/app/copies.py"
+    built = _builds_in(rel, ast.parse(_RECORD_CALLERS), _RECORDS, "Copy", {"FACTS"})
+    assert built == [f"{rel}:{line}" for line in (6, 7, 8, 9, 11)]
+    # the module's own records are the only ones built today
+    assert _record_builds(_RECORDS, "Copy", ("CHUNKS", "FACTS")) == ()
 
 
 def test_every_coded_column_is_ranked_or_says_why_not() -> None:
@@ -1154,6 +1333,7 @@ def _definitions(rel: str) -> tuple[str, dict[str, ast.AST]]:
     }
     for n in tree.body:
         targets = n.targets if isinstance(n, ast.Assign) else []
+        targets = [n.target] if isinstance(n, ast.AnnAssign) else targets
         found |= {t.id: n for t in targets if isinstance(t, ast.Name)}
     return text, found
 
@@ -1389,6 +1569,11 @@ def test_the_conflict_read_limits_are_the_ones_the_sites_bind() -> None:
     params = {"org": "o", "ns": "n", "max_dist": 0.5}
     asyncio.run(conflicts.nearest_peer_rows(ch, params, write_scope=fact_scope.EVERYWHERE_KEY))
     assert ch.sent[0]["k"] == _limit("memory_set_peer_scan")
+    # the clusters' value rows a namespace-wide writer's read of the same candidates asks
+    from server.memory.app.retrieval.memory_vector_leg import _peer_count
+
+    candidates = settings.memory_conflict_candidates_max
+    assert _peer_count(candidates, clustered=True) == _limit("memory_copy_conflict")
 
     ch = _Capture()
     row = {
