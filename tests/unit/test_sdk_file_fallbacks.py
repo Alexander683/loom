@@ -162,6 +162,163 @@ def test_checked_wrapper_may_forward_to_a_local_static_method() -> None:
         assert index and not index.shortlist(ask, expected_commit=_HEAD)
 
 
+_DECIMAL = {
+    _CALLER: """package demo;
+import demo.codec.Beacon2Decoder;
+import demo.types.Entry;
+import demo.api.Engine;
+public final class Envelope {
+  private Envelope(Engine engine, String timePattern) {
+    timeFormats.add(new Format(timePattern));
+  }
+  public Entry read(PacketReader source) {
+    String value = source.getText();
+    for (Format format : timeFormats) {
+      try {
+        return format.parse(value);
+      } catch (IllegalArgumentException invalid) {}
+    }
+    return Beacon2Decoder.parseValue(value);
+  }
+}
+""",
+    _HELPER: """package demo.codec;
+import demo.types.Entry;
+public final class Beacon2Decoder {
+  public static Entry parseValue(String text) {
+    int cursor = 0;
+    int ticks = 0;
+    if (matches(text, cursor, '.')) {
+      cursor += 1;
+      int end = endOfDigits(text, cursor);
+      int bound = Math.min(end, cursor + 3);
+      int part = readDigits(text, cursor, bound);
+      switch (bound - cursor) {
+        case 1: ticks = part * 100; break;
+        case 2: ticks = part * 10; break;
+        default: ticks = part;
+      }
+      cursor = end;
+    }
+    char tag = text.charAt(cursor);
+    if (tag == 'Q') { cursor += 1; }
+    Builder result = new Builder();
+    result.set(Unit.MILLISECOND, ticks);
+    return result.getEntry();
+  }
+}
+""",
+    "code/demo/api/Engine.java": "package demo.api;\npublic final class Engine {\n}\n",
+}
+_OBSERVED = (
+    "Engine reads a Beacon timestamp ending with .04589Q as a demo.types.Entry "
+    "although my time pattern doesn't match. "
+    "Where does it switch parsers and what makes the result end up at 45 milliseconds?"
+)
+
+
+def test_reported_decimal_matches_the_full_width_arm_and_destination() -> None:
+    catalog = _catalog(_DECIMAL)
+    eager = catalog.with_sources(_DECIMAL, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda *_: _DECIMAL, expected_commit=_HEAD)
+    assert eager and lazy
+    for index in eager, lazy:
+        for question in (
+            _OBSERVED,
+            "Envelope reads a Beacon-2 time ending in .80751Q into an Entry "
+            "even though the configured formats fail. "
+            "Which method switches parsers, and where is the value truncated to 807 ms?",
+            "The reader parses a Beacon value with the suffix `.00089Q` as an Entry "
+            "when my pattern fails. "
+            "Where does the reader fall back to another parser, and what produces 0 ms?",
+        ):
+            assert index.shortlist(question, expected_commit=_HEAD) == (_CALLER, _HELPER)
+
+    changed = {
+        **_DECIMAL,
+        _HELPER: _DECIMAL[_HELPER]
+        .replace("cursor + 3", "cursor + 2")
+        .replace("case 2: ticks = part * 10;", "case 2: ticks = part;")
+        .replace("MILLISECOND", "CENT"),
+    }
+    amount = _OBSERVED.replace("timestamp", "value").replace("45 milliseconds", "4 cents")
+    local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
+    assert local and local.shortlist(amount, expected_commit=_HEAD) == (_CALLER, _HELPER)
+    assert not local.shortlist(_OBSERVED, expected_commit=_HEAD)
+
+
+def test_a_decimal_alone_cannot_establish_the_requested_operations() -> None:
+    catalog = _catalog(_DECIMAL)
+    index = catalog.with_sources(_DECIMAL, expected_commit=_HEAD)
+    assert index
+    for wrong in ("46 milliseconds", "4589 milliseconds", "no milliseconds"):
+        question = _OBSERVED.replace("45 milliseconds", wrong)
+        assert not catalog.source_paths_for(question, expected_commit=_HEAD)
+    for old, new in (
+        ("Engine", "OtherEngine"),
+        ("reads", "writes"),
+        ("Beacon", "Beacon-3"),
+        (".04589", ".045"),
+        (".04589Q", ".04589X"),
+        ("demo.types.Entry", "other.types.Entry"),
+        ("demo.types.Entry", "Result"),
+        ("time pattern", "date pattern"),
+        ("time pattern", "time"),
+        ("doesn't match", "matches"),
+        ("switch parsers", "never switch parsers"),
+        ("switch parsers", "switch writers"),
+        ("switch parsers", ""),
+        ("end up at", "round down to"),
+        ("45 milliseconds", "46 milliseconds"),
+        ("45 milliseconds", "45 microseconds"),
+        ("?", " and which method logs it?"),
+        ("?", " in tests?"),
+    ):
+        question = _OBSERVED.replace(old, new)
+        assert question != _OBSERVED
+        assert not index.shortlist(question, expected_commit=_HEAD), question
+
+
+def test_a_decimal_needs_a_matching_source_path() -> None:
+    for path, old, new in (
+        (_CALLER, "Engine engine, ", ""),
+        (_CALLER, "timeFormats.add", "otherFormats.add"),
+        (_CALLER, "timeFormats.add", "timePattern = defaultPattern; timeFormats.add"),
+        (_CALLER, "format.parse", "format.format"),
+        (_HELPER, "'.'", "','"),
+        (_HELPER, "endOfDigits", "endOfSymbols"),
+        (_HELPER, "readDigits", "round"),
+        (_HELPER, "cursor + 3", "cursor + 4"),
+        (_HELPER, "default: ticks = part;", "default: ticks = part * 10;"),
+        (_HELPER, "default: ticks = part;", "case 3: ticks = 0; break; default: ticks = part;"),
+        (_HELPER, "Unit.MILLISECOND", "Unit.MICROSECOND"),
+        (_HELPER, "tag == 'Q'", "tag == 'X'"),
+        (_HELPER, "char tag", "cursor += 1; char tag"),
+        (_HELPER, "cursor += 1; }", "throw new IllegalArgumentException(); }"),
+    ):
+        changed = {**_DECIMAL, path: _DECIMAL[path].replace(old, new)}
+        assert changed != _DECIMAL
+        index = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
+        assert index and not index.shortlist(_OBSERVED, expected_commit=_HEAD), new
+
+
+def test_an_imported_front_end_must_be_tied_to_the_reader() -> None:
+    source = _DECIMAL[_CALLER].replace(
+        "private Envelope(Engine engine, String timePattern)",
+        """public static Envelope create(Engine engine, String spec) {
+    return new Envelope(spec);
+  }
+  private Envelope(String timePattern)""",
+    )
+    for body, expected in (
+        ("return new Envelope(spec);", (_CALLER, _HELPER)),
+        ("return null; // new Envelope(spec)", ()),
+    ):
+        texts = {**_DECIMAL, _CALLER: source.replace("return new Envelope(spec);", body)}
+        local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+        assert local and local.shortlist(_OBSERVED, expected_commit=_HEAD) == expected
+
+
 @pytest.mark.parametrize(
     "path,old,new",
     [
