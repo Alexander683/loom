@@ -5545,6 +5545,11 @@ class MemorySettings(BaseModel):
     # Sources a mined decision keeps unfolded: past it, the first and latest by said time stay
     # and the earliest restating sources in between fold (their quotes emptied in place).
     memory_decision_lineage_max_sources: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
+    # Days an open decision's owner may have left (account deactivated or removed) before
+    # the decision counts toward the LoomDecisionOwnersInactive alert's gauge.
+    memory_decision_owner_inactive_alert_days: Annotated[int, LIVE] = Field(
+        default=14, ge=1, le=365
+    )
     # ---- fact-leg reads of memory_embeddings ----
     # Seconds a process caches its count of patch parts on
     # loom.memory_embeddings (server/core/vectors/patch_parts.py); the fact leg
@@ -8504,9 +8509,8 @@ class RuntimeSettings(BaseModel):
     # without an override for the pair. '' runs no check, which each source's tier_check
     # reports (docs/architecture/security.md#environment-tiers).
     environment_tier: Annotated[Literal["", "production", "staging", "development"], LIVE] = ""
-    # The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date
-    # quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was
-    # said there.
+    # The deployment's IANA time zone, such as Europe/Berlin: a relative due date in a
+    # mined conversation ("by Friday") counts from the day it was said there.
     deployment_time_zone: str = "UTC"
 
     # Flush cadence of the loom.events queue (budget violations); also the

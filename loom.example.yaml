@@ -6220,6 +6220,10 @@ settings:
   # place). [live]
   # memory_decision_lineage_max_sources: 50
 
+  # Days an open decision's owner may have left (account deactivated or removed) before
+  # the decision counts toward the LoomDecisionOwnersInactive alert's gauge. [live]
+  # memory_decision_owner_inactive_alert_days: 14
+
   # --- fact-leg reads of memory_embeddings ---
 
   # Seconds a process caches its count of patch parts on loom.memory_embeddings
@@ -7753,9 +7757,8 @@ settings:
   # reports (docs/architecture/security.md#environment-tiers). [live]
   # environment_tier: ""
 
-  # The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date
-  # quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was
-  # said there. [restart]
+  # The deployment's IANA time zone, such as Europe/Berlin: a relative due date in a
+  # mined conversation ("by Friday") counts from the day it was said there. [restart]
   # deployment_time_zone: "UTC"
 
   # Flush cadence of the loom.events queue (budget violations); also the visibility
