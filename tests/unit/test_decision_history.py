@@ -350,6 +350,43 @@ async def test_no_versions_unless_the_page_lists_a_decision_row_of_their_writer(
     assert [v.version_id for v in await _versions()] == ["v1"]
 
 
+async def test_a_key_two_writers_hold_serves_the_decision_of_the_newest_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each writer holding an active record of a key has a decision of its own there: the
+    history serves the versions of the writer whose decision row the page lists first,
+    under that row's memory id."""
+    other = ("agent-x", "-", "-")
+    mined = _record("v1", "Use cron", said=T0, at=T0, status="active")
+    recorded = mined._replace(identity=other, record_id="r1")
+    answers = {
+        WRITER: key_versions(EXTRACTOR_AGENT, [mined], [], [], {}),
+        other: key_versions("agent-x", [recorded], [], [], {}),
+    }
+
+    async def versions(
+        org: str, namespace: str, keys: Sequence[str]
+    ) -> dict[MemoryKey, list[VersionRead]]:
+        return {(namespace, *writer, KEY): read for writer, read in answers.items()}
+
+    async def refused_texts(*_a: Any, **_k: Any) -> set[int]:
+        return set()
+
+    monkeypatch.setattr(decision_versions_read, "versions", versions)
+    monkeypatch.setattr(past_time, "refused_texts", refused_texts)
+    guard = HistoryGuard(
+        KEY, frozenset(), {}, frozenset(), life_began={(*WRITER, KEY): BORN, (*other, KEY): BORN}
+    )
+    newer = _row(400, writer=other, memory_id="00000000-0000-0000-0000-000000000002")
+    for listed, served, memory_id in (
+        ((newer, _row(300)), "r1", newer.memory_id),
+        ((_row(500), newer), "v1", MEMORY_ID),
+    ):
+        decided = await decision_history.versions("acme", "team", KEY, listed, guard)
+        assert [v.version_id for v in decided.versions] == [served]
+        assert decided.memory_id == memory_id
+
+
 async def test_a_failed_versions_read_serves_the_rows_without_versions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

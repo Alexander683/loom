@@ -1638,7 +1638,9 @@ A decision row with a `high` version is audited as its rows are: every served st
 adds a `memory.sensitive_read` subject (`decision_history.audit_subjects`), one for each
 memory version that holds it and that the page's rows did not already name, and one by
 record id (`version_id`) for a version that holds no memory version. A version whose
-statement is withheld adds none.
+statement is withheld adds none. Each subject carries the label of the decision's row the
+page lists (`audit_label.subject_field`), as the subjects of the page's rows do, so the
+audit row is listed only to a reader that row's label admits.
 
 Past a reply budget the transport cuts the page's oldest rows first, then the decision's
 newest versions (`memory.history`'s reply shape), so a small budget keeps the versions

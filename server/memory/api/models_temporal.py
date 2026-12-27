@@ -17,7 +17,7 @@ from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.domain.past_time import ChangeKind, StartBasis
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
 # memory.history — list version history for a memory_key
@@ -183,7 +183,7 @@ class MemoryBacklinksOutput(AudienceEcho):
     resting_documents_total: int = 0
 
 
-class MemoryHistoryInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
+class MemoryHistoryInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     """Enumerate the version history of one memory_key. Returns rows
     ordered newest-version-first, including tombstoned and redacted
     rows so callers can audit the full timeline."""

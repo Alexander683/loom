@@ -4462,10 +4462,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.health",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    (
-        "memory.history",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
+    ("memory.history", &[("audience", "audience")]),
     ("memory.import_curated", &[("audience", "audience")]),
     (
         "memory.inspect",
@@ -109916,24 +109913,6 @@ pub struct MemoryHistoryInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub reply_offset: Option<Option<Integer>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub reply_item_offset: Option<Option<Integer>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub reply_set: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -110004,9 +109983,6 @@ impl MemoryHistoryInput {
         Self {
             audience: None,
             reply_chars: None,
-            reply_offset: None,
-            reply_item_offset: None,
-            reply_set: None,
             org: None,
             namespace: None,
             agent: None,
@@ -110035,30 +110011,6 @@ impl MemoryHistoryInput {
     }
     pub fn reply_chars_null(mut self) -> Self {
         self.reply_chars = Some(None);
-        self
-    }
-    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
-        self.reply_offset = Some(Some(reply_offset.into()));
-        self
-    }
-    pub fn reply_offset_null(mut self) -> Self {
-        self.reply_offset = Some(None);
-        self
-    }
-    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
-        self.reply_item_offset = Some(Some(reply_item_offset.into()));
-        self
-    }
-    pub fn reply_item_offset_null(mut self) -> Self {
-        self.reply_item_offset = Some(None);
-        self
-    }
-    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
-        self.reply_set = Some(Some(reply_set.into()));
-        self
-    }
-    pub fn reply_set_null(mut self) -> Self {
-        self.reply_set = Some(None);
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -182492,9 +182444,6 @@ fn default_memory_history_output_next_cursor() -> Option<String> {
 fn default_memory_history_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_memory_import_output_applied() -> Option<Vec<Applied>> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_decision_version_out_said_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -182542,6 +182491,9 @@ fn default_decision_version_out_source_gone() -> bool {
 }
 fn default_memory_history_output_decision_versions() -> Vec<DecisionVersionOut> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_import_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_import_totals_written() -> Integer {
     serde_json::from_str("0").expect("schema default")
