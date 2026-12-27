@@ -1134,3 +1134,27 @@ def test_a_competing_package_blocks_only_the_absolute_import():
         catalog, sources = _without_section(caller=caller, mode="collision")
         local = catalog.with_sources(sources, expected_commit=_SHA)
         assert local and local.shortlist(_QUERY, expected_commit=_SHA) == expected
+
+
+def test_a_recorded_call_ignores_an_unrelated_instance_field():
+    text = _FORM + "\nclass Other:\n    def __init__(self): self.FORMAT = 'text'\n"
+    catalog, sources = _catalog(caller=text)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and local.shortlist(_QUERY, expected_commit=_SHA) == _FILES
+
+
+@pytest.mark.parametrize("target", ["caller", "validator"])
+def test_a_module_binding_can_be_replaced_from_a_setup_function(target):
+    symbol = "builtin" if target == "caller" else "GroupCode"
+    source = _FORM if target == "caller" else _RULE
+    source += f"\ndef install():\n    global {symbol}\n    {symbol} = other\ninstall()\n"
+    catalog, sources = _without_section(**{("caller" if target == "caller" else "rule"): source})
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("mapping", ["globals", "locals"])
+def test_module_dictionary_writes_can_replace_a_constructor(mapping):
+    catalog, sources = _without_section(rule=_RULE + f"\n{mapping}()['GroupCode'] = str\n")
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)

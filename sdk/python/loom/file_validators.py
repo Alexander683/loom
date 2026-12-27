@@ -642,7 +642,9 @@ def _prefix(cls: ast.ClassDef, body: list[ast.stmt], part: str, value: str) -> s
     return marker
 
 
-def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | None:
+def _proof(
+    site: _Site, left: ast.Module, right: ast.Module, *, inferred: bool
+) -> Validation | None:
     ctor = _member(left, site.owner, site.link.caller)
     validator = _member(right, site.link.target, site.check)
     if not ctor or not validator:
@@ -669,7 +671,7 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
             isinstance(n, ast.Attribute)
             and (n.attr in members or n.attr == cls.name)
             and not isinstance(n.ctx, ast.Load)
-            for scope in (left, right)
+            for scope in ((left, right) if inferred else (owner, cls))
             for n in ast.walk(scope)
         )
     ):
@@ -728,7 +730,11 @@ def _sibling_import(
     # Without a recorded edge, do not infer which object a dynamic write targets.
     for module in (trees[site.owner.path], trees[path]):
         if any(
-            (isinstance(n, ast.Name) and n.id in {"setattr", "delattr", "vars"})
+            isinstance(n, ast.Global)
+            or (
+                isinstance(n, ast.Name)
+                and n.id in {"setattr", "delattr", "vars", "globals", "locals", "exec", "eval"}
+            )
             or (
                 isinstance(n, ast.Attribute)
                 and n.attr in {"__dict__", "__setattr__", "__delattr__"}
@@ -788,6 +794,13 @@ def validator_checks(
         site.link: proof
         for site in sites
         if (not catalog._links_omitted or _sibling_import(site, trees, sources))
-        and (proof := _proof(site, trees[site.owner.path], trees[site.check.path]))
+        and (
+            proof := _proof(
+                site,
+                trees[site.owner.path],
+                trees[site.check.path],
+                inferred=catalog._links_omitted,
+            )
+        )
     }
     return evidence, trees
