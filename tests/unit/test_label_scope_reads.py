@@ -859,6 +859,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
     ),
+    "server.memory.app.profile:_section_sets": (
+        "the label set ids a profile render's shadow rows carry, which choose the sets the "
+        "per-item check loads (`per_item_scope.checking_rows`): it returns no row, and the "
+        "render's own statement takes the label condition"
+    ),
     "server.memory.store.declassify:page": (
         "a labelled list's page of the rows a declassify role answers for: it reads every "
         "row of the target and its shadow, and the caller gives a title only for a row its "
