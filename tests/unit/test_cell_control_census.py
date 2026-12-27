@@ -501,8 +501,8 @@ GENERIC_SQL_EXCLUSIONS = {
     # The link target checks whose link an erasure removed while their page was written
     # (`TABLE`, loom.link_target_checks), by key.
     "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
-    # The decision mining worker's own rows of documents removed since (`TABLE`,
-    # loom.decision_mining), by document.
+    # The decision mining worker's own rows of removed documents (`TABLE`,
+    # loom.decision_mining), by namespace and address.
     "server/knowledge/store/decision_mining.py": {("forget", "DELETE FROM", "{TABLE}"): 1},
     # A namespace's or an org's erasure of the link target check worker's cursor and fence
     # rows (`_CURSORS`, loom.code_index_state).
