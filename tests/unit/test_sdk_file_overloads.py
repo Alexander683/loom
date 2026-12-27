@@ -40,15 +40,16 @@ _DIRECT = (
 )
 
 
-def _check(source=_SOURCE, query=_ACTIVE, *, rival=False, stale=False, reads=1):
+def _check(source=_SOURCE, query=_ACTIVE, *, rival=False, stale=False, reads=1, prefix=""):
+    source = prefix + source
     sources = {_PATH: source, "src/notes.ts": "export const notes = 'runtime overload'"}
-    name = source.partition("(")[0].split()[-1]
+    name = source.removeprefix(prefix).partition("(")[0].split()[-1]
     row = dict(
         name=name,
         qualified_name="src.factory::" + name,
         kind="function",
         tier="treesitter",
-        start_line=1,
+        start_line=1 + prefix.count("\n"),
         end_line=len(source.splitlines()) - int(stale),
     )
     catalog = _catalog(sources, declarations=[row, row] if rival else [row])
@@ -171,3 +172,24 @@ def test_a_competing_callback_check_can_fail_only_for_a_longer_call(monkeypatch)
     assert not _check(
         text.replace('typeof wrapper === "function"', 'typeof wrapper === "undefined"')
     )
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "const undefined = 42",
+        "import { value as undefined } from './values'",
+        "import undefined from './values'",
+        "export const { undefined } = values",
+        "if (enabled) { var undefined = 42 }",
+    ],
+)
+def test_the_cleared_value_cannot_refer_to_a_module_binding(prefix):
+    direct = _SOURCE.replace("typeof wrapper === 'undefined'", "wrapper === undefined")
+    assert not _check(prefix=prefix + "\n")
+    assert not _check(direct, prefix=prefix + "\n")
+
+
+def test_a_comment_and_an_overload_signature_do_not_bind_undefined():
+    prefix = "// undefined means no initial value\nexport function buildQueue(x: Feed, y?: Data | undefined): Queue\n"
+    assert _check(prefix=prefix) == (_PATH,)

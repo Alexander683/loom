@@ -139,6 +139,42 @@ def _forwards(step: Node, name: str, first: str, value: str, callback: str) -> b
     )
 
 
+def _unbound_undefined(root: Node) -> bool:
+    """The clear uses the global value. A module can shadow it even after the factory."""
+    if root.has_error or root.descendant_count > 65536:
+        return False
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type in ("import_statement", "import_alias"):
+            if re.search(r"\bundefined\b|\\", _text(node)):
+                return False
+        if node.type in (
+            "function_declaration",
+            "class_declaration",
+            "variable_declarator",
+            "enum_declaration",
+            "internal_module",
+        ):
+            binding = _child(node, "name")
+            if binding == "undefined" or not binding.isidentifier():
+                return False
+        # A var in a top-level block still binds the module. Nested functions
+        # and classes introduce their own scopes.
+        if node.type not in (
+            "function_declaration",
+            "function_expression",
+            "arrow_function",
+            "class_declaration",
+            "class",
+            "function_signature",
+            "variable_declarator",
+            "method_definition",
+        ):
+            pending.extend(node.named_children)
+    return True
+
+
 def overload_key(fn: Node, name: str) -> bytes | None:
     """Follow the second parameter through reassignment, clearing and forwarding."""
     if (
@@ -196,6 +232,7 @@ def overload_key(fn: Node, name: str) -> bytes | None:
         len(body) == 1
         and _forwards(body[0], name, first, value, callback)
         and not _shadowed(block, names)
+        and _unbound_undefined(parent)
     ):
         return _key(name, callback, role[1].lower())
     return None
