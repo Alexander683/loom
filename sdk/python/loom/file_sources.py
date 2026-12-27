@@ -29,6 +29,7 @@ from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallbacks
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
+from loom.file_hooks import hook_request, hook_sites
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -650,6 +651,11 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         _can_use_single(query, paths, catalog)
         or delegated_error(catalog, query) is not None
         or bool(validation_paths(catalog, query))
+        or (
+            len(paths) >= 2
+            and bool(hook_request(catalog, query))
+            and all(p.endswith(".py") for p in paths)
+        )
         or can_pair_operations(catalog, query)
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
@@ -933,6 +939,7 @@ def source_catalog(
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
         _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo)),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
+        _hooks=MappingProxyType(hook_sites(catalog, python_files, trees)),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
@@ -1158,6 +1165,7 @@ class SourceCatalog:
     _errors: Mapping[str, _ErrorEvidence] = field(repr=False)
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
+    _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
     _lookups: Mapping[Link, bool] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
@@ -1551,6 +1559,8 @@ class SourceCatalog:
                 return _locations(query, (target,)) if target else ()
         if paths:
             return paths
+        if self._hooks and (owner := hook_request(self.catalog, query)):
+            return _locations(query, self._hooks.get(owner, ()))
         if self._lookups and (access := lookup_request(self.catalog, query)):
             edge, dotted = access
             if edge in self._lookups and (not dotted or self._lookups[edge]):
