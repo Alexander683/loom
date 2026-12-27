@@ -3,9 +3,10 @@
 (docs/features/team-vocabulary.md#starter-vocabularies).
 
 A starter applies create-only: it adds the terms a namespace does not hold and keeps every
-term it holds. A starter's seed relations (engineering's `caused_by` and `member_of`) are
-`follow: seed` entries with `memory_facts: true`, so a namespace that applies it uses them
-for memory facts, and an apply with `status: pending` still writes them accepted: a
+term it holds or inherits from its org. A starter's seed relations (engineering's
+`caused_by` and `member_of`) are `follow: seed` entries with `memory_facts: true`, written
+even where the org layer sets the relation, so a namespace that applies it uses them for
+memory facts, and an apply with `status: pending` still writes them accepted: a
 pending row over a seed relation would be a pending copy, which hides the relation from
 links. No term has usage notes or code refs, so a starter tells agents nothing until an
 admin writes notes. Each term an apply writes records `starter:<name>@<version>` as its
