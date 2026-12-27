@@ -22588,9 +22588,17 @@ in ClickHouse as before.
      one request may get a correction turn on N and none on N-1, and its quotes are checked
      on N alone. The Python and TypeScript SDKs send each option only when it is set, and
      raise `NotAppliedError` when `require_quotes` was sent and the answer carries a doc,
-     memory or live citation without a quote, as every such citation N-1 serves is. An SDK
-     or a dashboard bundle a release behind sets no `loom.citation_retry`, so N's chat
-     route never sends it `loom.text_retry` and it reads N's stream as it did. The answer's
+     memory or live citation without a quote, as every such citation N-1 serves is. A call
+     of `assistant.ask` through an SDK's generated op client checks both fields, as it
+     checks every field of the op's contract (`APPLIED_FIELDS`), so one that sends either,
+     `citation_retry: false` included, raises the not-applied error on N-1's answer, which
+     was already paid for. An SDK, a dashboard bundle or a chat app a release behind sets
+     no `loom.citation_retry`, so N's chat route never sends it `loom.text_retry` and its
+     stream reads as it did. N's instructions teach the quote on every answer, though, and
+     such a client does not parse a quoted marker: a dashboard bundle a release behind
+     shows the quote inside a doc or memory source's name, and a chat app a release behind
+     numbers two quotes of one memory or live source as two sources and shows a quoted
+     memory citation without its version. The answer's
      ledger facts `out_quote_checks`, `out_correction_turns` and `out_correction_ended` are
      keys of the row's existing map, with no DDL, and a row an N-1 replica writes lacks
      them; N exports `loom.assistant.quote_checks` and N-1 does not. No table holds a quote

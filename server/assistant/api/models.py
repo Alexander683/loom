@@ -290,7 +290,7 @@ class CitationDocSet(BaseModel):
 
 
 class CitationDecision(BaseModel):
-    """The decision a verified memory citation names, as the read it matched served it."""
+    """The decision a verified memory citation names, read off every read that holds its version."""
 
     origin: Origin = Field(
         description="Where the decision came from: meeting, chat, document or recorded."
@@ -383,7 +383,7 @@ class AssistantCitation(BaseModel):
     # text of the item it matched; one a provider citation span verified carries the read
     # text the span cites. It sets no length bound: an MCP answer fences it, and a fenced
     # string runs longer than the text it holds.
-    quote: str = ""
+    quote: Annotated[str, CONTENT] = ""
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""

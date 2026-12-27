@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -383,6 +384,22 @@ def test_a_correction_turn_whose_model_stream_fails_ends_on_the_first_text(monke
     assert "".join(answer.text) == BAD
     assert [c.reason for c in answer.citations] == [REASON_TEXT["quote_not_found"]]
     assert ledger_facts.facts(answer.state)["correction_ended"] == "model_failed"
+
+
+def test_a_frame_a_correction_turn_cannot_read_is_logged_with_its_traceback(monkeypatch, caplog):
+    # Such a frame may be a parsing bug of Loom's own: its log line names the error.
+    with caplog.at_level(logging.INFO, logger=agent.__name__):
+        _answer(monkeypatch, [BAD, Turn(frames=[*BEGUN, UNREADABLE])])
+    (ended,) = [r for r in caplog.records if "ended on the first text" in r.getMessage()]
+    assert ended.exc_info is not None
+    assert isinstance(ended.exc_info[1], KeyError)
+
+
+def test_a_correction_turn_that_breaks_off_is_logged_without_a_traceback(monkeypatch, caplog):
+    with caplog.at_level(logging.INFO, logger=agent.__name__):
+        _answer(monkeypatch, [BAD, Turn(frames=BEGUN)])
+    (ended,) = [r for r in caplog.records if "ended on the first text" in r.getMessage()]
+    assert ended.exc_info is None
 
 
 def test_a_frame_the_route_cannot_read_refuses_an_answer_that_has_no_first_text(monkeypatch):
