@@ -62,6 +62,7 @@ from loom.file_selection import (
     _root,
     repository_path,
 )
+from loom.file_sequences import sequence_paths, sequence_sites
 from loom.file_slices import SliceSite, conflicting_slice, slice_request, slice_sites
 from loom.file_stage_links import Stage, can_stage, rust_loader, stage_links, stage_paths
 from loom.file_string_parts import string_request, string_sites
@@ -750,6 +751,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         return bool(_locations(query, paths[:1])) and can_emit(query)
     if needs_copy(query, catalog):
         return bool(_locations(query, paths[:1])) and can_copy(query, catalog)
+    if (sequence := sequence_paths(catalog, query)) is not None:
+        return bool(sequence)
     return bool(_locations(query, paths[:1])) and (
         _source_query(query, catalog) is not None
         or absence_request(catalog, query) is not None
@@ -1090,6 +1093,7 @@ def source_catalog(
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
         _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
+        _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
         _hooks=MappingProxyType(hook_sites(catalog, python_files, trees)),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
@@ -1318,6 +1322,7 @@ class SourceCatalog:
     _errors: Mapping[str, _ErrorEvidence] = field(repr=False)
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
+    _sequences: Mapping[str, str] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
     _lookups: Mapping[Lookup, str] = field(repr=False)
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
@@ -1694,6 +1699,8 @@ class SourceCatalog:
         ):
             path = escape.locate(self._escapes)
             return _locations(query, (path,)) if path else ()
+        if (sequence := sequence_paths(self.catalog, query, self._sequences)) is not None:
+            return sequence
         if key := bound_request(query, self.catalog):
             return _locations(query, (self._bounds[key],)) if key in self._bounds else ()
         if self._slices and (cut := _slice_query(query)) and cut[0] in self._slices:
