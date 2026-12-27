@@ -402,6 +402,23 @@ def test_a_lookup_needs_direct_evidence_for_both_fields(changes):
     assert local and not local.shortlist(_LOOKUP, expected_commit=_SHA)
 
 
+@pytest.mark.parametrize(
+    ("before", "write"),
+    (
+        ("out.columns = make", "clear(out.columns)"),
+        ("out.columns = make", "copy(out.columns, in.keyBindings)"),
+        ("out.columns = make", 'if len(out.columns) != 0 { out.columns[0] = "" }'),
+        ("out.keyBindings = make", "clear((out.keyBindings)[:])"),
+        ("out.keyBindings = make", "copy(out.keyBindings, in.columns)"),
+    ),
+)
+def test_the_output_slice_still_aliases_the_input_until_its_allocation(before, write):
+    right = _COPIED.replace(before, write + "; " + before)
+    catalog, texts = _catalog(_SHARED, right)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_LOOKUP, expected_commit=_SHA)
+
+
 _DUPLICATE = """    for _, item := range a {
         for _, prior := range b {
             if item == prior {
@@ -481,6 +498,24 @@ def test_duplicate_operands_use_the_same_terms_as_the_diagnostic(diagnostic):
 )
 def test_changed_operands_cannot_prove_order(change):
     _active(_ACTIVE, caller=_LEFT.replace("if err :=", change + "; if err :="))
+
+
+@pytest.mark.parametrize(
+    "write",
+    (
+        "c.palette = append(make([]string, 0, len(text)), text...)",
+        "clear(c.palette[:len(c.title)])",
+        "lists := [][]string{c.palette}; clear(lists[len(text) % len(lists)])",
+    ),
+)
+def test_a_size_or_index_expression_does_not_receive_the_write(write):
+    caller = _LEFT.replace("if err :=", write + "; if err :=")
+    _active(_ACTIVE, ("view.go", "support.go"), caller=caller)
+
+
+@pytest.mark.parametrize("write", ("clear((c).title[:])", "copy((text)[:], c.palette)"))
+def test_a_slice_of_a_comparison_operand_still_receives_the_write(write):
+    _active(_ACTIVE, caller=_LEFT.replace("if err :=", write + "; if err :="))
 
 
 def test_unrelated_logging_does_not_change_a_comparison():

@@ -415,26 +415,35 @@ def _overwritten(fn: Node, check: Node, new: str, old: str) -> bool:
     return False
 
 
-def _writes_input(step: Node, new: str, old: str) -> bool:
+def _write_paths(step: Node) -> Iterator[str]:
+    """Follow only the storage operand. A size or index expression is a read."""
     for write in _nodes(step, "assignment_statement", "call_expression"):
         if write.type == "call_expression":
-            if _child(write, "function") in ("clear", "copy", "delete", "append"):
-                args = _items(write.child_by_field_name("arguments"))
-                if args and any(
-                    _text(n) in (new, old)
-                    for n in _nodes(args[0], "identifier", "selector_expression")
-                ):
-                    return True
-            continue
-        for lhs in _items(write.child_by_field_name("left")):
-            dest = _text(lhs)
-            if (
-                old == dest
-                or old.startswith(dest + ".")
-                or dest.startswith((old + ".", old + "[", new + ".", new + "["))
+            if _child(write, "function") not in ("clear", "copy", "delete", "append"):
+                continue
+            targets = _items(write.child_by_field_name("arguments"))[:1]
+        else:
+            targets = _items(write.child_by_field_name("left"))
+        for target in targets:
+            fields = []
+            while target.type in (
+                "selector_expression",
+                "parenthesized_expression",
+                "slice_expression",
+                "index_expression",
             ):
-                return True
-    return False
+                if target.type == "selector_expression":
+                    fields.append(_child(target, "field"))
+                target = _items(target)[0]
+            if target.type == "identifier":
+                yield ".".join((_text(target), *reversed(fields)))
+
+
+def _writes_input(step: Node, new: str, old: str) -> bool:
+    return any(
+        dest in (new, old) or old.startswith(dest + ".") or dest.startswith((old + ".", new + "."))
+        for dest in _write_paths(step)
+    )
 
 
 def _checked(fn: Node, helper: str) -> Iterator[tuple[str, str, bool]]:
@@ -572,14 +581,18 @@ def _effect(fn: Node, terms: _Terms) -> tuple[str, str] | None:
         or _child(fn, "parameters") != f"({src} {result})"
         or _text(steps[-1]) != "return " + dest
         or _rebound(fn, verbs[0], "make", "len")
-        or any(
-            _rebound(step, src)
-            or _writes_input(step, src, src)
-            or next(_nodes(step, "return_statement", "defer_statement"), None)
-            for step in steps[1:-1]
-        )
     ):
         return None
+    # The struct copy shares each slice with the input until its own allocation.
+    first_write: dict[str, Node] = {}
+    for step in steps[1:-1]:
+        if _rebound(step, src) or next(_nodes(step, "return_statement", "defer_statement"), None):
+            return None
+        for path in _write_paths(step):
+            if path in (src, dest) or path.startswith(src + "."):
+                return None
+            if path.startswith(dest + "."):
+                first_write.setdefault(path, step)
     fields: list[str] = []
     siblings = {_text(node) for node in _nodes(fn, "field_identifier")}
     for init, step in pairwise(steps[1:-1]):
@@ -590,7 +603,9 @@ def _effect(fn: Node, terms: _Terms) -> tuple[str, str] | None:
         if not field:
             continue
         target, source = dest + "." + field[1], src + "." + field[1]
-        if not _allocated(init, source, appending=step.type == "for_statement"):
+        if first_write.get(target) != init or not _allocated(
+            init, source, appending=step.type == "for_statement"
+        ):
             continue
         if _text(step) != f"{verbs[0]}({target}, {source})":
             if step.type != "for_statement" or len(_body(step)) != 1:
