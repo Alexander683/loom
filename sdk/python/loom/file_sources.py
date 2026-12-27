@@ -470,8 +470,48 @@ _OBSERVES = re.compile(
 )
 
 
+_INPUT_REPORT = re.compile(
+    r"(?:I(?:'m| am)|We(?:'re| are)) ([a-z]+ing) ((?:an?|the) [a-z ]+) "
+    rf"(?:using|with) {_LIMIT_NAME}"
+)
+_EVENT_TRACE = re.compile(
+    r"(?:Starting )?(?:when|When) (the [a-z ]+? (?:encounters|sees|receives) (?:an?|the) [a-z ]+?) "
+    r"(?:during the ([a-z]+)|while ([a-z]+ing)), "
+    r"(?:walk me through|take me|follow it|trace it) to "
+    r"(the (?:[a-z]+ )?check that) (?:throws|fails)"
+)
+_APPLIES = re.compile(rf"(?:Why|How) does {_BOUND} (?:still )?(?:apply|trigger)")
+
+
+def _reported_limit(parts: tuple[Sentence, ...]) -> tuple[str, str, str, str] | None:
+    """Keep the operation, event and limit together when each has its own sentence."""
+    report, event, question = parts
+    source = _INPUT_REPORT.fullmatch(report.text)
+    trace = _EVENT_TRACE.fullmatch(event.action)
+    limit = _APPLIES.fullmatch(question.text)
+    if report.asked or not source or not trace or not limit:
+        return None
+    name = source["name"]
+    action = tuple(_terms(source[1], keep_common=True))
+    step = trace[2] or trace[3]
+    if (
+        not action
+        or action != tuple(_terms(step, keep_common=True))
+        or action != tuple(_terms(name, keep_common=True))[:1]
+    ):
+        return None
+    return name, limit["limit"], "on " + source[2], f"{trace[1]} during the {step} to {trace[4]}"
+
+
 def _limit_roles(query: str) -> tuple[str, str, str, str] | None:
     parts = sentences(query)
+    if len(parts) == 3:
+        result = _reported_limit(parts)
+        return (
+            result
+            if result and not _SKIP.intersection(re.findall("[a-z]+", " ".join(result).lower()))
+            else None
+        )
     if len(parts) not in (1, 2):
         return None
     request, trace = parts[0].text, ""

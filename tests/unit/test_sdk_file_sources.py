@@ -135,6 +135,11 @@ def _writers(
     return local, sources
 
 
+_SEPARATE = (
+    "I'm writing an incoming item with writeItem. "
+    "Starting when the batch writer receives the item during the write, walk me through to the check that throws. "
+    "Why does the record quota still apply?"
+)
 _INPUT_FIRST = (
     "How can an incoming item trigger the record quota in writeItem? "
     "Follow the batch writer from receiving the item to the check that throws."
@@ -148,6 +153,10 @@ _INPUT_FIRST = (
         _TRACE,
         _TRACE.replace("Trace", "Follow"),
         _INPUT_FIRST,
+        _SEPARATE,
+        _SEPARATE.replace("during the write", "while writing").replace(
+            "with writeItem", "using writeItem"
+        ),
         _INPUT_FIRST.replace("How can", "Why does").replace("trigger", "reach"),
         _INPUT_FIRST.replace("Follow", "Trace"),
         "How is the record quota triggered by an incoming item in writeItem? Follow the batch writer from receiving the item to the check that throws.",
@@ -218,6 +227,14 @@ def test_a_direct_throw_can_explain_a_different_limit():
         _QUOTA.replace("writer", "writer after retrying"),
         _QUOTA.replace("writer", "writer without reserving"),
         _QUOTA.replace("writer", "writer but not the cache writer"),
+        _SEPARATE.replace("incoming item", "refunded item"),
+        _SEPARATE.replace("writing", "loading"),
+        _SEPARATE.replace("the write,", "the read,"),
+        _SEPARATE.replace("record quota", "record count"),
+        _SEPARATE.replace("batch writer", "cache writer"),
+        _SEPARATE.replace("still apply", "never apply"),
+        _SEPARATE.replace("the item", "the item in tests"),
+        _SEPARATE.replace("that throws", "that does not throw"),
         _TRACE.replace("batch", "cache"),
         _TRACE.replace("incoming item", "incoming record"),
         _TRACE.replace("an incoming item", "a queue"),
