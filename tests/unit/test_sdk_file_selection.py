@@ -1648,6 +1648,8 @@ async def test_an_excluded_owner_is_not_a_second_target(clause: str) -> None:
         "After a timeout, find the writer code scheduling work and the loop draining the queue.",
         "Show me the writer and its retry logic which reopens the stream.",
         "Find the writer and the helper that closes it. This happens after a timeout.",
+        "Find the writer and the helper that closes it.\nThis happens after a timeout.",
+        "Point me to the writer and the helper that closes it.",
         "Find the writer method that sends both headers and frames and the helper that releases the buffer.",
         "Find the writer method that takes both data and a callback that checks it and the code that closes it.",
     ],
@@ -1700,6 +1702,8 @@ async def test_finding_two_inputs_can_be_the_action_of_one_method(query: str) ->
         ("Two messages share a field. Find the helper that detects duplicate keys.", ()),
         ("Two messages share a field. Which module checks for duplicate keys?", ()),
         ("Given two messages, where are duplicate keys detected?", ()),
+        ("Given two messages, which module checks for duplicate keys?", ()),
+        ("Given two messages, which helper detects duplicate keys?", ()),
         ("Given two messages, find the helper that detects duplicate keys.", ()),
         (
             "Two messages share a field. Find the helper that detects duplicate keys. This happens during import.",

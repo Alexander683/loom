@@ -230,7 +230,7 @@ def _needs_context(query: str) -> bool:
 
 
 _LOCATE = re.compile(
-    r"(?:^|,\s+)(?:please\s+)?(?:find|locate|identify|show|list|point to)\s+", re.I
+    r"(?:^|,\s+)(?:please\s+)?(?:find|locate|identify|show|list|point(?: me)? to)\s+", re.I
 )
 _SECOND_ROLE = re.compile(
     r"\band\s+(?:the|an?|its)\s+(?:[a-z_-]+\s+){0,3}"
@@ -247,7 +247,7 @@ _JOINED_INPUTS = re.compile(
 
 def _partial_match(query: str, row: Mapping[str, Any]) -> bool:
     """One opening must cover the request, even when the report names a file."""
-    parts = sentences(query)
+    parts = sentences(" ".join(query.split()) if len(query) <= 256 else query)
     for index, part in enumerate(parts):
         action = part.action
         lead = ""
@@ -263,7 +263,10 @@ def _partial_match(query: str, row: Mapping[str, Any]) -> bool:
         elif request := location_request(action):
             lead, action = request
         elif not (_QUESTION_START.match(action) or _COMMAND.match(action)):
-            continue
+            before, comma, after = action.rpartition(",")
+            if not comma or not _QUESTION_START.match(after.lstrip()):
+                continue
+            lead, action = before, after
         # A possessive can point back to the object named in the report.
         if row["symbol"] or re.search(r"\b(?:its|their)\b", action, re.I):
             continue
