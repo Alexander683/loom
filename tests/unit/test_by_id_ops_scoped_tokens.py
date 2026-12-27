@@ -261,8 +261,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # audience from the stored answer row, and any other caller only where `row_in_scope`
     # admits the answer's home namespace and every namespace it read at viewer. A close
     # admits only where `row_in_scope` admits the answer's home namespace at admin.
-    # A present to an observed source authorizes the person's own grants on the source's
-    # collection (`sharing.person_role`), and a stop touches only the caller's own row.
+    # A present to an observed source admits the caller only where `row_in_scope` admits
+    # the source's collection at viewer, and a stop touches only the caller's own row.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -276,7 +276,6 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "reach.admits",
         "bot_view.view_for",
         "row_reach",
-        "person_role",
     )
     # audit.reads authorizes where it builds the scope its pages read,
     # memory.apply_everywhere where it resolves the head it revises,
@@ -288,7 +287,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # memory.get_by_id in the handler its op calls for the code state,
     # memory.instructions_plan in the function its handler runs under the per-item ceiling,
     # assistant.feedback.submit in the function that reads the run's answer row, and
-    # knowledge.source.presenter_set in the function that reads the person's role.
+    # knowledge.source.presenter_set in the function that decides who reads the collection.
     from server.assistant.app import feedback
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
