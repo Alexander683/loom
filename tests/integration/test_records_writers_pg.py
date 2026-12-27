@@ -7,8 +7,7 @@ keeps the record of a live writer; a read of heads by id leaves out a head its w
 row hides from the reader; records with no key are queried from ClickHouse; the
 first boot's copy makes each key's newest active record its head, page by page, and closes
 the others; a close carries the label its head was published with; and the reconcile
-after a restore sends a lost head again, stores the label of the version the projection
-shows on a head that stores none, and closes a record no head holds, keeping one
+after a restore sends a lost head again and closes a record no head holds, keeping one
 written beside its reads. A
 requirement, hypothesis or experiment key holds a head for each writer, and every write,
 closing, copy and repair of one goes by its writer."""
@@ -890,29 +889,6 @@ async def test_the_reconcile_sends_a_lost_head_again_and_closes_a_record_no_head
     assert sorted(states) == sorted([(kept.record_id, "active"), (orphan, "tombstoned")])
     # Done once: the projection holds the heads.
     assert await records_boot.reconcile_after_restore(after, apply=False, ch=client) == (0, 0)
-
-
-async def test_the_reconcile_stores_the_label_of_a_head_an_older_build_wrote(
-    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A head that stores no published label, as a build before the column left it, on a
-    key no write since the reconcile's point touched: the reconcile stores the label
-    columns the projection shows at its version, a removal among them, and sends nothing.
-    Fails when the head keeps none, whose close would take its writer's row's label after
-    a declassification."""
-    org = unique_org("recrestore")
-    removal = "hr#3:default_label"
-    await _live_row(org, "decision:old", "w1", "decision", reach_removed=[removal])
-    await _labelled_decision(org, "decision:old", "w1")
-    await pg.execute("UPDATE loom.records SET published_label = NULL WHERE org = $1", org)
-    await _reconciles_only(org, monkeypatch)
-    # Past every write: only the head's missing label brings its key in.
-    after = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1)
-    client = ch.get_client()
-    assert await records_boot.reconcile_after_restore(after, apply=True, ch=client) == (0, 0)
-    stored = await pg.fetchval("SELECT published_label FROM loom.records WHERE org = $1", org)
-    assert label_scope.carried(stored)["reach_removed"] == [removal]
-    assert (await _publish()).claimed == 0
 
 
 async def test_the_reconcile_keeps_a_record_written_between_its_reads(

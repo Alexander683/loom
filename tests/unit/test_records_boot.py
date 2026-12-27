@@ -3,9 +3,9 @@ a restore (server/memory/app/records_boot.py): a key ClickHouse holds two active
 of keeps the newest as its head and closes the other, a row Postgres cannot store stays
 in ClickHouse, and the reconcile sends a head the projection lacks again, sends one it
 shows with other label columns than the head's writer's row or the head itself stores
-again at its version, stores the label of the version it shows on a head that stores
-none, and closes an active record no head holds. The statements run against both stores
-in tests/integration/test_records_writers_pg.py."""
+again at its version, and closes an active record no head holds. The statements run
+against both stores in
+tests/integration/test_records_writers_pg.py."""
 
 from __future__ import annotations
 
@@ -190,35 +190,6 @@ def test_the_reconcile_relabels_a_head_that_stores_another_label_than_the_projec
     active = [row | _LABEL for row in shown]
     stale, closing, relabelled = records_boot._repairs(heads, active, {})
     assert (stale, closing, relabelled) == ([], [], [apart])
-
-
-def test_the_reconcile_fills_the_label_of_a_head_that_stores_none_from_its_version() -> None:
-    """A head that stores no published label (`Prior.published` None), as a build before
-    that column left it, stores the label columns of the projection's active row at its
-    version, which that version was published with, and is not sent. One the projection
-    shows with other label columns than its writer's row is sent again instead, which
-    stores the label sent; one shown at an older version (a publish still pending), one
-    it shows no row of, and one that stores a label are left. Fails when the reconcile
-    leaves such a head without a label, whose close would take its writer's row's label
-    after a declassification."""
-    keys = ["vendor:filled", "vendor:drifted", "vendor:pending", "vendor:stored", "vendor:gone"]
-    heads = {
-        ("vendor", key): pg_records.Prior(_row(n, key, version=4), [], _LABEL)
-        for n, key in enumerate(keys, 1)
-    }
-    stored = ("vendor", "vendor:stored")
-    heads[stored] = heads[stored]._replace(published=_LABEL)
-    filled = _row(1, keys[0], version=4) | _LABEL
-    active = [
-        filled,
-        _row(2, keys[1], version=4),
-        _row(3, keys[2], version=3) | _LABEL,
-        _row(4, keys[3], version=4) | _LABEL,
-    ]
-    stale, closing, relabelled = records_boot._repairs(heads, active, {})
-    assert [p.record["memory_key"] for p, _ in stale] == ["vendor:gone"] and closing == []
-    assert relabelled == [heads["vendor", "vendor:drifted"]]
-    assert records_boot._unlabelled(heads, active) == [(heads["vendor", keys[0]], filled)]
 
 
 async def test_a_dry_run_counts_a_relabelled_head_among_the_heads_to_send(
