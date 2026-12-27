@@ -957,7 +957,7 @@ def test_the_copy_conflict_read_follows_the_conflict_candidates(
         assert not any(ln.startswith("not sent") for ln in out.splitlines())
 
 
-def test_with_the_indexes_switched_off_no_copy_read_is_probed(
+def test_with_the_indexes_switched_off_no_memory_copy_read_is_probed(
     capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """At `vector_index_memory_budget_bytes` 0 the server scans in place of every memory
@@ -985,6 +985,7 @@ def test_with_the_indexes_switched_off_no_copy_read_is_probed(
     rc, out = run(ch, capsys=capsys)
     assert [ln for ln in out.splitlines() if ln.startswith("not sent")] == list(unsent.values())
     assert not set(_COPY_READS) & set(lines(out))
+    assert "knowledge_copy" in lines(out)  # the server still sends the knowledge copy
     assert rc == 0 and out.splitlines()[-1].startswith("verdict PASS")
 
 

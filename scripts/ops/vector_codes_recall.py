@@ -875,7 +875,7 @@ class Probe:
         )
 
         off = budget.switched_off()
-        switched_off = "vector_index_memory_budget_bytes 0 turns every index off"
+        budget_reason = "vector_index_memory_budget_bytes 0 turns every index off"
         ceiling = f"vector_index_candidate_ceiling {int(settings.vector_index_candidate_ceiling)}"
         facts = reads["fact_leg"][0].limit
         chunks = reads["memory_chunk_leg"][0].limit
@@ -899,7 +899,7 @@ class Probe:
         ):
             if off or rows is None:
                 reads[name] = []
-                self.unsent[name] = switched_off if off else reason
+                self.unsent[name] = budget_reason if off else reason
             else:
                 reads[name] = [dataclasses.replace(reads[name][0], limit=rows)]
 
