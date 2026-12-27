@@ -626,6 +626,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "instance_transfer_orgs",
                 "knowledge_reports",
                 "knowledge_schema_checks",
+                "knowledge_source_presenters",
                 "learnings_queue",
                 "learnings_supporters",
             ),
@@ -653,6 +654,10 @@ P_KEPT: tuple[Kept, ...] = (
                 "memory_versions",
             ),
             *_seq("erasure.store.steps_ledgers.delete_corrections_by_user", "corrections"),
+            *_seq(
+                "erasure.store.steps_ledgers.delete_presenters_by_user",
+                "knowledge_source_presenters",
+            ),
             *_seq("erasure.store.steps_living_documents.delete_drafts_by_user", "document_drafts"),
             *_seq(
                 "erasure.store.steps_ledgers.delete_knowledge_reports_by_user", "knowledge_reports"
