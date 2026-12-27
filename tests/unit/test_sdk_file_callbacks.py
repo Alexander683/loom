@@ -257,12 +257,18 @@ _GUARDED = (
 
 def test_the_invoked_callback_runs_after_clearing_the_guard():
     _queued_reader(_GUARDED, _ACTOR, (_PATH,))
+    _queued_reader(_GUARDED.replace("runWorker()", "value = runWorker()"), _ACTOR, (_PATH,))
 
 
 @pytest.mark.parametrize(
     ("a", "b"),
     [
         ("active = true", "other = true"),
+        ("runWorker()", "return runWorker()"),
+        ("runWorker()", "throw new Error()"),
+        ("runWorker()", "{ return runWorker() }"),
+        ("runWorker()", "runWorker(); return"),
+        ("runWorker()", "active = false"),
         ("      active = false", "      other = false"),
         ("      active = false", "      active = true"),
         ("if (active)", "if (other)"),

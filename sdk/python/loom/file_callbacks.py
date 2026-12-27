@@ -87,7 +87,22 @@ def _reset(step: Node) -> str:
     if step.type != "try_statement" or not (final := step.child_by_field_name("finalizer")):
         return ""
     start, end = _steps(step), _steps(final)
-    if not start or len(end) != 1:
+    # Control must continue to the iterator after the cleanup. A return
+    # or throw still executes finally but skips the remaining statements.
+    if (
+        step.child_by_field_name("handler")
+        or len(start) != 2
+        or len(end) != 1
+        or start[1].type != "expression_statement"
+        or start[1].named_child_count != 1
+    ):
+        return ""
+    call = start[1].named_children[0]
+    if call.type == "assignment_expression":
+        if not (result := call.child_by_field_name("right")):
+            return ""
+        call = result
+    if call.type != "call_expression":
         return ""
     setting = re.fullmatch(rf"({_NAME})=true", _expr(start[0]))
     return setting[1] if setting and _expr(end[0]) == setting[1] + "=false" else ""
