@@ -491,3 +491,157 @@ def test_plain_storage_is_required_even_with_an_inherited_type_hint(field, expec
     base = f"class Base:\n    {field}\n"
     text = base + _NUMBER[_FILES[1]].replace("class Number:", "class Number(Base):")
     _check(_NUMBER | {_FILES[1]: text}, _SWITCH, expected, links=((0, 0, 1, 2),))
+
+
+_NAMED = {
+    _FILES[0]: """from . import packing
+class Deferred(Entry):
+    def __init__(self, tag):
+        self.tag = tag
+    @property
+    def model(self):
+        tag = self.tag
+        if not isinstance(tag, str):
+            raise TypeError()
+        else:
+            model = packing.resolve(tag, multiple=False)
+        return model
+""",
+    _FILES[1]: """from .errors import DuplicateName
+def resolve(key, *, multiple=False):
+    try:
+        models = _registry[key]
+    except KeyError:
+        raise DuplicateName('missing')
+    if len(models) > 1:
+        if multiple:
+            return models
+        raise DuplicateName('several')
+    return models[0]
+""",
+    "lib/errors.py": "class DuplicateName(Exception): pass\n",
+    "examples/sample.py": "class StockModel: pass\n",
+}
+_NAMED_LINKS = ((0, 2, 1, 0),)
+_DUPLICATE = (
+    "After I loaded another module with its own StockModel, "
+    "outgoing.Deferred('StockModel') started raising DuplicateName. "
+    "Where does the entry look up the model by name, and where is the ambiguity flagged?"
+)
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        (_DUPLICATE, _FILES),
+        (
+            'outgoing.Deferred("StockModel") raises DuplicateName. Where is the duplicate name rejected and which method resolves the model by name?',
+            _FILES[::-1],
+        ),
+        (
+            "outgoing.Deferred('StockModel') started throwing DuplicateName. How does the entry resolve the model by name, and which function detects the ambiguity?",
+            _FILES,
+        ),
+    ],
+)
+def test_a_literal_and_exception_are_context_for_a_named_lookup(question, expected):
+    assert not _catalog(_NAMED, _NAMED_LINKS).shortlist(question, expected_commit=_REV)
+    _check(_NAMED, question, expected, links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("entry", "cache"),
+        ("the model", "the template"),
+        ("look up", "write"),
+        ("by name", "by file"),
+        ("DuplicateName", "AnotherException"),
+        ("its own StockModel", "its own OtherModel"),
+        ("raising", "never raising"),
+        ("flagged?", "flagged and logged?"),
+        ("flagged?", "flagged? What is the fix?"),
+        ("ambiguity", "permission"),
+    ],
+)
+def test_a_diagnostic_cannot_resolve_unrelated_operations(old, new):
+    _check(_NAMED, _DUPLICATE.replace(old, new), (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("multiple=False)", "multiple=True)"),
+        ("packing.resolve(tag", "packing.resolve(other"),
+        ("tag = self.tag", "tag = self.alt"),
+        ("self.tag = tag", "self.tag = other"),
+        ("if not isinstance(tag, str)", "if not isinstance(tag, int)"),
+        ("len(models) > 1", "len(models) > 0"),
+        ("len(models) > 1", "len(other) > 1"),
+        ("_registry[key]", "_registry[other]"),
+        ("raise DuplicateName('several')", "raise OtherError('several')"),
+        ("from . import packing", "from . import remote as packing"),
+        ("self, tag):", "other, tag):"),
+        ("self, tag):", "self, tag, extra):"),
+        ("self.tag = tag", "return\n        self.tag = tag"),
+        ("def model(self):", "def model(other):"),
+        ("tag = self.tag", "tag = self.tag\n        tag = 'other'"),
+        ("tag = self.tag", "tag = self.tag\n        if isinstance(tag, str): return 0"),
+        ("tag = self.tag", "return 0\n        tag = self.tag"),
+        ("def resolve(key,", "def resolve(key, other,"),
+        ("if len(models) > 1:", "if len(models) > True:"),
+        ("if len(models) > 1:", "if len(models) > 1.0:"),
+        ("from . import packing", "str = bytes\nfrom . import packing"),
+        ("from . import packing", "isinstance = lambda *_: False\nfrom . import packing"),
+        (
+            "from .errors import DuplicateName",
+            "len = lambda x: 1\nfrom .errors import DuplicateName",
+        ),
+        ("if multiple:", "if another:"),
+    ],
+)
+def test_a_lookup_conflict_requires_both_ends_of_the_same_call(before, after):
+    sources = {p: t.replace(before, after) for p, t in _NAMED.items()}
+    assert sources != _NAMED
+    _check(sources, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+def test_no_unlinked_or_reversed_pair_from_a_diagnostic():
+    for links in ((), ((1, 0, 0, 2),)):
+        _check(_NAMED, _DUPLICATE, (), links=links)
+
+
+@pytest.mark.parametrize(
+    "cache,value,expected",
+    [
+        ("saved", "None", _FILES),
+        ("saved", "'fixed'", ()),
+        ("tag", "None", ()),
+        ("other", "None", ()),
+    ],
+)
+def test_a_string_only_reaches_an_empty_cache(cache, value, expected):
+    original = _NAMED[_FILES[0]]
+    text = original.replace("self.tag = tag", f"self.tag = tag\n        self.saved = {value}")
+    before, _, after = text.partition("        tag = self.tag")
+    text = (
+        before
+        + f"        if not self.{cache}:\n"
+        + "\n".join("    " + line for line in ("        tag = self.tag" + after).splitlines())
+        + "\n"
+    )
+    _check(_NAMED | {_FILES[0]: text}, _DUPLICATE, expected, links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "path,extra",
+    [
+        (_FILES[0], "packing.resolve = other"),
+        (_FILES[0], "Deferred = other"),
+        (_FILES[0], "    model = other"),
+        (_FILES[1], "resolve = other"),
+        (_FILES[1], "def resolve(key): return key"),
+    ],
+)
+def test_a_replaced_lookup_is_no_longer_the_linked_call(path, extra):
+    _check(_NAMED | {path: _NAMED[path] + extra + "\n"}, _DUPLICATE, (), links=_NAMED_LINKS)

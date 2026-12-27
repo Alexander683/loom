@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_conflicts import diagnostic_names
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
 from loom.file_intent import _COMMAND, Sentence, inline_names, sentences, source_command
@@ -293,7 +294,7 @@ class FileCatalog:
         if self._unresolved_definitions(parts, anchors):
             return ()
         if anchors:
-            if contextual_names(query, anchors):
+            if contextual_names(query, anchors) or diagnostic_names(query):
                 return ()
             named = self._linked(anchors)
             choices = named or connected(query, anchors, self._owners, self._links)
