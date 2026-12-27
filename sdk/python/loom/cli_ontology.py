@@ -136,7 +136,7 @@ subtypes top-level and retires it, in one apply. Each keeps every term's recorde
 and prints the plan's rows without --apply.
 
 `set`, `retire`, `restore`, `hide`, `unhide` and `follow` print what they would change
-and send nothing without --apply; `set` also prints the line agents would read for the
+and save nothing without --apply; `set` also prints the line agents would read for the
 term as edited, whether saving a seed relation copies it, and fails as --apply would on a
 code ref the server refuses. `set` re-sends the stored description, cardinality and
 status (a seed relation's status only with --status), so editing a pending term's notes
@@ -233,6 +233,9 @@ ORG_OPS: dict[str, str] = {
     PLAN_OP: "org.plan_ontology",
     APPLY_OP: "org.apply_ontology",
 }
+# `--dry-run`: it may ask the server's dry run, try or plan, so it sends a request but
+# saves nothing.
+_DRY_RUN = "print what --apply would change, save nothing"
 # The actions `--scope org` takes: the org's terms hold no code refs to confirm, and the
 # org has no prompts or facts of its own to try or count.
 ORG_ACTIONS = frozenset(
@@ -455,7 +458,7 @@ def add_parser(sub: Any) -> None:
     setting = _action(actions, "set", "add a term or change its fields; a dry run without --apply")
     _name_arguments(setting, "the term; a name no term has adds one")
     _set_arguments(setting)
-    add_apply_flags(setting, sends="register the term")
+    add_apply_flags(setting, sends="register the term", dry_run=_DRY_RUN)
     _action(actions, "stale", "each possibly stale term, what changed and how to confirm it")
     confirm = _action(actions, "confirm", "record that a possibly stale term still holds")
     _name_arguments(confirm, "the term")
@@ -484,7 +487,7 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="an entity type: make its subtypes top-level, then retire it, in one apply",
     )
-    add_apply_flags(retiring, sends="retire the term")
+    add_apply_flags(retiring, sends="retire the term", dry_run=_DRY_RUN)
     for verb, help, sends in (
         ("restore", "bring a retired or rejected term back", "restore the term"),
         ("hide", "turn a seed relation off in the namespace", "hide the term"),
@@ -493,7 +496,7 @@ def add_parser(sub: Any) -> None:
     ):
         action = _action(actions, verb, f"{help}; a dry run without --apply")
         _name_arguments(action, "the term")
-        add_apply_flags(action, sends=sends)
+        add_apply_flags(action, sends=sends, dry_run=_DRY_RUN)
     verbs = _action(actions, "verbs", "verbs facts store that the vocabulary does not hold")
     verbs.add_argument(
         "--limit",
@@ -566,7 +569,7 @@ def _accept_arguments(p: argparse.ArgumentParser) -> None:
         help="every pending term an apply recorded as LABEL, such as starter:engineering@1, in "
         "place of NAME",
     )
-    add_apply_flags(p, sends="accept the terms")
+    add_apply_flags(p, sends="accept the terms", dry_run=_DRY_RUN)
 
 
 def _apply_arguments(p: argparse.ArgumentParser) -> None:
@@ -640,7 +643,7 @@ def _apply_arguments(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--pending", action="store_true", help="add new terms as pending")
     p.add_argument("--all", action="store_true", help="print every row, unchanged ones too")
-    add_apply_flags(p, sends="apply the file as planned")
+    add_apply_flags(p, sends="apply the file as planned", dry_run=_DRY_RUN)
 
 
 def _starter_ref(text: str) -> str:
