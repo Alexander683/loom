@@ -402,6 +402,10 @@ def test_concrete_return_types_count_toward_view_ambiguity(
         ("SecondView", "ArrayList<Parcel> data = entries; return new SecondView<>(data);", ()),
         ("Iterator<Parcel>", "return entries.iterator();", (_OWNER, _WRAPPER)),
         ("Parcel", "return entries.get(0);", (_OWNER, _WRAPPER)),
+        ("int", "return entries.size();", (_OWNER, _WRAPPER)),
+        ("String", "return entries.toString();", (_OWNER, _WRAPPER)),
+        ("Number", "return entries.size();", (_OWNER, _WRAPPER)),
+        ("ParcelQueue", "return new ParcelQueue();", (_OWNER, _WRAPPER)),
     ],
 )
 def test_a_subclass_can_expose_a_second_view_without_declaring_a_list(
@@ -436,3 +440,40 @@ public class SecondView<T> extends CheckedView<T> {
     assert eager and lazy
     for index in eager, lazy:
         assert index.shortlist(_INSERT, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize("name", ["SecondView", "Number", "BigDecimal"])
+def test_a_cached_wrapper_can_compete_without_mentioning_the_backing_field(name: str) -> None:
+    queue = _QUEUE.replace(
+        "import demo.io.CheckedView;", f"import demo.io.CheckedView;\nimport demo.io.{name};"
+    ).replace(
+        "  public List<Parcel>",
+        f"""  private final {name} cached = new {name}(entries);
+  public {name} other() {{
+    return cached;
+  }}
+  public List<Parcel>""",
+    )
+    texts = {
+        **_TEXT,
+        _OWNER: queue,
+        f"code/demo/io/{name}.java": f"""package demo.io;
+import demo.Parcel;
+import java.util.ArrayList;
+import java.util.Objects;
+public class {name} extends CheckedView<Parcel> {{
+  public {name}(ArrayList<Parcel> source) {{
+    super(source);
+  }}
+  public void add(int slot, Parcel item) {{
+    super.add(slot, Objects.requireNonNull(item));
+  }}
+}}
+""",
+    }
+    catalog = _catalog(texts)
+    eager = catalog.with_sources(texts, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda *_: texts, expected_commit=_HEAD)
+    assert eager and lazy
+    for index in eager, lazy:
+        assert not index.shortlist(_INSERT, expected_commit=_HEAD)

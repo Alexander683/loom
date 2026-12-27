@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
 
+_JAVA_LANG = {"String", "Number", "IllegalArgumentException", "NullPointerException"}
 _VIEW = re.compile(
     r"(adding|inserting|setting) (?:a )?(?:Java )?null at index (?:\d+|zero|one|two) "
     r"(?:through|to|in) (?:the )?list view of (?:an? |the )?([a-z]+(?: [a-z]+){0,2}) "
@@ -192,7 +193,7 @@ def _unit(root: Node, owner: _Declaration) -> _Unit | None:
         )
     ):
         return None
-    implicit = {"String", "IllegalArgumentException", "NullPointerException", owner.name}
+    implicit = _JAVA_LANG | {owner.name}
     imports = {}
     for n in root.named_children:
         if n.type == "import_declaration":
@@ -301,31 +302,30 @@ def _backed(catalog: FileCatalog, caller: _Unit, item: str, field: str) -> bool:
     return bool(constructors)
 
 
-def _rival(method: Node, field: str, views: set[str]) -> bool:
-    """A subclass can wrap the list without naming any list type in its source."""
+def _distinct(caller: _Unit, method: Node, item: str, field: str) -> bool:
+    """An unknown reference can expose a cached view without naming its backing field."""
     result = method.child_by_field_name("type")
-    if not result or any(
-        t.type == "type_identifier" and (_text(t).endswith("List") or _text(t) in views)
-        for t in _walk(result)
+    if not result:
+        return False
+    if result.type in {"void_type", "boolean_type", "integral_type", "floating_point_type"}:
+        return True
+    name = _text(result)
+    if name in {"Number", "String"} or (
+        name in {"BigInteger", "BigDecimal"} and f"java.math.{name}" in caller.imports
     ):
         return True
-    # Unknown generic results may implement List. A direct iterator is a distinct operation.
-    if result.type == "generic_type":
-        return [_text(n) for n in _body(method)] != [f"return {field}.iterator();"]
-    for ref in _walk(method):
-        if ref.type != "identifier" or _text(ref) != field:
-            continue
-        use = ref.parent
-        if use and use.type == "field_access":
-            use = use.parent
-        # Reads and iteration do not pass the list itself to another wrapper.
-        if not use or use.type not in {"method_invocation", "enhanced_for_statement"}:
-            return True
-    return False
+    if name == caller.owner.name:
+        return any(n.type == "final" for n in caller.cls.children[0].children)
+    if name == f"Iterator<{item}>" and "java.util.Iterator" in caller.imports:
+        return [_text(n) for n in _body(method)] == [f"return {field}.iterator();"]
+    if name != item:
+        return False
+    returns = [_text(n) for n in _walk(method) if n.type == "return_statement"]
+    return bool(returns) and all(re.fullmatch(rf"return {field}\.get\(\d+\);", r) for r in returns)
 
 
 def _view(
-    catalog: FileCatalog, caller: _Unit, unit: _Unit, constructor: Node, views: set[str]
+    catalog: FileCatalog, caller: _Unit, unit: _Unit, constructor: Node
 ) -> Iterator[tuple[str, Construction]]:
     getters = [
         n
@@ -350,7 +350,7 @@ def _view(
         or not item
         or not _instance(method, item[0])
         or not _backed(catalog, caller, item[1], args[0])
-        or any(_rival(n, args[0], views) for n in getters if n != method)
+        or not all(_distinct(caller, n, item[1], args[0]) for n in getters if n != method)
     ):
         return
     base = re.fullmatch(
@@ -443,15 +443,7 @@ def _strings(
 def construction_sites(
     catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
 ) -> dict[bytes, Construction | None]:
-    standard = {
-        "String",
-        "Objects",
-        "List",
-        "AbstractList",
-        "ArrayList",
-        "NullPointerException",
-        "IllegalArgumentException",
-    }
+    standard = _JAVA_LANG | {"Objects", "List", "AbstractList", "ArrayList"}
     if not standard.isdisjoint(catalog._owners):
         return {}
     targets = {
@@ -487,10 +479,6 @@ def construction_sites(
         and row.path == p
         and (u := _unit(parser.parse(sources[p].encode()).root_node, row))
     }
-    # Count competing concrete return types even if their constructors cannot be verified.
-    views = {
-        path.rsplit("/", 1)[-1][:-5] for path, text in sources.items() if "AbstractList" in text
-    }
     sites: dict[bytes, Construction | None] = {}
     for source, path in sorted(routes):
         caller, unit = units.get(source), units.get(path)
@@ -499,7 +487,7 @@ def construction_sites(
         if source == path:
             facts = _strings(catalog, unit, constructor, digest)
         elif unit.owner.name in _imports(caller.root, caller.owner, catalog, sources):
-            facts = _view(catalog, caller, unit, constructor, views)
+            facts = _view(catalog, caller, unit, constructor)
         else:
             continue
         for key, site in facts:
