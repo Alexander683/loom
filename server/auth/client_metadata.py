@@ -55,7 +55,7 @@ from server.settings.catalog import outbound_entries
 MAX_DOCUMENT_BYTES: Final = 5 * 1024
 # not a setting: the shortest a document is kept, whatever its answer said
 MIN_CACHE_S: Final = 60
-URL_MAX: Final = 2048
+URL_MAX: Final = 2048  # not a setting: the URL bound the metadata models validate
 _CACHE_MAX: Final = 256  # not a setting: the public clients one process reads at once
 
 Refusal = Literal[

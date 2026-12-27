@@ -1078,6 +1078,29 @@ async def create_bot(
     return existing
 
 
+async def _hold_save_claims(held: AsyncExitStack, bot: machines.Machine) -> None:
+    """Enter in `held` the claims `bot`'s save checks under before the bot's own, refusing
+    a namespace not registered in its org or a client ID URL another bot of the org holds."""
+    from server.identity.store import namespaces
+
+    name, org = bot["name"], bot["org"]
+    # Each namespace held from its check to the save (in grant_claims'
+    # order): a release finishing between them would leave the bot naming
+    # a namespace it had dropped from every bot.
+    for ns in sorted({ns for ns, _ in bot["ns_roles"]}):
+        await held.enter_async_context(account_change(org, ns))
+    missing = [ns for ns, _ in bot["ns_roles"] if not await namespaces.is_active(org, ns)]
+    if missing:
+        raise ValueError(f"no namespace {', '.join(missing)} in org {org!r}; register it first")
+    if bot["issuer"]:  # its checks against the other trusts and its save, at once
+        await held.enter_async_context(trusts_change())
+    if bot["public_client"]:  # one bot of the org registers a client ID URL
+        await held.enter_async_context(public_client_change(org, bot["client_id_url"]))
+        registered = await machines.by_client_id_url(org, bot["client_id_url"])
+        if registered is not None and registered["name"] != name:
+            raise client_metadata.ClientIdUrlTaken(registered["name"])
+
+
 async def _save_checked(
     bot: machines.Machine,
     *,
@@ -1094,9 +1117,7 @@ async def _save_checked(
     bound running out once it answered is no failure. A cancellation once it answered, or
     a save that raised (it may have landed), is finished here, failing closed: the old
     tokens cut off whatever the save did, the rows written for a save that answered."""
-    from server.identity.store import namespaces
-
-    name, org = bot["name"], bot["org"]
+    name = bot["name"]
     saving = saved = False
 
     async def save(replaces: str | None) -> None:
@@ -1106,23 +1127,7 @@ async def _save_checked(
 
     try:
         async with AsyncExitStack() as held:
-            # Each namespace held from its check to the save (in grant_claims'
-            # order): a release finishing between them would leave the bot naming
-            # a namespace it had dropped from every bot.
-            for ns in sorted({ns for ns, _ in bot["ns_roles"]}):
-                await held.enter_async_context(account_change(org, ns))
-            missing = [ns for ns, _ in bot["ns_roles"] if not await namespaces.is_active(org, ns)]
-            if missing:
-                raise ValueError(
-                    f"no namespace {', '.join(missing)} in org {org!r}; register it first"
-                )
-            if bot["issuer"]:  # its checks against the other trusts and its save, at once
-                await held.enter_async_context(trusts_change())
-            if bot["public_client"]:  # one bot of the org registers a client ID URL
-                await held.enter_async_context(public_client_change(org, bot["client_id_url"]))
-                registered = await machines.by_client_id_url(org, bot["client_id_url"])
-                if registered is not None and registered["name"] != name:
-                    raise client_metadata.ClientIdUrlTaken(registered["name"])
+            await _hold_save_claims(held, bot)
             await held.enter_async_context(bot_change(name))
             live = await machines.get(name)
             if live is not None and not replace:
