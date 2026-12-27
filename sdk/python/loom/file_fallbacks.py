@@ -207,6 +207,7 @@ class _Class(NamedTuple):
     node: Node
     imports: dict[str, str]
     methods: dict[str, Node]
+    package: str
 
 
 def _name(node: Node) -> str:
@@ -217,21 +218,39 @@ def _body(node: Node) -> list[Node]:
     return _statements(node.child_by_field_name("body"))
 
 
-def _class(catalog: FileCatalog, root: Node, row: _Declaration) -> _Class | None:
-    """Keep only unambiguous top-level methods with the exact indexed spans."""
+def _declaration(root: Node) -> tuple[Node, str, dict[str, str]] | None:
+    """Resolve simple names only in a single declaration with explicit imports."""
     imports = {"String": "java.lang.String"}
     types = []
+    package = ""
     for item in _statements(root):
         if item.type == "import_declaration":
             match = re.fullmatch(r"import ([\w.]+\.(\w+));", _text(item))
             if not match or match[2] in imports or match[2] == "Math":
                 return None
             imports[match[2]] = match[1]
-        elif item.type != "package_declaration":
+        elif item.type == "package_declaration":
+            if package or not (scope := re.fullmatch(r"package ([\w.]+);", _text(item))):
+                return None
+            package = scope[1]
+        else:
             types.append(item)
-    if root.has_error or len(types) != 1:
+    if root.has_error or not package or len(types) != 1 or _name(types[0]) in imports:
         return None
-    cls = types[0]
+    return types[0], package, imports
+
+
+def _shadows(node: Node, names: set[str]) -> bool:
+    return node.type == "type_parameter" and any(
+        n.type == "type_identifier" and _text(n) in names for n in _statements(node)
+    )
+
+
+def _class(catalog: FileCatalog, root: Node, row: _Declaration) -> _Class | None:
+    """Keep only unambiguous top-level methods with the exact indexed spans."""
+    if not (declaration := _declaration(root)):
+        return None
+    cls, package, imports = declaration
     if (
         cls.type != "class_declaration"
         or _name(cls) != row.name
@@ -245,9 +264,7 @@ def _class(catalog: FileCatalog, root: Node, row: _Declaration) -> _Class | None
     for node in _walk(cls):
         if node == cls or node.type in {"constructor_declaration", "method_invocation"}:
             continue
-        if _name(node) in names or (
-            node.type == "type_parameter" and _text(node).split()[0] in names
-        ):
+        if _name(node) in names or _shadows(node, names):
             return None
     members = [n for n in _body(cls) if n.type == "method_declaration"]
     counts = Counter(map(_name, members))
@@ -267,7 +284,7 @@ def _class(catalog: FileCatalog, root: Node, row: _Declaration) -> _Class | None
             and _matches_span(method, rows[0])
         ):
             methods[name] = method
-    return _Class(cls, imports, methods)
+    return _Class(cls, imports, methods, package)
 
 
 def _returned_call(statement: Node, receiver: str, value: str) -> str:
@@ -789,9 +806,11 @@ def _factory_inputs(
         for m in _walk(cls.node)
         if m.type == "method_declaration"
     }
-    outputs = {_name(cls.node)}
+    owner = _name(cls.node)
+    outputs = {owner: f"{cls.package}.{owner}"}
     if base := cls.node.child_by_field_name("superclass"):
-        outputs.add(_text(base).removeprefix("extends ").partition("<")[0])
+        parent = _text(base).removeprefix("extends ").partition("<")[0]
+        outputs[parent] = cls.imports[parent]
     for name in results & imports:
         row = _type(catalog, name)
         if not row or row.kind != "interface":
@@ -800,16 +819,16 @@ def _factory_inputs(
         budget -= len(text)
         if budget < 0 or len(text) > _MAX_FILE or b"\\u" in text:
             return {}
-        root = parser.parse(text).root_node
-        types = [n for n in _statements(root) if n.type == "interface_declaration"]
+        if not (declaration := _declaration(parser.parse(text).root_node)):
+            continue
+        interface, package, bindings = declaration
         if (
-            root.has_error
-            or len(types) != 1
-            or _name(types[0]) != name
-            or not _matches_span(types[0], row)
+            interface.type != "interface_declaration"
+            or _name(interface) != name
+            or not _matches_span(interface, row)
         ):
             continue
-        methods = _body(types[0])
+        methods = _body(interface)
         if len(methods) != 1 or methods[0].type != "method_declaration":
             continue
         method = methods[0]
@@ -829,11 +848,12 @@ def _factory_inputs(
         ):
             continue
         reader = _text(params[0].child_by_field_name("type"))
+        output = _text(method.child_by_field_name("type")).partition("<")[0]
         if (
             reader in imports
-            and _text(method.child_by_field_name("type")).partition("<")[0] in outputs
-            and cls.imports[reader].rpartition(".")[0] == cls.imports[name].rpartition(".")[0]
-            and not any(_text(n).endswith("." + reader + ";") for n in _statements(root))
+            and bindings.get(reader, f"{package}.{reader}") == cls.imports[reader]
+            and bindings.get(output, f"{package}.{output}") == outputs.get(output)
+            and not any(_shadows(n, {reader, output}) for n in _walk(interface))
         ):
             inputs[name] = reader
     return inputs

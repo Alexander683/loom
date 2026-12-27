@@ -355,10 +355,17 @@ public interface Channel {
         (_CALLER, "new Envelope(spec)", "new Envelope()"),
         (contract, "Engine engine", "Other engine"),
         (contract, "Envelope open", "String open"),
+        (contract, "import demo.Envelope;", "import partner.Envelope;"),
+        (contract, "import demo.Envelope;", ""),
+        (contract, "public interface", "import partner.Engine;\npublic interface"),
+        (contract, "interface Channel", "interface Channel<Engine>"),
+        (contract, "interface Channel", "interface Channel<Envelope>"),
+        (contract, "public Envelope open", "public <Engine> Envelope open"),
+        (contract, "public Envelope open", "public <Envelope> Envelope open"),
     ):
         changed = {**texts, path: texts[path].replace(old, new)}
         local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
-        assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
+        assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD), new
 
 
 @pytest.mark.parametrize(
