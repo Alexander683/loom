@@ -23265,7 +23265,7 @@ in ClickHouse as before.
      `tests/unit/test_citation_credits.py` and `tests/integration/test_citation_credits.py`
      check the gate; the mixed-version gate does not.
 
-950. **Under the Postgres authority the record versions a write, a retirement, the first
+951. **Under the Postgres authority the record versions a write, a retirement, the first
      boot's copy and `loom reconcile` publish carry their label columns, and the record
      reads judge a record whose head stands by its writer's row** (no migration; a
      `record.publish` payload entry added). N's record write reads its writer's memory row
