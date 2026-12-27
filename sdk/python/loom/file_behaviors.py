@@ -109,6 +109,55 @@ def _observation(query: str, terms: _Terms) -> tuple[_Words, _Words, bool] | Non
     return report, ask, snapshot_question(" ".join(p.text for p in parts[:-1]), action)
 
 
+class BranchQuery(NamedTuple):
+    path: str
+    parts: tuple[_Words, ...]
+
+
+def _operation(query: str, terms: _Terms) -> tuple[_Words, ...]:
+    """An ordinary location question with no separate target or named dependency."""
+    if (
+        len(query) > 256
+        or not re.fullmatch(r"(?:where|what|which) [a-z ,-]+[?.]?", query, re.I | re.ASCII)
+        or len(_QUESTION.findall(query)) != 1
+        or _EXCLUSION.search(query)
+        or _OTHER.search(re.sub(r"\bonly (?=(?:when|if|on) )", "", query, flags=re.I))
+        or _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _ordered_anchors(query)
+        or re.search(
+            r"\b(?:trace|follow|both|either|or|then|files|functions|methods|helpers)\b"
+            r"|\band (?:the|an?|its) ",
+            query,
+            re.I,
+        )
+    ):
+        return ()
+    parts = tuple(frozenset(terms(p)) for p in re.split(r"\band\b", query, flags=re.I))
+    if len(parts) > 2 or min(map(len, parts)) < 2 or len(frozenset().union(*parts)) < 7:
+        return ()
+    return parts
+
+
+def confirms_operation(request: BranchQuery, sites: tuple[Branch, ...]) -> bool:
+    """Require a name, a compound identifier and a predicate in the same method."""
+    terms = frozenset().union(*request.parts)
+    candidates = set()
+    for site in sites:
+        if not isinstance(site, _Branch) or site.name.isdisjoint(terms):
+            continue
+        hits = site.words & terms
+        if len(hits) < 4 or len(hits - site.name) < 2:
+            continue
+        if not any(len(c & terms) >= 2 for c in site.compounds):
+            continue
+        if not any(len(c & terms) >= 2 and c & (terms - site.name) for c in site.conditions):
+            continue
+        if all(len(part & hits) >= 2 for part in request.parts):
+            candidates.add(site.path)
+    return candidates == {request.path}
+
+
 def behavior_request(
     catalog: FileCatalog,
     query: str,
@@ -116,12 +165,12 @@ def behavior_request(
     namespace: str,
     preview: Mapping[str, Any],
     terms: _Terms,
-) -> Behavior | None:
-    if (
-        org != catalog.org
-        or namespace != catalog.namespace
-        or not (request := _observation(query, terms))
-    ):
+) -> Behavior | BranchQuery | None:
+    if org != catalog.org or namespace != catalog.namespace:
+        return None
+    request = _observation(query, terms)
+    parts = () if request else _operation(query, terms)
+    if not request and not parts:
         return None
     files = _checked_files(namespace, preview)
     if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
@@ -142,6 +191,19 @@ def behavior_request(
         if row["path"] in paths and row.get("via") == "both"
     )
     if len(candidates) < 2 or not _available(catalog):
+        return None
+    if request is None:
+        head = preview["results"][0]
+        path = head["path"]
+        if path not in candidates or not head["symbol"] or paths != files.keys():
+            return None
+        # Do not open a checkout without a matching operation in the leading file.
+        keywords = frozenset().union(*parts)
+        for name, owners in catalog._owners.items():
+            if not keywords.isdisjoint(terms(name)) and any(
+                d.path == path and d.kind in ("function", "method") for d in owners
+            ):
+                return BranchQuery(path, parts)
         return None
     words = request[0] | request[1]
     if any(len(words.intersection(terms(name))) >= 2 for name in catalog._owners):

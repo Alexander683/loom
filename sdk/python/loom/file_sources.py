@@ -22,10 +22,12 @@ from loom.file_annotations import bound_request, field_bounds
 from loom.file_behaviors import (
     Behavior,
     BranchIndex,
+    BranchQuery,
     _available,
     behavior_paths,
     behavior_request,
     branches,
+    confirms_operation,
 )
 from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
@@ -1222,7 +1224,7 @@ def _pair_request(
 
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | None:
+) -> _Pair | Behavior | BranchQuery | None:
     return _pair_request(catalog, query, org, namespace, preview) or behavior_request(
         catalog, query, org, namespace, preview, _terms
     )
@@ -1636,9 +1638,18 @@ class SourceCatalog:
             key=lambda m: -m.score,
         )
 
-    def _confirm_request(self, query: str, request: _Pair | Behavior) -> tuple[str, ...]:
+    def _confirm_request(
+        self, query: str, request: _Pair | Behavior | BranchQuery
+    ) -> tuple[str, ...]:
         if isinstance(request, Behavior):
             return behavior_paths(query, request, self._branches.preview)
+        if isinstance(request, BranchQuery):
+            if not confirms_operation(request, self._branches.preview):
+                return ()
+            first, second, *_ = self._ranked(query)
+            if first.score <= second.score or first.doc.path != request.path:
+                return ()
+            return _locations(query, (request.path,))
         paths, stages, anchors = request
         ranked = self._ranked(query)
         if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):

@@ -310,7 +310,8 @@ suggestion. A later lookup can retry either failure.
 To manage reads yourself, `source_paths_for(question, expected_commit=checkout_sha)`
 returns the entire eligible list or an empty tuple without making requests.
 It plans for a possible pair before the preview arrives. An empty tuple
-applies only to that question. To load the checkout before the first
+applies to this local lookup. A deferred reader can still run when the
+search preview supplies additional evidence. To load the checkout before the first
 question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
@@ -395,8 +396,15 @@ in code, including the words in a name such as `backup_carrier`. A comment
 alone cannot establish the match. One file must stand out across the
 checkout and appear in both search rankings at the catalog commit.
 
-This check uses the optional syntax parsers for Python, Go, Java and
-TypeScript. It covers a single language and up to 1 MiB of source.
+You can also ask one question directly. For example, “Where does the
+dispatcher inspect a damaged parcel and reserve delivery with the backup
+carrier?” asks about one operation. When search and the local source
+ranking agree on the leading file, the client can check its method names,
+conditions and identifiers. One method must support both parts, and a
+competing match in another file leaves the choice open.
+
+Both checks use the optional syntax parsers for Python, Go, Java and
+TypeScript. They cover a single language and up to 1 MiB of source.
 Both compiler and syntax records need to match a local declaration by
 name and line range.
 A suggestion identifies a file to inspect. It does not establish that

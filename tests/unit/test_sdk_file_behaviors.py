@@ -404,3 +404,90 @@ def test_branch_analysis_skips_files_and_methods_without_conditionals(monkeypatc
     assert local and len(local._branches.preview) == 1
     assert _OTHER.encode() not in [call.args[0] for call in parser.parse.call_args_list]
     assert [call.args[2] for call in inspect_branch.call_args_list] == ["reroute_parcel"]
+
+
+_OPERATION = "Where does the dispatcher inspect a damaged parcel and reserve delivery with the backup carrier?"
+_DELIVERY = """\
+def inspect_parcel(dispatcher, parcel):
+    if parcel.damaged and dispatcher.backup_carrier:
+        return dispatcher.reserve_delivery(parcel, dispatcher.backup_carrier)
+    return parcel
+"""
+
+
+def _ranked_fixture(
+    source: str = _DELIVERY, **kwargs: Any
+) -> tuple[Any, dict[str, str], dict[str, Any]]:
+    catalog, texts, preview = _fixture(source, **kwargs)
+    preview["results"].reverse()
+    return catalog, texts, preview
+
+
+async def test_one_question_can_match_the_guard_and_the_name_of_a_ranked_method():
+    assert await _resolve(_ranked_fixture(), _OPERATION, reads=1) == ("lib/jobs.py",)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OPERATION.replace("reserve delivery with the backup carrier", "issue a refund"),
+        _OPERATION.replace("reserve delivery with the backup carrier", "where are requests sent"),
+        _OPERATION.replace("does", "does not"),
+        _OPERATION.replace("dispatcher", "test dispatcher"),
+        _OPERATION.replace("inspect a damaged parcel", "handle the returned package"),
+    ],
+)
+async def test_an_unsupported_operation_keeps_the_full_preview(query):
+    assert not await _resolve(_ranked_fixture(), query)
+
+
+@pytest.mark.parametrize(
+    "change", ["hidden", "risk", "old", "via", "symbol", "outside", "owner", "namespace", "empty"]
+)
+async def test_ranked_branch_checks_the_preview_before_requesting_the_checkout(change: str):
+    fixture = _ranked_fixture()
+    preview = fixture[2]
+    first, other = preview["results"]
+    if change == "hidden":
+        first["elided"] = True
+    elif change == "risk":
+        preview["retrieval_risk"] = "high"
+    elif change == "old":
+        preview["as_of"]["commit"] = "b" * 40
+    elif change == "via":
+        first["via"] = "lexical"
+    elif change == "symbol":
+        first["symbol"] = ""
+    elif change == "outside":
+        other["path"] = "elsewhere.py"
+    elif change == "empty":
+        preview["results"] = []
+    assert not await _resolve(
+        fixture,
+        _OPERATION,
+        org="other" if change == "owner" else "org",
+        namespace="elsewhere" if change == "namespace" else "code-demo",
+        reads=0,
+    )
+
+
+async def test_an_operation_needs_both_rankings_and_one_owner():
+    assert not await _resolve(_fixture(_DELIVERY), _OPERATION, reads=0)
+    assert not await _resolve(_ranked_fixture(extra={"lib/other.py": _DELIVERY}), _OPERATION)
+    assert not await _resolve(_ranked_fixture(bad_span=True), _OPERATION)
+    rival = "def log_external():\n    # " + _OPERATION + "\n    return None\n"
+    assert not await _resolve(_ranked_fixture(extra={"lib/other.py": rival}), _OPERATION)
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "parcel",
+        "'parcel.damaged and dispatcher.backup_carrier'",
+        "active  # parcel.damaged and dispatcher.backup_carrier",
+        "parcel or (lambda: parcel.damaged and dispatcher.backup_carrier)",
+    ],
+)
+async def test_an_opening_or_comment_cannot_supply_the_guard(predicate: str):
+    source = _DELIVERY.replace("parcel.damaged and dispatcher.backup_carrier", predicate)
+    assert not await _resolve(_ranked_fixture(source), _OPERATION)
