@@ -2438,7 +2438,7 @@ judgement that the item answered the question, and it holds no text: the item's
 namespace, kind and key, the cited revision or memory version, the stored version of the
 document row a citation check compared, the chunk, the basis, the op, the request and the
 citer. A later `wrong` or `retracted` from the same person takes nothing back: credits are
-observations, and a count of them counts distinct citers.
+observations.
 
 The run is the one the call declared (an assistant answer's own run, which its tool reads
 file their receipts under), else the run bound to the request, else `req:<request id>`.
@@ -2494,10 +2494,9 @@ A person erasure's `speaker.receipts` step deletes, with their receipts, the cre
 that name the person by an identifier that is no Loom user id, as the end user or the
 subject a trusted caller acted for, and that name no Loom user id
 (`SPEAKER_CREDIT_SQL`). Deleting a document is not an erasure scope: its credits stay
-until retention expires them, and nothing counts them, since a count of credits is asked
-only for items a read still serves. A label never writes a credit into an erased
-namespace: the namespace erasure removes every answer that read it, and a label of a
-removed answer answers as missing.
+until retention expires them. A label never writes a credit into an erased namespace: the
+namespace erasure removes every answer that read it, and a label of a removed answer
+answers as missing.
 
 ## Invariants
 
@@ -2544,7 +2543,8 @@ removed answer answers as missing.
   rows before the reply and is refused, serving nothing, when they are not committed. A
   write is never refused for its receipts.
 - A citation credit never fails the call that cites, names the caller from its token,
-  and counts a user as a citer only where the credential vouches for the user.
+  and stores a user as vouched for (`user_bound` 1) only where the credential vouches
+  for the user.
 
 ## Source entry points
 

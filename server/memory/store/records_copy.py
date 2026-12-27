@@ -324,7 +324,7 @@ async def republish(
     labels: dict[str, Mapping[str, Any] | None] = {}
     async with pg.transaction() as conn:
         await pg_records.lock_keys(conn, org, namespace, reread)
-        now = await heads_of_keys(org, namespace, reread, conn=conn) if reread else {}
+        now = await heads_of_keys(org, namespace, reread, conn=conn)
         ids = {key: head.record["record_id"] for key, head in now.items()}
         bare, own = pg_records.labels_beside(
             [r for r, seen in closed if ids.get(pg_records.head_key(r)) == seen]

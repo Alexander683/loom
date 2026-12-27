@@ -1460,6 +1460,34 @@ async def test_a_history_under_postgres_drops_only_the_records_whose_heads_hide_
     assert asked == [[NEW], [NEW]]  # the versions, then their field rows
 
 
+@pytest.mark.parametrize("spelled", [PRIOR.upper(), PRIOR.replace("-", ""), "{" + PRIOR + "}"])
+async def test_a_history_under_postgres_hides_a_record_whatever_its_ids_spelling(
+    monkeypatch: pytest.MonkeyPatch, spelled: str
+) -> None:
+    """A history asked for a hidden record by a spelling of its id other than the
+    canonical text Postgres answers with reads none of its versions: `hidden_heads`
+    matches the ids as UUIDs and answers the caller's own spelling. Fails when the check
+    compares the spelling with Postgres's text, which keeps the id in the read."""
+    from server.memory.app import records as h
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"team": (_REMOVAL,)})
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert UUID(PRIOR) in args[2]
+        return [{"rid": PRIOR}]  # Postgres's text, lowercase and hyphenated
+
+    def no_client() -> Any:
+        raise AssertionError("no version is read")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(h, "get_client", no_client)
+    assert await pg_records.hidden_heads("acme", "team", [spelled, NEW]) == {spelled}
+    assert await h._records_by_ids("acme", "team", [spelled], history=True) == []
+
+
 @pytest.mark.parametrize("hidden", [False, True])
 async def test_a_past_time_record_query_under_postgres_drops_a_record_its_head_hides(
     monkeypatch: pytest.MonkeyPatch, hidden: bool
