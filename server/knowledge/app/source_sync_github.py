@@ -261,9 +261,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         return result
     inst, installed = opened
     # With no repository's stamp, the turn begins the source's first listing, from its start.
-    result.walk_began = bool(keys) and not any(
-        sync.valid_stamp(str((kept.get(k) or {}).get("stamp") or "")) for k in keys
-    )
+    result.walk_began = bool(keys) and not any(_stamped(kept.get(k) or {}) for k in keys)
     if whole:
         # Complete or not: a list that never completes (a page that keeps failing, or one
         # past `github_issues.MAX_REPOSITORY_PAGES`) is read whole once a full interval, not
@@ -292,10 +290,14 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         read.append(repo)
         _follow(repo, pulls_readable=github.pulls_readable(inst.permissions))
         unchanged, listed = result.unchanged, repo.state.get("full_listed_at")
+        began = not _stamped(repo.state)
         go_on = await _repository(
             src, inst, installed, repo, stored, run, result, detail=detail, released=key in released
         )
         ended = ended or repo.state.get("full_listed_at") != listed
+        # A repository whose listing this turn read from its first issue: one the source
+        # gained goes on with the source's listing that ended.
+        result.item_began = result.item_began or (began and _stamped(repo.state))
         if result.unchanged > unchanged:
             repo.counts["unchanged"] = result.unchanged - unchanged
         if result.page_stuck and not stuck_after:
@@ -317,6 +319,11 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     # The copies then hold every repository's issues as a full listing named them.
     result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)
     return result
+
+
+def _stamped(state: Mapping[str, Any]) -> bool:
+    """Whether a repository's state holds the stamp its listing of changes reads on from."""
+    return sync.valid_stamp(str(state.get("stamp") or ""))
 
 
 def _next_key(keys: list[str], start: int, read: int, stuck_after: int) -> str:
@@ -527,7 +534,7 @@ def _list_whole_again(state: dict[str, Any]) -> None:
     """Once the repository has a stamp, a full listing of it starts afresh: a first
     listing still under way named its earlier items as they were read then. A listing
     from no stamp names every item anyway."""
-    if sync.valid_stamp(str(state.get("stamp") or "")):
+    if _stamped(state):
         _list_again(state)
         state.pop("first_listing_at", None)
 
@@ -663,7 +670,7 @@ async def _read(
         # leaves it for a later turn, though this one may settle the request that asked.
         state["phase"] = LISTING
     started = utc_now()
-    if not sync.valid_stamp(str(state.get("stamp") or "")):
+    if not _stamped(state):
         # A listing from no stamp names every issue that was there at its start once it
         # reaches its end, however many turns it takes.
         state["first_listing_at"] = started.isoformat()

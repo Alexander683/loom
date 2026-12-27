@@ -190,7 +190,9 @@ upstream or from the registration.
 
 **A result may be plain text.** `result` is `structured` (the result's structured
 content), `json_text` (exactly one text block that parses as JSON) or `text` (exactly
-one text block, which is the document). A listing is never `text`.
+one text block, which is the document). A listing is never `text`. An HTTP request
+reads the answer as its own `result` says, `json` by default or `text`: a `text` call's
+request is `text` and a `structured` one's `json`, else the mapping is refused.
 
 ## Version 2
 

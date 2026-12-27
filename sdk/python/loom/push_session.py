@@ -550,7 +550,7 @@ class PushSession:
             following = str(page.get("next") or "")
             if not following:
                 return items
-            if following == after:  # the same page again would never end
+            if following == after:  # the same page again: refused now, not at the turn's deadline
                 raise PushError("the stored answer is unreadable", code="UNREADABLE")
             after = following
 

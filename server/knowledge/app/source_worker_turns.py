@@ -620,6 +620,8 @@ async def _claim(
     now = utc_now()
     waiting: list[KnowledgeSourceWorkerAttention] = []
     next_due: datetime | None = None
+    # The sources whose turn lease another holder kept.
+    busy: set[tuple[str, str]] = set()
 
     def claimable(offer: _Offer) -> bool:
         """Whether `offer` may start a turn now; one that may not is counted among the
@@ -694,6 +696,7 @@ async def _claim(
         ),
         tier_held=source_tiers.held,
         kind=IDENTITIES,
+        busy=busy,
         now=now,
     )
     if answer is None:
@@ -714,6 +717,7 @@ async def _claim(
             ),
             tier_held=functools.partial(_tier_held, waiting=waiting),
             kind=DOCUMENTS,
+            busy=busy,
             now=now,
         )
     if answer is not None:
@@ -721,6 +725,10 @@ async def _claim(
     retry = idle
     if next_due is not None:
         retry = max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
+    if input.name and busy:
+        # The named source is due while another turn of it runs, which may end at any
+        # moment: its owner claims again soon, not an idle interval later.
+        retry = MIN_RETRY_SECONDS
     attention = waiting[:ATTENTION_MAX]
     # Only the room left is judged: each judgement parses a stored report.
     attention += islice(_unqualified(runs, features), ATTENTION_MAX - len(attention))
@@ -737,6 +745,7 @@ async def _first_started(
     *,
     tier_held: Callable[[KnowledgeSource], bool],
     kind: TurnKind,
+    busy: set[tuple[str, str]],
     now: datetime,
 ) -> KnowledgeSourceWorkerClaimOutput | None:
     """The answer of the first of `offers`, in their order, that starts a turn of `kind`:
@@ -744,7 +753,8 @@ async def _first_started(
     (`_take`), then `start` with the state read under that lease. Another replica of the
     caller may have ended the source's turn between the poll's read and the lease, so
     that state decides whether a turn starts, and is the one the answer is built from.
-    None when no offer starts one."""
+    An offer whose lease another holder keeps joins `busy`. None when no offer starts
+    one."""
     for offer in offers:
         key = (offer.namespace, offer.name)
         found = rows.get(key) or await _row_of(org, subject, offer, may_write)
@@ -755,6 +765,7 @@ async def _first_started(
             continue
         claim = await _take(src, kind)
         if not claim:
+            busy.add(key)
             continue
         started = await start(found, claim)
         if started is not None:

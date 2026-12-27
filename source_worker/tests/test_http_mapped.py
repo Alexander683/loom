@@ -295,6 +295,25 @@ async def test_a_text_result_is_read_in_the_character_set_it_declares(
     assert document.text == text
 
 
+def test_a_request_that_reads_its_call_s_answer_otherwise_is_refused_at_load() -> None:
+    """Fails when a text fetch whose request keeps the default JSON result loads, which
+    asks for JSON and decodes a page served in another character set as UTF-8 with no
+    error, or when a structured listing whose request reads text loads, whose answer
+    would hold no JSON to read; or when a JSON text call is refused for either."""
+    text = _text_fetch()
+    del text["fetch"]["http"]["result"]
+    listing = _mapping()
+    listing["list"]["http"]["result"] = "text"
+    for wrong in (text, listing):
+        with pytest.raises(ValueError, match="an HTTP request's result is text for a text call"):
+            load(json.dumps(wrong).encode())
+    for result in ("json", "text"):
+        either = _mapping()
+        either["fetch"]["result"] = "json_text"
+        either["fetch"]["http"]["result"] = result
+        load(json.dumps(either).encode())
+
+
 async def test_a_text_result_in_a_character_set_the_reader_does_not_decode_is_protocol() -> None:
     """Fails when a text answer that declares a character set the reader does not
     decode is read as UTF-8 rather than refused, or is refused before the mapping's

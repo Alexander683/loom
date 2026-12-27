@@ -271,23 +271,29 @@ team or workspace source's first issue streams and a registration's read of ever
 resource it selects, and a worker turn whose claim handed out no checkpoint, or that is
 full. A full turn of a Linear team or workspace source lists ids alone, and one of a
 worker source whose owner's copy the sync keeps reads only the resources that are due,
-so neither begins one. A turn that starts a team's own issue stream once the source
-gained the team (`TurnResult.item_began`) goes on with the listing that ended, which
-then runs until that team is read whole. Any other turn lists only what changed since,
-from the source's stamp or the worker's checkpoint: it leaves its pass record and counts
-toward the write rate, and the listing keeps its own count, so a source past its
-backfill shows what its last complete listing read rather than what its last turn
-changed, and a source synced before the build that keeps listings shows none until a
-turn lists it from its start. A native turn that listed nothing and did not end `ok`
-leaves the listing as it was. A native turn adds only the documents it read where the
-last turn stopped (`source_passes.documents_carried`): every one of a source whose turns
-go on from there, a worker source whose owner's copy the sync keeps, a Linear team or
-workspace source, whose streams read on from the page each was reading, a GitHub
-source, each repository's listing from its stamp, and a recording source read by
+so neither begins one, and a GitHub turn is never full: each repository is listed whole
+at its own times, so a full sync begins none either. A turn that starts a team's own
+issue stream once the source gained the team, or reads a repository the source gained
+from its first issue (`TurnResult.item_began`), goes on with the listing that ended,
+which then runs until that team or repository is read whole. Any other turn lists only
+what changed since, from the source's stamp or the worker's checkpoint: it leaves its
+pass record and counts toward the write rate, and the listing keeps its own count, so a
+source past its backfill shows what its last complete listing read rather than what its
+last turn changed, and a source synced before the build that keeps listings shows none
+until a turn lists it from its start, which a GitHub source or a Linear team or
+workspace source does only at its first turn. A native turn that listed nothing and did
+not end `ok` leaves the listing as it was. A native turn adds only the documents it read
+where the last turn stopped (`source_passes.documents_carried`): every one of a source
+whose turns go on from there, a worker source whose owner's copy the sync keeps, a
+Linear team or workspace source, whose streams read on from the page each was reading, a
+GitHub source, each repository's listing from its stamp, and a recording source read by
 scope, whose walk goes on from the last user it wrote; a stream cut inside a page, or
-whose run failed and starts over, reads those issues again, and they count again. A
-Notion workspace adds the pages its traversal handled the first time in their
-generation (`TurnResult.documents_walked`). A Slack listing holds instead what its
+whose run failed and starts over, reads those issues again, and they count again, and so
+do the changes a Linear source's shared stream or a GitHub repository's listing reads in
+a team or repository the listing already read, and a repository whose next full listing
+comes due within it, so the documents can pass the source's size by what changed during
+the backfill. A Notion workspace adds the pages its traversal handled the first time in
+their generation (`TurnResult.documents_walked`). A Slack listing holds instead what its
 channels' walks counted, each channel's newest walk once (`walk_documents` in the
 channel's entry, counted afresh when its walk starts again,
 `source_passes.walked_documents`), and never less than it held: a full request, or a
