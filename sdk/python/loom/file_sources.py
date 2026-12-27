@@ -1198,6 +1198,10 @@ def _filename_context(
     sample = _FILENAME.search(query)
     if not sample or "-" not in sample["value"] or _FILENAME.search(query, sample.end()):
         return None
+    # The input describes the caller. A filename mentioned only in the
+    # target operation cannot corroborate the first declaration.
+    if not (stages := _stages(query)) or sample[0] not in stages[0]:
+        return None
     value = sample["value"]
     names = _ordered_anchors(value)
     if (

@@ -1453,6 +1453,32 @@ def test_a_filename_has_the_same_meaning_with_or_without_a_space(label, caller, 
     assert local._check_preview(question, "org", "code-a", _preview(sources=sources)) == expected
 
 
+async def test_a_filename_on_the_target_side_cannot_name_the_caller():
+    from unittest.mock import Mock
+
+    sources = {
+        **_SHIPMENT,
+        _PAIR[0]: (
+            "def write_filename(shipment):\n"
+            "    from .worker import send_notification\n"
+            "    return send_notification(shipment.filename)\n"
+        ),
+    }
+    question = (
+        "Trace a shipment from the code that writes the invoice amount to the code "
+        "that sends a notification for a filename ending in daily-sales.csv."
+    )
+    read = Mock(return_value=sources)
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local and lazy
+    preview = _preview(sources=sources)
+    assert not local._check_preview(question, "org", "code-a", preview)
+    assert not await lazy._check_preview(question, "org", "code-a", preview)
+    read.assert_not_called()
+
+
 def test_a_filename_label_cannot_name_the_caller():
     sources = {
         **_SHIPMENT,
