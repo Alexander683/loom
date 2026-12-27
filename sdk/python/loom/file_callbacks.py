@@ -84,14 +84,14 @@ def _separates(fn: Node, src: str, dest: str) -> bool:
 
 def _invokes(steps: list[Node], src: str, dest: str) -> bool:
     # The iterator must actually call its element, not just pass it along.
-    for a, b in pairwise(steps):
+    for i, (a, b) in enumerate(pairwise(steps)):
         if a.type in ("return_statement", "throw_statement"):
             return False
         local, value = _binding(a)
         if not local.isidentifier() or local in (src, dest) or value != f"({src}={dest})":
             continue
         if re.fullmatch(rf"{local}\.forEach\(({_NAME})=>\{{\1\(\);?\}}\)", _expr(b)):
-            return True
+            return _untouched(steps[:i], {src, dest})
     return False
 
 
