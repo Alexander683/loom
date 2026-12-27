@@ -921,6 +921,21 @@ settings:
   # after the IdP deactivates someone (only a refresh asks it). [restart]
   # oauth_access_token_ttl_seconds: 3600
 
+  # Longest a fetched public client's metadata document is kept, in seconds: its
+  # Cache-Control max-age is cut to this, and an answer with none is kept a minute.
+  # [live]
+  # oauth_client_metadata_max_age_s: 3600
+
+  # Seconds a fetch of a public client's metadata document may take, its whole answer
+  # read included; past it the registration or the authorization is refused. [live]
+  # oauth_client_metadata_fetch_timeout_s: 5.0
+
+  # Comma-separated hostnames or IP literals, no port (exact, any case; an IDN in either
+  # spelling) whose public client metadata documents may be fetched although they
+  # resolve to a private, loopback or link-local address; each must be in
+  # outbound_hosts_allowlist too. "" = none. [restart]
+  # oauth_client_metadata_private_hosts: ""
+
   # Seconds a password set-up link stays valid, at most a week (it sets a password
   # once). [restart]
   # password_link_ttl_seconds: 86400
@@ -4019,11 +4034,11 @@ settings:
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact`, `codes_first` (exact on a
-  # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
-  # memory search and the write-time conflict check's candidate read rank a scope with
-  # no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace
-  # whose `method` row says `hnsw`. The main fact leg reads codes first unless it is
-  # `exact`. [live]
+  # table without a codec), `hnsw` or `ivf` (`hnsw` and `ivf` once every live process
+  # serves them). A memory search and the write-time conflict check's candidate read
+  # rank a scope with no `method` row by it, and `hnsw` or `ivf` by the scan: a graph or
+  # clusters are built only for a namespace whose `method` row names them. The main fact
+  # leg reads codes first unless it is `exact`. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks and file cards: `exact`,

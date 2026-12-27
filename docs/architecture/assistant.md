@@ -1801,8 +1801,9 @@ first match wins:
    `event_args.SERVED_LISTS` names: the ops `ASSISTANT_FOUND_FIELD` names, such as
    `memory.list` and `code.search`, each counting its finds (a `code.symbol` answer of
    candidates or `absent` verdicts alone reads 0); `memory.search`, the hits of the
-   namespaces a `taken_up` search reads included; `knowledge.search`, its live sources' hits
-   included; a `knowledge.get` of several documents (those found); `namespace.worklist`, the
+   namespaces a `taken_up` search reads included; `memory.history`, its rows and a
+   decision's versions; `knowledge.search`, its live sources' hits included; a
+   `knowledge.get` of several documents (those found); `namespace.worklist`, the
    rows it lists (`items` and `entries`, so a call that names no kind or asks `count_only`
    reads 0, whatever waits); `namespace.validate` and `namespace.audit`, the findings that
    flagged a row (`count` above 0, so a clean report reads 0); `namespace.taxonomy`, its
@@ -2623,8 +2624,9 @@ as sent. A row whose answer lost its one verified citation to the screen carries
 `out_support` `supported` with `out_outcome` `ok_unsupported`, and one whose answer the
 screen withheld, `out_outcome` `no_answer`. An answer that ends before its checks run (a
 provider error, the deadline, the output bound) has no trail and is not counted. A
-mirrored answer has none either: its checks run as private work, which puts nothing on
-the row's bag and records no metric. The figures are counts and closed words, never text.
+mirrored answer has none either: its row is marked and keeps none of the answer's facts,
+the trail among them, and its checks run as private work, which records no metric. The
+figures are counts and closed words, never text.
 `loom.answer.support` counts the same answers by `grade`, `check_failed` and `abstain`,
 with no namespace or org attribute.
 `loom.answer.feedback` counts the labels written, by `label` and `labeler_kind`.
