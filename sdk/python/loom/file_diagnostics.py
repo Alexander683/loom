@@ -289,46 +289,83 @@ def _tried(step: Node) -> str:
     return _code(step) if step.type == "try_expression" else ""
 
 
-def _split_once(source: str, value: Node | None) -> bool:
-    return bool(
-        re.fullmatch(
-            rf"""{source}\.split_once\('[^']'\)\.unwrap_or\(\({source},""\)\)""", _code(value)
-        )
-    )
+class _Split(NamedTuple):
+    item: str
+    tail: str
+    # A split consumes its separator. A prefix parser leaves it to the caller.
+    separator: str | None = ""
 
 
-def _returns_tail(reader: Node, element: str) -> bool:
+def _character(call: Node | None, method: str) -> str:
+    """Keep the actual literal, including whitespace."""
+    if (
+        not call
+        or call.type != "call_expression"
+        or _code(call.child_by_field_name("function")) != method
+    ):
+        return ""
+    args = _steps(call.child_by_field_name("arguments"))
+    return _text(args[0]) if len(args) == 1 and args[0].type == "char_literal" else ""
+
+
+def _separator(source: str, value: Node | None, method: str) -> str:
+    """At end of input, split_once must yield an empty tail and find the input length."""
+    if (
+        not value
+        or value.type != "call_expression"
+        or not (call := value.child_by_field_name("function"))
+    ):
+        return ""
+    args = _steps(value.child_by_field_name("arguments"))
+    if _text(call.child_by_field_name("field")) != "unwrap_or" or len(args) != 1:
+        return ""
+    if method == "split_once":
+        if not re.fullmatch(rf'\(\s*{source}\s*,\s*""\s*\)', _text(args[0])):
+            return ""
+    elif _code(args[0]) != source + ".len()":
+        return ""
+    return _character(call.child_by_field_name("value"), f"{source}.{method}")
+
+
+def _reader_split(reader: Node, element: str, split: _Split) -> _Split | None:
     """A tuple type alone permits a reader that consumes the entire input."""
     arg = re.fullmatch(r"\((\w+):&str\)", _code(reader.child_by_field_name("parameters")))
     if not arg or reader.end_byte - reader.start_byte > 8192:
-        return False
+        return None
     source = arg[1]
     steps = _steps(reader.child_by_field_name("body"))
     if len(steps) != 2:
-        return parsed_prefix(reader, source, element) is not None
+        return split._replace(separator=None) if parsed_prefix(reader, source, element) else None
     binding, result = steps
     if binding.type != "let_declaration" or not (value := ok_value(result)):
-        return False
+        return None
     pattern = _code(binding.child_by_field_name("pattern"))
     read = binding.child_by_field_name("value")
     if pair := re.fullmatch(r"\((\w+),(\w+)\)", pattern):
-        return _split_once(source, read) and _code(value) == f"({pair[1]}.to_owned(),{pair[2]})"
-    return bool(
+        if (
+            _separator(source, read, "split_once")
+            and _code(value) == f"({pair[1]}.to_owned(),{pair[2]})"
+        ):
+            return split
+    elif (
         pattern.isidentifier()
-        and re.fullmatch(rf"{source}\.find\('[^']'\)\.unwrap_or\({source}\.len\(\)\)", _code(read))
+        and (separator := _separator(source, read, "find"))
         and _code(value) == f"({source}[..{pattern}].to_owned(),&{source}[{pattern}..])"
-    )
+    ):
+        return split._replace(separator=separator)
+    return None
 
 
-def _split(step: Node, source: str, element: str, mod: _Module) -> tuple[str, str] | None:
+def _split(step: Node, source: str, element: str, mod: _Module) -> _Split | None:
     """Bind the next item and unconsumed tail to a split or a typed parser call."""
     if step.type != "let_declaration" or not (value := step.child_by_field_name("value")):
         return None
     pair = re.fullmatch(r"\((\w+),(?:\w+,)?(\w+)\)", _code(step.child_by_field_name("pattern")))
     if not pair or pair[1] == pair[2]:
         return None
+    split = _Split(pair[1], pair[2])
     if value.type == "call_expression":
-        return (pair[1], pair[2]) if _split_once(source, value) else None
+        return split if _separator(source, value, "split_once") else None
     if value.type == "match_expression":
         arms = _steps(value.child_by_field_name("body"))
         if len(arms) != 2 or not re.fullmatch(r"Ok\((\w+)\)=>\1,?", _code(arms[0])):
@@ -346,9 +383,8 @@ def _split(step: Node, source: str, element: str, mod: _Module) -> tuple[str, st
             rf"Result<\({element}(?:,\w+)?,&str\),\w+>",
             _code(helper.child_by_field_name("return_type")),
         )
-        and _returns_tail(helper, element)
     ):
-        return pair[1], pair[2]
+        return _reader_split(helper, element, split)
     return None
 
 
@@ -362,28 +398,34 @@ def _stored(steps: list[Node], target: str, item: str, count: str, *, indexed: b
     return bool(re.fullmatch(rf"{target}\.push\({item}(?:\.to_owned\(\))?\)", write))
 
 
-def _advance(step: Node, tail: str) -> bool:
-    """The recursive input may strip one separator from the same tail."""
+def _advance(steps: list[Node], split: _Split) -> bool:
+    """Remove one retained separator, or leave a tail from split_once unchanged."""
+    if split.separator == "":
+        return not steps
+    tail = split.tail
     if (
-        step.type != "let_declaration"
-        or _text(step.child_by_field_name("pattern")) != tail
-        or not (branch := step.child_by_field_name("value"))
+        len(steps) != 1
+        or steps[0].type != "let_declaration"
+        or _text(steps[0].child_by_field_name("pattern")) != tail
+        or not (branch := steps[0].child_by_field_name("value"))
         or branch.type != "if_expression"
-        or not re.fullmatch(
-            rf"letSome\({tail}\)={tail}\.strip_prefix\('[^']'\)",
-            _code(branch.child_by_field_name("condition")),
+        or not (condition := branch.child_by_field_name("condition"))
+        or _code(condition.child_by_field_name("pattern")) != f"Some({tail})"
+        or not (
+            separator := _character(condition.child_by_field_name("value"), f"{tail}.strip_prefix")
         )
+        or split.separator not in (None, separator)
     ):
         return False
     success = _steps(branch.child_by_field_name("consequence"))
     other = _steps(branch.child_by_field_name("alternative"))
     failure = _steps(other[0]) if len(other) == 1 else []
-    return bool(
-        len(success) == 1
-        and re.fullmatch(rf"{tail}(?:\.trim_start_matches\('[^']?'\))?", _code(success[0]))
-        and failure
-        and _code(failure[-1]).startswith("returnErr(")
-    )
+    if len(success) != 1 or not failure or not _code(failure[-1]).startswith("returnErr("):
+        return False
+    if _text(success[0]) == tail:
+        return True
+    trim = _character(success[0], f"{tail}.trim_start_matches")
+    return trim == "' '" and separator != trim
 
 
 def _recursive(
@@ -402,9 +444,11 @@ def _recursive(
     branches = [i for i, step in enumerate(steps) if step.type == "if_expression"]
     if len(branches) != 2 or not (split := _split(steps[0], source, ty[4:-1], mod)):
         return None
-    item, tail = split
+    item, tail = split.item, split.tail
     base, guard = branches
-    if len({name, target, count, item, tail}) != 5 or guard + 2 >= len(steps):
+    # An extra result between the item and tail can shadow the counter too.
+    bindings = _code(steps[0].child_by_field_name("pattern"))[1:-1].split(",")
+    if len({name, target, count, *bindings}) != 3 + len(bindings) or guard + 2 >= len(steps):
         return None
     base_case = steps[base]
     success = _steps(base_case.child_by_field_name("consequence"))
@@ -428,13 +472,15 @@ def _recursive(
     ):
         return None
     between = [s for s in steps[base + 1 : guard] if s.type != "const_item"]
-    if between and (len(between) != 1 or not _advance(between[0], tail)):
+    if not _advance(between, split):
         return None
     next_call = steps[guard + 1]
     length = _text(next_call.child_by_field_name("pattern"))
     if (
         _tried(next_call) != f"{name}({tail},{target},{count}+1)?"
         or not length.isidentifier()
+        or indexed
+        and length in (target, count, item)
         or _code(ok_value(steps[-1])) != length
         or not _stored(prefix + steps[guard + 2 : -1], target, item, count, indexed=indexed)
         or (maximum := _maximum(steps[guard], steps[:guard], count, recursive=True)) <= 0
@@ -492,9 +538,9 @@ def _checked(
             or bindings[0].type != "let_declaration"
             or _text(bindings[0].child_by_field_name("pattern")) != field
             or not re.fullmatch(
-                rf"{source}\.(?:lines|split_whitespace|split)\((?:'[^']')?\)"
-                rf"(?:\.map\(\w+::\w+\))?\.collect(?:::(?:<{ty}>|<Vec<_>>))?\(\)",
-                _code(bindings[0].child_by_field_name("value")),
+                rf"{source}\s*\.\s*(?:(?:lines|split_whitespace)\(\s*\)|split\(\s*'[^']'\s*\))"
+                rf"(?:\s*\.\s*map\(\s*\w+::\w+\s*\))?\s*\.\s*collect(?:::(?:<{ty}>|<Vec<_>>))?\(\s*\)",
+                _text(bindings[0].child_by_field_name("value")),
             )
             or (maximum := _maximum(guard, steps, field + ".len()", recursive=False)) <= 0
             or not (failure := _failure(mod, error, guard))

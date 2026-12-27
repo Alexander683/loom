@@ -197,8 +197,9 @@ def _direct(read: str) -> dict[str, str]:
     }
 
 
-def test_a_count_on_the_parsed_collection_does_not_need_recursion():
-    texts = _direct("let lines: Vec<_> = input.lines().map(str::to_owned).collect();")
+@pytest.mark.parametrize("read", ["lines()", "split(' ')"])
+def test_a_count_on_the_parsed_collection_does_not_need_recursion(read):
+    texts = _direct(f"let lines: Vec<_> = input.{read}.map(str::to_owned).collect();")
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and local.shortlist(_QUERY, expected_commit=_HEAD) == (_READ, _WRITE)
 
@@ -305,8 +306,16 @@ def test_the_report_can_be_separate_observations_or_follow_the_request(query):
     assert local and local.shortlist(query, expected_commit=_HEAD) == (_READ, _WRITE)
 
 
-def test_a_typed_item_reader_feeds_each_recursive_step():
-    source = (
+_STRIP = """    let tail = if let Some(tail) = tail.strip_prefix('|') {
+        tail
+    } else {
+        return Err(Issue::wrap(Reason::Bad));
+    };
+"""
+
+
+def _find_reader(advance: str = _STRIP) -> str:
+    return (
         _TEXT[_READ]
         .replace(
             "fn gather(",
@@ -327,14 +336,13 @@ fn gather(""",
         )
         .replace(
             "    const CAPACITY",
-            """    let tail = if let Some(tail) = tail.strip_prefix('|') {
-        tail
-    } else {
-        return Err(Issue::wrap(Reason::Bad));
-    };
-    const CAPACITY""",
+            advance + "    const CAPACITY",
         )
     )
+
+
+def test_a_typed_item_reader_feeds_each_recursive_step():
+    source = _find_reader()
     texts = {**_TEXT, _READ: source}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and local.shortlist(_QUERY, expected_commit=_HEAD) == (_READ, _WRITE)
@@ -343,6 +351,56 @@ fn gather(""",
     changed = {**texts, _READ: source.replace("tail.strip_prefix", "input.strip_prefix")}
     local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
     assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "advance",
+    [
+        "",
+        _STRIP.replace("'|'", "','"),
+        _STRIP.replace("        tail\n", "        tail.trim_start_matches('|')\n"),
+    ],
+)
+def test_a_retained_delimiter_must_be_removed_once(advance):
+    texts = {**_TEXT, _READ: _find_reader(advance)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+def _take_reader(body: str) -> str:
+    source = _TEXT[_READ].replace(
+        """let (line, tail) = input.split_once(';').unwrap_or((input, ""));
+    out.push(line.to_owned());""",
+        "let (line, tail) = take(input)?; out.push(line);",
+    )
+    source += f"fn take(input: &str) -> Result<(String, &str), Issue> {{ {body} }}\n"
+    return source
+
+
+@pytest.mark.parametrize("typed", [False, True])
+@pytest.mark.parametrize("change", ["nonempty", "strip"])
+def test_a_split_consumes_the_separator_and_returns_an_empty_final_tail(typed, change):
+    body = """let (item, tail) = input.split_once(';').unwrap_or((input, ""));
+    Ok((item.to_owned(), tail))"""
+    source = _take_reader(body) if typed else _TEXT[_READ]
+    if change == "nonempty":
+        source = source.replace('input, ""', 'input, " "')
+    else:
+        source = source.replace(
+            "    const CAPACITY", _STRIP.replace("'|'", "';'") + "    const CAPACITY"
+        )
+    texts = {**_TEXT, _READ: source}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "source", [_TEXT[_READ].replace("';'", "' '"), _find_reader().replace("'|'", "' '")]
+)
+def test_whitespace_can_be_a_real_separator(source):
+    texts = {**_TEXT, _READ: source}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and local.shortlist(_QUERY, expected_commit=_HEAD) == (_READ, _WRITE)
 
 
 def test_indexed_writes_need_the_same_count_on_the_output():
@@ -378,8 +436,13 @@ fn gather(""",
     texts = {**_TEXT, _READ: source}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and local.shortlist(_QUERY, expected_commit=_HEAD) == (_READ, _WRITE)
-    for omitted in ("unsafe { lines.set_len(n) }", "out.reserve(index + 1);", write):
-        changed = {**texts, _READ: source.replace(omitted, "", 1)}
+    for other in (
+        source.replace("unsafe { lines.set_len(n) }", ""),
+        source.replace("out.reserve(index + 1);", ""),
+        source.replace(write, "", 1),
+        source.replace("total", "index"),
+    ):
+        changed = {**texts, _READ: other}
         assert changed != texts
         local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
         assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
@@ -404,12 +467,7 @@ def test_a_missing_library_root_cannot_trigger_a_read():
     ],
 )
 def test_a_reader_that_consumes_everything_cannot_reach_the_limit(body):
-    source = _TEXT[_READ].replace(
-        """let (line, tail) = input.split_once(';').unwrap_or((input, ""));
-    out.push(line.to_owned());""",
-        "let (line, tail) = take(input)?; out.push(line);",
-    )
-    source += f"fn take(input: &str) -> Result<(String, &str), Issue> {{ {body} }}\n"
+    source = _take_reader(body)
     texts = {**_TEXT, _READ: source}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
