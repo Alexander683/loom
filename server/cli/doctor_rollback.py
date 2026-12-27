@@ -30,10 +30,11 @@ items (`label_scope.LINE_PER_ITEM_MIGRATION`) a build would serve a line's text 
 reader of its inbox or run, so the check refuses while a task, a task event, a run, a run
 intent, a run board row or a run check carries a line with items, and under the Postgres
 authority while a task or an unsent task event does. Every line reads with the
-deployment's credentials: ClickHouse, and the registered bots, the memory, document and
-working-memory heads, the thread heads, the label sets, the item reads, the tasks and
-the unsent task events from Postgres under the Postgres authority, which holds them
-there. It needs no running server (docs/operations/upgrades.md).
+deployment's credentials: ClickHouse, and the registered bots, the memory and document
+rows not yet delivered to ClickHouse, the working-memory blocks, the thread heads, the
+label sets, the item reads, the tasks and the unsent task events from Postgres under the
+Postgres authority, which holds them there. It needs no running server
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -44,7 +45,14 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from server.auth.machines import TOKEN_TTL
-from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query, _doctor_pg_read
+from server.cli.doctor import (
+    _DOCTOR_PG_STATEMENT_S,
+    FAIL,
+    PASS,
+    WARN,
+    _doctor_ch_query,
+    _doctor_pg_read,
+)
 from server.core import instances, naming, pg, set_ids
 from server.core.ch import decision_reads, sequential_reads
 from server.core.label_scope import (
@@ -62,6 +70,7 @@ from server.core.label_scope import (
 )
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.memory.domain.trust import subject_of
+from server.memory.store.pg_memory import MEMORY_ROW
 from server.settings import settings
 
 Line = tuple[str, str, str]
@@ -188,20 +197,30 @@ SELECT countIf(endsWith(namespace, {suffix:String})) AS shadow_rows,
        countIf(notEmpty(reach_removed)) AS reach_removed_rows
 FROM {table}"""
 
-# The same counts over the heads the Postgres memory authority holds, which ClickHouse may
-# not have received yet (an outbox row parked or not yet sent): a memory's and a document's
-# label fields live in its row's JSON, a working-memory block's in columns. Row metadata
-# alone; the suffix is a constant, as `_pg_rows` binds no parameters.
+# The same counts over the rows the Postgres memory authority committed that ClickHouse may
+# not hold: each memory revision whose `loom.memory` row a delivery still owes, from the
+# journal row it points at, each document delivery not yet published, which holds its own
+# copy of the row, and every working-memory block, which ClickHouse never receives. One
+# pass over each: the delivery queues hold only what is still owed, not every head. Row
+# metadata alone; the suffix is a constant, as `_pg_reads` binds no parameters.
 _PG_SHADOW = f"right(namespace, {len(naming.SHADOW_SUFFIX)}) = '{naming.SHADOW_SUFFIX}'"
-_PG_ROW_REMOVED = "coalesce(row->'reach_removed', '[]'::jsonb) <> '[]'::jsonb"
+_PG_REMOVED = "coalesce({row}->'reach_removed', '[]'::jsonb) <> '[]'::jsonb"
 _PG_LABELLED_STATE = f"""
-SELECT (SELECT count(*) FROM loom.memory_current WHERE {_PG_SHADOW})
-     + (SELECT count(*) FROM loom.knowledge_heads WHERE {_PG_SHADOW})
-     + (SELECT count(*) FROM loom.working_memory WHERE {_PG_SHADOW}) AS shadow_rows,
-       (SELECT count(*) FROM loom.memory_current WHERE {_PG_ROW_REMOVED})
-     + (SELECT count(*) FROM loom.knowledge_heads WHERE {_PG_ROW_REMOVED})
-     + (SELECT count(*) FROM loom.working_memory WHERE cardinality(reach_removed) > 0)
-       AS reach_removed_rows"""
+SELECT count(*) FILTER (WHERE {_PG_SHADOW}) AS shadow_rows,
+       count(*) FILTER (WHERE removed) AS reach_removed_rows
+FROM (
+    SELECT d.namespace, {_PG_REMOVED.format(row="(j.payload->'row')")} AS removed
+    FROM loom.memory_deliveries d
+    JOIN loom.memory_journal j
+      ON (j.org, j.namespace, j.seq, j.committed_at)
+       = (d.org, d.namespace, d.seq, d.committed_at)
+    WHERE NOT d.settled AND d.targets & {MEMORY_ROW} <> 0
+    UNION ALL
+    SELECT namespace, {_PG_REMOVED.format(row="row")}
+    FROM loom.knowledge_deliveries WHERE NOT settled
+    UNION ALL
+    SELECT namespace, cardinality(reach_removed) > 0 FROM loom.working_memory
+) owed"""
 
 _DEFAULT_LABELS = """
 SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)"""
@@ -214,24 +233,25 @@ SELECT countIf(notEmpty(reach_removed)) AS reach_removed_rows FROM {table} FINAL
 _DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE}))
 
 # The identity `working_memory.delete` addresses a block by, in the order a line names it.
-_BLOCK_IDENTITY = "org, namespace, agent, user_id, session_id, run_id, block_key"
+_BLOCK_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "run_id", "block_key")
+_BLOCK_COLUMNS = ", ".join(_BLOCK_IDENTITY)
 
 # The live working-memory blocks stored in a derived shadow, by identity alone, never their
 # content: each key's newest row under that name, unless a tombstone. `total` counts every
 # one past the limit.
 _SHADOW_BLOCKS = f"""
-SELECT {_BLOCK_IDENTITY}, count() OVER () AS total
+SELECT {_BLOCK_COLUMNS}, count() OVER () AS total
 FROM loom.working_memory FINAL
 WHERE endsWith(namespace, {{suffix:String}}) AND tombstoned_at IS NULL
-ORDER BY {_BLOCK_IDENTITY}
+ORDER BY {_BLOCK_COLUMNS}
 LIMIT {_READ_MAX}"""
 
 # The same blocks where the Postgres authority holds them, one row per live block.
 _SHADOW_BLOCKS_PG = f"""
-SELECT {_BLOCK_IDENTITY}, count(*) OVER () AS total
+SELECT {_BLOCK_COLUMNS}, count(*) OVER () AS total
 FROM loom.working_memory
 WHERE right(namespace, length($1)) = $1
-ORDER BY {_BLOCK_IDENTITY}
+ORDER BY {_BLOCK_COLUMNS}
 LIMIT {_READ_MAX}"""
 
 # The label sets that carry items. A label's items take part in its id, so the id alone
@@ -441,11 +461,15 @@ def _registered_line(bots_of: Bots) -> Line:
 
 def _label_state_line(query: Query, pg_query: Query | None) -> Line:
     """FAIL while a shadow row, a row with removal entries or a namespace default label
-    exists. Under the Postgres memory authority (`pg_query`) its memory, document and
-    block heads are counted too, since ClickHouse may not yet hold a head Postgres
-    committed."""
+    exists. Under the Postgres memory authority (`pg_query`) the rows Postgres holds that
+    ClickHouse may not are counted too (`_PG_LABELLED_STATE`), and first: a delivery owes
+    its row until ClickHouse acknowledged it, so a row delivered between the two reads is
+    counted by the ClickHouse one."""
     shadow = removed = defaults = pg_shadow = pg_removed = 0
     try:
+        if pg_query is not None:
+            row = pg_query(_PG_LABELLED_STATE, {})[0]
+            pg_shadow, pg_removed = int(row["shadow_rows"]), int(row["reach_removed_rows"])
         for table in sorted(LABELLED_TABLES):
             row = query(
                 _LABELLED_STATE.replace("{table}", table), {"suffix": naming.SHADOW_SUFFIX}
@@ -453,15 +477,12 @@ def _label_state_line(query: Query, pg_query: Query | None) -> Line:
             shadow += int(row["shadow_rows"])
             removed += int(row["reach_removed_rows"])
         defaults = int(query(_DEFAULT_LABELS, {})[0]["n"])
-        if pg_query is not None:
-            row = pg_query(_PG_LABELLED_STATE, {})[0]
-            pg_shadow, pg_removed = int(row["shadow_rows"]), int(row["reach_removed_rows"])
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("rollback_label_state", FAIL, f"could not read the labelled state: {e}")
     if shadow or removed or defaults or pg_shadow or pg_removed:
         held = (
-            f", and Postgres holds {pg_shadow} shadow head(s) and {pg_removed} head(s) with "
-            "removal entries"
+            f", and Postgres holds {pg_shadow} shadow row(s) and {pg_removed} row(s) with "
+            "removal entries ClickHouse may lack"
             if pg_query is not None
             else ""
         )
@@ -494,8 +515,7 @@ def _labelled_blocks_line(query: Query) -> Line:
         return ("rollback_labelled_blocks", PASS, "no working-memory block is stored in a shadow")
     names = [
         "/".join(
-            str(b[c] if c != "namespace" else naming.target_of(str(b[c])))
-            for c in _BLOCK_IDENTITY.split(", ")
+            naming.target_of(str(b[c])) if c == "namespace" else str(b[c]) for c in _BLOCK_IDENTITY
         )
         for b in blocks
     ]
@@ -505,10 +525,9 @@ def _labelled_blocks_line(query: Query) -> Line:
         FAIL,
         f"{total} working-memory block(s) are stored in a derived shadow, which a build below "
         f"migration {LABELLED_BLOCKS_MIGRATION} does not read, and its next write to one "
-        f"drops the block's earlier text, each named "
-        f"org/namespace/agent/user_id/session_id/run_id/block_key: {_names(names, total)}. "
-        "Roll forward instead, or delete those blocks (`working_memory.delete` with each "
-        "one's namespace, agent, user_id, session_id, run_id and block_key) first.",
+        f"drops the block's earlier text, each named {'/'.join(_BLOCK_IDENTITY)}: "
+        f"{_names(names, total)}. Roll forward instead, or delete those blocks first "
+        "(`working_memory.delete` with each name's fields after its org).",
     )
 
 
@@ -535,14 +554,18 @@ def _derived_state_line(query: Query, heads: Callable[[], int] | None) -> Line:
     return ("rollback_derived_state", PASS, "no derived row carries removals")
 
 
-def _pg_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """`sql` on the Postgres twin, where the label sets, the item reads and the bots live
-    under its authority."""
+def _pg_reads(statement_s: float) -> Query:
+    """The doctor's read of the Postgres twin, where the label sets, the item reads, the
+    bots and the rows not yet delivered live under its authority, each statement waited
+    for `statement_s` seconds."""
 
-    async def read(conn: Any) -> list[dict[str, Any]]:
-        return [dict(r) for r in await conn.fetch(sql)]
+    def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        async def read(conn: Any) -> list[dict[str, Any]]:
+            return [dict(r) for r in await conn.fetch(sql)]
 
-    return _doctor_pg_read(read)
+        return _doctor_pg_read(read, statement_s=statement_s)
+
+    return rows
 
 
 def _per_item_rows(query: Query) -> int:
@@ -712,20 +735,23 @@ def rollback_checks(
     statement is a decision read with sequential consistency; a line whose read fails FAILs
     (the registered bots', the per-item reads' and the context flag's WARNs say they could
     not read them, and list none), so the check never passes on an unread store. The bot
-    writers', the labelled state's and the derived rows' reads wait up to
+    writers', the labelled state's (in Postgres too) and the derived rows' reads wait up to
     `doctor_rollback_scan_timeout_s` seconds, as does the working-memory blocks' read on
     ClickHouse, the per-item rows' and reads' and the task lines'; the registry's reads
     wait 10 seconds. `query`, `bots`, `pg_heads` (the Postgres thread heads that carry
-    removals) and `pg_query` (the labelled heads, the label sets, the item reads, the bots
-    that keep contexts apart, the tasks and the unsent task events under the Postgres
-    authority) stand in for
-    ClickHouse, the bot registry and Postgres in tests."""
+    removals) and `pg_query` (the rows not yet delivered, the label sets, the item reads,
+    the bots that keep contexts apart, the tasks and the unsent task events under the
+    Postgres authority) stand in for ClickHouse, the bot registry and Postgres in tests."""
     lines = [_target_line(target_schema)]
     if lines[0][1] == FAIL or target_schema >= LINE_PER_ITEM_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
-    pg_read = (pg_query or _pg_rows) if pg.enabled() else None
+    pg_read: Query | None = None
+    pg_scan: Query | None = None
+    if pg.enabled():
+        pg_read = pg_query or _pg_reads(_DOCTOR_PG_STATEMENT_S)
+        pg_scan = pg_query or _pg_reads(settings.doctor_rollback_scan_timeout_s)
     scan: Query = query or _reads(settings.doctor_rollback_scan_timeout_s)
     registry: Query = query or _reads(10.0)
     with sequential_reads(), decision_reads():
@@ -734,7 +760,7 @@ def rollback_checks(
             registered = bots or (lambda: _registered_bots(registry))
             lines.append(_registered_line(registered))
         if target_schema < LABEL_READER_MIGRATION:
-            lines.append(_label_state_line(scan, pg_read))
+            lines.append(_label_state_line(scan, pg_scan))
         if target_schema < LABELLED_BLOCKS_MIGRATION:
             lines.append(_labelled_blocks_line(scan))
         if target_schema < DERIVED_LABEL_MIGRATION:

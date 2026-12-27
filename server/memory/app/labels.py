@@ -205,10 +205,12 @@ DERIVATION_PENDING_TEXT: Final = (
 LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
 )
+# A person's write held by the namespace reads its run's chain lost, which the MCP session's
+# run beside the chain never holds (`run_reads.label_reads`): its advice names no session.
 RUN_INCOMPLETE_TEXT: Final = (
     "This run, a run it continues or the run the write cites lost reads while their record "
-    "could not be stored, so this write's label is unknown; nothing was stored. "
-    + RUN_INCOMPLETE_NEXT_STEP
+    "could not be stored, so this write's label is unknown; nothing was stored. Write from "
+    "a new run that neither continues nor cites a run that lost reads."
 )
 RUN_ITEMS_LOST_TEXT: Final = (
     "This run, a run it continues, the run the write cites or the MCP session's run read "

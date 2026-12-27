@@ -845,10 +845,10 @@ def _no_postgres(read: Any) -> Any:
 
 
 @pytest.mark.parametrize(("shadow", "removed"), [(1, 0), (0, 2)])
-def test_under_postgres_a_labelled_head_postgres_holds_fails(
+def test_under_postgres_a_labelled_row_postgres_holds_fails(
     monkeypatch: pytest.MonkeyPatch, shadow: int, removed: int
 ) -> None:
-    """Fails when a shadow head or a head with removal entries the Postgres authority
+    """Fails when a shadow row or a row with removal entries the Postgres authority
     committed, which ClickHouse has not received yet, leaves the line passing."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", _no_postgres)
@@ -863,7 +863,58 @@ def test_under_postgres_a_labelled_head_postgres_holds_fails(
     )
     grade, detail = {n: (g, d) for n, g, d in out}["rollback_label_state"]
     assert grade == FAIL
-    assert f"Postgres holds {shadow} shadow head(s) and {removed} head(s) with removal" in detail
+    held = f"Postgres holds {shadow} shadow row(s) and {removed} row(s) with removal entries"
+    assert f"{held} ClickHouse may lack" in detail
+
+
+def test_under_postgres_the_rows_clickhouse_may_lack_are_counted_first() -> None:
+    """Fails when ClickHouse is counted before Postgres: a row delivered between the two
+    reads would be in neither count, and the line would pass while it exists."""
+    order: list[str] = []
+    ch = FakeCH()
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        order.append("clickhouse")
+        return ch(sql, params)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert sql == doctor_rollback._PG_LABELLED_STATE
+        order.append("postgres")
+        return [{"shadow_rows": 0, "reach_removed_rows": 0}]
+
+    assert doctor_rollback._label_state_line(query, twin)[1] == PASS
+    assert order[0] == "postgres" and order.count("clickhouse") == len(LABELLED_TABLES) + 1
+
+
+def test_under_postgres_the_label_state_count_waits_the_scan_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count of every working-memory block and of the undelivered rows is
+    cut at the diagnostic bound of a few seconds: on a large deployment the line would
+    fail on every run. The other Postgres reads keep that bound."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "doctor_rollback_scan_timeout_s", 321.0)
+    waited: dict[str, float | None] = {}
+
+    class Conn:
+        def __init__(self, statement_s: float | None) -> None:
+            self.statement_s = statement_s
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            waited[sql] = self.statement_s
+            if sql == doctor_rollback._PG_LABELLED_STATE:
+                return [{"shadow_rows": 0, "reach_removed_rows": 0}]
+            return []
+
+    def pg_read(read: Any, *, statement_s: float | None = None) -> Any:
+        import asyncio
+
+        return asyncio.run(read(Conn(statement_s)))
+
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", pg_read)
+    doctor_rollback.rollback_checks(BELOW, query=FakeCH(), bots=list, pg_heads=lambda: 0)
+    assert waited[doctor_rollback._PG_LABELLED_STATE] == 321.0
+    assert waited[doctor_rollback._PG_ITEM_LABEL_SET] == doctor._DOCTOR_PG_STATEMENT_S
 
 
 def test_under_postgres_an_unread_labelled_head_fails(monkeypatch: pytest.MonkeyPatch) -> None:

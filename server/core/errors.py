@@ -2827,12 +2827,12 @@ class DerivationPendingError(BackendUnavailableError):
     mirror while items may have gone unrecorded; and a person's write, into a namespace
     that labels people's writes, whose run, a run it continues or the run it cites lost
     reads. That one passes only from a new run that neither continues nor cites such a
-    run, and from a new MCP session when the session's own run lost them (the message and
-    `RUN_INCOMPLETE_NEXT_STEP` say so), so it carries no retry hint and is classed
-    `configuration`, which no SDK resends. A write held by its
-    writer's reads within `labels_token_run_window_s` that were not all recorded passes,
-    from any run, only once they have left that window: its retry hint is how long that
-    may take (`held_s`), and its `next_step` says so."""
+    run, and from a new MCP session when the session's own run lost them (its `next_step`,
+    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed
+    `configuration`, which no SDK resends. A write held by its writer's reads within
+    `labels_token_run_window_s` that were not all recorded passes, from any run, only once
+    they have left that window: its retry hint is how long that may take (`held_s`), and
+    its `next_step` says so."""
 
     def __init__(
         self, message: str, *, run_incomplete: bool = False, held_s: int | None = None
