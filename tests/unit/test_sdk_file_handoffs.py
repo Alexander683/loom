@@ -308,3 +308,11 @@ def test_initials_must_match_the_corresponding_function_and_the_module_must_part
     _check(source, query.replace("outgoing", "invoices"), ())
     _check(source, query.replace("ZIP ", "").replace("shipment", "VAT shipment"), ())
     _check(source, query.replace("ZIP ", "").replace("shipment", "ZIP shipment"), ())
+
+
+def test_initials_are_neither_stop_words_nor_plural_nouns():
+    query = "Which file prepares a fragile shipment label, and which one validates the CAN delivery zone?"
+    _check(_SOURCE, query, ())
+    altered = {p: t.replace("validate_zone", "validate_http_zone") for p, t in _SOURCE.items()}
+    _check(altered, query.replace("CAN", "HTTP"), _FILES)
+    _check(altered, query.replace("CAN", "HTTPS"), ())

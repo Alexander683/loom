@@ -61,7 +61,7 @@ def hook_request(catalog: FileCatalog, query: str) -> str:
     actions = []
     for step in pair[1:]:
         text = re.sub(r"\b" + re.escape(name) + r"\b", "@", step).lower()
-        head = re.match(r"(?:where|which (?:file|module|function|method)) ", text)
+        head = re.match(r"(?:where|which (?:file|module)) ", text)
         if not head:
             return ""
         actions.append(re.sub(r"\b(?:does|the|this|that|its) ", "", text[head.end() :]))

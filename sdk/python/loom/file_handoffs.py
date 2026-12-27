@@ -30,7 +30,7 @@ _ACTION = re.compile(
 
 
 class _Actions(NamedTuple):
-    initials: _Words
+    initials: frozenset[str]
     verbs: _Words
     objects: tuple[_Words, ...]
 
@@ -62,7 +62,7 @@ def _actions(step: str, terms: _Terms) -> _Actions | None:
             return None
         required.update(operation)
         objects.append(frozenset(terms(clause[verb.end() :])))
-    initials = frozenset(terms(" ".join(re.findall(r"\b[A-Z]{2,}\b", step))))
+    initials = frozenset(w.lower() for w in re.findall(r"\b[A-Z]{2,}\b", step))
     return _Actions(initials, frozenset(required), tuple(objects))
 
 
@@ -90,6 +90,14 @@ def _request(query: str, terms: _Terms) -> _Request | None:
     return _Request(report, context, left, right, a, b) if a and b else None
 
 
+def _covers(name: str, initials: frozenset[str]) -> bool:
+    # Initials must match complete identifier components before stemming.
+    if not initials:
+        return True
+    pieces = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
+    return initials <= set(re.findall("[a-z0-9]+", pieces.lower()))
+
+
 def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
     if not catalog._links or not (req := _request(query, terms)):
         return False
@@ -100,13 +108,14 @@ def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
         and link.caller.path.endswith(".py")
         and (names := set(terms(link.caller.name + " " + link.target.name)))
         and not words.isdisjoint(names)
-        and initials <= names
+        and (not initials or _covers(link.caller.name + " " + link.target.name, initials))
         for link in catalog._links
     )
 
 
 class _Span(NamedTuple):
     path: str
+    declaration: str
     names: _Words
     code: _Words
     text: _Words
@@ -184,7 +193,9 @@ def handoffs(
         return ()
     links = [e for e in catalog._links if e.kind == "calls"]
     endpoints = {
-        (d.path, d.start, d.end, d.name) for link in links for d in (link.caller, link.target)
+        (d.path, d.start, d.end, d.name): d.name
+        for link in links
+        for d in (link.caller, link.target)
     }
     paths = {k[0] for k in endpoints}
     if not paths <= sources.keys() or sum(len(sources[p]) for p in paths) > 1024 * 1024:
@@ -203,6 +214,8 @@ def handoffs(
                 declarations.extend(node.body)
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
+            if node.end_lineno is None:
+                continue
             key = (path, node.lineno, node.end_lineno, node.name)
             if key not in endpoints or not (body := _body(node)):
                 continue
@@ -212,7 +225,13 @@ def handoffs(
                 return ()
             code, calls = _inspect(body, terms)
             spans[key] = (
-                _Span(path, frozenset(terms(node.name)), code, frozenset(terms(snippet))),
+                _Span(
+                    path,
+                    endpoints[key],
+                    frozenset(terms(node.name)),
+                    code,
+                    frozenset(terms(snippet)),
+                ),
                 calls,
             )
     result = []
@@ -234,7 +253,7 @@ def _supports(a: _Span, b: _Span, req: _Request) -> bool:
     if a.code.isdisjoint(left - right) or b.code.isdisjoint(right - left):
         return False
     for span, actions in ((a, req.left), (b, req.right)):
-        if not actions.initials <= span.names:
+        if not _covers(span.declaration, actions.initials):
             return False
         if actions.verbs - (span.code | span.names) or any(
             (span.text | span.code).isdisjoint(obj) for obj in actions.objects

@@ -241,6 +241,8 @@ def test_installation_and_key_validation_can_be_asked_about_by_file():
     _check(_PATHS, query=query, reads=1)
     for old, new in (
         ("on Parcel", "on Shipment"),
+        ("Which file", "Which function"),
+        ("Which file", "Which method"),
         ("enables", "removes"),
         ("dictionary", "sequence"),
         ("field names", "field types"),
