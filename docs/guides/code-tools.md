@@ -221,8 +221,14 @@ A name can identify an implementation file. A question such as
 be qualified, and all matching declarations must belong to one file.
 A question that asks for an implementation also requires every match
 to be a function. A declaration alone can point to an interface that
-another file implements. A condition or follow-up in the question
-rules out this shortcut.
+another file implements.
+
+You can ask two or three independent questions in separate sentences,
+such as “Where is `Resize` defined? Which file declares `Rotate`?”
+The catalog checks each name separately and returns paths in question
+order only if each question identifies a distinct file. A condition or
+a follow-up about behavior rules out this shortcut.
+
 Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it
@@ -365,6 +371,15 @@ must return a constant of the named class under a matching condition.
 A question about restoring a setting needs a matching getter and a
 setter in `finally`. Inspect both files to check the runtime behavior.
 Missing syntax support or ambiguous calls leave the choice to live search.
+
+For a Rust library, the Python SDK's `scip` extra can help trace two
+operations past public methods in `src/lib.rs`. For example, “How does
+the writer store the checksum and how does the reader check the offset?”
+can point to the modules that receive the calls. The client checks
+arguments and imports, then follows up to two calls inside each module.
+Both modules must mention both details in code. If matching types lead
+to different file pairs, use live search. Inspect the files to confirm
+how the code runs.
 
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.

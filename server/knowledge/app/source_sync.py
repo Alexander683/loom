@@ -232,6 +232,7 @@ from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, HeldDocument, held_record
 from server.knowledge.domain.item_links import LinkTally
+from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
@@ -262,6 +263,7 @@ from server.knowledge.domain.sources import (
     FIRST_FULL_KEY,
     GDRIVE_MIME_TYPES,
     GDRIVE_ROLLING_MIGRATION,
+    ISSUE_EVENTS_MIGRATION,
     LAST_OK_AT,
     SEALING_UNAVAILABLE,
     SYNC_WORKER_ACTOR,
@@ -1917,11 +1919,7 @@ async def _ended_full_listing(
     """`_ends_full_listing` against the row `_date_full_listings` tests, the one the turn's
     sync state is written to: the namespace row `state`, or a mirrored source's mirror
     row, read only when a walk time decides it. A mirrored turn that knew no mirror
-    records no listing (`_write_mirrored_state`). A kind that lists each item whole at its
-    own times (github) ends one with a complete turn that ends an item's listing once every
-    item has had one (`listed_whole`)."""
-    if turn.listed_whole and turn.complete:
-        return True
+    records no listing (`_write_mirrored_state`)."""
     if not _mirrored(src):
         return _ends_full_listing(turn, json_object(state.get("detail", "")))
     if not turn.mirror:
@@ -2143,6 +2141,15 @@ async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, s
     if released:
         detail["checks_released"] = released
     return {**state, "detail": json.dumps(detail)}
+
+
+async def issue_history_fields(src: KnowledgeSource) -> tuple[str, ...]:
+    """The fields of each issue's history a tracker source's turn reads: its
+    `issue_event_fields`, and none before every live process writes event turns."""
+    fields = tuple(kinds.option(src, EVENT_FIELDS_KEY))
+    if fields and await instances.fleet_at_cached(ISSUE_EVENTS_MIGRATION):
+        return fields
+    return ()
 
 
 def full_due(detail: dict[str, Any]) -> bool:
@@ -5768,6 +5775,7 @@ __all__ = [
     "hold_for_checks",
     "hold_for_quota",
     "index_with_room",
+    "issue_history_fields",
     "listed_size",
     "mark_refetch",
     "mirror_state",
