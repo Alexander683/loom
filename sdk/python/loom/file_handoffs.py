@@ -215,7 +215,7 @@ def handoffs(
         return ()
     spans = {}
     tails = TailIndex(catalog)
-    conflicts = file_conflicts.ConflictIndex()
+    conflicts = file_conflicts.ConflictIndex(catalog)
     budget = 384 * 1024
     for path in sorted(paths):
         try:

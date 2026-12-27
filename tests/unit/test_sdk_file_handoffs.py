@@ -645,3 +645,43 @@ def test_a_string_only_reaches_an_empty_cache(cache, value, expected):
 )
 def test_a_replaced_lookup_is_no_longer_the_linked_call(path, extra):
     _check(_NAMED | {path: _NAMED[path] + extra + "\n"}, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+def test_the_mentioned_class_and_exception_can_be_the_requested_files():
+    question = "outgoing.Deferred('item') raises DuplicateName. Which files contain the constructor and exception?"
+    catalog = _catalog(_NAMED, _NAMED_LINKS)
+    read = Mock(return_value=_NAMED)
+    for client in (
+        catalog,
+        catalog.with_sources(_NAMED, expected_commit=_REV),
+        catalog.defer_sources(read, expected_commit=_REV),
+    ):
+        assert client and client.shortlist(question, expected_commit=_REV) == (
+            _FILES[0],
+            "lib/errors.py",
+        )
+    read.assert_not_called()
+
+
+def test_an_ambiguous_owner_does_not_gain_confidence_after_loading_the_source():
+    other = {"other/outgoing.py": "class Deferred: pass\n"}
+    _check(_NAMED | other, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("self.tag = tag", "if isinstance(tag, str): raise TypeError()\n        self.tag = tag"),
+        ("self.tag = tag", "self.tag = tag\n        raise ValueError()"),
+        ("@property", "__init__ = other\n    @property"),
+        ("return model\n", "return model\nDeferred.model = other\n"),
+        ("return models[0]", "return (yield models[0])"),
+        ("import DuplicateName", "import DuplicateName\nDuplicateName = KeyError"),
+        ("import DuplicateName", "import OtherError as DuplicateName"),
+    ],
+)
+def test_a_lookup_requires_a_constructible_owner_and_a_direct_raise(before, after):
+    sources = {
+        p: t.replace(before, after) for p, t in _NAMED.items() if not p.startswith("examples/")
+    }
+    _check(sources, _DUPLICATE, (), links=_NAMED_LINKS)

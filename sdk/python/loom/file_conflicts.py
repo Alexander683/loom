@@ -47,7 +47,7 @@ class Conflict(NamedTuple):
 
 
 def diagnostic_names(query: str) -> bool:
-    """A reported call and exception are context, not a request for their definitions."""
+    """Keep a reported call and exception separate from the requested lookup."""
     if "(" not in query:
         return False
     report, sep, rest = query.partition(". ")
@@ -56,6 +56,11 @@ def diagnostic_names(query: str) -> bool:
         and re.search(r"""\w+\.\w+\(['"]\w+['"]\)""", report)
         and re.search(r"\b(?:rais|throw|fail)\w* ", report)
         and not _ordered_anchors(rest)
+        and re.search(
+            r"\b(?:ambiguity|duplicate name|name conflict|by (?:its |a |the )?(?:name|string))\b",
+            rest,
+            re.I,
+        )
         and " and " in rest.lower()
         and re.search(r"\b(?:where|which|how) ", rest, re.I)
     )
@@ -187,19 +192,32 @@ def _field(cls: ast.ClassDef, cache: str) -> str:
         )
     ):
         return ""
-    if writes[name] != 2 or any(
-        isinstance(step, (ast.Return, ast.Yield, ast.YieldFrom)) for step in ast.walk(fn)
+    if (
+        writes[name] != 2
+        or writes["self"] != 1
+        or any(isinstance(step, (ast.Return, ast.Yield, ast.YieldFrom)) for step in ast.walk(fn))
     ):
         return ""
+    optional = {a.arg for a in args.kwonlyargs}
+    stored = False
     for stmt in fn.body:
         match stmt:
             case ast.Assign([attr], ast.Name(value)) if _attr(attr) == name == value:
-                return name
-            case ast.If(_, [ast.Raise()], []) | ast.Expr(ast.Constant(str())):
+                stored = True
+            case ast.If(test, [ast.Raise()], []):
+                # The checks of optional arguments must not reject the supplied string.
+                names = {n.id for n in ast.walk(test) if isinstance(n, ast.Name)}
+                if name in names or names.isdisjoint(optional):
+                    return ""
+            case ast.Expr(ast.Constant(str())):
+                continue
+            case ast.Assign([a], _) | ast.AnnAssign(a, _, _, _) if _attr(a):
+                continue
+            case ast.Expr(ast.Call(ast.Attribute(ast.Call(ast.Name("super")), "__init__"))):
                 continue
             case _:
-                break
-    return ""
+                return ""
+    return name if stored else ""
 
 
 def _other_kind(test: ast.expr, var: str, classes: set[str]) -> bool:
@@ -274,7 +292,9 @@ def _forwarded(fn: ast.FunctionDef, cls: ast.ClassDef, tree: ast.Module) -> _Cal
         or fn.args.posonlyargs
         or [arg.arg for arg in fn.args.args] != ["self"]
         or fn.args.kwonlyargs
-        or _bindings(cls)[fn.name] != 1
+        or (members := _bindings(cls))[fn.name] != 1
+        or members["__init__"] != 1
+        or members["property"]
     ):
         return None
     call = _on_string(fn, cls)
@@ -290,6 +310,8 @@ def _forwarded(fn: ast.FunctionDef, cls: ast.ClassDef, tree: ast.Module) -> _Cal
         or local[alias]
         or local["self"] != 1
         or module[cls.name] != 1
+        or module[fn.name]
+        or module["__init__"]
         or module[call.func.attr]
         or module["property"]
         or any(
@@ -316,10 +338,21 @@ def _forwarded(fn: ast.FunctionDef, cls: ast.ClassDef, tree: ast.Module) -> _Cal
     return None
 
 
-def _concrete(tree: ast.Module, fn: ast.FunctionDef) -> bool:
+def _concrete(tree: ast.Module, fn: ast.FunctionDef, error: str) -> bool:
     """Ignore type-only overload declarations preceding a single implementation."""
     module = _bindings(tree)
-    if module["len"] or module["*"]:
+    if (
+        module["len"]
+        or module["*"]
+        or module[error] != 1
+        or _bindings(fn)[error]
+        or any(isinstance(step, (ast.Yield, ast.YieldFrom)) for step in ast.walk(fn))
+        or not any(
+            isinstance(imp, ast.ImportFrom)
+            and any(n.name == error and not n.asname for n in imp.names)
+            for imp in tree.body
+        )
+    ):
         return False
     count = module[fn.name]
     for node in tree.body:
@@ -342,7 +375,8 @@ def _concrete(tree: ast.Module, fn: ast.FunctionDef) -> bool:
 
 
 class ConflictIndex:
-    def __init__(self) -> None:
+    def __init__(self, catalog: FileCatalog) -> None:
+        self._catalog = catalog
         self._calls: dict[_Declaration, _Call] = {}
         self._failures: dict[_Declaration, tuple[str, str]] = {}
 
@@ -354,7 +388,7 @@ class ConflictIndex:
         if cls:
             if fn.decorator_list and (call := _forwarded(fn, cls, tree)):
                 self._calls[row] = call
-        elif (failure := _failure(fn)) and _concrete(tree, fn):
+        elif (failure := _failure(fn)) and _concrete(tree, fn, failure[1]):
             self._failures[row] = failure
 
     def keys(self, caller: _Declaration, target: _Declaration) -> tuple[bytes, ...]:
@@ -370,4 +404,8 @@ class ConflictIndex:
         if call.package and call.package != parts[0].removeprefix("src.").rpartition(".")[0]:
             return ()
         owner = parts[0].split(".")[-1] + "." + parts[1]
+        if len(rows := self._catalog._matches(owner)) != 1 or rows[0].qualified != "::".join(
+            parts[:2]
+        ):
+            return ()
         return tuple(_fingerprint(owner, caller.name, role, failure[1]) for role in (call.role, ""))
