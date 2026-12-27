@@ -481,7 +481,9 @@ async def test_the_mail_tells_a_person_with_no_account_to_sign_up_where_the_link
     ]
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
     words = mail._message("m@example.com", **args, signs_up=True).get_content()
-    assert "Open this link, sign up, or sign in if you have an account, and accept:" in words
+    assert (
+        "Open this link and sign up, or sign in and accept if you already have an account:" in words
+    )
     words = mail._message("m@example.com", **args, signs_up=False).get_content()
     assert "Open this link, sign in, and accept:" in words
 
@@ -2392,6 +2394,22 @@ async def test_a_failed_grant_after_the_sign_up_answers_the_account_and_opens_th
     world.grant_error = None
     signed_in("jo")
     assert (await accept(secret)).role == "writer"
+
+
+@pytest.mark.asyncio
+async def test_a_grant_that_landed_before_its_reply_was_lost_answers_the_invitation_taken(
+    world: World, signup_ch: SignupCH
+) -> None:
+    """The role stands, so the link stays used and the answer and the audit row say so."""
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    world.grant_error, world.grant_lands = BackendUnavailableError("lost reply"), True
+    out = await signup(secret)
+    assert (out.subject, out.invite_accepted) == ("jo", True)
+    assert [(g.subject, g.role) for g, _ in world.grants] == [("jo", "writer")]
+    assert world.invites[domain.invite_id(secret)].state == "accepted"
+    assert [(a["event_type"], a["actor"], a["subject"]["role"]) for a in world.audits] == [
+        ("grants.accept_invite", "human:jo", "writer")
+    ]
 
 
 @pytest.mark.asyncio

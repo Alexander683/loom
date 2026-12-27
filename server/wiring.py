@@ -76,7 +76,7 @@ def wire() -> None:
     set_row_stamper(retention_stamp.stamp_rows)
     catalog.register_provider(LiveCards())
     use_directory(IdentityDirectory())
-    self_signup.use_invites(invites.SignupInvites())
+    self_signup.use_invites(invites.LinkSignups())
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(

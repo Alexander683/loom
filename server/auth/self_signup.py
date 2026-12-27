@@ -212,7 +212,7 @@ class SelfSignupOutput(BaseModel):
 
 class SignupInvites(Protocol):
     """The invitations a sign-up through a link reads and spends
-    (`server.identity.app.invites.SignupInvites`), handed in by the composition root
+    (`server.identity.app.invites.LinkSignups`), handed in by the composition root
     (`server.wiring`)."""
 
     async def email(self, org: str, namespace: str, secret: str) -> str:
@@ -247,7 +247,7 @@ def admits(org: str) -> bool:
 
 def _signup_gate(*, invited: bool = False) -> None:
     """The two doors self-signup checks before doing anything (shared by the
-    human and the agent routes); with an invitation link, `invites.SignupInvites`
+    human and the agent routes); with an invitation link, `invites.LinkSignups`
     decides the second by the link's maker."""
     # One way in: when the deployment is configured for SSO, identity comes from
     # the IdP (JIT-provisioned on first login). Leaving password self-signup open

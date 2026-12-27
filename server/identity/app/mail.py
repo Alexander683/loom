@@ -87,11 +87,16 @@ def _message(
     until = datetime.fromtimestamp(expires_at, UTC).strftime("%d %B %Y, %H:%M UTC")
     lead = f"{inviter} invited you" if inviter else "You are invited"
     msg, where = _headers(to, lead=lead, namespace=namespace)
-    # A link that signs a person up mostly reaches someone with no account yet.
-    steps = "sign up, or sign in if you have an account" if signs_up else "sign in"
+    # A link that signs a person up mostly reaches someone with no account yet, and a
+    # sign-up through it takes the role with nothing left to accept.
+    steps = (
+        "Open this link and sign up, or sign in and accept if you already have an account"
+        if signs_up
+        else "Open this link, sign in, and accept"
+    )
     msg.set_content(
         f"{lead} to {where}, with the role {role}.\n\n"
-        f"Open this link, {steps}, and accept:\n{url}\n\n"
+        f"{steps}:\n{url}\n\n"
         f"The link works once, until {until}. If you did not expect it, ignore this email.\n"
     )
     return msg

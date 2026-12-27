@@ -137,7 +137,7 @@ def _invite(server: Server, maker: str, org: str, ns: str, email: str, *, by_mai
     body = mailed.get_body(preferencelist=("plain",))
     assert body is not None
     # The person has no account yet: the mail says to sign up.
-    assert "sign up, or sign in if you have an account" in body.get_content()
+    assert "Open this link and sign up, or sign in and accept" in body.get_content()
     [link] = [w for w in body.get_content().split() if w.startswith(f"{_BASE_URL}/spaces#")]
     return parse_qs(urlsplit(link).fragment)["invite"][0]
 

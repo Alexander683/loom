@@ -1,5 +1,5 @@
 """grants.{invite,list_invites,cancel_invite,accept_invite} handlers, the sign-up through
-an invitation link (`SignupInvites`), and the email a namespace.join request sends its
+an invitation link (`LinkSignups`), and the email a namespace.join request sends its
 admins (`tell_admins`).
 
 `grants.invite` gives a person a role by what an admin knows of them. A handle that owns an
@@ -617,7 +617,7 @@ async def _refuse_unless_open(invite: domain.Invite) -> Standing:
     return standing
 
 
-class SignupInvites:
+class LinkSignups:
     """What a sign-up through an invitation link reads and spends
     (`self_signup.SignupInvites`): `POST /v1/auth/self-signup` with `invite`."""
 
@@ -673,20 +673,23 @@ async def _spend_for_signup(
 async def _grant_signed_up(invite: domain.Invite, role: GrantRoleStr, subject: str) -> bool:
     """Give `subject`, the account a sign-up through `invite`'s link made, the invitation's
     role, stamped as granted by its maker, with the audit row `grants.accept_invite`
-    leaves, which this request, sent with no token, does not. False when the grant fails:
-    the link opens again as after a failed accept, for the account to accept signed in."""
+    leaves, which this request, sent with no token, does not. False when the grant fails
+    and did not land: the link opens again as after a failed accept, for the account to
+    accept signed in."""
     try:
         held = await _grant(invite, role, subject)
     except Exception as e:  # noqa: BLE001 — the account stands, so its token is the answer
-        await _reopen_after_failure(invite, subject, grant_sent=True)
-        log.warning(
-            "invitation %s on %s/%s: the grant after its sign-up failed: %s",
-            log_value(invite.invite_id[:12]),
-            log_value(invite.org),
-            log_value(invite.namespace),
-            type(e).__name__,
-        )
-        return False
+        landed = await _reopen_after_failure(invite, subject, grant_sent=True)
+        if landed is None:
+            log.warning(
+                "invitation %s on %s/%s: the grant after its sign-up failed: %s",
+                log_value(invite.invite_id[:12]),
+                log_value(invite.org),
+                log_value(invite.namespace),
+                type(e).__name__,
+            )
+            return False
+        held = landed
     except BaseException:
         await _reopen_after_failure(invite, subject, grant_sent=True)
         raise
@@ -705,11 +708,13 @@ async def _grant_signed_up(invite: domain.Invite, role: GrantRoleStr, subject: s
     return True
 
 
-async def _reopen_after_failure(invite: domain.Invite, subject: str, *, grant_sent: bool) -> None:
+async def _reopen_after_failure(
+    invite: domain.Invite, subject: str, *, grant_sent: bool
+) -> GrantRoleStr | None:
     """`_reopen_unless_granted`, run to its end through a cancellation (anyio repeats one
-    at every await); a reopen that fails leaves the link used."""
+    at every await); a reopen that fails leaves the link used, and answers None."""
     try:
-        await finish_cleanup(
+        return await finish_cleanup(
             _reopen_unless_granted(invite, subject, grant_sent=grant_sent), name="invite.reopen"
         )
     except Exception as e:  # noqa: BLE001 — the failure's error is the answer; link stays used
@@ -720,6 +725,7 @@ async def _reopen_after_failure(invite: domain.Invite, subject: str, *, grant_se
             log_value(invite.namespace),
             type(e).__name__,
         )
+        return None
 
 
 async def _grant_now(invite: domain.Invite, subject: str) -> GrantState | None:
@@ -732,24 +738,28 @@ async def _grant_now(invite: domain.Invite, subject: str) -> GrantState | None:
     return await grants_repo.find_active_grant(invite.org, invite.namespace, granted_to)
 
 
-async def _reopen_unless_granted(invite: domain.Invite, subject: str, *, grant_sent: bool) -> None:
+async def _reopen_unless_granted(
+    invite: domain.Invite, subject: str, *, grant_sent: bool
+) -> GrantRoleStr | None:
     """Open the link again after a failure, unless its grant was sent (`grant_sent`) and
-    landed before the failure (a lost reply, a step after the write): then it stays used.
-    A read that fails raises, and the link stays used."""
+    landed before the failure (a lost reply, a step after the write): then it stays used,
+    and the answer is the role that stands, at least the link's. A read that fails raises,
+    and the link stays used."""
     async with invite_change(invite.org, invite.namespace, invite.invite_id):
         if grant_sent:
             held = await _grant_now(invite, subject)
             if held is not None and grant_rank(held.role) >= grant_rank(invite.role):
-                return
+                return held.role
         current = await invites_repo.get(invite.org, invite.namespace, invite.invite_id)
         if current is None or current.accepted_by != subject:
-            return
+            return None
         if (current.state, current.created_by) == ("accepted", invite.created_by):
             await invites_repo.put(invite)  # unchanged since the accept, but for it
         else:
             # Closed meanwhile (a cancel, or an erasure that took the maker off): it stays
             # closed, and names no accepter, since no grant landed.
             await invites_repo.put(current.unclaimed())
+        return None
 
 
 def invite_audit_subject(input: GrantsInviteInput, response: dict[str, Any]) -> dict[str, Any]:
