@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterator
 from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_headers import _nodes, _rebound
 from loom.file_intent import sentences
 from loom.file_links import Link
 from loom.file_options import (
@@ -17,7 +16,9 @@ from loom.file_options import (
     _escapes,
     _items,
     _keyed,
+    _nodes,
     _parser,
+    _rebound,
     _receiver,
     _stays_live,
     _stores,
