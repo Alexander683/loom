@@ -2255,9 +2255,10 @@ class CachedGate:
     with the gate, and for the default, which asks it without platform or org admin reach
     (`admits_without_reach`): the gate itself, handed the grant
     it falls back to from the cached grant maps (`server.core.grant_cache`)
-    instead of a fresh read per namespace. Each map is read at most once per
-    gate. (A claim capped at a revoked grant still has the gate read a
-    service account's creator for itself.) A platform admin's check at writer or above
+    instead of a fresh read per namespace. Each map, and a service account's inheriting
+    creator, is read at most once per gate by the gate's own lookups. (A claim capped at a
+    revoked grant and `check_authorized`'s trunk fallback still read the creator for
+    themselves, through `_lookup_grant`.) A platform admin's check at writer or above
     that no claim or grant covers reads the repository registry at each check (once per
     org inside `directory.repositories_read_once`) and raises `BackendUnavailableError`
     when it cannot (`_platform_covers`).
@@ -2266,21 +2267,37 @@ class CachedGate:
     with an admin grant, before the gate runs (`caller_home`); counted as
     that grant.
 
-    `verdict` answers None for a refusal made because a read the check needed failed, as
-    `row_reach` does. `admits` answers False for it and marks the request the server's
-    (`fail_closed`), as `row_in_scope` does, unless `hides_answer` is False: the gate's
-    refusals decide nothing the caller asked for (a listing or a default it did not scope,
-    an optional field), or the caller notes the failed read itself. The label step inside
-    the check (`namespace_labels`) still marks a label it could not verify, as under
+    `verdict` answers None for a refusal made because a read the check needed failed
+    (`_check`). `admits` answers False for it and marks the request the server's
+    (`fail_closed`), as `row_in_scope` does, with two exceptions:
+
+    - `unverified`, a `degraded` entry: the gate asks about namespaces Loom finds itself,
+      and the answer is whole without one it could not verify, so it notes
+      `identity: <unverified>`, naming no namespace, as `readable_among` does.
+    - `hides_answer` False: the gate's refusals decide nothing the caller asked for (a
+      listing or a default it did not scope, an optional field), or the caller notes the
+      failed read itself; it neither marks nor notes.
+
+    The two are never set together (ValueError). The label step inside the check
+    (`namespace_labels`) still marks a label it could not verify, as under
     `row_in_scope(hides_answer=False)`."""
 
     def __init__(
-        self, auth: AuthInfo, org: str, provisioned: str = "", *, hides_answer: bool = True
+        self,
+        auth: AuthInfo,
+        org: str,
+        provisioned: str = "",
+        *,
+        hides_answer: bool = True,
+        unverified: str | None = None,
     ) -> None:
+        if unverified is not None and not hides_answer:
+            raise ValueError("a gate that notes `unverified` already leaves the request unmarked")
         self.auth = auth
         self.org = org
         self.provisioned = provisioned
         self.hides_answer = hides_answer
+        self.unverified = unverified
         self._maps: dict[str, GrantMap] = {}
         self._inherited: str | None | _Unknown | _Unread = _UNKNOWN_GRANT
 
@@ -2297,7 +2314,8 @@ class CachedGate:
         self, namespace: str, required_role: Role, *, administers_access: bool = False
     ) -> bool:
         """`verdict` as a predicate: False for a refusal that could not be verified, which
-        marks the request the server's unless `hides_answer` is False."""
+        marks the request the server's, or notes `unverified`, unless `hides_answer` is
+        False."""
         verdict = await self.verdict(
             namespace, required_role, administers_access=administers_access
         )
@@ -2338,7 +2356,11 @@ class CachedGate:
         return await self._verdict(_without_reach(self.auth), namespace, required_role)
 
     def _noted(self, verdict: bool | None) -> bool:
-        if verdict is None and self.hides_answer:  # the server's failure
+        if verdict is None and self.unverified is not None:
+            from server.observability import degradations
+
+            degradations.partial("identity", self.unverified)
+        elif verdict is None and self.hides_answer:  # the server's failure
             note_answered_unverified()
         return bool(verdict)
 
@@ -2361,7 +2383,12 @@ class CachedGate:
         self, auth: AuthInfo, namespace: str, required_role: Role, administers_access: bool
     ) -> None:
         """`check_authorized` handed the grant the cached maps hold. A refusal after a
-        failed read is unverified, the inheriting creator's before the check included."""
+        failed read is unverified, the inheriting creator's before the check included: a
+        token with no grant of its own on the namespace reads its creator first, so after
+        that read failed every refusal of such a check counts as unverified, even one the
+        creator's grant could not change (a restricted namespace, a role above any grant).
+        That counts against the server where `row_reach`, which reads the creator only when
+        the gate asks for the grant, may answer a verified refusal."""
         known: Role | None
         if namespace and namespace == self.provisioned:
             known = Role.ADMIN
@@ -2385,8 +2412,9 @@ class CachedGate:
 
     async def _grant_role(self, namespace: str) -> Role | None:
         """`_lookup_grant`: the subject's live grant, else the inheriting creator's. The
-        creator is read once per gate, and a read that failed is kept too: every check that
-        needs the creator is then noted unread (`note_unreadable`), with no second read."""
+        gate's lookups read the creator once, and a read that failed is kept too: every
+        later check that needs the creator is noted unread (`note_unreadable`), with no
+        second read. A check the subject's own grant decides reads no creator."""
         from server.auth.service_accounts import inheriting_creator
 
         role = rank_role((await self.grants()).rank(namespace) or 0)

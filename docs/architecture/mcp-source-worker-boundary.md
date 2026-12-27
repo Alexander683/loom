@@ -291,9 +291,7 @@ The backend refuses a claimed source before a tool is listed or called, and the 
 is the turn's last commit. A claim across the org offers a source only in a namespace the
 caller's token writes, and an agent's token holds the writer role on its own namespace
 unless an administrator revoked the agent's grant there or lowered it to viewer, so the
-server takes that commit. A source whose writer check could not be verified because a read
-it needed failed is not offered, and the claim notes `identity: claim_writer_unverified`
-in `degraded`. The refusal is one of:
+server takes that commit. The refusal is one of:
 
 - `tool_not_allowed`: a `ref` outside the allow-list, a `ref` that is not a lower-case
   letter or digit followed by at most 31 lower-case letters, digits or `-` (the stricter
@@ -308,6 +306,11 @@ registrant removes the source or the
 [copy age bound](document-sources.md#copies-of-a-connection-nobody-verified) passes. An
 agent whose grant on its own namespace was revoked or lowered to viewer is the exception:
 the transport refuses its commit, and the source keeps the sync state it had.
+
+A claim passes over a source whose writer check could not be verified because a read it
+needed failed. A claim that names no source notes `identity: claim_writer_unverified` in
+`degraded`, since the sources are the ones Loom finds assigned to it; a claim that names
+its source (`name` and `namespace`) counts as the server's failure instead.
 
 The trust of a host connection: anything that holds the host identity's token can upload
 a copy under a source assigned to that identity. Four things bound it. A claim answers

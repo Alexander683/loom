@@ -31,7 +31,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal, cast
 
-from server.auth.authz import CachedGate, row_reach
+from server.auth.authz import CachedGate, readable_among
 from server.auth.context import current_auth
 from server.code.app.repo_scope import shown_reference
 from server.code.domain.index.repos import derived_once
@@ -1022,29 +1022,28 @@ async def _readable_namespaces(
     no namespace, and the answer is whole without it."""
     readable = _namespace_reader(org)
     found: list[str] = []
-    unverified = False
     after = ""
     while True:
         page = await page_after(after)
-        verdicts = [(ns, await readable(ns)) for ns in page]
-        unverified |= any(verdict is None for _, verdict in verdicts)
-        found += [ns for ns, verdict in verdicts if verdict]
+        found += await readable(page)
         if len(found) > REPO_NAMESPACES_MAX or len(page) < document_marks.NAMESPACES_PAGE:
             break
         after = page[-1]
-    if unverified:
-        degradations.partial("identity", "mark_namespaces_unverified")
     if len(found) > REPO_NAMESPACES_MAX:
         degradations.partial(op, "repo_namespaces_capped", repo_id)
     return found[:REPO_NAMESPACES_MAX]
 
 
-def _namespace_reader(org: str) -> Callable[[str], Awaitable[bool | None]]:
-    """Whether the caller reads a namespace, None for a check that could not be verified,
-    through one cached gate for the token (the gate's own rules with auth off, with no
-    grant to cache)."""
+def _namespace_reader(org: str) -> Callable[[list[str]], Awaitable[list[str]]]:
+    """Those of a page of namespaces, in order, the caller reads, through one cached gate
+    for the token (the gate's own rules with auth off, with no grant to cache); one whose
+    check could not be verified is left out and noted."""
     auth = current_auth()
     if auth is None:
-        return lambda ns: row_reach(org, ns, Role.VIEWER)
-    gate = CachedGate(auth, org)
-    return lambda ns: gate.verdict(ns, Role.VIEWER)
+        return lambda page: readable_among(org, page, unverified="mark_namespaces_unverified")
+    gate = CachedGate(auth, org, unverified="mark_namespaces_unverified")
+
+    async def readable(page: list[str]) -> list[str]:
+        return [ns for ns in page if await gate.admits(ns, Role.VIEWER)]
+
+    return readable

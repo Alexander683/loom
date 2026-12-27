@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
+from server.auth.authz import CachedGate
 from server.knowledge.app import marks_read
 from server.knowledge.store import document_marks
 from server.observability import degradations
@@ -19,19 +21,21 @@ from server.operations.base import Role
 CAP = marks_read.REPO_NAMESPACES_MAX
 
 
-class _Gate:
+class _Gate(CachedGate):
     """A token's gate that admits the namespaces in `readable` at viewer and could not
-    verify its check of those in `unverified`; it has no `admits`, which marks."""
+    verify its check of those in `unsure`; `admits`, and what it marks or notes, are the
+    real gate's."""
 
     readable: frozenset[str] = frozenset()
-    unverified: frozenset[str] = frozenset()
+    unsure: frozenset[str] = frozenset()
 
-    def __init__(self, auth: Any, org: str) -> None:
+    def __init__(self, auth: Any, org: str, **kw: Any) -> None:
         assert org == "acme"
+        super().__init__(auth, org, **kw)
 
-    async def verdict(self, namespace: str, role: Role) -> bool | None:
+    async def verdict(self, namespace: str, role: Role, **_: Any) -> bool | None:
         assert role is Role.VIEWER
-        if namespace in self.unverified:
+        if namespace in self.unsure:
             return None
         return namespace in self.readable
 
@@ -129,7 +133,7 @@ async def test_auth_off_asks_the_gate_for_each_namespace(
         return answers[namespace]
 
     monkeypatch.setattr(marks_read, "current_auth", lambda: None)
-    monkeypatch.setattr(marks_read, "row_reach", reach)
+    monkeypatch.setattr(authz, "row_reach", reach)  # as `readable_among` asks it
     pages.namespaces = sorted(answers)
     with degradations.scoped():
         assert await _repo() == ["docs", "team"]
@@ -149,7 +153,7 @@ async def test_a_namespace_whose_check_could_not_be_verified_is_left_out_and_not
 
     pages.namespaces = ["a-open", "b-unverified", "c-secret"]
     monkeypatch.setattr(_Gate, "readable", frozenset({"a-open"}))
-    monkeypatch.setattr(_Gate, "unverified", frozenset({"b-unverified"}))
+    monkeypatch.setattr(_Gate, "unsure", frozenset({"b-unverified"}))
     request_work.begin()
     with degradations.scoped():
         assert await read() == ["a-open"]

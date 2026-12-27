@@ -75,13 +75,20 @@ async def test_private_drafts_are_filtered_before_the_list_limit(
     assert [r.candidate_id for r in result.rows] == ["private-canary" if admin else "public"]
 
 
+@pytest.mark.parametrize("one", [True, None])
 async def test_quality_counts_private_drafts_only_where_the_caller_administers(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, one: bool | None
 ) -> None:
-    from server.auth import context
+    """Fails when an org-wide rollup counts a private draft of a namespace the caller does
+    not administer, or one whose admin check could not be verified (`one` None): that one
+    is left out of the counts and noted in `degraded`, and the request stays the caller's,
+    since Loom found the namespace itself."""
+    from server.auth import context, fail_closed
     from server.auth.authz import CachedGate
     from server.auth.jwt import AuthInfo
+    from server.core import request_work
     from server.memory.api.models_learnings import LearningsQualityInput
+    from server.observability import degradations
     from server.operations.base import Role
 
     auth = AuthInfo(
@@ -96,8 +103,9 @@ async def test_quality_counts_private_drafts_only_where_the_caller_administers(
     async def scope(org: str) -> Any:
         return context.OrgScopeFilter(accessible=True, where="", params={})
 
-    async def verdict(self: Any, namespace: str, role: Role, **_: Any) -> bool:
-        return namespace == "one" and role == Role.ADMIN
+    async def verdict(self: Any, namespace: str, role: Role, **_: Any) -> bool | None:
+        assert role == Role.ADMIN
+        return one if namespace == "one" else False
 
     monkeypatch.setattr(context, "resolve_org_scope", scope)
     monkeypatch.setattr(CachedGate, "verdict", verdict)  # the org-wide rollup asks it
@@ -120,10 +128,18 @@ async def test_quality_counts_private_drafts_only_where_the_caller_administers(
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: Store())
     monkeypatch.setattr(repository, "_default_client", lambda: Store())
-    result = await learnings.handle_learnings_quality(
-        LearningsQualityInput(org="o", source_kind=None)
-    )
-    assert {row.namespace: row.pending for row in result.rows} == {"one": 43, "two": 3}
+    request_work.begin()
+    with degradations.scoped():
+        result = await learnings.handle_learnings_quality(
+            LearningsQualityInput(org="o", source_kind=None)
+        )
+        noted = degradations.current()
+    assert {row.namespace: row.pending for row in result.rows} == {
+        "one": 43 if one else 1,
+        "two": 3,
+    }
+    assert noted == ([] if one else ["identity: candidate_admin_unverified"])
+    assert not fail_closed.answered_unverified()
 
 
 @pytest.mark.parametrize("path", ["tags", "shared", "inferred"])
