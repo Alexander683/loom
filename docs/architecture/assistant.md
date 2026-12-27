@@ -2543,11 +2543,12 @@ prefix such as `bedrock:` and any region or vendor prefix: `anthropic` for a nam
 with `claude`, `openai` for one starting with `gpt`, `o1`, `o3`, `o4` or `chatgpt`, and
 otherwise the provider the model runs on. Two models served under one provider read as
 different families only when one of their bare names starts with one of those prefixes:
-two other models on `bedrock` read as one family. While the sample rate is above 0 and the judge is not ready, Health shows
-`answer_judge_unready` with the reason and its fix. The `answer_judge` block of
-`/v1/health` gives whether the judge is on and ready, the reason, the fingerprint in
-force, the sample rate and this process's queue and counts. `loom.answer_judge.judgments`
-counts answers by `outcome` and the `reason` one was skipped.
+two other models on `bedrock` read as one family. While the sample rate is above 0 and
+the judge is not ready, Health shows `answer_judge_unready` with the reason and its fix.
+The `answer_judge` block of `/v1/health` gives whether the judge is on and ready, the
+reason, the fingerprint in force, the sample rate and this process's queue and counts.
+`loom.answer_judge.judgments` counts answers by `outcome` and the `reason` one was
+skipped.
 
 ### Calibrate the judge
 
