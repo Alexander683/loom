@@ -97,7 +97,8 @@ async def thread_of(
     sender rules once `gate` admits its mailbox and the list `access` it carries; else
     the answer, counted, before anything of it is composed: `invalid_format` naming the
     first field the format refuses, `mailbox_refused` with the rule, or the member check's
-    status (`mailbox_members_unknown`, `access_missing`, `access_mismatch`)."""
+    status (`mailbox_members_unknown`, `access_missing`, `access_mismatch`). 503 when the
+    org's verified domains cannot be read (`mail_access.inside_domains`)."""
     try:
         record = email_thread.parse(text)
     except RecordInvalid as e:
@@ -110,16 +111,17 @@ async def thread_of(
     return await composed(record, document_id, await gate.senders())
 
 
+async def past_cap(reason: str) -> bool:
+    """Whether a thread whose list was refused for `reason` is answered `acl_too_large`:
+    its list is past the deployment's entry cap, never truncated, and the claim lists
+    `mail_terms` (`mail_access.mail_terms_open`), so the worker knows the status."""
+    return reason == "too_many_entries" and await mail_access.mail_terms_open()
+
+
 async def list_past_cap(answer: Answer) -> Answer:
-    """A thread's answer before its record is read: a list past the deployment's entry cap
-    is `acl_too_large` once the claim lists `mail_terms` (`mail_access.mail_terms_open`),
-    so the card asks for the source to be read collection-wide; any other answer as it
-    is."""
-    if (
-        answer.status == "access_missing"
-        and answer.reason == "too_many_entries"
-        and await mail_access.mail_terms_open()
-    ):
+    """A thread's answer before its record is read: `acl_too_large` for a list past the
+    deployment's entry cap (`past_cap`); any other answer as it is."""
+    if answer.status == "access_missing" and await past_cap(answer.reason):
         return _answered(Answer(status=mail_access.TOO_LARGE))
     return answer
 
@@ -301,6 +303,7 @@ __all__ = [
     "EMAIL_THREAD_SHAPE",
     "composed",
     "list_past_cap",
+    "past_cap",
     "put",
     "thread_of",
     "upload_of",
