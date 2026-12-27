@@ -207,8 +207,9 @@ async def may_disclose(
     confirm, `decide`), as decision statements with sequential consistency, else (a row's
     facts) as plain reads. False for no item; None when a read fails (the mirrors'
     collections, the declassify role's settings and groups, the items' sources and their
-    controls), which holds no right either. A grant the declassify reach cannot verify and
-    a list the item check cannot read mark the request themselves and answer False."""
+    controls), which holds no right either. The declassify reach and the item check mark
+    the request themselves and answer False for a grant they cannot verify or a list they
+    cannot read."""
     wanted = list(dict.fromkeys(items))
     if not wanted:
         return False
