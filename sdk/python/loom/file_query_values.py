@@ -76,6 +76,36 @@ def _example(report: str) -> _Sample | None:
     return _Sample(samples[0], keys[0], unquote_plus(values[1]))
 
 
+def _excluded_method(prose: str, name: str) -> bool:
+    """Distinguish skipping a call from a method skipping a malformed input."""
+    text = prose.replace("::", ".").replace(name, "@").lower()
+    glue = (_NOISE - {"it"}) | {
+        "call",
+        "calling",
+        "use",
+        "using",
+        "method",
+        "to",
+        "of",
+        "was",
+        "been",
+    }
+    words = [w for w in re.findall(r"\w+|@", text) if w not in glue and not w.endswith("ly")]
+    for i, verb in enumerate(words):
+        if not _IGNORED.fullmatch(verb):
+            continue
+        after = words[i + 1 :]
+        if after and after[0] in {"@", "it"}:
+            return True
+        if i and words[i - 1] in {"@", "it"} and verb.endswith("ed"):
+            # A past-tense verb can also have the method as its active subject.
+            if after and after[0] == "first":
+                after = after[1:]
+            if not _malformed(after[:2]):
+                return True
+    return False
+
+
 def _registration(context: str, sample: _Sample, catalog: FileCatalog) -> tuple[str, int] | None:
     """A receiver in prose can disambiguate an unqualified call with literal arguments."""
     call = _CALL.search(context)
@@ -86,11 +116,10 @@ def _registration(context: str, sample: _Sample, catalog: FileCatalog) -> tuple[
         # can consume arguments. A separate parenthetical phrase is prose.
         prose = context if not call else context[: call.start()] + call[1] + context[call.end() :]
         names = _ordered_anchors(prose)
-        if len(names) != 1 or (call and names[0] != call[1]):
+        if len(names) != 1 or (call and names[0] != call[1]) or _excluded_method(prose, names[0]):
             return None
-        words = re.findall(r"\w+", prose.replace(names[0], "").lower())
         prose = re.sub(r" \([a-zA-Z]+(?: [a-zA-Z]+)+\)", "", prose)
-        if any(map(_IGNORED.fullmatch, words)) or re.search(r'[()"=]', prose):
+        if re.search(r'[()"=]', prose):
             return None
         return names[0], (2 if call[3] else 1) if call else 0
     before = context[: call.start()].strip(" `")
@@ -126,7 +155,7 @@ def _malformed(bad: list[str]) -> bool:
     return (
         len(bad) == 2
         and bad[0] in {"bad", "invalid", "malformed", "broken"}
-        and bad[1].removesuffix("s") in _ITEMS | {"escape", "encoding"}
+        and (bad[1] == "entries" or bad[1].removesuffix("s") in _ITEMS | {"escape", "encoding"})
     )
 
 

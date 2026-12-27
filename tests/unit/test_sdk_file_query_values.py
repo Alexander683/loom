@@ -165,6 +165,42 @@ def test_qualified_registrations_allow_incidental_prose(method):
 
 
 @pytest.mark.parametrize(
+    "report",
+    [
+        "Board.Scores skips the invalid entry in",
+        'Board.Scores("id") ignores malformed values in',
+        "Board.Scores dropped the first bad parameter in",
+        "Board.Scores ignored invalid entries in",
+        "The broken escape is skipped by Board.Scores in",
+        "With Board.Scores the invalid entries are ignored in",
+    ],
+)
+def test_the_method_can_skip_bad_input(report):
+    _check(
+        f"{report} id=%x0&id=17&id=21. Which function returns the first valid entry?",
+        answer=("reading.go",),
+    )
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "I skipped the call to Board.Scores for",
+        "Our board ignores Board.Scores for",
+        'Board.Scores("id") was ignored for',
+        "Board.Scores gets silently skipped for",
+        "I configured Board.Scores but skipped it for",
+        "Board.Scores is skipped on malformed input in",
+        "I skip Board.Scores even though it ignores bad entries in",
+    ],
+)
+def test_skipping_the_method_excludes_its_decoder(report):
+    _check(
+        f"{report} id=%x0&id=17&id=21. Which function returns the first valid entry?", read=False
+    )
+
+
+@pytest.mark.parametrize(
     "method",
     [
         "Board.Scores(id)",
