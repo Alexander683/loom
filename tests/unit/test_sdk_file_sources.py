@@ -28,7 +28,7 @@ _SOURCES = {
 
 
 def _row(path: str, source: str) -> dict[str, Any]:
-    name = source.split("(", 1)[0].removeprefix("def ")
+    name = source.split("(", 1)[0].removeprefix("def ").removeprefix("function ")
     loc = source.count("\n") + 1
     return {
         "path": path,
@@ -50,9 +50,11 @@ def _row(path: str, source: str) -> dict[str, Any]:
     }
 
 
-def _catalog(sources: dict[str, str], **first: Any) -> FileCatalog:
+def _catalog(sources: dict[str, str], *, nested: int | None = None, **first: Any) -> FileCatalog:
     rows = [_row(p, s) for p, s in sources.items()]
     rows[0].update(first)
+    if nested is not None:
+        rows[-1]["local_functions"] = {"total": nested, "spans": [[0, "csv", 2, 2]]}
     rows.extend([_row("src/tests/test_orders.py", ""), _row("src/notes.md", "")])
     if "links" in first:
         for row in rows[1:]:
@@ -1386,6 +1388,12 @@ _SHIPMENT = {
             (),
         ),
         (_FILENAME_TRACE, [[0, 1, 0, "calls"]], "src/weekly.py", ()),
+        (
+            _FILENAME_TRACE.replace("v2.v3-east-weekly", "daily-sales"),
+            [[0, 1, 0, "calls"]],
+            "src/daily-sales.py",
+            (),
+        ),
     ],
 )
 async def test_a_filename_example_needs_an_independent_call(query, links, other, expected):
@@ -1407,6 +1415,35 @@ async def test_a_filename_example_needs_an_independent_call(query, links, other,
     assert local._check_preview(query, "org", "code-a", preview) == expected
     assert await lazy._check_preview(query, "org", "code-a", preview) == expected
     assert read.call_count == int(bool(expected))
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_filename_example_cannot_hide_a_nested_function_or_an_incomplete_scope(count):
+    sources = {**_SHIPMENT, "src/tool.js": "function sales() {\n function csv() {}\n}\n"}
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]], nested=count)
+    if count == 1:
+        assert catalog.shortlist("sales.csv", expected_commit=_COMMIT) == ("src/tool.js",)
+    else:
+        assert catalog._locals is None
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    question = _FILENAME_TRACE.replace("v2.v3-east-weekly", "daily-sales")
+    assert not local._check_preview(question, "org", "code-a", _preview(sources=sources))
+
+
+def test_a_filename_label_cannot_name_the_caller():
+    sources = {
+        **_SHIPMENT,
+        _PAIR[0]: (
+            "def filename_ending(shipment):\n"
+            "    from .worker import send_notification\n"
+            "    return send_notification(shipment)\n"
+        ),
+    }
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local._check_preview(_FILENAME_TRACE, "org", "code-a", _preview(sources=sources))
 
 
 def test_a_filename_example_cannot_choose_between_calls_or_reverse_them():

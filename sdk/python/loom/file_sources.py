@@ -11,7 +11,7 @@ from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from hashlib import sha256
-from itertools import pairwise
+from itertools import chain, pairwise
 from math import log
 from threading import Lock
 from types import MappingProxyType
@@ -1186,8 +1186,8 @@ class _Pair(NamedTuple):
 
 
 _FILENAME = re.compile(
-    r"(?i:\bfile ?name (?:ending (?:in|with)|like|such as) )"
-    r"([a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z][a-z0-9]*)(?= |,|[.?]?$)"
+    r"(?i:\b(?P<noun>file ?name) (?:ending (?:in|with)|like|such as) )"
+    r"(?P<value>[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z][a-z0-9]*)(?= |,|[.?]?$)"
 )
 
 
@@ -1196,25 +1196,39 @@ def _filename_context(
 ) -> tuple[str, tuple[set[bytes], set[bytes]]] | None:
     """Set aside a data example only when a call independently identifies the pair."""
     sample = _FILENAME.search(query)
-    if not sample or "-" not in sample[1] or _FILENAME.search(query, sample.end()):
+    if not sample or "-" not in sample["value"] or _FILENAME.search(query, sample.end()):
         return None
-    names = _ordered_anchors(sample[1])
-    if not names or any(catalog._matches(name) for name in names):
+    value = sample["value"]
+    names = _ordered_anchors(value)
+    if (
+        not names
+        or catalog._locals is None
+        or any(m.path.endswith(value) for m in catalog._modules)
+    ):
         return None
-    if any(m.path.endswith(sample[1]) for m in catalog._modules):
+    # Include the whole name. A file stem can itself contain a hyphen.
+    suffixes = tuple("." + name for name in (value, *names))
+    declarations = (d.qualified for group in catalog._owners.values() for d in group)
+    scoped = (d.qualified for d in catalog._locals)
+    if any(
+        ("." + name.replace("::", ".")).endswith(suffixes) for name in chain(declarations, scoped)
+    ):
         return None
-    # Keep other mentions of the same identifier. An example cannot supply
-    # evidence of either operation or turn an ambiguous call into a match.
-    prose = query[: sample.start(1)] + query[sample.end(1) :]
+    # Neither the example nor its label can establish a stage. Keep all
+    # other mentions of the same identifier in the question.
+    prose = query[: sample.start()] + query[sample.end() :]
     if not (parts := _stage_terms(prose)):
         return None
     left, right = parts
     callers, targets = left - right, right - left
+    # A single matching word needs a caller that explicitly handles the named input.
+    subject = set(_terms(sample["noun"])) - right
     pairs = {
         frozenset((link.caller.path, link.target.path))
         for link in catalog._links
         if link.kind == "calls"
-        and len(callers.intersection(_terms(link.caller.name))) >= 2
+        and not callers.isdisjoint(caller := set(_terms(link.caller.name)))
+        and len((callers | subject) & caller) >= 2
         and not targets.isdisjoint(_terms(link.target.name))
     }
     return (prose, parts) if pairs == {frozenset(paths)} else None
