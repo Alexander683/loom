@@ -12847,6 +12847,11 @@ fn decision_review() {
         "decision.review:audience"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.review:source_class"
+    );
+    assert_eq!(
         encoded["review_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "decision.review:review_id"
@@ -12882,9 +12887,9 @@ fn decision_review() {
         "decision.review:as_admin"
     );
     assert_eq!(
-        encoded["people"],
+        encoded["stored_people"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "decision.review:people"
+        "decision.review:stored_people"
     );
 }
 #[test]

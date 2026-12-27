@@ -7027,6 +7027,7 @@ export interface DecisionReviewOutput {
   changed: boolean;
   memory_id: string;
   namespace: string;
+  source_class?: string;
   version: number;
   content_sha256: string;
   status: string;
@@ -7038,7 +7039,7 @@ export interface DecisionReviewOutput {
   participant?: boolean;
   reopened?: boolean;
   as_admin?: boolean;
-  people?: DecisionPeopleOut | null;
+  stored_people?: DecisionPeopleOut | null;
 }
 
 export interface DecisionReviewQueueInput {

@@ -20286,6 +20286,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     changed: Required[bool]
     memory_id: Required[str]
     namespace: Required[str]
+    source_class: NotRequired[str]
     version: Required[int]
     content_sha256: Required[str]
     status: Required[str]
@@ -20297,7 +20298,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     participant: NotRequired[bool]
     reopened: NotRequired[bool]
     as_admin: NotRequired[bool]
-    people: NotRequired[Optional["DecisionPeopleOut"]]
+    stored_people: NotRequired[Optional["DecisionPeopleOut"]]
 
 
 class DecisionReviewQueueInput(TypedDict, total=False):

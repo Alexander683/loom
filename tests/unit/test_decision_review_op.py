@@ -12,7 +12,7 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import fail_closed
+from server.auth import fail_closed, reach
 from server.auth.context import set_current_auth
 from server.core import request_work
 from server.core.errors import (
@@ -35,6 +35,7 @@ from server.memory.store import MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import gates
 from server.transport.arg_check import ignored_block
 from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
 from tests.unit.test_memory_verify import _sha, _token
@@ -234,6 +235,31 @@ def test_the_op_authorizes_on_the_row_and_is_hidden_from_agents() -> None:
     assert decl.skip_namespace_authz and decl.row_scoped and decl.audit and decl.idempotent
     assert decl.required_role is Role.VIEWER
     assert "decision.review" in _MCP_HIDDEN_OPS and "decision.review" in _INSTEAD
+
+
+async def test_an_audience_is_echoed_when_it_does_not_narrow_and_refused_when_it_does(
+    op: _Op,
+) -> None:
+    """decision.review answers the decision's stored people, so it takes an audience as
+    every content read does: the caller's own person is served and echoed, and an audience
+    that narrows the read is refused 403 `audience_unsupported` before the handler runs, as
+    for the other decision writes."""
+    decl = OPERATIONS_BY_NAME["decision.review"]
+    self_audience = reach.Audience("user", name="ben@acme.com", sent="user:ben@acme.com")
+    with reach.bound(reach.Reach(org="o", person="ben@acme.com", audience=self_audience)):
+        out = gates.echoed(decl, await _review(BEN))
+    assert out.audience == "user:ben@acme.com" and out.changed
+    body = DecisionReviewInput(
+        org="o", namespace="ns", memory_id=MID, action="confirm", audience="group:g"
+    )
+    group = reach.Audience("group", name="g", sent="group:g")
+    with (
+        reach.bound(reach.Reach(org="o", audience=group)),
+        pytest.raises(AuthInsufficientError) as refused,
+    ):
+        gates.read_scope(decl, _token("ben@acme.com"), body)
+    assert refused.value.status_code == 403
+    assert refused.value.to_detail()["reason"] == "audience_unsupported"
 
 
 def test_the_four_review_actions_are_taken_and_other_fields_are_named_ignored() -> None:

@@ -958,8 +958,9 @@ A record another write changed meanwhile, such as an erasure's scrub, stays as t
 before every live server keeps the people fields names none. The same person's confirm sent again, where a new
 confirm would be offered to them, restamps the fields its record names that are still `field` or `asserted` and answers
 `changed: true`. An accept writes the proposed version's `field` and `asserted` people fields as `reviewed`. The
-answer's `people` holds the fields as stored, each linked person's address for the caller, and `unlinked` names those
-stored as a name alone, linked to no person.
+answer's `stored_people` holds the fields as stored, each linked person's address for the caller, and `unlinked` names
+those stored as a name alone, linked to no person; its `source_class` names the decision's class when it was copied, so
+MCP fences the people as it does on every read of the decision.
 Until every live server runs a build that keeps the people fields, a correction that sends one is refused with 503
 `OVERLOADED`, reason `rollout_incomplete`.
 

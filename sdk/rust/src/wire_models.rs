@@ -49258,6 +49258,8 @@ pub struct DecisionReviewOutput {
     pub changed: bool,
     pub memory_id: String,
     pub namespace: String,
+    #[serde(default = "default_decision_review_output_source_class")]
+    pub source_class: String,
     pub version: Integer,
     pub content_sha256: String,
     pub status: String,
@@ -49276,8 +49278,8 @@ pub struct DecisionReviewOutput {
     pub reopened: bool,
     #[serde(default = "default_decision_review_output_as_admin")]
     pub as_admin: bool,
-    #[serde(default = "default_decision_review_output_people")]
-    pub people: Option<DecisionPeopleOut>,
+    #[serde(default = "default_decision_review_output_stored_people")]
+    pub stored_people: Option<DecisionPeopleOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175930,6 +175932,9 @@ fn default_decision_record_output_next() -> String {
 fn default_decision_review_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_review_output_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_review_output_review_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -175951,7 +175956,7 @@ fn default_decision_review_output_reopened() -> bool {
 fn default_decision_review_output_as_admin() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_decision_review_output_people() -> Option<DecisionPeopleOut> {
+fn default_decision_review_output_stored_people() -> Option<DecisionPeopleOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_review_queue_output_audience() -> Option<String> {

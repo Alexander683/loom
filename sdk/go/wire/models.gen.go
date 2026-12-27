@@ -8502,6 +8502,7 @@ type DecisionReviewOutput struct {
 	Changed            bool                        `json:"changed"`
 	MemoryID           string                      `json:"memory_id"`
 	Namespace          string                      `json:"namespace"`
+	SourceClass        *string                     `json:"source_class,omitempty"`
 	Version            int64                       `json:"version"`
 	ContentSHA256      string                      `json:"content_sha256"`
 	Status             string                      `json:"status"`
@@ -8513,7 +8514,7 @@ type DecisionReviewOutput struct {
 	Participant        *bool                       `json:"participant,omitempty"`
 	Reopened           *bool                       `json:"reopened,omitempty"`
 	AsAdmin            *bool                       `json:"as_admin,omitempty"`
-	People             Optional[DecisionPeopleOut] `json:"people,omitempty"`
+	StoredPeople       Optional[DecisionPeopleOut] `json:"stored_people,omitempty"`
 }
 
 // DecisionReviewQueueInput is the request to decision.review_queue.

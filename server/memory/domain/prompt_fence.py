@@ -299,13 +299,6 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # which that document's upstream wrote, as a quote's are (no other answer holds them
     # under these keys: `ANY_CLASS_UNDER_HELD_BY`)
     "decision_versions": frozenset({"statement"}),
-    # a proposed revision's changed fields (`RevisionChange` under `changes`), as the
-    # decision's active record and the revision's record hold them: a later statement mined
-    # from a meeting, chat, email, issue or document wrote the revision, which keeps no class
-    # of it and no basis of the owner or decision maker it names, so its text is fenced as a
-    # decision version's statement is and a person in it as one with no basis (no other
-    # answer holds these fields under this key: `ANY_CLASS_UNDER_HELD_BY`)
-    "changes": frozenset({"current", "proposed"}),
     "lineage": frozenset({"source_title", "speaker"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
@@ -314,6 +307,24 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "entities": frozenset({"value"}),
     "top_entities": frozenset({"entity"}),
     "entity_record": frozenset({"names", "attributes"}),
+}
+# The fields fenced on a record of any class held under a key that is itself held under
+# another, by (that key, the record's key), for keys too generic to fence on their own
+# (`changes`, `quotes` and `source` hold Loom's own fields in other answers): what a proposed
+# revision of a decision serves (`ProposedRevisionOut` under `proposed_revision`). Its
+# changed fields (`RevisionChange.current`, `.proposed`) are the decision's outcome,
+# reasoning, alternatives, owner, decision maker and due date as its active record holds them
+# and as the revision's record would, which a later statement mined from a meeting, chat,
+# email, issue or document wrote: neither record keeps a class, and the change keeps no basis
+# of a person it names, so the text is fenced as a decision version's statement is and a
+# person in it as one served with no basis. Its quotes' words and speaker (`QuoteOut`) and its
+# source's title (`RevisionSource.title`) are that later document's, as a decision's own
+# `quote` and a version's `lineage` are (no other answer holds them there:
+# `ANY_CLASS_HELD_AT_BY` in `tests/unit/test_untrusted_fence.py`).
+UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER: Final[Mapping[tuple[str, str], frozenset[str]]] = {
+    ("proposed_revision", "changes"): frozenset({"current", "proposed"}),
+    ("proposed_revision", "quotes"): frozenset({"text", "speaker"}),
+    ("proposed_revision", "source"): frozenset({"title"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
@@ -566,7 +577,9 @@ RECORD_FIELD: Final = "record"
 SCHEMA_FIELD: Final = "schema_name"
 # The keys whose records' people fields are left as they are whatever their basis: the
 # people `decision.record` answers its caller with (`DecisionRecordOutput.people`), which
-# are the names its request sent, or the caller itself.
+# are the names its request sent, or the caller itself. Not `decision.review`'s
+# (`stored_people`), the people the decision's record stores, a source's among them, which
+# are fenced by their basis and by the decision's class as on every read of the decision.
 PEOPLE_ECHO_UNDER: Final = frozenset({"people"})
 # The keys whose records serve a decision's people with no class of the decision: a
 # conflict row's (`conflicts.list`); a review queue's row shares the key. A person beside
@@ -643,12 +656,13 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     beside any basis on a record that names no class of its decision
     (`UNCLASSED_PEOPLE_UNDER`). A list of records under a field of `RECORD_LIST_FIELDS`
     is fenced record by record. A table of items is fenced as the items its rows stand
-    for (`_fenced_table`). The fields of `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record
-    under a key of `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a
-    mapping of any class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted
-    one, whose writer chose its keys (a memory's JSON value naming a `decision`). Pure: a
-    part that fences nothing is the same object, and only the containers above a fenced
-    field are copied."""
+    for (`_fenced_table`). The fields of `UNTRUSTED_ANY_CLASS_FIELDS`, on a record
+    under a key of `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, and on a record
+    under a pair of keys of `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` its fields there, are
+    fenced on a mapping of any class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of
+    a trusted one, whose writer chose its keys (a memory's JSON value naming a
+    `decision`). Pure: a part that fences nothing is the same object, and only the
+    containers above a fenced field are copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -669,22 +683,24 @@ def _fence(
     untrusted: bool,
     under: str,
     *,
+    above: str = "",
     own: bool = False,
     schema: str | None = None,
 ) -> tuple[Any, int]:
     """`fence_untrusted` of `value`, held under the key `under` ('' at the top, and a
-    list's items under the list's key). `own`: `value` sits in a field of
-    `UNTRUSTED_KEYED_FIELDS` of a trusted record, JSON its writer shaped, whose keys name
-    nothing Loom serves, so no field is fenced on any class there
-    (`UNTRUSTED_ANY_CLASS_FIELDS`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) nor read as a table.
-    `schema`: the schema of the record that holds `value` (`_schema_of`), None where no
-    record row names one."""
+    list's items under the list's key), itself held under `above` ('' when `under` is a key
+    of the top). `own`: `value` sits in a field of `UNTRUSTED_KEYED_FIELDS` of a trusted
+    record, JSON its writer shaped, whose keys name nothing Loom serves, so no field is
+    fenced on any class there (`UNTRUSTED_ANY_CLASS_FIELDS`,
+    `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER`) nor read as a
+    table. `schema`: the schema of the record that holds `value` (`_schema_of`), None where
+    no record row names one."""
     if isinstance(value, Mapping):
         untrusted = _untrusted_class(value.get("source_class"), untrusted)
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
         if names_class(value.get("source_class")):
             scoped |= UNTRUSTED_FIELDS_UNDER.get("", frozenset())
-        any_class = frozenset() if own else _any_class_under(under)
+        any_class = frozenset() if own else _any_class_under(under, above)
         unfenced = UNFENCED_FIELDS_UNDER.get(under, frozenset())
         columns = None if own else _table_columns(value)
         changed: dict[Any, Any] = {}
@@ -695,7 +711,9 @@ def _fence(
             if key in unfenced or (columns is not None and key in _TABLE_CELLS):
                 continue
             if untrusted and key in RECORD_LIST_FIELDS and _records(item):
-                new, n = _fence(item, nonce, untrusted, str(key), own=own, schema=schema)
+                new, n = _fence(
+                    item, nonce, untrusted, str(key), above=under, own=own, schema=schema
+                )
             elif untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
                 new, n = _fenced_text(item, str(key), nonce)
             elif key in any_class or (
@@ -705,7 +723,9 @@ def _fence(
             elif isinstance(item, Mapping | list | tuple):
                 held = own or (not untrusted and key in UNTRUSTED_KEYED_FIELDS)
                 named = _schema_of(value, key, schema)
-                new, n = _fence(item, nonce, untrusted, str(key), own=held, schema=named)
+                new, n = _fence(
+                    item, nonce, untrusted, str(key), above=under, own=held, schema=named
+                )
             else:
                 continue
             if n:
@@ -716,7 +736,7 @@ def _fence(
         out: list[Any] | None = None
         count = 0
         for i, item in enumerate(value):
-            new, n = _fence(item, nonce, untrusted, under, own=own, schema=schema)
+            new, n = _fence(item, nonce, untrusted, under, above=above, own=own, schema=schema)
             if n:
                 out = out if out is not None else list(value)
                 out[i] = new
@@ -771,10 +791,15 @@ def _schema_of(holder: Mapping[Any, Any], key: Any, schema: str | None) -> str |
     return named if isinstance(named, str) and named else schema
 
 
-def _any_class_under(under: str) -> frozenset[str]:
-    """The fields fenced on a record of any class held under `under`
-    (`UNTRUSTED_ANY_CLASS_FIELDS`, and `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` for that key)."""
-    return UNTRUSTED_ANY_CLASS_FIELDS | UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(under, frozenset())
+def _any_class_under(under: str, above: str = "") -> frozenset[str]:
+    """The fields fenced on a record of any class held under `under`, itself held under
+    `above` (`UNTRUSTED_ANY_CLASS_FIELDS`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` for that key and
+    `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` for the pair)."""
+    return (
+        UNTRUSTED_ANY_CLASS_FIELDS
+        | UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(under, frozenset())
+        | UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER.get((above, under), frozenset())
+    )
 
 
 def _records(value: Any) -> bool:

@@ -429,6 +429,9 @@ class DecisionReviewOutput(AudienceEcho):
     memory_id: str
     # The decision's namespace (the audit row is filed under it).
     namespace: str
+    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
+    # one whose row stores no class Loom knows, whose people MCP fences as data; '' otherwise.
+    source_class: str = ""
     # The row's version and content hash after the action.
     version: int
     content_sha256: str
@@ -455,9 +458,11 @@ class DecisionReviewOutput(AudienceEcho):
     reopened: bool = False
     # True when a namespace admin's withdraw undid another person's mark.
     as_admin: bool = False
-    # After confirm, correct and accept: the decision's people fields as stored, each with
-    # its basis, and which of them name no person (`unlinked`); null otherwise.
-    people: DecisionPeopleOut | None = None
+    # After confirm, correct and accept: the decision's people fields as its record now
+    # stores them, each with its basis, and which of them name no person (`unlinked`); null
+    # otherwise. A person a source gave (`stated`, `field`) is fenced over MCP, as on every
+    # read of the decision.
+    stored_people: DecisionPeopleOut | None = None
 
 
 # What a reviewer settles on a decision (decision.review_queue's `kind`).

@@ -204,6 +204,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `changed` | `bool` | False when no review record was written: a repeat of the same action by the same caller (a confirm at the same content, the rejecter's or the withdrawer's retry), which still finishes any write an earlier attempt left undone. |
 | `memory_id` | `str` |  |
 | `namespace` | `str` | The decision's namespace (the audit row is filed under it). |
+| `source_class` | `str` | `imported` or `external` for a decision copied from outside Loom, `imported` too for one whose row stores no class Loom knows, whose people MCP fences as data; '' otherwise. |
 | `version` | `int` | The row's version and content hash after the action. |
 | `content_sha256` | `str` |  |
 | `status` | `str` | The decision's status: active, or rejected after a reject. |
@@ -215,7 +216,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `participant` | `bool` | True when you took part in the item the decision was mined from: one of your verified emails or verified aliases is among its people's recorded emails, or one of your person keys among theirs or its speaker's. |
 | `reopened` | `bool` | True when this withdraw reopened a decision marked wrong. |
 | `as_admin` | `bool` | True when a namespace admin's withdraw undid another person's mark. |
-| `people` | `DecisionPeopleOut \| None` | After confirm, correct and accept: the decision's people fields as stored, each with its basis, and which of them name no person (`unlinked`); null otherwise. |
+| `stored_people` | `DecisionPeopleOut \| None` | After confirm, correct and accept: the decision's people fields as its record now stores them, each with its basis, and which of them name no person (`unlinked`); null otherwise. |
 
 ## `decision.review_queue`
 
