@@ -17,9 +17,11 @@ from server.identity.domain.vocabulary_fold import key_text, stored_key
 
 # The distinct spellings a reach folds at most (`store.reach_spellings`): about a second
 # of folding; past it shadowing is not checked.
+# not a setting: bounds one read and the folding a dry run waits on; past it the answer
+# says so (`shadow_checked`).
 REACH_SPELLINGS_MAX: Final = 200_000
 # The namespaces a reach names per list; the rest are counted.
-REACH_NAMES_MAX: Final = 50
+REACH_NAMES_MAX: Final = 50  # not a setting: the namespaces one list of an answer names
 
 Change = Literal["add", "change", "retire", "use", "stop", "hide", "show"]
 

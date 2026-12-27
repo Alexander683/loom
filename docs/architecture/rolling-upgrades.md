@@ -23093,6 +23093,25 @@ in ClickHouse as before.
        checks N-1's 404 for `org.register_ontology`, N's 503 for it while N-1 serves, the
        term N stores once N-1 stops, and that N-1 then lists no org term.
 
+944. **The tables that refuse a reserved name refuse `_org`**
+     (`471_reserved_names_org_layer.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.read_receipts`, `loom.answer_feedback` and
+     `loom.decision_strata` with one that refuses every reserved name of
+     `naming.not_reserved_sql`, the org layer's `_org` as well as a mirror's, a code
+     store's and a derived shadow's, so an insert that carries one is refused (code 469)
+     with every row it holds. N files an answer that carries an item under `_org` whole in
+     `loom.read_receipts_private` (`is_private_answer`), and no token, store or request of
+     N names `_org` (rule 943), so neither an answer's home nor a task's collection is one.
+     N-1 runs on N's schema with the constraint and meets it only on a deployment whose
+     rows sit under a namespace `_org` of their own, which `loom doctor` names before the
+     upgrade so that they move first (rule 943): a read N-1 serves from such a namespace
+     files its receipts in an insert the constraint refuses. ClickHouse checks a constraint on an
+     insert only, so the rows already stored, merges, and the erasure and retention
+     deletes of both builds run as before. A rollback keeps the constraint.
+     `tests/unit/test_read_receipts.py`, `tests/unit/test_answer_feedback_schema.py` and
+     `tests/unit/test_mirror_names_refused.py` check N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

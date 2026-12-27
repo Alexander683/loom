@@ -397,8 +397,9 @@ Three kinds of answer write their rows to `loom.read_receipts_private`, never to
   source.
 - **An answer made under private work** (`public_diagnostics()` false), and one whose
   read noted a revision under private work.
-- **An answer that carries an item under a reserved name**: a mirror's, a code store's
-  or a derived shadow's (`<namespace>~derived`, [labels](labels.md)). The ordinary table
+- **An answer that carries an item under a reserved name**: a mirror's, a code store's,
+  a derived shadow's (`<namespace>~derived`, [labels](labels.md)) or the org layer's
+  (`_org`, [team vocabulary](team-vocabulary.md)). The ordinary table
   refuses such a row (`ordinary_namespaces_only`, the reserved forms of
   `naming.not_reserved_sql`), and with it every row of the insert it arrived in; the
   private table has no such check.

@@ -17,6 +17,8 @@ from server.code.domain.extract.treesitter import Symbol, node_text, symbol_id
 
 _DECLARATIONS = {"function_declaration", "generator_function_declaration"}
 # Bound repeated scope prefixes even in generated files with deeply nested bodies.
+# not a setting: it decides which nested functions get symbol rows, and stored rows
+# follow another value only after a backfill of their files.
 _MAX_LOCAL_DEPTH = 16
 
 
