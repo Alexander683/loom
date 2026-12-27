@@ -12,6 +12,7 @@ import {
   type AnswerLabelItem,
   type LabelerKind,
 } from "../../api/answerFeedback";
+import type { AnswerLabel } from "../../api/assistantChat";
 import { NameBadge } from "../../components/AgentBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toastError } from "../../components/Toast";
@@ -36,7 +37,7 @@ const SHOWS = [
   { value: "all", label: "All answers" },
 ] as const;
 /** The labels the chips filter on, in the order they show. */
-const LABELS = ["wrong", "partly_correct", "unsure", "correct"];
+const LABELS: readonly AnswerLabel[] = ["wrong", "partly_correct", "unsure", "correct"];
 const LABELERS: { value: LabelerKind | "any"; label: string }[] = [
   { value: "any", label: "Any" },
   { value: "person", label: "Person" },
@@ -85,13 +86,22 @@ export function AnswerLabels({
   onDropRun: () => void;
 }) {
   const [show, setShow] = useState<Show>(waiting && !run ? "waiting" : "all");
-  const [labels, setLabels] = useState<string[]>([]);
+  const [labels, setLabels] = useState<AnswerLabel[]>([]);
   const [labeler, setLabeler] = useState<LabelerKind | "any">("any");
+  // Whether Show is decided: by the count known as the view opens, a run asked for, or the
+  // person's choice. Until then the count's first answer decides it, since a reload or a
+  // copied link can open the view before the count lands.
+  const [decided, setDecided] = useState(waiting !== null || !!run);
+  if (!decided && waiting !== null) {
+    setDecided(true);
+    if (waiting > 0) setShow("waiting");
+  }
   // A run a link names shows whatever the filters were: they go, and All answers shows.
   const [linked, setLinked] = useState(run);
   if (run !== linked) {
     setLinked(run);
     if (run) {
+      setDecided(true);
       setShow("all");
       setLabels([]);
       setLabeler("any");
@@ -107,9 +117,14 @@ export function AnswerLabels({
     namespace,
     include_notes: true,
     limit: PAGE,
-    ...(show === "waiting" ? { open_only: true } : {}),
-    ...(labels.length > 0 ? { labels } : {}),
-    ...(labeler !== "any" ? { labeler_kind: labeler } : {}),
+    // Waiting shows no label or labeler filter, so it sends none: a hidden one would hide
+    // reports with nothing on screen to clear it.
+    ...(show === "waiting"
+      ? { open_only: true }
+      : {
+          ...(labels.length > 0 ? { labels } : {}),
+          ...(labeler !== "any" ? { labeler_kind: labeler } : {}),
+        }),
     ...(run ? { run_id: run } : {}),
   };
   const asked = `${JSON.stringify(body)}/${reload}`;
@@ -167,14 +182,23 @@ export function AnswerLabels({
   };
 
   if (error && isOpAbsent(error)) return <p className="m-0 text-sm text-text-muted">{UPGRADE}</p>;
-  const toggle = (label: string) =>
+  const toggle = (label: AnswerLabel) =>
     setLabels((on) => (on.includes(label) ? on.filter((l) => l !== label) : [...on, label]));
   const reading = page === null || (page.asked !== asked && items.length === 0);
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-4">
-        <ChoiceGroup label="Show" inline value={show} onChange={setShow} options={SHOWS} />
+        <ChoiceGroup
+          label="Show"
+          inline
+          value={show}
+          onChange={(next) => {
+            setDecided(true);
+            setShow(next);
+          }}
+          options={SHOWS}
+        />
         {show === "all" && (
           <>
             {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}

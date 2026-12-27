@@ -56,6 +56,7 @@ from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.core.request_work import IDEMPOTENT_ANSWERS
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
 from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
@@ -1251,17 +1252,22 @@ def request_work_columns(work: Any) -> dict[str, str]:
     time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
+    `out_vector_fallback`, why a vector leg read a scan in place of a graph (`cold`),
+    comma-joined;
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
-    answered it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`,
-    the writer rule and kind of the label a write computed; `reply_chars` and `cut`, the
-    reply budget and its cut (`_reply_columns`); each of an assistant answer's facts as
-    `out_<key>` (`_answer_fact_columns`); and, when the handler marked stages of its own
-    and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
-    stage columns from the bag's partition. Pure; anything odd yields
-    nothing; a bag that recorded nothing yields nothing."""
+    JSON array of the same form; the five `out_*` figures of an assistant answer's quality
+    trail, on its row however the request ends once its checks ran; `out_idempotent_replay`,
+    how the call's idempotency key answered it (`replayed`, `committed` or `refused`);
+    `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
+    `out_screen_verdict`, `out_screen_spans` and `out_screen_revision`, the outbound screen
+    it ran (never its text or a term); `reply_chars` and `cut`, the reply budget and its cut
+    (`_reply_columns`); each of an assistant answer's facts as `out_<key>`
+    (`_answer_fact_columns`); and, when the handler marked stages of its own and the result
+    carries no `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns
+    from the bag's partition. Pure; anything odd yields nothing; a bag that recorded
+    nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1297,22 +1303,16 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if facts or chunks:
             out[RESULT_PREFIX + "injected_facts"] = str(facts)
             out[RESULT_PREFIX + "injected_chunks"] = str(chunks)
-        skipped = getattr(work, "schema_skipped", None)
-        if isinstance(skipped, list) and skipped:
-            out["schema_skipped"] = _clip(",".join(str(t) for t in skipped[:_MAX_LIST_ITEMS]))
-        marked = getattr(work, "marked_sections", None)
-        if isinstance(marked, list) and marked:
-            # JSON, as a source URI may hold a comma; bounded where it is noted (ten
-            # entries, each URI cut at 160 characters)
-            out[RESULT_PREFIX + "marked_sections"] = _json_list(marked)
-        sections = getattr(work, "document_sections", None)
-        if isinstance(sections, list) and sections:
-            # bounded where it is noted: three entries, each URI cut at 160 characters
-            out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+        out.update(_list_columns(work) | _trail_columns(work))
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
-        out.update(_writer_columns(work) | _reply_columns(work) | _answer_fact_columns(work))
+        out.update(
+            _writer_columns(work)
+            | _screen_columns(work)
+            | _reply_columns(work)
+            | _answer_fact_columns(work)
+        )
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
@@ -1333,10 +1333,48 @@ def _answer_fact_columns(work: Any) -> dict[str, str]:
     }
 
 
+def _list_columns(work: Any) -> dict[str, str]:
+    """The bag's lists that are not empty, each as its column holds it."""
+    out: dict[str, str] = {}
+    skipped = getattr(work, "schema_skipped", None)
+    if isinstance(skipped, list) and skipped:
+        out["schema_skipped"] = _clip(",".join(str(t) for t in skipped[:_MAX_LIST_ITEMS]))
+    fallback = getattr(work, "vector_fallback", None)
+    if isinstance(fallback, list) and fallback:
+        # bounded where it is noted: four reasons
+        out[RESULT_PREFIX + "vector_fallback"] = ",".join(str(r) for r in fallback)
+    marked = getattr(work, "marked_sections", None)
+    if isinstance(marked, list) and marked:
+        # JSON, as a source URI may hold a comma; bounded where it is noted (ten
+        # entries, each URI cut at 160 characters)
+        out[RESULT_PREFIX + "marked_sections"] = _json_list(marked)
+    sections = getattr(work, "document_sections", None)
+    if isinstance(sections, list) and sections:
+        # bounded where it is noted: three entries, each URI cut at 160 characters
+        out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+    return out
+
+
 def _writer_columns(work: Any) -> dict[str, str]:
     """The writer rule and kind a write's label noted (`request_work.note_writer`)."""
     names = ("writer_rule", "writer_kind")
     return {n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
+
+
+def _trail_columns(work: Any) -> dict[str, str]:
+    """An assistant answer's quality trail (`request_work.note_answer_trail`), bounded where
+    it is noted: eight `out_*` keys, each value 32 characters."""
+    trail = getattr(work, "answer_trail", None)
+    if not isinstance(trail, dict):
+        return {}
+    return {str(k): str(v) for k, v in trail.items()}
+
+
+def _screen_columns(work: Any) -> dict[str, str]:
+    """`out_screen_verdict`, `out_screen_spans` and `out_screen_revision`, the outbound
+    screen the request ran (`request_work.note_screen`); none when it ran none."""
+    names = ("screen_verdict", "screen_spans", "screen_revision")
+    return {RESULT_PREFIX + n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
 
 
 def _reply_columns(work: Any) -> dict[str, str]:
@@ -1684,6 +1722,7 @@ SERVED_LISTS: dict[str, tuple[str, ...]] = {
 
 _TABLE_FORM = "the table form the transport renders in place of `results`, from the same hits"
 _APPLIED = "the request options served otherwise than sent"
+_IGNORED = "the request fields the answer did not apply"
 _SKIPPED = "the parts of the read that did not run, each with why"
 _COUNTS = "counts by a property, not the rows they count"
 _IDENTITY = "the names the namespace's identity widened or hides"
@@ -1716,7 +1755,7 @@ _KNOWLEDGE_SEARCH_NOTES = {
 # `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "memory.search": _MEMORY_SEARCH_NOTES,
-    "memory.list": {"degraded": _DEGRADED, "private_entries": _PRIVATE},
+    "memory.list": {"applied": _APPLIED, "degraded": _DEGRADED, "private_entries": _PRIVATE},
     "memory.ask": {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",
@@ -1772,10 +1811,11 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "hold_ids": "the holds that preserve the document",
         "facet_explain": "the rule and source of each of the document's facet values",
         "applied": _APPLIED,
-        "ignored_args": "the request fields the answer did not apply",
+        "ignored_args": _IGNORED,
     },
     "search.query": {
         "applied": _APPLIED,
+        "ignored_args": _IGNORED,
         **{f"memory.{path}": reason for path, reason in _MEMORY_SEARCH_NOTES.items()},
         **{f"knowledge.{path}": reason for path, reason in _KNOWLEDGE_SEARCH_NOTES.items()},
         **{
@@ -1806,11 +1846,16 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "insights.query": {
         "columns": "the columns of `rows`",
         "doc_sets": "the document sets the statement read",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
     },
+    "live.query": {"applied": _APPLIED, "ignored_args": _IGNORED},
     "knowledge.query": {
         "columns": "the columns of `rows`",
         "row_ids": "the dataset row ids of each of `rows`",
         "incomplete": "why the result may not cover the source, one reason per dataset",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
     },
     "grants.list": {
         "defined_field_classes": "the field classes the deployment defines, built in and "
@@ -1890,13 +1935,23 @@ def _positive(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def _composite_found(call: Mapping[str, Any]) -> bool:
+    """Whether a part of a composite call answered an item: a leg of its coverage counts
+    hits."""
+    coverage = call.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
+    return any(isinstance(leg, Mapping) and _positive(leg.get("hits")) for leg in legs or ())
+
+
 # The rules both maps below share.
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
-    # A live call is a find when it answered rows; a refused or empty one is not.
+    # A live call is a find when it answered rows, a composite call when a part answered
+    # an item; a refused or empty one is not.
     ("live.query", "calls"): lambda row: (
-        row.get("status") in ("ok", "partial") and _positive(row.get("row_count"))
+        row.get("status") in ("ok", "partial")
+        and (_positive(row.get("row_count")) or _composite_found(row))
     ),
 }
 # `out_hits` reads these: the rows of an op's list that are a find only when they say so,
@@ -2042,6 +2097,28 @@ def project_result(
         return {}
 
 
+# A writer rule or kind (`request_work.note_writer`): a closed word of the label's writer,
+# which names no row; `doctor rollback` finds a bot's writes by it.
+_WRITER_WORD: Final = re.compile(r"[a-z_]{1,32}")
+
+
+def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
+    """What a row whose arguments are withheld keeps of its request's work columns
+    (`request_work_columns`): the numeric counters and waits a marked row keeps
+    (`marked_request_args`), how its idempotency key answered it, and the writer rule and
+    kind of the label its write computed, each a closed word. Never a section, a table, a
+    cut or an answer fact: a marked or covering section names a document's address, a
+    shadow's among them, before the answer renames it."""
+    kept = marked_request_args(columns)
+    replay = columns.get(RESULT_PREFIX + "idempotent_replay")
+    if replay in IDEMPOTENT_ANSWERS:
+        kept[RESULT_PREFIX + "idempotent_replay"] = replay
+    for key in ("writer_rule", "writer_kind"):
+        if _WRITER_WORD.fullmatch(word := columns.get(key) or ""):
+            kept[key] = word
+    return kept
+
+
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
     """A marked row keeps numeric work, a closed outcome status and the MCP listing the
     request came from (a closed label), never result identifiers or error prose."""
@@ -2096,6 +2173,7 @@ __all__ = [
     "held_args",
     "is_count",
     "marked_request_args",
+    "private_work_columns",
     "project_args",
     "project_result",
     "read_args",

@@ -2759,11 +2759,12 @@ describe("answer feedback", () => {
       new ReadableStream<Uint8Array>({
         start(c) {
           const id = `assistant-${"1".repeat(32)}`;
-          const cited = { object: "loom.citations", id, choices: [], citations: [], support: "none" };
-          const completion = { run_id: id, duration_ms: 0, feedback_recorded: true, feedback_note_chars: 500 };
+          const citations = { object: "loom.citations", id, choices: [], citations: [], support: "none" };
+          const run = { run_id: id, duration_ms: 900, feedback_recorded: true, feedback_note_chars: 500 };
+          const last = { object: "loom.done", id, completion: run };
           c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`));
-          c.enqueue(enc.encode(`data: ${JSON.stringify(cited)}\n\n`));
-          c.enqueue(enc.encode(`data: ${JSON.stringify({ object: "loom.done", id, completion })}\n\n`));
+          c.enqueue(enc.encode(`data: ${JSON.stringify(citations)}\n\n`));
+          c.enqueue(enc.encode(`data: ${JSON.stringify(last)}\n\n`));
           c.enqueue(enc.encode("data: [DONE]\n\n"));
           c.close();
         },

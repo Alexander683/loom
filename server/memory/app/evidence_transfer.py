@@ -1,8 +1,12 @@
 """Handlers for memory.export_evidence / memory.import_evidence.
 
 Export pages `loom.memory_chunks` (with the chunk provenance links per chunk, in either
-link layout: per chunk, or compact per session) or `loom.session_summaries` for one
-namespace without embeddings.
+link layout: per chunk, or compact per session), `loom.session_summaries` or
+`loom.operator_edges` for one whole namespace without embeddings: a request bound below
+the namespace is refused. A chunk, a digest or a typed link follows the rows it names: one
+of a row the caller does not read is left out, and so is a chunk's link to such a row
+(`hidden_keys`, `withheld_writer_keys`) and a typed link to a session digest the export
+leaves out.
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
@@ -19,16 +23,19 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine, Iterable
 from datetime import datetime
 from typing import Any, Literal
 
 from server.core import label_scope
-from server.core.ch import get_client
+from server.core.background import gather_or_cancel
+from server.core.ch import decision_reads, get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
+from server.core.errors import AuthInsufficientError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
+from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
@@ -38,6 +45,7 @@ from server.memory.api.models_evidence_transfer import (
     MemoryImportEvidenceInput,
     MemoryImportEvidenceOutput,
 )
+from server.memory.app.digest_chain import DIGEST_KEY_PREFIX, digest_key
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitive_passages import embed_plain
 from server.memory.domain.okf_evidence import (
@@ -48,6 +56,7 @@ from server.memory.domain.okf_evidence import (
     imported_trace,
 )
 from server.memory.domain.sensitivity import joined_overlaps_high
+from server.memory.store.reads import HiddenKeys, WriterKey
 from server.observability import audit as _audit
 from server.observability import degradations
 
@@ -93,6 +102,11 @@ def _iso(v: Any) -> str:
     return str(v)
 
 
+def _encode_edge_cursor(from_key: str, to_key: str, relation: str) -> str:
+    raw = json.dumps([from_key, to_key, relation]).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
 def _decode_edge_cursor(cursor: str) -> tuple[str, str, str] | None:
     if not cursor:
         return None
@@ -121,6 +135,19 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     )
     has_more = len(rows) > input.limit
     rows = rows[: input.limit]
+    # A link follows the items at its ends: one that names a row the caller does not read, or
+    # a session digest the export leaves out, is left out, with nothing that says so.
+    ends = {str(k) for r in rows for k in (r["from_key"], r["to_key"])}
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        _hidden_keys(input, ends),
+        _withheld_digests(input, ends),
+    )
+    keys: HiddenKeys
+    digests: set[str]
+    keys, digests = await gather_or_cancel(*reads)
+    # A `summary:` key names a session's digest only when no live row holds it.
+    hidden = keys.hidden | (digests - keys.held)
     edges = [
         EvidenceEdge(
             from_key=str(r["from_key"]),
@@ -133,11 +160,16 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
             source_class=COPIED_EVIDENCE,
         )
         for r in rows
+        if str(r["from_key"]) not in hidden and str(r["to_key"]) not in hidden
     ]
     next_cursor = ""
-    if has_more and edges:
-        raw = json.dumps([edges[-1].from_key, edges[-1].to_key, edges[-1].relation]).encode()
-        next_cursor = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    if has_more:
+        # After the last link read, kept or not, so a page whose links are all left out
+        # still moves on.
+        last = rows[-1]
+        next_cursor = _encode_edge_cursor(
+            str(last["from_key"]), str(last["to_key"]), str(last["relation"])
+        )
     return MemoryExportEvidenceOutput(
         edges=edges, has_more=has_more, next_cursor=next_cursor, own=input.own
     )
@@ -146,30 +178,24 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
 async def handle_memory_export_evidence(
     input: MemoryExportEvidenceInput,
 ) -> MemoryExportEvidenceOutput:
+    if request_narrowed():
+        # The transports refuse it first (`read_scope.honours_read_scope`): none of its reads
+        # keeps its answer inside a scope bound below the namespace.
+        raise AuthInsufficientError(
+            "memory.export_evidence reads the whole namespace; call it with a "
+            "namespace-scoped token"
+        )
     if input.kind == "edges":
         return await _export_edges(input)
     ch = get_client()
     params: dict[str, Any] = {"org": input.org, "lim": int(input.limit) + 1}
-    # The chunks an export serves take the request's label condition (after FINAL); the
-    # digests, which hold no label column, the namespace's names alone.
-    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
-    where = ["org = {org:String}", "tombstoned_at IS NULL"]
+    names, key, where = await _terms(input, params)
     if named(input.session_id):
         where.append("session_id = {sid:String}")
         params["sid"] = input.session_id
 
     if input.kind == "digests":
-        from server.memory.store.summary_pages import verified_summary_page
-
-        rows = await verified_summary_page(
-            ch,
-            org=input.org,
-            namespace=input.namespace,
-            where=" AND ".join([key, *where]),
-            params=params,
-            limit=input.limit,
-            order="session",
-        )
+        rows = await _digest_page(input, [key, *where], params, input.limit)
         digests = [
             EvidenceDigest(
                 session_id=str(r["session_id"]),
@@ -213,6 +239,26 @@ async def handle_memory_export_evidence(
         namespace=input.namespace,
         chunks=[(str(r["session_id"]), int(r["chunk_index"])) for r in rows],
     )
+    # A chunk follows the row it was cut from, its parent key at its writer: it is left out
+    # when the caller reads no row of that key or does not read one of its writer's rows of
+    # it, and its link to a key the caller reads no row of is dropped, with nothing that
+    # says so.
+    parents = [_parent(r) for r in rows]
+    named_keys = [*(p.memory_key for p in parents), *(k for v in links.values() for k in v)]
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        _hidden_keys(input, named_keys),
+        _withheld_parents(input, parents),
+    )
+    keys: HiddenKeys
+    withheld: set[WriterKey]
+    keys, withheld = await gather_or_cancel(*reads)
+    hidden = keys.hidden
+    shown = [
+        r
+        for r, parent in zip(rows, parents, strict=True)
+        if parent.memory_key not in hidden and parent not in withheld
+    ]
     chunks = [
         EvidenceChunk(
             session_id=str(r["session_id"]),
@@ -228,15 +274,100 @@ async def handle_memory_export_evidence(
             created_at=_iso(r.get("created_at")),
             source_url=str(r.get("source_url") or ""),
         )
-        for r in rows
+        for r in shown
     ]
-    next_cursor = _encode_cursor(chunks[-1].session_id, chunks[-1].chunk_index) if has_more else ""
+    # After the last chunk read, kept or not.
+    next_cursor = (
+        _encode_cursor(str(rows[-1]["session_id"]), int(rows[-1]["chunk_index"]))
+        if has_more
+        else ""
+    )
     # A chunk stored without a vector holds a high shape, or the head or tail of one cut at
     # a chunk boundary, which its own text does not show.
-    kept = await _exported(input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in rows])
+    kept = await _exported(input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in shown])
+    # Held back by every row it is linked to, and named with the rows the caller reads.
+    for chunk in kept:
+        chunk.memory_keys = [k for k in chunk.memory_keys if k not in hidden]
     return MemoryExportEvidenceOutput(
         chunks=kept, has_more=has_more, next_cursor=next_cursor, held_high=len(chunks) - len(kept)
     )
+
+
+async def _terms(
+    input: MemoryExportEvidenceInput, params: dict[str, Any]
+) -> tuple[str, str, list[str]]:
+    """The terms of the export's chunk and digest statements, their params added to
+    `params`: the request's label condition the chunks take (after FINAL), the namespace's
+    names alone the digests take (they hold no label column, and follow the rows they
+    repeat: `_digest_page`), and the terms both take: the org and live rows."""
+    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
+    params["org"] = input.org
+    return names, key, ["org = {org:String}", "tombstoned_at IS NULL"]
+
+
+async def _digest_page(
+    input: MemoryExportEvidenceInput, where: list[str], params: dict[str, Any], limit: int
+) -> list[dict[str, Any]]:
+    """Up to `limit` + 1 of the digests `where` names, the latest of each session in session
+    order, each one whose text its source rows prove and every one of whose source rows the
+    request's label scope admits (`verified_summary_page`)."""
+    from server.memory.store.summary_pages import verified_summary_page
+
+    return await verified_summary_page(
+        get_client(),
+        org=input.org,
+        namespace=input.namespace,
+        where=" AND ".join(where),
+        params=params,
+        limit=limit,
+        order="session",
+        label=await label_scope.scope(input.org, [input.namespace]),
+    )
+
+
+async def _withheld_digests(input: MemoryExportEvidenceInput, keys: Iterable[str]) -> set[str]:
+    """Of `keys`, the session digest keys (`digest_chain.digest_key`) of the sessions whose
+    latest digest is not proved from rows the caller reads (`_digest_page`): a link names a
+    session's digest only beside it. The answer decides which links the caller sees, so the
+    reads run as decision reads."""
+    sessions = {k.removeprefix(DIGEST_KEY_PREFIX) for k in keys if k.startswith(DIGEST_KEY_PREFIX)}
+    if not sessions:
+        return set()
+    params: dict[str, Any] = {"sessions": sorted(sessions)}
+    _, key, where = await _terms(input, params)
+    where = [key, *where, "session_id IN {sessions:Array(String)}"]
+    with decision_reads():
+        served = await _digest_page(input, where, params, len(sessions))
+    return {digest_key(s) for s in sessions - {str(r["session_id"]) for r in served}}
+
+
+async def _hidden_keys(input: MemoryExportEvidenceInput, keys: Iterable[str]) -> HiddenKeys:
+    """Of `keys`, those a live row of the namespace holds, and those of them whose live rows
+    the caller's label scope admits none of, which an export names nowhere (`hidden_keys`)."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.hidden_keys(input.org, input.namespace, {k for k in keys if k})
+
+
+def _parent(row: dict[str, Any]) -> WriterKey:
+    """The row a chunk was cut from: its parent key at its writer, '' when it names none."""
+    return WriterKey(
+        str(row.get("agent") or ""),
+        str(row.get("user_id") or "-"),
+        str(row.get("parent_memory_key") or ""),
+    )
+
+
+async def _withheld_parents(
+    input: MemoryExportEvidenceInput, parents: Iterable[WriterKey]
+) -> set[WriterKey]:
+    """Of `parents` (`_parent`), those a row of which the caller does not read
+    (`withheld_writer_keys`): a chunk does not always name the session of the row it was cut
+    from, so any of its writer's rows of the key may be that row."""
+    import server.memory.store as memory_repo
+
+    asked = {p for p in parents if p.memory_key}
+    return await memory_repo.withheld_writer_keys(input.org, input.namespace, asked)
 
 
 def _trace(item: Any) -> str:

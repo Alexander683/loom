@@ -60,6 +60,8 @@ import {
   TRANSCRIBE_LABEL,
   TRANSCRIBE_NOTICE,
   TRANSCRIPT_OPTIONS,
+  DEFAULT_EVENT_FIELDS,
+  historyKind,
   type PlaceNoun,
   type RecordingAudience,
   type RecordingScope,
@@ -72,6 +74,7 @@ import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { RetentionFields } from "./RetentionFields";
+import { IssueHistoryFields } from "./IssueHistoryFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
@@ -476,6 +479,8 @@ export function SourceRegistrationFields({
   const worker = form.credentialMode === "worker";
   // A new shared source is no worker's: rolling whenever its kind is.
   const rolling = isRolling({ kind: form.kind });
+  // The tracker kind whose issue history the source reads; null for any other source.
+  const history = historyKind(form);
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
   // add, stay listed, unavailable, with the role they need on the pick. With no pick there
   // is no place to name, so no reason is given.
@@ -704,6 +709,14 @@ export function SourceRegistrationFields({
         )}
         {form.credentialMode === "shared" && form.kind === "gdrive" && (
           <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />
+        )}
+        {history && (
+          <IssueHistoryFields
+            id="ksrc-history-fields"
+            kind={history}
+            value={form.historyFields ?? DEFAULT_EVENT_FIELDS[history]}
+            onChange={(v) => set("historyFields", v)}
+          />
         )}
         {/* An assignment to a worker subject takes no tier: the source's settings set it. */}
         {!worker && (

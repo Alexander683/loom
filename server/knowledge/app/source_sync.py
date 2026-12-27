@@ -149,14 +149,13 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, Literal, overload
 from uuid import UUID
 
-from server.auth import machines
 from server.auth.directory import ClassificationUnavailable
 from server.clients import _vendor, gdrive, upstream_draw
 from server.clients._checked_access import Credential
 from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget, rotate_to
 from server.code.domain.index.repos import require_registry_read
-from server.core import leases, org_quota, org_registry, source_context, upstream_budget
+from server.core import instances, leases, org_quota, org_registry, source_context, upstream_budget
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.document_formats import MEDIA_FORMATS
@@ -229,6 +228,7 @@ from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, HeldDocument, held_record
 from server.knowledge.domain.item_links import LinkTally
+from server.knowledge.domain.kinds.issues import chosen_event_fields
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
@@ -243,7 +243,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
-from server.knowledge.domain.source_profile import StoredProfile, needs_refetch, strip_entries
+from server.knowledge.domain.source_profile import needs_refetch, strip_entries
 from server.knowledge.domain.source_push import HINT_REQUEST, count_hint
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
 from server.knowledge.domain.source_unread import SUMMARY_KEY, Summary
@@ -259,6 +259,7 @@ from server.knowledge.domain.sources import (
     FIRST_FULL_KEY,
     GDRIVE_MIME_TYPES,
     GDRIVE_ROLLING_MIGRATION,
+    ISSUE_EVENTS_MIGRATION,
     LAST_OK_AT,
     REVOKED_CLOCK_KEYS,
     SEALING_UNAVAILABLE,
@@ -908,7 +909,7 @@ class Pass:
     # worker that hangs costs the pass one deadline and not one a source.
     unwatched: set[UUID] = field(default_factory=set)
     # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
-    profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
+    profiles: source_profile.ProfileMemo = field(default_factory=dict)
     # The archive import leg time the pass's turns share (`archive_leg.run_leg`):
     # ARCHIVE_LEG_MAX_S for the sync pass, its mirrored phase included,
     # ARCHIVE_PROMPT_LEG_MAX_S for a request worker pass, none for any other pass, which
@@ -1905,9 +1906,7 @@ async def _end_turn(
     # Every turn checked the tier, so a resolved mismatch clears at the next one.
     if TIER_MISMATCH not in turn.block_checked:
         turn.block_checked = (*turn.block_checked, TIER_MISMATCH)
-    summary = None
-    if await _ended_full_listing(src, state, turn):
-        summary = await _record_unread(unread, turn)
+    summary = await _record_unread(src, state, unread, turn)
     recorded = await _write_state(src, state, turn, wait_s=wait_s)
     if summary is not None and recorded:
         source_unread.recorded(summary)
@@ -1937,11 +1936,19 @@ async def _ended_full_listing(
     return _ends_full_listing(turn, json_object(row.get("detail", "")))
 
 
-async def _record_unread(unread: source_unread.Collector, turn: TurnResult) -> Summary | None:
-    """The summary of what the turn's complete full listing did not read, into the kind
-    state its sync state is written with: before the sources lease, so a slow insert holds
-    none. A record that fails leaves the summary the state had (None)."""
+async def _record_unread(
+    src: KnowledgeSource,
+    state: dict[str, str],
+    unread: source_unread.Collector,
+    turn: TurnResult,
+) -> Summary | None:
+    """The summary of what the turn did not read when it ended a complete full listing
+    (`_ended_full_listing`), into the kind state its sync state is written with: before
+    the sources lease, so a slow insert holds none. A read or a record that fails leaves
+    the summary the state had (None)."""
     try:
+        if not await _ended_full_listing(src, state, turn):
+            return None
         summary = await source_unread.flush(unread, listing_id=turn.pass_id, mirror=turn.mirror)
     except Exception as e:  # noqa: BLE001 — the unread record must not fail the turn
         log.warning(
@@ -2141,6 +2148,15 @@ async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, s
     return {**state, "detail": json.dumps(detail)}
 
 
+async def issue_history_fields(src: KnowledgeSource) -> tuple[str, ...]:
+    """The fields of each issue's history a tracker source's turn reads: its
+    `issue_event_fields`, and none before every live process writes event turns."""
+    fields = chosen_event_fields(src.kind, src.kind_options)
+    if fields and await instances.fleet_at_cached(ISSUE_EVENTS_MIGRATION):
+        return fields
+    return ()
+
+
 def full_due(detail: dict[str, Any]) -> bool:
     """Whether the turn lists every file: the last full listing is older than the full
     interval, or a held file was released (`_read_held`), which only a full listing
@@ -2203,7 +2219,7 @@ async def rolling_revocation(
     from server.knowledge.app import revocation_purge, source_revocation
 
     clock_runs = turn.token_answer == "refused" and rolling.rolling_of(src) is not None
-    if clock_runs and not await machines.fleet_at_cached(TERMS_ATTESTATION_MIGRATION):
+    if clock_runs and not await instances.fleet_at_cached(TERMS_ATTESTATION_MIGRATION):
         return
     now = utc_now()
     code = source_revocation.TOKEN_REFUSED if clock_runs else None
@@ -2311,7 +2327,7 @@ async def rolling_turn(src: KnowledgeSource, detail: Mapping[str, Any], turn: Tu
         if detail.get(rolling.SINCE_KEY):
             turn.kind_state.update(rolling.cleared())
         return
-    if not await machines.fleet_at_cached(GDRIVE_ROLLING_MIGRATION):
+    if not await instances.fleet_at_cached(GDRIVE_ROLLING_MIGRATION):
         return
     turn.rolling, keys = rolling.clock(
         detail,
@@ -2733,6 +2749,13 @@ async def room_for_new(src: KnowledgeSource, turn: TurnResult) -> bool:
         turn.quota_held += 1
         return False
     return True
+
+
+def hold_for_quota(turn: TurnResult) -> None:
+    """A new copy whose write the org's documents limit refused, reached since the turn
+    read its room: counted `quota_held`, and no later new copy of the turn is fetched."""
+    turn.quota_held += 1
+    turn.org_room = 0
 
 
 def took_room(turn: TurnResult) -> None:
@@ -3586,7 +3609,7 @@ async def _queue_media(
         item_id=str(f["id"]),
         file_id="",
         revision=str(f.get("modifiedTime") or ""),
-        size_bytes=_listed_size(f),
+        size_bytes=listed_size(f),
         address=uri,
     )
     media_type = str(f.get("mimeType") or "")
@@ -3597,7 +3620,7 @@ async def _queue_media(
     )
 
 
-def _listed_size(f: dict[str, Any]) -> int | None:
+def listed_size(f: Mapping[str, Any]) -> int | None:
     """The size the listing gave an uploaded file; None when it gave none."""
     try:
         size = int(f.get("size") or -1)
@@ -3774,8 +3797,7 @@ async def _fetch_and_write(
                 hidden=fetched.hidden,
             )
     except QuotaExceededError:  # the org reached its limit since the item was checked
-        turn.quota_held += 1
-        turn.org_room = 0
+        hold_for_quota(turn)
         return "skipped"
     except ChecksRequiredError as e:
         return hold_for_checks(f, turn, e)
@@ -3908,7 +3930,7 @@ def _over_size(f: dict[str, Any]) -> bool:
     else:
         return False
     # Unknown: the download's own bound catches it.
-    return (_listed_size(f) or 0) > bound
+    return (listed_size(f) or 0) > bound
 
 
 def wait(
@@ -5854,6 +5876,7 @@ async def _update_state(src: KnowledgeSource, update: Callable[[dict[str, Any]],
 
 
 __all__ = [
+    "issue_history_fields",
     "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
     "STAMP_SKEW_S",
@@ -5874,7 +5897,9 @@ __all__ = [
     "give_up",
     "hold_entry",
     "hold_for_checks",
+    "hold_for_quota",
     "index_with_room",
+    "listed_size",
     "mark_refetch",
     "mirror_state",
     "newest_first",

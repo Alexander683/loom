@@ -128,6 +128,7 @@ from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
+from server.memory.app import labels as write_labels
 from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
 from server.memory.domain.provenance import fenced_class
@@ -275,7 +276,7 @@ async def document_heads(
     (`documents.label_hidden`), which answers as missing, as `knowledge.get` answers it."""
     from server.knowledge.store import documents as documents_repo
 
-    heads = await _served_heads(org, namespace, source_uris)
+    heads = await served_heads(org, namespace, source_uris)
     hidden = await documents_repo.label_hidden(org, namespace, list(source_uris), own_write=True)
     return {uri: head for uri, head in heads.items() if uri not in hidden}
 
@@ -296,7 +297,7 @@ async def document_heads_split(
     audit row is listed only to the readers of its label."""
     from server.knowledge.store import documents as documents_repo
 
-    heads = await _served_heads(org, namespace, source_uris)
+    heads = await served_heads(org, namespace, source_uris)
     uris = list(source_uris)
     kept, hidden = await documents_repo.label_split(org, namespace, uris, own_write=True)
     if noted:
@@ -323,11 +324,10 @@ def _note_kept(org: str, kept: Mapping[str, Sequence[dict[str, Any]]]) -> None:
             audit_label.note({**row, "org": org, "source_uri": uri})
 
 
-async def _served_heads(
-    org: str, namespace: str, source_uris: list[str]
-) -> dict[str, DocumentHead]:
+async def served_heads(org: str, namespace: str, source_uris: list[str]) -> dict[str, DocumentHead]:
     """The live heads among `source_uris` of `namespace` no copy or native source rule
-    withholds, read without a title or a text, before any label is judged."""
+    withholds, read without a title or a text, before any label is judged: a caller that
+    judges no label reads every head, one the label condition hides from it included."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
@@ -1500,6 +1500,8 @@ async def _fetched(
                 **row_label(own),
             )
         output = _get_output(own, input.source_uri, include_hidden=input.include_hidden, paged=True)
+        if own is not None:
+            output.label = await write_labels.view_of(input.org, own)
         return own, output, False
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is None:

@@ -23,6 +23,7 @@ __all__ = [
     "OPS",
     "OP_NAMES",
     "PAST_TIME_OPS",
+    "REASON_CLASSES",
     "REPLY_CHARS_MAX",
     "STORES_CONTENT",
     "TOOLSET_MAX_CHARS",
@@ -164,6 +165,9 @@ OpName = Literal[
     "connection.disconnect",
     "connection.list",
     "consolidations.list",
+    "content.screen",
+    "content.screen_terms.list",
+    "content.screen_terms.set",
     "context.fetch",
     "context.offload",
     "context.pack",
@@ -224,6 +228,8 @@ OpName = Literal[
     "facts.path",
     "facts.related",
     "facts.traverse",
+    "governance.declassify",
+    "governance.labelled_list",
     "grants.accept_invite",
     "grants.approve",
     "grants.cancel_invite",
@@ -358,6 +364,8 @@ OpName = Literal[
     "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
+    "knowledge.suites.decision_label",
+    "knowledge.suites.decision_sample",
     "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
     "knowledge.suites.list",
@@ -492,6 +500,7 @@ OpName = Literal[
     "memory_schema.register",
     "mentor.brief",
     "mentor.guide",
+    "namespace.apply_ontology",
     "namespace.audit",
     "namespace.browse",
     "namespace.cancel_request",
@@ -514,6 +523,7 @@ OpName = Literal[
     "namespace.list_ontology",
     "namespace.mark_seen",
     "namespace.ontology_verbs",
+    "namespace.plan_ontology",
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
@@ -784,6 +794,9 @@ OP_NAMES: tuple[str, ...] = (
     "connection.disconnect",
     "connection.list",
     "consolidations.list",
+    "content.screen",
+    "content.screen_terms.list",
+    "content.screen_terms.set",
     "context.fetch",
     "context.offload",
     "context.pack",
@@ -844,6 +857,8 @@ OP_NAMES: tuple[str, ...] = (
     "facts.path",
     "facts.related",
     "facts.traverse",
+    "governance.declassify",
+    "governance.labelled_list",
     "grants.accept_invite",
     "grants.approve",
     "grants.cancel_invite",
@@ -978,6 +993,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
+    "knowledge.suites.decision_label",
+    "knowledge.suites.decision_sample",
     "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
     "knowledge.suites.list",
@@ -1112,6 +1129,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory_schema.register",
     "mentor.brief",
     "mentor.guide",
+    "namespace.apply_ontology",
     "namespace.audit",
     "namespace.browse",
     "namespace.cancel_request",
@@ -1134,6 +1152,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.list_ontology",
     "namespace.mark_seen",
     "namespace.ontology_verbs",
+    "namespace.plan_ontology",
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
@@ -1332,10 +1351,11 @@ OPS: dict[str, OpSpec] = {
         "AssistantAskOutput",
         False,
         "viewer",
-        "experimental",
+        "stable",
         30000,
         False,
         False,
+        contract=1,
         replays=False,
     ),
     "assistant.feedback.close": OpSpec(
@@ -1370,10 +1390,12 @@ OPS: dict[str, OpSpec] = {
         "AssistantFeedbackSubmitOutput",
         True,
         "viewer",
-        "experimental",
-        1500,
+        "stable",
+        400,
         False,
         False,
+        contract=1,
+        replays=False,
     ),
     "audit.list": OpSpec(
         "audit.list",
@@ -2557,6 +2579,42 @@ OPS: dict[str, OpSpec] = {
         True,
         every_agent=True,
     ),
+    "content.screen": OpSpec(
+        "content.screen",
+        "ContentScreenInput",
+        "ContentScreenBody",
+        "ContentScreenOutput",
+        True,
+        "viewer",
+        "experimental",
+        2500,
+        False,
+        True,
+    ),
+    "content.screen_terms.list": OpSpec(
+        "content.screen_terms.list",
+        "ContentScreenTermsListInput",
+        "ContentScreenTermsListBody",
+        "ContentScreenTermsListOutput",
+        True,
+        "org_admin",
+        "experimental",
+        500,
+        False,
+        False,
+    ),
+    "content.screen_terms.set": OpSpec(
+        "content.screen_terms.set",
+        "ContentScreenTermsSetInput",
+        "ContentScreenTermsSetBody",
+        "ContentScreenTermsSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        2000,
+        True,
+        False,
+    ),
     "context.fetch": OpSpec(
         "context.fetch",
         "ContextFetchInput",
@@ -2999,10 +3057,11 @@ OPS: dict[str, OpSpec] = {
         "DelegationConsentLinkOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         100,
         True,
         False,
+        contract=1,
         replays=False,
     ),
     "delegation.grant": OpSpec(
@@ -3025,10 +3084,11 @@ OPS: dict[str, OpSpec] = {
         "DelegationListOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         300,
         False,
         True,
+        contract=1,
     ),
     "delegation.revoke": OpSpec(
         "delegation.revoke",
@@ -3290,6 +3350,31 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "governance.declassify": OpSpec(
+        "governance.declassify",
+        "GovernanceDeclassifyInput",
+        "GovernanceDeclassifyBody",
+        "GovernanceDeclassifyOutput",
+        False,
+        "viewer",
+        "experimental",
+        30000,
+        False,
+        False,
+        client_timeout_s=120,
+    ),
+    "governance.labelled_list": OpSpec(
+        "governance.labelled_list",
+        "GovernanceLabelledListInput",
+        "GovernanceLabelledListBody",
+        "GovernanceLabelledListOutput",
+        True,
+        "viewer",
+        "experimental",
+        800,
+        False,
+        True,
+    ),
     "grants.accept_invite": OpSpec(
         "grants.accept_invite",
         "GrantsAcceptInviteInput",
@@ -3480,10 +3565,11 @@ OPS: dict[str, OpSpec] = {
         "IdentityMembersInOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         300,
         False,
         True,
+        contract=1,
     ),
     "inbox.list": OpSpec(
         "inbox.list",
@@ -3552,10 +3638,11 @@ OPS: dict[str, OpSpec] = {
         "InsightsCatalogOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         20,
         False,
         True,
+        contract=1,
     ),
     "insights.query": OpSpec(
         "insights.query",
@@ -3564,10 +3651,11 @@ OPS: dict[str, OpSpec] = {
         "InsightsQueryOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         2000,
         False,
         True,
+        contract=1,
     ),
     "insights.sql_access": OpSpec(
         "insights.sql_access",
@@ -3721,6 +3809,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         False,
         False,
+        contract=2,
     ),
     "knowledge.bulk_delete": OpSpec(
         "knowledge.bulk_delete",
@@ -3745,6 +3834,7 @@ OPS: dict[str, OpSpec] = {
         500,
         False,
         True,
+        contract=1,
     ),
     "knowledge.citations.check": OpSpec(
         "knowledge.citations.check",
@@ -4021,6 +4111,7 @@ OPS: dict[str, OpSpec] = {
         30,
         False,
         True,
+        contract=1,
     ),
     "knowledge.grep": OpSpec(
         "knowledge.grep",
@@ -4222,10 +4313,11 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeQueryOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         1500,
         False,
         True,
+        contract=1,
     ),
     "knowledge.query_history.add": OpSpec(
         "knowledge.query_history.add",
@@ -4931,6 +5023,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.suites.decision_label": OpSpec(
+        "knowledge.suites.decision_label",
+        "KnowledgeSuitesDecisionLabelInput",
+        "KnowledgeSuitesDecisionLabelBody",
+        "KnowledgeSuitesDecisionLabelOutput",
+        True,
+        "writer",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
+    "knowledge.suites.decision_sample": OpSpec(
+        "knowledge.suites.decision_sample",
+        "KnowledgeSuitesDecisionSampleInput",
+        "KnowledgeSuitesDecisionSampleBody",
+        "KnowledgeSuitesDecisionSampleOutput",
+        False,
+        "admin",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
     "knowledge.suites.dismiss_drafts": OpSpec(
         "knowledge.suites.dismiss_drafts",
         "KnowledgeSuitesDismissDraftsInput",
@@ -5119,11 +5235,12 @@ OPS: dict[str, OpSpec] = {
         "LiveQueryOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         500,
         False,
         True,
         client_timeout_s=130,
+        contract=1,
     ),
     "live.source.add": OpSpec(
         "live.source.add",
@@ -5370,6 +5487,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        contract=2,
     ),
     "memory.chain": OpSpec(
         "memory.chain",
@@ -6240,6 +6358,7 @@ OPS: dict[str, OpSpec] = {
         250,
         False,
         False,
+        contract=2,
     ),
     "memory.set_aside": OpSpec(
         "memory.set_aside",
@@ -6553,6 +6672,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "namespace.apply_ontology": OpSpec(
+        "namespace.apply_ontology",
+        "NamespaceApplyOntologyInput",
+        "NamespaceApplyOntologyBody",
+        "NamespaceApplyOntologyOutput",
+        True,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
     "namespace.audit": OpSpec(
         "namespace.audit",
         "NamespaceAuditInput",
@@ -6815,6 +6946,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         400,
+        False,
+        True,
+    ),
+    "namespace.plan_ontology": OpSpec(
+        "namespace.plan_ontology",
+        "NamespacePlanOntologyInput",
+        "NamespacePlanOntologyBody",
+        "NamespacePlanOntologyOutput",
+        True,
+        "viewer",
+        "experimental",
+        2000,
         False,
         True,
     ),
@@ -7902,10 +8045,11 @@ OPS: dict[str, OpSpec] = {
         "SearchQueryOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         3500,
         False,
         True,
+        contract=1,
     ),
     "session.brief_close": OpSpec(
         "session.brief_close",
@@ -8118,10 +8262,11 @@ OPS: dict[str, OpSpec] = {
         "StewardshipGetOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         300,
         False,
         True,
+        contract=1,
     ),
     "stewardship.list": OpSpec(
         "stewardship.list",
@@ -8783,6 +8928,7 @@ OPS: dict[str, OpSpec] = {
         160,
         False,
         False,
+        contract=2,
     ),
 }
 
@@ -8901,20 +9047,40 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     "collection.settings_set": {
+        "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "bulk_per_item": "bulk_per_item",
+        "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
         "default_label": "",
         "dry_run": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
+        "recall_per_item": "recall_per_item",
         "working_for": "",
     },
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
-    "decision.precedents": {"namespaces": "", "page": "", "audience": "audience"},
-    "decision.record": {"depends_on": "", "supersedes": "", "audience": "audience"},
+    "decision.precedents": {
+        "decision_maker": "",
+        "origin": "",
+        "owner": "",
+        "since": "",
+        "until": "",
+        "namespaces": "",
+        "page": "",
+        "audience": "audience",
+    },
+    "decision.record": {
+        "depends_on": "",
+        "due": "people",
+        "evidence": "",
+        "owner": "people",
+        "supersedes": "",
+        "audience": "audience",
+    },
     "delegation.consent_link": {"audiences": "audiences"},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.list": {
@@ -8931,10 +9097,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
+        "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "classification": "classification",
         "clean_up_auto": "",
+        "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
         "default_label": "",
@@ -8966,6 +9134,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "namespace.list_ontology": {
         "counts": "",
+        "files_source": "",
         "names": "",
         "reply_offset": "",
         "audience": "audience",
@@ -9172,7 +9341,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
-    "memory.get": {"include_embedding_models": "", "reply_offset": "", "audience": "audience"},
+    "memory.get": {
+        "include_embedding_models": "",
+        "with_entity_types": "",
+        "reply_offset": "",
+        "audience": "audience",
+    },
+    "memory.get_by_id": {"with_entity_types": "", "reply_offset": "", "audience": "audience"},
     "memory.import": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -9180,7 +9355,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].labels": "labels_applied",
         "entries[].valid_to": "valid_to_written",
     },
+    "memory.list": {
+        "decision_maker": "",
+        "origin": "",
+        "owner": "",
+        "since": "",
+        "until": "",
+        "reply_offset": "",
+        "audience": "audience",
+    },
     "memory.search": {
+        "entity_type": "",
         "exclude_tags": "",
         "since": "",
         "tags_every": "",
@@ -9199,6 +9384,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
         "labels": "label_checked",
+        "entity_types": "",
         "only_for": "",
         "private": "",
         "stage": "",
@@ -9210,16 +9396,20 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
         "labels": "label_checked",
+        "entity_types": "",
         "only_for": "",
         "private": "",
         "stage": "",
         "audience": "audience",
     },
+    "memory.update": {"entity_types": ""},
+    "memory.update_by_id": {"entity_types": ""},
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
         "entries[].derived_from_run": "labels_applied",
         "entries[].labels": "labels_applied",
+        "entries[].entity_types": "types_resolved",
         "audience": "audience",
     },
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
@@ -9234,6 +9424,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "contains": "",
         "contains_whole": "",
         "date": "",
+        "entity_type": "",
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
@@ -9372,6 +9563,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "curator.status": {"audience": "audience"},
     "decision.outcome": {"audience": "audience"},
     "decision.pr_block": {"reply_offset": "", "audience": "audience"},
+    "decision.review": {"audience": "audience"},
     "decision.review_queue": {"reply_offset": "", "audience": "audience"},
     "delegation.list": {"reply_offset": ""},
     "entity.decide": {"audience": "audience"},
@@ -9383,6 +9575,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "experiment.record": {"audience": "audience"},
     "extraction_policy.get": {"reply_offset": ""},
     "facts.path": {"reply_offset": "", "audience": "audience"},
+    "governance.declassify": {"audience": "audience"},
+    "governance.labelled_list": {"reply_offset": "", "audience": "audience"},
     "grants.list": {"reply_offset": ""},
     "grants.pending_for_me": {"reply_offset": ""},
     "help.get": {"reply_offset": ""},
@@ -9461,7 +9655,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.evidence": {"reply_offset": "", "audience": "audience"},
     "memory.extraction_status": {"reply_offset": ""},
     "memory.extraction_status_mine": {"reply_offset": ""},
-    "memory.get_by_id": {"reply_offset": "", "audience": "audience"},
     "memory.health": {"reply_offset": "", "audience": "audience"},
     "memory.history": {"reply_offset": "", "audience": "audience"},
     "memory.import_curated": {"audience": "audience"},
@@ -9469,7 +9662,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.instructions_plan": {"audience": "audience"},
     "memory.keys": {"reply_offset": ""},
     "memory.lineage": {"reply_offset": "", "audience": "audience"},
-    "memory.list": {"reply_offset": "", "audience": "audience"},
     "memory.move": {"audience": "audience"},
     "memory.outline": {"reply_offset": "", "audience": "audience"},
     "memory.owner_report": {"reply_offset": ""},
@@ -9490,6 +9682,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory_schema.list": {"reply_offset": "", "audience": "audience"},
     "mentor.brief": {"reply_offset": ""},
     "mentor.guide": {"reply_offset": ""},
+    "namespace.apply_ontology": {"audience": "audience"},
     "namespace.audit": {"reply_offset": ""},
     "namespace.browse": {"reply_offset": "", "audience": "audience"},
     "namespace.confirm_ontology": {"audience": "audience"},
@@ -9505,6 +9698,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.list_accessible": {"reply_offset": ""},
     "namespace.list_categories": {"reply_offset": "", "audience": "audience"},
     "namespace.ontology_verbs": {"reply_offset": "", "audience": "audience"},
+    "namespace.plan_ontology": {"audience": "audience"},
     "namespace.search_categories": {"reply_offset": "", "audience": "audience"},
     "namespace.set_inherited_ontology": {"audience": "audience"},
     "namespace.snapshot": {"audience": "audience"},
@@ -9660,6 +9854,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_connection_disconnect": "connection.disconnect",
     "loom_connection_list": "connection.list",
     "loom_consolidations_list": "consolidations.list",
+    "loom_content_screen": "content.screen",
     "loom_context_fetch": "context.fetch",
     "loom_context_offload": "context.offload",
     "loom_context_pack": "context.pack",
@@ -9914,6 +10109,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_memory_verify": "memory.verify",
     "loom_mentor_brief": "mentor.brief",
     "loom_mentor_guide": "mentor.guide",
+    "loom_namespace_apply_ontology": "namespace.apply_ontology",
     "loom_namespace_audit": "namespace.audit",
     "loom_namespace_browse": "namespace.browse",
     "loom_namespace_cancel_request": "namespace.cancel_request",
@@ -9934,6 +10130,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_namespace_list_ontology": "namespace.list_ontology",
     "loom_namespace_mark_seen": "namespace.mark_seen",
     "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
+    "loom_namespace_plan_ontology": "namespace.plan_ontology",
     "loom_namespace_register": "namespace.register",
     "loom_namespace_register_category": "namespace.register_category",
     "loom_namespace_register_ontology": "namespace.register_ontology",
@@ -10171,6 +10368,16 @@ REPLY_CHARS_MAX = 1_000_000
 # The longest toolset value a token mint takes.
 TOOLSET_MAX_CHARS = 64
 
+# Each refusal reason with an error class of its own, by the class's name: a body
+# whose code is the class's code and whose `reason` is listed raises that class.
+REASON_CLASSES: dict[str, str] = {
+    "delegation_required": "DelegationRequired",
+    "derivation_required": "LabelRefused",
+    "derivation_unknown": "LabelRefused",
+    "derived_from_mirror": "LabelRefused",
+    "label_too_wide": "LabelRefused",
+}
+
 # The writes that store content under a label the server computes: a client built
 # with `require_write_labels` sends one only once the server reports labels enforced.
 STORES_CONTENT: frozenset[str] = frozenset(
@@ -10301,6 +10508,7 @@ class AssistantAskInput(TypedDict, total=False):
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
     live: NotRequired[Optional[bool]]
+    charts: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10323,6 +10531,7 @@ class AssistantAskBody(TypedDict, total=False):
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
     live: NotRequired[Optional[bool]]
+    charts: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10340,10 +10549,14 @@ class AssistantAskOutput(TypedDict, total=False):
     wrapped_up: NotRequired[bool]
     not_checked: NotRequired[list["AssistantNotChecked"]]
     history_used: NotRequired["AssistantHistoryUsed"]
+    charts: NotRequired[list["AssistantChart"]]
+    charts_dropped: NotRequired[list["ChartDropped"]]
+    decision_history: NotRequired[list["DecisionHistory"]]
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
     live: NotRequired[Optional[bool]]
+    screen_withheld: NotRequired[Literal["", "block", "unavailable"]]
 
 
 class AssistantCitation(TypedDict, total=False):
@@ -10380,6 +10593,7 @@ class AssistantCitation(TypedDict, total=False):
     parameter_digest: NotRequired[str]
     fetched_at: NotRequired[Optional[str]]
     row_count: NotRequired[Optional[int]]
+    decision: NotRequired[Optional["CitationDecision"]]
 
 
 class CitationDocSet(TypedDict, total=False):
@@ -10407,6 +10621,28 @@ class DocSetWindow(TypedDict, total=False):
     since: NotRequired[str]
     until: NotRequired[str]
     date: NotRequired[Literal["modified", "created"]]
+
+
+class CitationDecision(TypedDict, total=False):
+    "The decision a verified memory citation names, as the read it matched served it."
+
+    origin: Required[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    source_title: NotRequired[str]
+    speaker: NotRequired[str]
+    said_at: NotRequired[str]
+    offset_ms: NotRequired[Optional[int]]
+    recording_file: NotRequired[int]
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_resolved: NotRequired[bool]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_resolved: NotRequired[bool]
+    version: NotRequired[str]
+    state: NotRequired[Literal["current", "superseded", ""]]
+    line: NotRequired[str]
 
 
 class Coverage(TypedDict, total=False):
@@ -10602,6 +10838,56 @@ class AssistantHistoryUsed(TypedDict, total=False):
     cut: NotRequired[int]
 
 
+class AssistantChart(TypedDict, total=False):
+    "A chart an answer declared over the rows of one of its own query results."
+
+    title: Required[str]
+    mark: Required[Literal["bar", "line", "point", "arc"]]
+    x: Required[str]
+    y: Required[str]
+    color: NotRequired[Optional[str]]
+    receipt: Required[str]
+    points: Required[int]
+    lower_bound: Required[bool]
+    spec: Required[dict[str, Any]]
+
+
+class ChartDropped(TypedDict, total=False):
+    "A chart an answer declared and left out, with why."
+
+    title: Required[str]
+    reason: Required[
+        Literal[
+            "unknown_receipt",
+            "missing_column",
+            "non_numeric",
+            "too_many_points",
+            "too_many_series",
+            "too_many_charts",
+            "rows_cut",
+            "screened",
+        ]
+    ]
+
+
+class DecisionHistory(TypedDict, total=False):
+    "The cited versions of one decision, which the answer's citations name by one memory"
+
+    versions: NotRequired[list["HistoryVersion"]]
+
+
+class HistoryVersion(TypedDict, total=False):
+    "One cited version of a decision in its change history."
+
+    citation: Required[int]
+    memory_key: Required[str]
+    namespace: NotRequired[str]
+    version: NotRequired[str]
+    said_at: NotRequired[str]
+    state: NotRequired[Literal["current", "superseded", ""]]
+    line: NotRequired[str]
+
+
 class AssistantCompletion(TypedDict, total=False):
     "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and"
 
@@ -10661,6 +10947,7 @@ class AssistantFeedbackListInput(TypedDict, total=False):
     open_only: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AssistantFeedbackListBody(TypedDict, total=False):
@@ -10676,6 +10963,7 @@ class AssistantFeedbackListBody(TypedDict, total=False):
     open_only: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AssistantFeedbackListOutput(TypedDict, total=False):
@@ -10817,6 +11105,7 @@ class AuditReadsInput(TypedDict, total=False):
     source_id: NotRequired[Optional[str]]
     item: NotRequired[Optional["ItemFilter"]]
     request_id: NotRequired[Optional[str]]
+    run: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
@@ -10840,6 +11129,7 @@ class AuditReadsBody(TypedDict, total=False):
     source_id: NotRequired[Optional[str]]
     item: NotRequired[Optional["ItemFilter"]]
     request_id: NotRequired[Optional[str]]
+    run: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
@@ -11934,6 +12224,7 @@ class UseGuidance(TypedDict, total=False):
                 "stage_undecided",
                 "document_replaced",
                 "discussion_unconfirmed",
+                "people_unconfirmed",
                 "check_flags_open",
                 "source_removed",
                 "source_archived",
@@ -12247,7 +12538,17 @@ class CheckSummaryView(TypedDict, total=False):
 
 
 class DecisionRow(TypedDict, total=False):
-    origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    origin: NotRequired[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
     confirmation: NotRequired["Confirmation"]
     check_flags: NotRequired[list["CheckFlagOut"]]
     memory_key: Required[str]
@@ -12263,7 +12564,6 @@ class DecisionRow(TypedDict, total=False):
     outcome: NotRequired[str]
     alternatives: NotRequired[list[str]]
     confidence: NotRequired[Optional[float]]
-    decision_maker: NotRequired[str]
     run_id: NotRequired[str]
     realized_outcome: NotRequired[str]
     success: NotRequired[Optional[bool]]
@@ -12274,6 +12574,7 @@ class DecisionRow(TypedDict, total=False):
     addressed_to: NotRequired[str]
     question_id: NotRequired[str]
     record_id: NotRequired[str]
+    lineage_folded: NotRequired[int]
 
 
 class Confirmation(TypedDict, total=False):
@@ -13280,6 +13581,7 @@ class CodeFilesInput(TypedDict, total=False):
     stem: NotRequired[str]
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
+    include_declarations: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -13300,6 +13602,7 @@ class CodeFilesBody(TypedDict, total=False):
     stem: NotRequired[str]
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
+    include_declarations: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -15529,7 +15832,7 @@ class CodeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
-    bodies: NotRequired[Optional[Literal["auto", "none"]]]
+    bodies: NotRequired[Optional[Literal["auto", "none", "preview", "paths"]]]
     kind_prior: NotRequired[
         Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
     ]
@@ -15588,7 +15891,7 @@ class CodeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
-    bodies: NotRequired[Optional[Literal["auto", "none"]]]
+    bodies: NotRequired[Optional[Literal["auto", "none", "preview", "paths"]]]
     kind_prior: NotRequired[
         Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
     ]
@@ -15828,6 +16131,7 @@ class CodeSymbolInput(TypedDict, total=False):
     include_body: NotRequired[bool]
     source_mode: NotRequired[Literal["inline", "numbered"]]
     include_history: NotRequired[bool]
+    include_relationships: NotRequired[bool]
     include_examples: NotRequired[bool]
     test_examples_only: NotRequired[bool]
     example_context_lines: NotRequired[int]
@@ -15870,6 +16174,7 @@ class CodeSymbolBody(TypedDict, total=False):
     include_body: NotRequired[bool]
     source_mode: NotRequired[Literal["inline", "numbered"]]
     include_history: NotRequired[bool]
+    include_relationships: NotRequired[bool]
     include_examples: NotRequired[bool]
     test_examples_only: NotRequired[bool]
     example_context_lines: NotRequired[int]
@@ -16563,9 +16868,13 @@ class CollectionEntry(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    decision_categories: NotRequired[Optional[list[str]]]
+    assistant_default_namespaces: NotRequired[list[str]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
@@ -16617,6 +16926,8 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    decision_categories: NotRequired[Optional[list[str]]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -16626,6 +16937,8 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     working_for: NotRequired[Optional[list[str]]]
     declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     declassify_review: NotRequired[Optional[bool]]
 
 
@@ -16637,6 +16950,8 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    decision_categories: NotRequired[Optional[list[str]]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -16646,6 +16961,8 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     working_for: NotRequired[Optional[list[str]]]
     declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     declassify_review: NotRequired[Optional[bool]]
 
 
@@ -16655,8 +16972,11 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    decision_categories: NotRequired[list[str]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     label_preview: NotRequired[Optional["LabelPreview"]]
     label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
@@ -16908,7 +17228,9 @@ class ConflictsListOutput(TypedDict, total=False):
 
 
 class ConflictRow(TypedDict, total=False):
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_id: Required[str]
@@ -16917,6 +17239,7 @@ class ConflictRow(TypedDict, total=False):
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     version: Required[int]
     version_text: NotRequired[str]
+    claim_order: NotRequired[Optional["ClaimOrder"]]
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
     conflict_with: Required[list[str]]
@@ -16924,6 +17247,15 @@ class ConflictRow(TypedDict, total=False):
     content_sha256: NotRequired[str]
     sensitivity: NotRequired[str]
     capture_origin: NotRequired[str]
+
+
+class ClaimOrder(TypedDict, total=False):
+    "Times used to check whether a suggested update can be accepted in bulk."
+
+    effective_ns: Required[str]
+    asserted_ns: Required[str]
+    dated_day: NotRequired[str]
+    restored: NotRequired[dict[str, str]]
 
 
 class ConflictBacklog(TypedDict, total=False):
@@ -17134,6 +17466,105 @@ class ConsolidationRunRow(TypedDict, total=False):
     status: Required[str]
     failure_reason: Required[str]
     ran_at: Required[str]
+
+
+class ContentScreenInput(TypedDict, total=False):
+    "Check text a host is about to post where more people than the caller read it: what to"
+
+    reply_chars: NotRequired[Optional[int]]
+    org: Required[str]
+    namespace: Required[str]
+    text: Required[str]
+    destination: NotRequired[str]
+
+
+class ContentScreenBody(TypedDict, total=False):
+    "Check text a host is about to post where more people than the caller read it: what to"
+
+    reply_chars: NotRequired[Optional[int]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    text: Required[str]
+    destination: NotRequired[str]
+
+
+class ContentScreenOutput(TypedDict, total=False):
+    verdict: Required[Literal["pass", "redact", "block"]]
+    screened: Required[bool]
+    spans: NotRequired[list["ScreenSpan"]]
+    redacted: NotRequired[str]
+    revision: NotRequired[str]
+    enabled: Required[bool]
+
+
+class ScreenSpan(TypedDict, total=False):
+    start: Required[int]
+    end: Required[int]
+    kind: Required[Literal["email", "phone", "card", "term", "classifier"]]
+
+
+class ContentScreenTermsListInput(TypedDict, total=False):
+    "List the org's outbound screen terms by id, a page at a time, with each detector's"
+
+    org: Required[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+    contains: NotRequired[str]
+
+
+class ContentScreenTermsListBody(TypedDict, total=False):
+    "List the org's outbound screen terms by id, a page at a time, with each detector's"
+
+    org: NotRequired[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+    contains: NotRequired[str]
+
+
+class ContentScreenTermsListOutput(TypedDict, total=False):
+    terms: NotRequired[list["ScreenTermOut"]]
+    detectors: NotRequired[dict[str, Literal["redact", "block"]]]
+    count: Required[int]
+    revision: Required[str]
+    next_after: NotRequired[str]
+
+
+class ScreenTermOut(TypedDict, total=False):
+    term_id: Required[str]
+    term: Required[str]
+    action: Required[Literal["redact", "block"]]
+    author: Required[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+
+
+class ContentScreenTermsSetInput(TypedDict, total=False):
+    "Change the org's outbound screen terms and each detector's action: add a term, give"
+
+    org: Required[str]
+    add: NotRequired[list["ScreenTermIn"]]
+    remove: NotRequired[list[str]]
+    detectors: NotRequired[dict[str, Literal["redact", "block"]]]
+
+
+class ScreenTermIn(TypedDict, total=False):
+    term: Required[str]
+    action: NotRequired[Literal["redact", "block"]]
+
+
+class ContentScreenTermsSetBody(TypedDict, total=False):
+    "Change the org's outbound screen terms and each detector's action: add a term, give"
+
+    org: NotRequired[str]
+    add: NotRequired[list["ScreenTermIn"]]
+    remove: NotRequired[list[str]]
+    detectors: NotRequired[dict[str, Literal["redact", "block"]]]
+
+
+class ContentScreenTermsSetOutput(TypedDict, total=False):
+    added: Required[int]
+    removed: Required[int]
+    count: Required[int]
+    revision: Required[str]
 
 
 class ContextFetchInput(TypedDict, total=False):
@@ -17393,7 +17824,9 @@ class ContextBlock(TypedDict, total=False):
 
 class ContextUseGuidance(TypedDict, total=False):
     kind_state: NotRequired[Optional["KindState"]]
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     section: Required[str]
@@ -17469,6 +17902,7 @@ class Turn(TypedDict, total=False):
     turn_id: Required[int]
     speaker: NotRequired[str]
     author_kind: NotRequired[Literal["", "person", "bot", "agent"]]
+    turn_kind: NotRequired[Literal["message", "event"]]
     offset_start_ms: NotRequired[Optional[int]]
     offset_end_ms: NotRequired[Optional[int]]
     recording_file: NotRequired[int]
@@ -17592,7 +18026,7 @@ class ConversationAppendOutput(TypedDict, total=False):
     stored: NotRequired[bool]
     reason: NotRequired[Literal["", "duplicate", "logging_disabled", "deleted"]]
     indexed: NotRequired[bool]
-    not_indexed: NotRequired[Literal["", "embed_failed", "high_sensitivity", "role"]]
+    not_indexed: NotRequired[Literal["", "pending", "embed_failed", "high_sensitivity", "role"]]
 
 
 class ConversationCompactInput(TypedDict, total=False):
@@ -19284,6 +19718,13 @@ class PrBlockNotCurrent(TypedDict, total=False):
 
 
 class DecisionPrecedentsInput(TypedDict, total=False):
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
@@ -19299,6 +19740,13 @@ class DecisionPrecedentsInput(TypedDict, total=False):
 
 
 class DecisionPrecedentsBody(TypedDict, total=False):
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
@@ -19335,6 +19783,9 @@ class DecisionRecordInput(TypedDict, total=False):
     confidence: NotRequired[float]
     stage: NotRequired[Literal["decided", "proposed"]]
     decision_maker: NotRequired[str]
+    owner: NotRequired[str]
+    due: NotRequired[Optional[str]]
+    evidence: NotRequired[list["EvidenceRef"]]
     caused_by: NotRequired[list[str]]
     influenced_by: NotRequired[list[str]]
     depends_on: NotRequired[list[str]]
@@ -19346,6 +19797,15 @@ class DecisionRecordInput(TypedDict, total=False):
     answered_via: NotRequired[str]
     supersedes: NotRequired[list[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class EvidenceRef(TypedDict, total=False):
+    "A stored meeting or chat turn that states who decided, who carries the decision out"
+
+    namespace: NotRequired[str]
+    source_uri: Required[str]
+    turn: NotRequired[Optional[int]]
+    offset_ms: NotRequired[Optional[int]]
 
 
 class DecisionRecordBody(TypedDict, total=False):
@@ -19364,6 +19824,9 @@ class DecisionRecordBody(TypedDict, total=False):
     confidence: NotRequired[float]
     stage: NotRequired[Literal["decided", "proposed"]]
     decision_maker: NotRequired[str]
+    owner: NotRequired[str]
+    due: NotRequired[Optional[str]]
+    evidence: NotRequired[list["EvidenceRef"]]
     caused_by: NotRequired[list[str]]
     influenced_by: NotRequired[list[str]]
     depends_on: NotRequired[list[str]]
@@ -19394,7 +19857,9 @@ class DecisionRecordOutput(TypedDict, total=False):
     supersedes_skipped: NotRequired[list["SupersedeSkipped"]]
     resting_documents: NotRequired[list["RestingDocumentOut"]]
     resting_documents_total: NotRequired[int]
+    people: NotRequired["DecisionPeopleOut"]
     ignored_args: NotRequired[list[str]]
+    degraded: NotRequired[list[str]]
     next: NotRequired[str]
 
 
@@ -19434,15 +19899,33 @@ class SupersedeSkipped(TypedDict, total=False):
     message: Required[str]
 
 
+class DecisionPeopleOut(TypedDict, total=False):
+    "Who decided, who carries the decision out and when it is due, as a write stored"
+
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    unlinked: NotRequired[list[str]]
+
+
 class DecisionReviewInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
-    action: Required[Literal["confirm", "correct", "reject", "withdraw"]]
+    action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
+    proposed_revision_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CorrectFields(TypedDict, total=False):
@@ -19451,17 +19934,22 @@ class CorrectFields(TypedDict, total=False):
     alternatives: NotRequired[Optional[list[str]]]
     category: NotRequired[Optional[str]]
     scenario: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    due: NotRequired[Union[str, Literal[""], None]]
+    decision_maker: NotRequired[Optional[str]]
 
 
 class DecisionReviewBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
-    action: Required[Literal["confirm", "correct", "reject", "withdraw"]]
+    action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
+    proposed_revision_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionReviewOutput(TypedDict, total=False):
@@ -19479,6 +19967,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     participant: NotRequired[bool]
     reopened: NotRequired[bool]
     as_admin: NotRequired[bool]
+    people: NotRequired[Optional["DecisionPeopleOut"]]
 
 
 class DecisionReviewQueueInput(TypedDict, total=False):
@@ -19489,7 +19978,10 @@ class DecisionReviewQueueInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
-    origin: NotRequired[Optional[Literal["meeting", "chat"]]]
+    origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
+    kind: NotRequired[
+        Optional[Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]]
+    ]
     source: NotRequired[str]
     has_check_flags: NotRequired[Optional[bool]]
     needs_evidence: NotRequired[Optional[bool]]
@@ -19512,7 +20004,10 @@ class DecisionReviewQueueBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
-    origin: NotRequired[Optional[Literal["meeting", "chat"]]]
+    origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
+    kind: NotRequired[
+        Optional[Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]]
+    ]
     source: NotRequired[str]
     has_check_flags: NotRequired[Optional[bool]]
     needs_evidence: NotRequired[Optional[bool]]
@@ -19538,7 +20033,17 @@ class DecisionReviewQueueOutput(TypedDict, total=False):
 
 
 class QueueRow(TypedDict, total=False):
-    origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    origin: NotRequired[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
     confirmation: NotRequired["Confirmation"]
     check_flags: NotRequired[list["CheckFlagOut"]]
     memory_id: Required[str]
@@ -19561,6 +20066,9 @@ class QueueRow(TypedDict, total=False):
     caller_participant: NotRequired[bool]
     caller_review: NotRequired[Literal["", "confirm", "correct", "reject"]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
+    kind: NotRequired[str]
+    kinds: NotRequired[list[str]]
+    proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
 
 
 class QueueItem(TypedDict, total=False):
@@ -19591,6 +20099,36 @@ class QueueQuote(TypedDict, total=False):
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
     turn_before: NotRequired[str]
     turn_after: NotRequired[str]
+
+
+class ProposedRevisionOut(TypedDict, total=False):
+    "A version of a confirmed decision that a later statement made, waiting for a writer"
+
+    proposed_revision_id: Required[str]
+    base_record_id: Required[str]
+    said_at: NotRequired[Optional[str]]
+    stale: NotRequired[bool]
+    source: NotRequired["RevisionSource"]
+    quotes: NotRequired[list["QuoteOut"]]
+    changes: NotRequired[list["RevisionChange"]]
+
+
+class RevisionSource(TypedDict, total=False):
+    "The document whose statement proposed a revision."
+
+    title: NotRequired[str]
+    origin: NotRequired[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    link: NotRequired[str]
+
+
+class RevisionChange(TypedDict, total=False):
+    "One field a proposed revision changes, as display text."
+
+    field: Required[
+        Literal["outcome", "reasoning", "alternatives", "decision_maker", "owner", "due"]
+    ]
+    current: NotRequired[str]
+    proposed: NotRequired[str]
 
 
 class DelegationAdminConsentListInput(TypedDict, total=False):
@@ -19752,6 +20290,13 @@ class DelegationListBody(TypedDict, total=False):
 
 
 class DelegationListOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     org: Required[str]
     scope: Required[Literal["own", "org"]]
     delegations: Required[list["DelegationRow"]]
@@ -20356,6 +20901,7 @@ class ErasureListRow(TypedDict, total=False):
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
+    decisions_person_removed: NotRequired[Optional[int]]
     derived_erased: NotRequired[Optional[dict[str, int]]]
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
@@ -20635,6 +21181,8 @@ class SpeakerQuotingDecision(TypedDict, total=False):
     frozen_by: NotRequired[str]
     source_uri: NotRequired[str]
     source_class: NotRequired[str]
+    scrub_only: NotRequired[bool]
+    kept: NotRequired[bool]
 
 
 class SpeakerNamingDecision(TypedDict, total=False):
@@ -20642,6 +21190,8 @@ class SpeakerNamingDecision(TypedDict, total=False):
     namespace: Required[str]
     outcome: Required[str]
     source_class: NotRequired[str]
+    by_field: NotRequired[bool]
+    kept: NotRequired[bool]
 
 
 class SpeakerMatchedId(TypedDict, total=False):
@@ -20790,6 +21340,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     titles_kept: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
     decisions_outside_scope: NotRequired[Optional[int]]
+    decisions_person_removed: NotRequired[Optional[int]]
     found_after_preview: NotRequired[Optional[int]]
     name_only_not_erased: NotRequired[Optional[int]]
     deleted_documents_purged: NotRequired[Optional[int]]
@@ -21082,7 +21633,7 @@ class ExtractionPolicySetBody(TypedDict, total=False):
 
 
 class FactsExpireByAdapterInput(TypedDict, total=False):
-    "Tombstone graph-level triples emitted by a specific extractor"
+    "Delete for good one extractor adapter's triples, leaving the memories they came from."
 
     org: Required[str]
     namespace: Required[str]
@@ -21091,7 +21642,7 @@ class FactsExpireByAdapterInput(TypedDict, total=False):
 
 
 class FactsExpireByAdapterBody(TypedDict, total=False):
-    "Tombstone graph-level triples emitted by a specific extractor"
+    "Delete for good one extractor adapter's triples, leaving the memories they came from."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -21401,6 +21952,229 @@ class TraversalNode(TypedDict, total=False):
     entity_type: NotRequired[str]
     path: NotRequired[list[str]]
     chain: NotRequired[list["PathEdge"]]
+
+
+class GovernanceDeclassifyInput(TypedDict, total=False):
+    "Remove namespaces from the labels and removals of a target's rows, selected by item,"
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    items: NotRequired[list["DeclassifyItem"]]
+    run: NotRequired[Optional[str]]
+    filter: NotRequired[Optional["DeclassifyFilter"]]
+    drop_namespaces: NotRequired[list[str]]
+    reason: NotRequired[str]
+    reviewed: NotRequired[bool]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class DeclassifyItem(TypedDict, total=False):
+    "One row to declassify."
+
+    kind: Required[Literal["memory", "working_memory", "document"]]
+    id: Required[str]
+
+
+class DeclassifyFilter(TypedDict, total=False):
+    "The rows of the target a declassification selects by their fields; every field set"
+
+    tags: NotRequired[list[str]]
+    source_class: NotRequired[Optional[str]]
+    writer: NotRequired[Optional[str]]
+    run: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    lapsed: NotRequired[bool]
+    lapsed_rule: NotRequired[
+        Optional[Literal["default_label", "public", "everyone", "org_readable"]]
+    ]
+
+
+class GovernanceDeclassifyBody(TypedDict, total=False):
+    "Remove namespaces from the labels and removals of a target's rows, selected by item,"
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    items: NotRequired[list["DeclassifyItem"]]
+    run: NotRequired[Optional[str]]
+    filter: NotRequired[Optional["DeclassifyFilter"]]
+    drop_namespaces: NotRequired[list[str]]
+    reason: NotRequired[str]
+    reviewed: NotRequired[bool]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class GovernanceDeclassifyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    dry_run: Required[bool]
+    count: Required[int]
+    titles: NotRequired[list["DeclassifyTitle"]]
+    titles_truncated: NotRequired[bool]
+    unreadable: NotRequired[list["UnreadableGroup"]]
+    dropped_namespaces: NotRequired[list[str]]
+    preview_sha256: Required[str]
+    declassified: NotRequired[int]
+    moved_to_target: NotRequired[int]
+
+
+class DeclassifyTitle(TypedDict, total=False):
+    kind: Required[Literal["memory", "working_memory", "document"]]
+    id: Required[str]
+    title: Required[str]
+
+
+class UnreadableGroup(TypedDict, total=False):
+    unreadable_namespaces: Required[int]
+    rows: Required[int]
+
+
+class GovernanceLabelledListInput(TypedDict, total=False):
+    "The labelled outputs a caller reviews: the label namespaces whose declassify role it"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    view: Required[
+        Literal[
+            "namespaces",
+            "rows",
+            "removal_lapsed",
+            "target_counts",
+            "declared_complete",
+            "external_content",
+        ]
+    ]
+    writer: NotRequired[Optional[str]]
+    day: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class GovernanceLabelledListBody(TypedDict, total=False):
+    "The labelled outputs a caller reviews: the label namespaces whose declassify role it"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    view: Required[
+        Literal[
+            "namespaces",
+            "rows",
+            "removal_lapsed",
+            "target_counts",
+            "declared_complete",
+            "external_content",
+        ]
+    ]
+    writer: NotRequired[Optional[str]]
+    day: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class GovernanceLabelledListOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    view: Required[
+        Literal[
+            "namespaces",
+            "rows",
+            "removal_lapsed",
+            "target_counts",
+            "declared_complete",
+            "external_content",
+        ]
+    ]
+    namespaces: NotRequired[list["LabelledNamespace"]]
+    rows: NotRequired[list["LabelledRow"]]
+    counts: NotRequired[list["LabelledCount"]]
+    declared: NotRequired[list["DeclaredRow"]]
+    external: NotRequired[list["ExternalCount"]]
+    next_cursor: NotRequired[Optional[str]]
+
+
+class LabelledNamespace(TypedDict, total=False):
+    namespace: Required[str]
+    role: Required[Literal["declassify", "target_admin", "target_declassify"]]
+    pending: NotRequired[Optional[int]]
+
+
+class LabelledRow(TypedDict, total=False):
+    kind: Required[Literal["memory", "working_memory", "document"]]
+    id: Required[str]
+    target: Required[str]
+    title: NotRequired[Optional[str]]
+    label_namespaces: NotRequired[list[str]]
+    unreadable_namespaces: NotRequired[int]
+    lapsed: NotRequired[list["LapsedEntry"]]
+    run: NotRequired[str]
+    writer: NotRequired[str]
+    written_at: Required[str]  # date-time as ISO-8601 text
+    derived_from: NotRequired[list["DerivedItem"]]
+    derived_from_unreadable: NotRequired[int]
+
+
+class LapsedEntry(TypedDict, total=False):
+    namespace: Required[str]
+    reason: Required[
+        Literal[
+            "namespace_erased",
+            "default_label_narrowed",
+            "audience_public_dropped",
+            "public_revoked",
+            "target_public",
+            "everyone_revoked",
+            "org_readable_cleared",
+        ]
+    ]
+
+
+class DerivedItem(TypedDict, total=False):
+    kind: Required[Literal["memory", "knowledge"]]
+    namespace: Required[str]
+    id: Required[str]
+    title: Required[str]
+
+
+class LabelledCount(TypedDict, total=False):
+    target: Required[str]
+    unreadable_rows: Required[int]
+    lapsed_rows: Required[int]
+
+
+class DeclaredRow(TypedDict, total=False):
+    kind: Required[Literal["memory", "working_memory", "document"]]
+    id: Required[str]
+    title: NotRequired[Optional[str]]
+    writer: Required[str]
+    written_at: Required[str]  # date-time as ISO-8601 text
+    run: NotRequired[str]
+    excluded_namespaces: NotRequired[list[str]]
+    excluded_unreadable: NotRequired[int]
+    declassifiable: NotRequired[list[str]]
+
+
+class ExternalCount(TypedDict, total=False):
+    writer: Required[str]
+    day: Required[str]  # date as ISO-8601 text
+    writes: Required[int]
 
 
 class GrantsAcceptInviteInput(TypedDict, total=False):
@@ -21962,6 +22736,13 @@ class IdentityMembersInBody(TypedDict, total=False):
 
 
 class IdentityMembersInOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     all_members: Required[bool]
     unresolved: Required[int]
 
@@ -22197,6 +22978,13 @@ class InsightsCatalogBody(TypedDict, total=False):
 
 
 class InsightsCatalogOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     tables: Required[list["CatalogTable"]]
     max_result_rows: Required[int]
     max_execution_s: Required[float]
@@ -22258,14 +23046,19 @@ class InsightsQueryBody(TypedDict, total=False):
 
 class InsightsQueryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     columns: NotRequired[list["AnalysisColumn"]]
     rows: NotRequired[list[list[Any]]]
     row_count: NotRequired[int]
-    truncated: NotRequired[bool]
     sql_digest: NotRequired[str]
     doc_sets: NotRequired[list["DocSetReport"]]
     statement: NotRequired[str]
-    coverage: NotRequired[Optional["Coverage"]]
 
 
 class AnalysisColumn(TypedDict, total=False):
@@ -22821,7 +23614,6 @@ class DocumentChecksHeld(TypedDict, total=False):
 
 class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     source_uri: Required[str]
     outcome: Required[Literal["published", "unchanged", "conflict", "refused", "draft"]]
@@ -24812,6 +25604,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     source_class: NotRequired[Optional[str]]
     author_kind: NotRequired[Optional[str]]
     evidence_class: NotRequired[Optional[str]]
+    label: NotRequired[Optional["LabelView"]]
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
     coverage: NotRequired[Optional[dict[str, Any]]]
@@ -24894,6 +25687,14 @@ class Fresh(TypedDict, total=False):
     permalink: NotRequired[Optional[str]]
     rows: NotRequired[Optional[list[dict[str, Any]]]]
     rows_cut: NotRequired[bool]
+
+
+class LabelView(TypedDict, total=False):
+    "A labelled row's label, to a reader the row is served to: who else it is hidden"
+
+    namespaces: NotRequired[list[str]]
+    person_only: NotRequired[bool]
+    lapsed: NotRequired[list["LapsedEntry"]]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -25098,6 +25899,7 @@ class FetchItemOut(TypedDict, total=False):
     source_class: NotRequired[Optional[str]]
     author_kind: NotRequired[Optional[str]]
     evidence_class: NotRequired[Optional[str]]
+    label: NotRequired[Optional["LabelView"]]
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
     coverage: NotRequired[Optional[dict[str, Any]]]
@@ -26368,7 +27170,7 @@ class KnowledgeLinksAuditOutput(TypedDict, total=False):
     upper_bound: NotRequired[Optional[float]]
     floor: Required[float]
     min_labels: Required[int]
-    labels_to_pass: NotRequired[Optional[int]]
+    labels_to_promote: NotRequired[Optional[int]]
     samples: NotRequired[list["LinkAuditSample"]]
 
 
@@ -26802,10 +27604,16 @@ class KnowledgeQueryBody(TypedDict, total=False):
 
 class KnowledgeQueryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     columns: Required[list["QueryResultColumn"]]
     rows: Required[list[list[Any]]]
     row_ids: NotRequired[list[list[int]]]
-    truncated: NotRequired[bool]
     complete: Required[bool]
     incomplete: NotRequired[list[str]]
     receipt: Required["QueryReceipt"]
@@ -27030,7 +27838,7 @@ class KnowledgeReportDetail(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     remove_what: NotRequired[str]
     resolution_action: NotRequired[Optional["ResolutionActionWire"]]
-    target_discussion: NotRequired[Literal["", "meeting", "chat", "page"]]
+    removal_item: NotRequired[Literal["", "meeting", "chat", "page"]]
     target_changed: NotRequired[bool]
     problem: Required[str]
     suggested_correction: NotRequired[str]
@@ -27153,7 +27961,7 @@ class KnowledgeReport(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     remove_what: NotRequired[str]
     resolution_action: NotRequired[Optional["ResolutionActionWire"]]
-    target_discussion: NotRequired[Literal["", "meeting", "chat", "page"]]
+    removal_item: NotRequired[Literal["", "meeting", "chat", "page"]]
 
 
 class KnowledgeReportTarget(TypedDict, total=False):
@@ -28065,6 +28873,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     archived: NotRequired[Optional[Literal["keep", "retire"]]]
     private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     private_teams_attested: NotRequired[Optional[bool]]
+    issue_event_fields: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceTermsAttestation(TypedDict, total=False):
@@ -29188,7 +29997,7 @@ class KnowledgeSourceRepositoryState(TypedDict, total=False):
 
 
 class KnowledgeSourceTraversal(TypedDict, total=False):
-    "A notion source's reading of its workspace, as its sync passes left it: ids-free"
+    "A notion source's workspace reading as its sync passes left it: counts and times, no ids."
 
     generation: NotRequired[int]
     phase: NotRequired[Literal["listing", "retiring", "done"]]
@@ -29753,7 +30562,7 @@ class SourceExtractor(TypedDict, total=False):
     serving: NotRequired[Optional[Literal["strong", "lead"]]]
     labels: NotRequired[Optional[int]]
     lower_bound: NotRequired[Optional[float]]
-    labels_to_pass: NotRequired[Optional[int]]
+    labels_to_promote: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceUnresolved(TypedDict, total=False):
@@ -30916,6 +31725,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     access_missing: NotRequired[int]
     acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
+    mailbox_refused: NotRequired[int]
     fields_dropped: NotRequired[int]
     redactions_domain: NotRequired[int]
     redactions_mask: NotRequired[int]
@@ -32031,6 +32841,169 @@ class KnowledgeSuitesAddDraftOutput(TypedDict, total=False):
     case_id: Required[str]
 
 
+class KnowledgeSuitesDecisionLabelInput(TypedDict, total=False):
+    "Claim, read, label, adjudicate or give back the sampled items of a namespace's"
+
+    org: Required[str]
+    namespace: Required[str]
+    task_id: NotRequired[str]
+    action: Required[Literal["list", "claim", "get", "label", "adjudicate", "release"]]
+    item_kind: NotRequired[Literal["labelling", "precision"]]
+    count: NotRequired[int]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    item_id: NotRequired[str]
+    decisions: NotRequired[list["GoldDecisionIn"]]
+    revisions: NotRequired[dict[str, int]]
+    if_version: NotRequired[int]
+
+
+class GoldDecisionIn(TypedDict, total=False):
+    ref: Required[str]
+    support: Required[list["SpanIn"]]
+    maker: NotRequired[Optional["SpanIn"]]
+    owner: NotRequired[Optional["SpanIn"]]
+    due: NotRequired[Optional[str]]
+    same_as: NotRequired[list["PointerIn"]]
+
+
+class SpanIn(TypedDict, total=False):
+    turn: NotRequired[int]
+    start: NotRequired[int]
+    end: NotRequired[int]
+
+
+class PointerIn(TypedDict, total=False):
+    item_id: Required[str]
+    span: Required["SpanIn"]
+
+
+class KnowledgeSuitesDecisionLabelBody(TypedDict, total=False):
+    "Claim, read, label, adjudicate or give back the sampled items of a namespace's"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    task_id: NotRequired[str]
+    action: Required[Literal["list", "claim", "get", "label", "adjudicate", "release"]]
+    item_kind: NotRequired[Literal["labelling", "precision"]]
+    count: NotRequired[int]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    item_id: NotRequired[str]
+    decisions: NotRequired[list["GoldDecisionIn"]]
+    revisions: NotRequired[dict[str, int]]
+    if_version: NotRequired[int]
+
+
+class KnowledgeSuitesDecisionLabelOutput(TypedDict, total=False):
+    task_id: NotRequired[str]
+    task_state: Required[Literal["open", "closed", "none"]]
+    items: NotRequired[list["LabelItemOut"]]
+    none_left: NotRequired[bool]
+    next_cursor: NotRequired[str]
+
+
+class LabelItemOut(TypedDict, total=False):
+    item_id: Required[str]
+    item_kind: Required[Literal["precision", "labelling"]]
+    origin: Required[Literal["meeting", "chat", "email", "issue", "document"]]
+    namespace: Required[str]
+    access: Required[Literal["namespace", "per_item"]]
+    source_uri: Required[str]
+    revision: Required[int]
+    set_id: Required[str]
+    memory_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    state: Required[
+        Literal[
+            "claimed",
+            "labelled",
+            "agreed",
+            "needs_adjudication",
+            "adjudicated",
+            "reviewed",
+            "drifted",
+        ]
+    ]
+    turns: NotRequired[int]
+    label: NotRequired[list["GoldDecisionIn"]]
+    label_version: NotRequired[int]
+    other_labels: NotRequired[list[list["GoldDecisionIn"]]]
+
+
+class KnowledgeSuitesDecisionSampleInput(TypedDict, total=False):
+    "Draw, read or close a namespace's measurement task of mined decisions."
+
+    org: Required[str]
+    namespace: Required[str]
+    action: Required[Literal["draw", "get", "close"]]
+    task_id: NotRequired[str]
+    rule: NotRequired[Optional["SampleRuleIn"]]
+    include_items: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class SampleRuleIn(TypedDict, total=False):
+    origins: NotRequired[list[Literal["meeting", "chat", "email", "issue", "document"]]]
+    precision_per_origin: NotRequired[int]
+    documents_per_origin: NotRequired[int]
+    linked: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    sources: NotRequired[list[str]]
+    seed: NotRequired[Optional[int]]
+
+
+class KnowledgeSuitesDecisionSampleBody(TypedDict, total=False):
+    "Draw, read or close a namespace's measurement task of mined decisions."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    action: Required[Literal["draw", "get", "close"]]
+    task_id: NotRequired[str]
+    rule: NotRequired[Optional["SampleRuleIn"]]
+    include_items: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
+    task_id: NotRequired[str]
+    state: Required[Literal["open", "closed", "none"]]
+    rule: NotRequired[Optional["SampleRuleIn"]]
+    rule_text: NotRequired[str]
+    drawn_at: NotRequired[Optional[str]]
+    origins: NotRequired[dict[str, "OriginProgress"]]
+    items: NotRequired[list["SampledItemOut"]]
+    hidden_items: NotRequired[int]
+    next_cursor: NotRequired[str]
+
+
+class OriginProgress(TypedDict, total=False):
+    precision_drawn: NotRequired[int]
+    documents_drawn: NotRequired[int]
+    linked_drawn: NotRequired[int]
+    claimed: NotRequired[int]
+    labelled_twice: NotRequired[int]
+    adjudicated: NotRequired[int]
+    left: NotRequired[int]
+    short: NotRequired[int]
+
+
+class SampledItemOut(TypedDict, total=False):
+    item_id: Required[str]
+    item_kind: Required[Literal["precision", "labelling"]]
+    origin: Required[Literal["meeting", "chat", "email", "issue", "document"]]
+    namespace: Required[str]
+    access: Required[Literal["namespace", "per_item"]]
+    source_uri: Required[str]
+    revision: Required[int]
+    set_id: Required[str]
+    memory_id: NotRequired[str]
+    memory_key: NotRequired[str]
+
+
 class KnowledgeSuitesDismissDraftsInput(TypedDict, total=False):
     "Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and"
 
@@ -32334,10 +33307,16 @@ class SynthesizeCalculation(TypedDict, total=False):
     "The calculation run for the task: knowledge.query's result (its columns, rows,"
 
     audience: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     columns: Required[list["QueryResultColumn"]]
     rows: Required[list[list[Any]]]
     row_ids: NotRequired[list[list[int]]]
-    truncated: NotRequired[bool]
     complete: Required[bool]
     incomplete: NotRequired[list[str]]
     receipt: Required["QueryReceipt"]
@@ -32540,7 +33519,6 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     content_sha256: NotRequired[str]
     last_decision: NotRequired[Optional["LastDecisionOut"]]
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     doc_id: Required[str]
     chunks_created: Required[int]
@@ -32607,7 +33585,7 @@ class ClassStatus(TypedDict, total=False):
 
 
 class VectorCopyStatus(TypedDict, total=False):
-    "The namespace's coded copy of a class's vectors, which searches rescore from once"
+    "The namespace's coded copy of a class's vectors, which its searches read."
 
     state: Required[Literal["waiting", "queued", "backfilling", "ready"]]
     copied: NotRequired[int]
@@ -32659,9 +33637,19 @@ class ScopeStatus(TypedDict, total=False):
     budget_limit: NotRequired[str]
     built_at: NotRequired[Optional[str]]
     verified_at: NotRequired[Optional[str]]
+    replicas: NotRequired[list["ReplicaWarmth"]]
     ivf: NotRequired[Optional["VectorIvfStatus"]]
     refused: NotRequired[dict[str, str]]
     warnings: NotRequired[list["ScopeWarning"]]
+
+
+class ReplicaWarmth(TypedDict, total=False):
+    "One ClickHouse replica and whether it holds the scope's graph loaded."
+
+    replica: Required[str]
+    warm: Required[bool]
+    warmed_at: NotRequired[Optional[str]]
+    warmup_seconds: NotRequired[Optional[float]]
 
 
 class VectorIvfStatus(TypedDict, total=False):
@@ -32689,6 +33677,8 @@ class ScopeWarning(TypedDict, total=False):
             "no_reference",
             "one_cluster",
             "default_not_built",
+            "index_rows_expire",
+            "kept_by_upgrade",
         ]
     ]
     text: Required[str]
@@ -32737,6 +33727,8 @@ class DryRunWarning(TypedDict, total=False):
             "no_reference",
             "one_cluster",
             "default_not_built",
+            "index_rows_expire",
+            "kept_by_upgrade",
         ]
     ]
     setting: NotRequired[Optional[str]]
@@ -33067,6 +34059,10 @@ class LiveCallResult(TypedDict, total=False):
     generated: NotRequired[bool]
     rewrite: NotRequired[Optional[dict[str, Any]]]
     receipt: NotRequired[Optional["LiveReceipt"]]
+    composite: NotRequired[Optional["CompositeRef"]]
+    params: NotRequired[Optional[dict[str, Any]]]
+    coverage: NotRequired[Optional["Coverage"]]
+    parts: NotRequired[Optional[list["CompositePart"]]]
 
 
 class LiveCallSource(TypedDict, total=False):
@@ -33119,6 +34115,41 @@ class LiveReceipt(TypedDict, total=False):
     params: Required[dict[str, Any]]
     params_digest: Required[str]
     rows: Required[int]
+
+
+class CompositeRef(TypedDict, total=False):
+    "The composite read a call ran: its name, the approved digest that served it, and"
+
+    name: Required[str]
+    digest: Required[str]
+    receipt: NotRequired[Optional[str]]
+
+
+class CompositePart(TypedDict, total=False):
+    "One part of a composite read's answer, in the declaration's order."
+
+    id: Required[str]
+    kind: Required[Literal["search", "fetch", "query", "live"]]
+    status: Required[
+        Literal[
+            "ok",
+            "partial",
+            "cut_off",
+            "rate_limited",
+            "refused",
+            "unavailable",
+            "not_found",
+            "skipped",
+        ]
+    ]
+    reason: NotRequired[Optional[str]]
+    rewrite: NotRequired[Optional[dict[str, Any]]]
+    coverage: Required["Coverage"]
+    receipt: NotRequired[Optional[str]]
+    elapsed_ms: NotRequired[int]
+    applied: NotRequired[list["Applied"]]
+    result: NotRequired[Optional[dict[str, Any]]]
+    truncated: NotRequired[bool]
 
 
 class LiveSourceAddInput(TypedDict, total=False):
@@ -33780,12 +34811,12 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     retyped: NotRequired[list[str]]
     identity_duplicates: NotRequired[dict[str, str]]
     labels_applied: NotRequired[int]
+    types_resolved: NotRequired[Optional[int]]
     stage_ms: NotRequired[dict[str, float]]
 
 
 class BulkSetResult(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     memory_key: Required[str]
     version: Required[int]
@@ -34259,7 +35290,19 @@ class MemorySearchHit(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
@@ -34644,7 +35687,19 @@ class MemoryGetOutput(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     dependencies_changed: NotRequired[list["DependencyChange"]]
@@ -34701,6 +35756,7 @@ class MemoryGetOutput(TypedDict, total=False):
     actor: NotRequired[str]
     source_class: NotRequired[str]
     evidence_class: NotRequired[str]
+    label: NotRequired[Optional["LabelView"]]
     source_trace: NotRequired[str]
     source_resource_id: NotRequired[str]
     agent: NotRequired[str]
@@ -34718,6 +35774,8 @@ class MemoryGetOutput(TypedDict, total=False):
     source_gone: NotRequired[bool]
     reviews: NotRequired[Optional[list["ReviewEntry"]]]
     review_actions: NotRequired[Optional[list[str]]]
+    review_kinds: NotRequired[Optional[list[str]]]
+    proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
     review_refusals: NotRequired[Optional[dict[str, str]]]
     review_refusal_text: NotRequired[Optional[dict[str, str]]]
     caller_participant: NotRequired[Optional[bool]]
@@ -34755,6 +35813,7 @@ class MemoryGetOutput(TypedDict, total=False):
     sensitivity: NotRequired[str]
     shared: NotRequired[Optional[bool]]
     embedding_models: NotRequired[Optional[list[str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
 
 
 class EventRef(TypedDict, total=False):
@@ -34899,6 +35958,7 @@ class BulkSetEntry(TypedDict, total=False):
     only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     derived: NotRequired[list[dict[str, Any]]]
     temporal_anchor: NotRequired[Optional[str]]
     temporal_confidence: NotRequired[float]
@@ -34974,6 +36034,8 @@ class ChainNode(TypedDict, total=False):
     hop: Required[int]
     direction: Required[Literal["seed", "why", "impact"]]
     rows: Required[list["ChainRow"]]
+    namespace: NotRequired[str]
+    version_id: NotRequired[str]
 
 
 class ChainRow(TypedDict, total=False):
@@ -35006,6 +36068,10 @@ class ChainEdge(TypedDict, total=False):
     from_key: Required[str]
     to_key: Required[str]
     relation: Required[str]
+    from_namespace: NotRequired[str]
+    to_namespace: NotRequired[str]
+    from_version: NotRequired[str]
+    to_version: NotRequired[str]
     author: NotRequired[str]
     at: Required[str]  # date-time as ISO-8601 text
     sentence: Required[str]
@@ -36178,7 +37244,9 @@ class MemoryEvidenceBody(TypedDict, total=False):
 
 class MemoryEvidenceOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     found: Required[bool]
@@ -36513,7 +37581,9 @@ class MemoryForFileHit(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
@@ -36692,6 +37762,7 @@ class MemoryGetInput(TypedDict, total=False):
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
     include_embedding_models: NotRequired[bool]
+    with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -36719,6 +37790,7 @@ class MemoryGetBody(TypedDict, total=False):
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
     include_embedding_models: NotRequired[bool]
+    with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -36735,6 +37807,7 @@ class MemoryGetByIdInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -36751,6 +37824,7 @@ class MemoryGetByIdBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -36759,7 +37833,19 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     version_text: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     kind_state: NotRequired[Optional["KindState"]]
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     code_state: NotRequired[
@@ -36812,6 +37898,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     sensitivity: NotRequired[str]
     actor: NotRequired[str]
     source_class: NotRequired[str]
+    label: NotRequired[Optional["LabelView"]]
     lock_mode: NotRequired[str]
     lock_reason: NotRequired[str]
     lock_until: NotRequired[Optional[str]]
@@ -36827,11 +37914,14 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     source_gone: NotRequired[bool]
     reviews: NotRequired[Optional[list["ReviewEntry"]]]
     review_actions: NotRequired[Optional[list[str]]]
+    review_kinds: NotRequired[Optional[list[str]]]
+    proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
     review_refusals: NotRequired[Optional[dict[str, str]]]
     review_refusal_text: NotRequired[Optional[dict[str, str]]]
     caller_participant: NotRequired[Optional[bool]]
     caller_review: NotRequired[Optional[Literal["", "confirm", "correct", "reject"]]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
 
 
 class MemoryHealthInput(TypedDict, total=False):
@@ -37043,6 +38133,8 @@ class MemoryHistoryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     rows: Required[list["MemoryHistoryRow"]]
     next_cursor: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    decision_versions: NotRequired[list["DecisionVersionOut"]]
 
 
 class MemoryHistoryRow(TypedDict, total=False):
@@ -37087,6 +38179,33 @@ class HeldFor(TypedDict, total=False):
 
     start: Required[str]  # date-time as ISO-8601 text
     end: NotRequired[Optional[str]]
+
+
+class DecisionVersionOut(TypedDict, total=False):
+    "One version of a decision, as its sources said it."
+
+    version_id: Required[str]
+    said_at: NotRequired[Optional[str]]
+    current: NotRequired[bool]
+    superseded: NotRequired[bool]
+    statement: NotRequired[str]
+    changed_by: NotRequired[str]
+    lineage: NotRequired[list["LineageOut"]]
+    memory_versions: NotRequired[list[str]]
+    source_gone: NotRequired[bool]
+
+
+class LineageOut(TypedDict, total=False):
+    "One source of a decision version: the document that said it."
+
+    origin: Required[str]
+    source_title: NotRequired[str]
+    speaker: NotRequired[str]
+    said_at: NotRequired[Optional[str]]
+    link: NotRequired[str]
+    offset_ms: NotRequired[Optional[int]]
+    address: NotRequired[str]
+    stance: NotRequired[str]
 
 
 class MemoryImportInput(TypedDict, total=False):
@@ -37147,7 +38266,6 @@ class MemoryImportTotals(TypedDict, total=False):
 
 class MemoryImportResult(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     index: Required[int]
     key: Required[str]
@@ -37351,7 +38469,9 @@ class InspectCount(TypedDict, total=False):
 class InspectRow(TypedDict, total=False):
     "One live row, with the identifiers a citation needs and a short excerpt."
 
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
@@ -37801,6 +38921,13 @@ class KeptOldEdge(TypedDict, total=False):
 class MemoryListInput(TypedDict, total=False):
     "List memory keys under this identity, optionally filtered."
 
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -37848,6 +38975,13 @@ class MemoryListInput(TypedDict, total=False):
 class MemoryListBody(TypedDict, total=False):
     "List memory keys under this identity, optionally filtered."
 
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -37909,13 +39043,26 @@ class MemoryListOutput(TypedDict, total=False):
     private_entries: NotRequired[list["MemoryListEntry"]]
     private_total: NotRequired[int]
     private_namespace: NotRequired[str]
+    applied: NotRequired[list["Applied"]]
 
 
 class MemoryListEntry(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     code_state: NotRequired[
@@ -37957,6 +39104,7 @@ class MemoryListEntry(TypedDict, total=False):
     expired: NotRequired[bool]
     valid_at: NotRequired[Optional[str]]
     tombstoned_at: NotRequired[Optional[str]]
+    restore_refused: NotRequired[bool]
     status: NotRequired[str]
     pinned: NotRequired[bool]
     verified_by: NotRequired[str]
@@ -37984,6 +39132,7 @@ class MemoryListEntry(TypedDict, total=False):
     actor: NotRequired[str]
     source_class: NotRequired[str]
     valid_to: NotRequired[Optional[str]]
+    label: NotRequired[Optional["LabelView"]]
     instruction_refs: NotRequired[list["InstructionRef"]]
 
 
@@ -38351,6 +39500,7 @@ class MemorySetInput(TypedDict, total=False):
     private: NotRequired[bool]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     files: NotRequired[Optional[list[str]]]
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
@@ -38396,6 +39546,7 @@ class MemorySetBody(TypedDict, total=False):
     private: NotRequired[bool]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     files: NotRequired[Optional[list[str]]]
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
@@ -38424,7 +39575,6 @@ class MemorySetBody(TypedDict, total=False):
 class MemorySetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     version: Required[int]
     pinned: NotRequired[bool]
@@ -38942,6 +40092,7 @@ class MemoryRecordHistoryBody(TypedDict, total=False):
 class MemoryRecordHistoryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     rows: Required[list["MemoryRecordRow"]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class MemoryRecordRow(TypedDict, total=False):
@@ -39209,7 +40360,9 @@ class MemoryRelatedOutput(TypedDict, total=False):
 
 
 class MemoryRelatedHit(TypedDict, total=False):
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
@@ -39390,6 +40543,7 @@ class MemorySearchInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -39502,6 +40656,7 @@ class MemorySearchBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -39561,11 +40716,20 @@ class MemorySearchOutput(TypedDict, total=False):
     fallback_rounds_used: NotRequired[int]
     fallback_budget_exhausted: NotRequired[bool]
     fallback_elapsed_ms: NotRequired[int]
+    type_check: NotRequired[Optional["TypeCheck"]]
     retrieval_plan: NotRequired[str]
     retrieval_cost_estimate: NotRequired[dict[str, Any]]
     retrieval_work: NotRequired[dict[str, Any]]
     pending_extraction: NotRequired[int]
     derived_aggregate: NotRequired[Optional[dict[str, Any]]]
+
+
+class TypeCheck(TypedDict, total=False):
+    "How a search's `entity_type` was applied."
+
+    ranked_only: NotRequired[list[str]]
+    skipped: NotRequired[list[str]]
+    partial: NotRequired[bool]
 
 
 class MemorySearchTraceInput(TypedDict, total=False):
@@ -39679,6 +40843,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    entity_type: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -39793,6 +40958,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    entity_type: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -40110,7 +41276,9 @@ class MemoryStackOutput(TypedDict, total=False):
 
 class StackEntry(TypedDict, total=False):
     kind_state: NotRequired[Optional["KindState"]]
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
@@ -40418,7 +41586,9 @@ class MemoryTimelineOutput(TypedDict, total=False):
 
 
 class MemoryTimelineEntry(TypedDict, total=False):
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
@@ -40570,6 +41740,7 @@ class MemoryUpdateInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
 
 
 class MemoryUpdateBody(TypedDict, total=False):
@@ -40592,6 +41763,7 @@ class MemoryUpdateBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
 
 
 class MemoryUpdateOutput(TypedDict, total=False):
@@ -40631,6 +41803,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
 
 
@@ -40647,6 +41820,7 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
 
 
@@ -41132,6 +42306,140 @@ class MentorGuideOutput(TypedDict, total=False):
     text: Required[str]
 
 
+class NamespaceApplyOntologyInput(TypedDict, total=False):
+    "Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed."
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    expect: NotRequired[Optional[list["ExpectRow"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class TermRef(TypedDict, total=False):
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+
+
+class ExpectRow(TypedDict, total=False):
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    sha256: Required[str]
+
+
+class NamespaceApplyOntologyBody(TypedDict, total=False):
+    "Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed."
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    expect: NotRequired[Optional[list["ExpectRow"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceApplyOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    rows: Required[list["PlanRow"]]
+    totals: Required[dict[str, int]]
+    plan_sha256: Required[str]
+    expect: Required[list["ExpectRow"]]
+    scope_mismatch: NotRequired[Optional[str]]
+    last_applied: NotRequired[Optional["AppliedFile"]]
+    first_types: NotRequired[Optional[str]]
+    types_accepted: NotRequired[int]
+    offered_per_input: NotRequired[int]
+    applied: Required["AppliedCounts"]
+
+
+class PlanRow(TypedDict, total=False):
+    kind: Required[str]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "same",
+            "add",
+            "change",
+            "kept",
+            "conflict",
+            "retire",
+            "follow",
+            "hide",
+            "show",
+            "refused",
+            "untouched",
+        ]
+    ]
+    cause: NotRequired[str]
+    by: NotRequired[str]
+    at: NotRequired[Optional[str]]
+    fields: NotRequired[list["PlanField"]]
+    consequence: NotRequired[str]
+    sha256: Required[str]
+    refusal: NotRequired[Optional["PlanRefusal"]]
+    layer_move: NotRequired[Optional[Literal["follow", "copy", "hide", "show"]]]
+    inherited: NotRequired[Optional[dict[str, Any]]]
+    type_delta: NotRequired[int]
+
+
+class PlanField(TypedDict, total=False):
+    field: Required[str]
+    base: NotRequired[Any]
+    loom: NotRequired[Any]
+    file: NotRequired[Any]
+    result: NotRequired[Any]
+    conflict: NotRequired[bool]
+
+
+class PlanRefusal(TypedDict, total=False):
+    reason: Required[str]
+    field: Required[str]
+    text: Required[str]
+
+
+class AppliedFile(TypedDict, total=False):
+    source: Required[str]
+    commit: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    by: Required[str]
+    terms_written: Required[int]
+
+
+class AppliedCounts(TypedDict, total=False):
+    written: Required[int]
+    skipped: NotRequired[list["TermRef"]]
+    recorded: NotRequired[bool]
+
+
 class NamespaceAuditInput(TypedDict, total=False):
     "Usage report for one namespace: is it being used as a memory, or as an"
 
@@ -41541,9 +42849,14 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    decision_categories: NotRequired[Optional[list[str]]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
+    assistant_max_namespaces: NotRequired[Optional[int]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     label_settings: NotRequired[Optional["LabelSettingsOut"]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
@@ -42005,6 +43318,7 @@ class NamespaceListOntologyInput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
     names: NotRequired[list[str]]
     counts: NotRequired[bool]
+    files_source: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -42021,6 +43335,7 @@ class NamespaceListOntologyBody(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
     names: NotRequired[list[str]]
     counts: NotRequired[bool]
+    files_source: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -42034,6 +43349,8 @@ class NamespaceListOntologyOutput(TypedDict, total=False):
     extraction: NotRequired[Optional["ExtractionOffer"]]
     section_warnings: NotRequired[list["TermWarning"]]
     type_counts: NotRequired[Optional[dict[str, int]]]
+    files: NotRequired[list["AppliedFile"]]
+    files_truncated: NotRequired[bool]
 
 
 class OntologyEntry(TypedDict, total=False):
@@ -42071,6 +43388,7 @@ class OntologyEntry(TypedDict, total=False):
     parent_type: NotRequired[str]
     derived: NotRequired[Optional["OntologyDerivedRule"]]
     sha256: NotRequired[str]
+    source: NotRequired[str]
     reserved: NotRequired[bool]
     shadowed: NotRequired[bool]
 
@@ -42204,6 +43522,69 @@ class OntologyVerb(TypedDict, total=False):
     memories: Required[int]
 
 
+class NamespacePlanOntologyInput(TypedDict, total=False):
+    "Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    reply_chars: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespacePlanOntologyBody(TypedDict, total=False):
+    "Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    reply_chars: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespacePlanOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    rows: Required[list["PlanRow"]]
+    totals: Required[dict[str, int]]
+    plan_sha256: Required[str]
+    expect: Required[list["ExpectRow"]]
+    scope_mismatch: NotRequired[Optional[str]]
+    last_applied: NotRequired[Optional["AppliedFile"]]
+    first_types: NotRequired[Optional[str]]
+    types_accepted: NotRequired[int]
+    offered_per_input: NotRequired[int]
+
+
 class NamespaceRegisterInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -42256,6 +43637,8 @@ class NamespaceRegisterInput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    decision_categories: NotRequired[Optional[list[str]]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -42360,6 +43743,8 @@ class NamespaceRegisterBody(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    decision_categories: NotRequired[Optional[list[str]]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -43442,7 +44827,9 @@ class WorklistItem(TypedDict, total=False):
     "One waiting row under one kind. A key with several live copies lists each copy."
 
     kind_state: NotRequired[Optional["KindState"]]
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     kind: Required[str]
@@ -43649,6 +45036,7 @@ class OpCapability(TypedDict, total=False):
     request_fields: NotRequired[list[str]]
     response_fields: NotRequired[list[str]]
     toolsets: NotRequired[list[str]]
+    contract: NotRequired[int]
 
 
 class ExtractorRoute(TypedDict, total=False):
@@ -44713,6 +46101,7 @@ class ProcedureEvolveOutput(TypedDict, total=False):
     strikes: NotRequired[int]
     quarantined: NotRequired[bool]
     retention: NotRequired[dict[str, float]]
+    source_class: NotRequired[str]
 
 
 class ProcedureForkInput(TypedDict, total=False):
@@ -44756,6 +46145,7 @@ class ProcedureForkOutput(TypedDict, total=False):
     name: Required[str]
     steps: NotRequired[list[str]]
     forked_from: NotRequired[dict[str, Any]]
+    source_class: NotRequired[str]
 
 
 class ProcedureListInput(TypedDict, total=False):
@@ -44803,6 +46193,7 @@ class ProcedureSummary(TypedDict, total=False):
     tags: Required[list[str]]
     memory_key: Required[str]
     created_at: Required[str]  # date-time as ISO-8601 text
+    source_class: NotRequired[str]
 
 
 class ProcedureLocateInput(TypedDict, total=False):
@@ -44862,6 +46253,7 @@ class ProcedureLocateOutput(TypedDict, total=False):
     rendered: NotRequired[str]
     run_stats: NotRequired[dict[str, int]]
     for_agent: NotRequired[dict[str, int]]
+    source_class: NotRequired[str]
 
 
 class ProcedureMatchInput(TypedDict, total=False):
@@ -44943,6 +46335,7 @@ class ProcedureMatch(TypedDict, total=False):
     for_agent: NotRequired[dict[str, int]]
     run_stats_by_agent: NotRequired[dict[str, dict[str, int]]]
     actor: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class ProcedureRecordRunInput(TypedDict, total=False):
@@ -45020,6 +46413,7 @@ class ProcedureReviseOutput(TypedDict, total=False):
     digest: Required[str]
     steps: NotRequired[list[str]]
     outcome: NotRequired[Literal["opened", "superseded", "withdrawn"]]
+    source_class: NotRequired[str]
 
 
 class ProfileActivityInput(TypedDict, total=False):
@@ -45421,7 +46815,9 @@ class QuestionAskOutput(TypedDict, total=False):
 class QuestionPrecedent(TypedDict, total=False):
     "An earlier decision like the question. The call that searched it serves the"
 
-    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
@@ -46694,6 +48090,7 @@ class SearchQueryInput(TypedDict, total=False):
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
+    entity_type: NotRequired[Optional[str]]
     include_scoped: NotRequired[bool]
     include_superseded: NotRequired[bool]
     page: NotRequired[str]
@@ -46772,6 +48169,7 @@ class SearchQueryBody(TypedDict, total=False):
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
+    entity_type: NotRequired[Optional[str]]
     include_scoped: NotRequired[bool]
     include_superseded: NotRequired[bool]
     page: NotRequired[str]
@@ -46814,14 +48212,17 @@ class SearchQueryOutput(TypedDict, total=False):
 
     audience: NotRequired[Optional[str]]
     coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     searched: NotRequired[str]
     facet_counts: NotRequired[Optional[dict[str, "FacetFieldCounts"]]]
-    applied: NotRequired[list["Applied"]]
     abstain_code: NotRequired[Optional[str]]
-    set_changed: NotRequired[Optional[bool]]
     memory: NotRequired["SearchSection"]
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]
@@ -48111,6 +49512,13 @@ class StewardshipGetBody(TypedDict, total=False):
 
 class StewardshipGetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     found: Required[bool]
     item: NotRequired[Optional["StewardshipItem"]]
     reviews: NotRequired[list["StewardshipReviewRow"]]
@@ -50142,7 +51550,6 @@ class WorkingMemoryAppendBody(TypedDict, total=False):
 
 class WorkingMemoryMutationOutput(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     block_key: Required[str]
     version: Required[int]

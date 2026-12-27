@@ -1,9 +1,10 @@
 """`assistant.feedback.list`: an admin pages a namespace's labelled answers. The window,
 the cursor and the page size are checked before any read; a note shows only to a caller
 who reads every namespace the answer read, through the request's gate, and a cited item
-only in a namespace the caller reads. The page counts the label the domain counts, which
-the statements are checked for on clickhouse-local where it is installed. CH-free
-otherwise (`tests/unit/ch_fake.py`)."""
+only in a namespace the caller reads. A token that reads below the namespace is refused
+before the handler. The page counts the label the domain counts, which the statements are
+checked for on clickhouse-local where it is installed. CH-free otherwise
+(`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
 
@@ -19,9 +20,10 @@ from server.assistant.app import feedback
 from server.assistant.domain.feedback import EPOCH, LabelRow, effective_label
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz
-from server.core import ch
+from server.core import ch, request_work
 from server.core.cursors import encode_bound_cursor
 from server.core.errors import ValidationError
+from server.identity.domain.read_scope import honours_read_scope
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -95,7 +97,6 @@ class World:
         self.ch.install(monkeypatch)
         self.reach: dict[str, bool | None] = {HOME: True, READ: True}
         self.checked: list[str] = []
-        self.narrowed = False
 
         async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
             assert (org, role) == (ORG, Role.VIEWER)
@@ -108,7 +109,6 @@ class World:
         monkeypatch.setattr(authz, "row_reach", row_reach)
         monkeypatch.setattr(authz, "claims_reach", claims_reach)
         monkeypatch.setattr(feedback, "naive_utc_now", lambda: NOW)
-        monkeypatch.setattr(feedback, "request_narrowed", lambda: self.narrowed)
         monkeypatch.setattr(settings, "answer_feedback_retention_days", RETENTION)
 
     def runs(self, *page: dict[str, Any]) -> World:
@@ -281,8 +281,35 @@ async def test_a_namespace_the_caller_does_not_read_withholds_the_note(
     noted, plain = sorted(listed.items[0].labels, key=lambda label: label.labeler)
     assert (noted.label, noted.note, noted.note_withheld) == ("wrong", "", True)
     assert (plain.note, plain.note_withheld) == ("", False)
-    marked = "grant_gate: reach_withheld (reach_unverified)" in degradations.current()
+    marked = "identity: answer_reach_unverified" in degradations.current()
     assert marked is degraded
+
+
+@pytest.mark.parametrize(
+    ("include_notes", "unread", "note", "served"),
+    [
+        (True, None, NOTE, {HOME, OTHER, READ}),
+        (True, READ, NOTE, {HOME, OTHER}),
+        (True, OTHER, NOTE, {HOME}),
+        (True, None, "", {HOME, OTHER}),
+        (False, None, NOTE, {HOME, OTHER}),
+    ],
+)
+async def test_the_reply_is_recorded_as_read_from_every_namespace_it_serves_from(
+    world: World, include_notes: bool, unread: str | None, note: str, served: set[str]
+) -> None:
+    """The run's record of its reads takes the listed namespace, each shown cited item's,
+    and every namespace the answer read only where a note is shown, since a note can repeat
+    what the answer read there; a withheld note and a hidden item add nothing."""
+    world.reach = {HOME: True, READ: True, OTHER: True} | ({unread: False} if unread else {})
+    cited = (("document", OTHER, "kb://acme/invoices.md", 2, -1, 1, ""),)
+    world.runs(_page()).rows(
+        {**_answer(citations=cited), "namespaces_read": [HOME, READ, OTHER]},
+        _label("ada@example.com", "wrong", note=note),
+    )
+    with request_work.collect_served() as noted:
+        await world.list(include_notes=include_notes)
+    assert noted.namespaces == served
 
 
 async def test_reach_is_read_once_per_namespace_through_the_requests_gate(
@@ -318,11 +345,46 @@ async def test_the_label_a_run_counts_and_every_labelers_latest(world: World) ->
     assert item.labels[0].fingerprint == "jf1:" + "c" * 32
 
 
-async def test_a_run_whose_labels_were_all_withdrawn_since_the_page_is_left_out(
-    world: World,
+async def test_a_label_counts_by_its_row_kind_as_the_statement_counts_it(world: World) -> None:
+    """A judge row is the judge's whatever labeler kind it stores, and a label row of a
+    labeler kind other than person or automation counts nowhere, as in the page's
+    statement."""
+    world.runs(_page()).rows(
+        _answer(),
+        {**_label("judge:jf1:" + "c" * 32, "wrong", labeler_kind="judge"), "labeler_kind": ""},
+        {**_label("sa:grader", "correct", minutes=2), "labeler_kind": "judge"},
+    )
+    [item] = (await world.list()).items
+    assert (item.effective.label, item.effective.labeler_kind) == ("wrong", "judge")
+    assert [(i.labeler_kind, i.labeler) for i in item.labels] == [
+        ("judge", "judge:jf1:" + "c" * 32)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("filters", "labels", "kept"),
+    [
+        ({"labels": ["wrong"], "labeler_kind": "person"}, [_label("ada@example.com", "wrong")], 1),
+        ({}, [_label("ada@example.com", "retracted")], 0),
+        ({"labels": ["wrong"]}, [_label("ada@example.com", "correct")], 0),
+        (
+            {"labeler_kind": "automation"},
+            [
+                _label("sa:triage-bot", "wrong", labeler_kind="automation"),
+                _label("ada@example.com", "wrong", minutes=2),
+            ],
+            0,
+        ),
+    ],
+)
+async def test_a_run_whose_counted_label_left_the_filters_since_the_page_is_left_out(
+    world: World, filters: dict[str, Any], labels: list[dict[str, Any]], kept: int
 ) -> None:
-    world.runs(_page()).rows(_answer(), _label("ada@example.com", "retracted"))
-    assert (await world.list()).items == []
+    """The page's statement kept the run as `wrong` by a person; a label or a retraction
+    stored before the second read changes the label it counts, which the filters no longer
+    keep, or leaves none."""
+    world.runs(_page()).rows(_answer(), *labels)
+    assert len((await world.list(**filters)).items) == kept
 
 
 async def test_a_run_whose_answer_row_is_gone_reads_its_newest_labels_namespaces(
@@ -345,21 +407,16 @@ CITED = (
 
 
 @pytest.mark.parametrize(
-    ("reach", "narrowed", "shown", "hidden"),
+    ("reach", "shown", "hidden"),
     [
-        ({HOME: True, READ: True, OTHER: True}, False, [HOME, READ, OTHER], 0),
-        ({HOME: True, READ: False, OTHER: None}, False, [HOME], 2),
-        ({HOME: True, READ: True, OTHER: True}, True, [], 3),
+        ({HOME: True, READ: True, OTHER: True}, [HOME, READ, OTHER], 0),
+        ({HOME: True, READ: False, OTHER: None}, [HOME], 2),
     ],
 )
 async def test_a_cited_item_shows_only_in_a_namespace_the_caller_reads(
-    world: World,
-    reach: dict[str, bool | None],
-    narrowed: bool,
-    shown: list[str],
-    hidden: int,
+    world: World, reach: dict[str, bool | None], shown: list[str], hidden: int
 ) -> None:
-    world.reach, world.narrowed = reach, narrowed
+    world.reach = reach
     world.runs(_page()).rows(_answer(citations=CITED), _label("ada@example.com", "wrong"))
     [item] = (await world.list()).items
     assert [c.namespace for c in item.cited_items] == shown
@@ -377,6 +434,9 @@ def test_the_op_is_an_admins_read_kept_off_mcp() -> None:
     op = assistant_feedback_list
     assert op.required_role == Role.ADMIN and op.idempotent and not op.replays
     assert not op.row_scoped and not op.skip_namespace_authz
+    # The gate refuses a token that reads below the namespace, so every caller of the
+    # handler reads all of each namespace it reads.
+    assert not honours_read_scope(op.name)
     assert op.name in _MCP_HIDDEN_OPS
     # A note is content: the list takes and echoes an audience.
     assert op.returns_content
@@ -402,18 +462,24 @@ def _literal(at: datetime) -> str:
     return f"'{at:%Y-%m-%d %H:%M:%S}.{at.microsecond // 1000:03d}'"
 
 
-def _seed(runs: dict[str, tuple[datetime, list[LabelRow]]]) -> list[str]:
-    """The table and an insert of each run: its answer row and its labels as given."""
+def _seed(
+    runs: dict[str, tuple[datetime, list[LabelRow]]], *, kind: str = "", retention_days: int = 365
+) -> list[str]:
+    """The table and an insert of each run, kept `retention_days`: its answer row and its
+    labels as given, each a judge row when the judge gave it and a label row otherwise, or
+    all of `kind`."""
     values = []
     for run, (at, labels) in runs.items():
         values.append(
             f"({_literal(at)}, {_literal(at)}, '{ORG}', '{HOME}', '{run}', 'answer', '', '', "
-            f"'', '', 1, ['{HOME}', '{READ}'], [('memory', '{READ}', 'k', 3, -1, 1, '')], 365)"
+            f"'', '', 1, ['{HOME}', '{READ}'], [('memory', '{READ}', 'k', 3, -1, 1, '')], "
+            f"{retention_days})"
         )
         values += [
             f"({_literal(at)}, {_literal(r.recorded_at)}, '{ORG}', '{HOME}', '{run}', "
-            f"'{r.kind}', '{r.labeler}', '{r.labeler_kind}', '{r.label}', '{r.note}', "
-            f"{r.version}, ['{HOME}', '{READ}'], [], 365)"
+            f"'{kind or ('judge' if r.labeler_kind == 'judge' else 'label')}', "
+            f"'{r.labeler}', '{r.labeler_kind}', '{r.label}', '{r.note}', "
+            f"{r.version}, ['{HOME}', '{READ}'], [], {retention_days})"
             for r in labels
         ]
     return [
@@ -426,7 +492,6 @@ def _row(
     labeler: str, kind: str, label: str, at: datetime, version: int = 1, note: str = ""
 ) -> LabelRow:
     return LabelRow(
-        kind="judge" if kind == "judge" else "label",
         labeler=labeler,
         labeler_kind=kind,  # type: ignore[arg-type]
         label=label,
@@ -516,6 +581,42 @@ async def test_the_page_counts_the_label_the_domain_counts(
     assert [p["run_id"] for p in wrong] == ["assistant-" + "2" * 32]
     automation = await _page_of(now, labeler_kind="automation")
     assert [p["run_id"] for p in automation] == ["assistant-" + "3" * 32]
+
+
+@needs_clickhouse
+async def test_the_page_counts_a_label_row_only_as_a_persons_or_automations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    stray = _row("sa:grader", "judge", "correct", now - timedelta(minutes=9))
+    seeded = _seed({RUN_A: (now - timedelta(minutes=10), [stray])}, kind="label")
+    monkeypatch.setattr(ch, "get_client", lambda: clickhouse_local.LocalCH(*seeded))
+    assert await _page_of(now) == []
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(("retention_days", "retention"), [(1, 365), (365, 1)])
+async def test_a_run_past_either_retention_bound_is_neither_paged_nor_read(
+    monkeypatch: pytest.MonkeyPatch, retention_days: int, retention: int
+) -> None:
+    """A run answered three days ago is past its own stamp's retention or the live
+    setting's, and neither statement returns it; a run of the hour is within both."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    old, fresh = now - timedelta(days=3), now - timedelta(minutes=10)
+    seeded = _seed(
+        {
+            RUN_A: (old, [_row("ada@example.com", "person", "wrong", old + timedelta(minutes=1))]),
+            RUN_B: (fresh, [_row("ada@example.com", "person", "wrong", fresh)]),
+        },
+        retention_days=retention_days,
+    )
+    monkeypatch.setattr(ch, "get_client", lambda: clickhouse_local.LocalCH(*seeded))
+    page = await _page_of(now, since=now - timedelta(days=7), retention=retention)
+    assert [p["run_id"] for p in page] == [RUN_B]
+    rows = await feedback_store.rows_of_runs(
+        ORG, HOME, [RUN_A, RUN_B], oldest=old, newest=now, include_notes=False, retention=retention
+    )
+    assert {r["run_id"] for r in rows} == {RUN_B}
 
 
 @needs_clickhouse

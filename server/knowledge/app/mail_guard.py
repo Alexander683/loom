@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from server.auth import alias_rows, machines, scim
-from server.core import governance_journal
+from server.auth import alias_rows, scim
+from server.core import governance_journal, instances
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError, ValidationError
 from server.core.governance_fields import Effect
@@ -122,8 +122,9 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
 async def require_facts(org: str, addresses: Collection[str]) -> Facts:
     """`facts_for` for a call that sends mail fields (the assignment, its preview, the
     update): 503 OVERLOADED `person_stores_unread` when a store cannot be read, so the call
-    decides and writes nothing and can be retried. A claim refuses every mailbox
-    `person_stores_unread` instead."""
+    decides and writes nothing and can be retried. Every caller asks before it writes
+    anything, so the refusal is resendable on an op that is not idempotent too
+    (`retryable`). A claim refuses every mailbox `person_stores_unread` instead."""
     facts = await facts_for(org, addresses)
     if not facts.readable:
         raise OverloadedError(
@@ -131,6 +132,7 @@ async def require_facts(org: str, addresses: Collection[str]) -> Facts:
             f"nothing was written. Retry in {FACTS_RETRY_S} s.",
             retry_after_s=FACTS_RETRY_S,
             reason="person_stores_unread",
+            retryable=True,
         )
     return facts
 
@@ -269,7 +271,9 @@ def _most() -> int:
 def stored_config(raw: str) -> MailConfig | None:
     """A card's `mail` column as this build reads it. A column a later build wrote, which
     this build cannot read, answers 503 `rollout_incomplete`, as any call that waits for
-    every process to run that build does: never read as a source with no mailbox."""
+    every process to run that build does: never read as a source with no mailbox. Every
+    caller reads the column before it writes anything, so the refusal is resendable on an
+    op that is not idempotent too (`retryable`)."""
     try:
         return rules.mail_config(raw)
     except rules.MailUnreadable as e:
@@ -278,6 +282,7 @@ def stored_config(raw: str) -> MailConfig | None:
             f"Loom server runs yet; nothing was written. Retry in {ROLLOUT_RETRY_S} s.",
             retry_after_s=ROLLOUT_RETRY_S,
             reason="rollout_incomplete",
+            retryable=True,
         ) from e
 
 
@@ -395,7 +400,7 @@ async def claim_mailboxes(
     source names a mailbox before then. A card this build cannot read raises
     MailUnreadable, which blocks that source alone: its turn would withhold no mailbox the
     card names."""
-    if not await machines.fleet_at_cached(rules.MAIL_SOURCES_MIGRATION):
+    if not await instances.fleet_at_cached(rules.MAIL_SOURCES_MIGRATION):
         return None
     config = rules.mail_config(await _card_mail(src))
     if config is None:
@@ -409,6 +414,45 @@ async def claim_mailboxes(
             record_mail_mailbox_refused(rule=verdict.rule)
         out.append(KnowledgeSourceWorkerMailbox(address=address, withheld=_withheld(verdict)))
     return out
+
+
+class ThreadGate:
+    """The guard of one call's email thread puts of `src`, deciding each thread's mailbox as
+    a claim does: on the card's mail fields, read once, the evidence `detail` (the turn's
+    sync state) holds and the person stores' facts about it, read fresh once a mailbox,
+    so a put racing a claim that withholds a mailbox is refused too."""
+
+    def __init__(self, src: KnowledgeSource, detail: Mapping[str, Any]) -> None:
+        self._src = src
+        self._entries = stored_entries(detail)
+        self._config: tuple[MailConfig | None] | None = None
+        self._rules: dict[str, str] = {}
+
+    async def rule(self, mailbox: str) -> str:
+        """'' when the guard admits `mailbox` (lower-cased), else the rule a put of a thread
+        from it is refused under (`PUT_RULES`): `mailbox_unnamed` for one the source does not
+        name, a source with no mail fields included, else the pending or refused rule. A
+        card a later build wrote answers 503 `rollout_incomplete` (`stored_config`)."""
+        if (known := self._rules.get(mailbox)) is not None:
+            return known
+        if self._config is None:
+            self._config = (stored_config(await _card_mail(self._src)),)
+        (config,) = self._config
+        if config is None or mailbox not in config.mailboxes:
+            rule = rules.MAILBOX_UNNAMED
+        else:
+            entry = self._entries.get(mailbox)
+            verdict = rules.decide(
+                mailbox,
+                _evidence(entry),
+                config.attestations.get(mailbox),
+                await facts_for(self._src.org, [mailbox]),
+                wide_ack=config.credential_ack,
+                unmapped=_unmapped(entry),
+            )
+            rule = "" if verdict.state == "ok" else verdict.rule
+        self._rules[mailbox] = rule
+        return rule
 
 
 def _withheld(verdict: Verdict) -> str:

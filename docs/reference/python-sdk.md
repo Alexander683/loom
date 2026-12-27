@@ -473,7 +473,14 @@ usage, and the `citations` the server checked, each an `AssistantCitation` with
 `verified`, `reason` and `ref`, and for a verified one the display fields of the item it
 matched, such as `title`, `link`, `date` and `snippet`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server); `.verified` holds the verified ones), and its `support`
+server); a citation of a decision also carries `decision`, the server's dict
+([decision citations](../architecture/assistant.md#decision-citations); None for any
+other citation and from an older server); `.verified` holds the verified ones),
+`decision_history`, the change history of each decision it cites two or more versions
+of, as the server's dicts
+([decision answers](../architecture/assistant.md#decision-answers-and-change-histories);
+`()` from an older server), and its
+`support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it did, one `AssistantStep` (`op`, `ok`, `origin`,
@@ -483,8 +490,9 @@ and per step the server took itself, such as starting the text
 sends, is left out; keep those whose `origin` is not `host` for the calls alone), with
 `steps_cut` when `steps` lists only the run's first steps, and what its searches covered:
 `searched`, one entry per distinct set of filters such as
-`"all sources"`, and `coverage`, the union of their coverage blocks as a mapping, or None
-when no search reported one ([what an answer searched](../architecture/assistant.md#what-an-answer-searched);
+`"all sources"`, and `coverage`, the union of the coverage blocks its searches and live
+requests returned, as a mapping, or None when it holds none
+([what an answer searched](../architecture/assistant.md#what-an-answer-searched);
 `()` and None from an older server), and `completion`, how it ran: an
 `AssistantCompletion` with `cost_usd` (None when unknown, never 0 for unknown),
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
@@ -513,12 +521,21 @@ repeat with the same key while that answer runs, or after it completed, raises
 ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
 sends no completion, so with `completion` None they may not have been read.
 `namespaces=[...]` names more namespaces to read and `audience=` the reader the answer is
-written for, and `live=False` runs no live operation, each sent in the body's `loom`
-object, the audience in the `X-Loom-Audience` header too
-([answer sets](../architecture/answer-sets.md)); the answer's `namespaces_read`,
-`namespaces_unread_count` and `audience` say what it read, and `live` the `live` option it
-applied (empty, or None, from an older server). The audience travels as a header, so it
-must be printable ASCII: for a person whose address is not, send `user:<handle>`. A
+written for, and `live=False` runs no live operation while `live=True` also has its
+searches read live sources, each sent in the body's `loom` object, the audience in the
+`X-Loom-Audience` header too ([answer sets](../architecture/answer-sets.md)); the answer's
+`namespaces_read`, `namespaces_unread_count` and `audience` say what it read, and `live`
+the `live` option it applied (empty, or None, from an older server). The audience travels
+as a header, so it must be printable ASCII: for a person whose address is not, send
+`user:<handle>`. The answer's `charts` are the charts it declared over the rows of its own
+queries, each an `AssistantChart` (`title`, `mark`, `x`, `y`, `color`, `receipt`,
+`points`, `lower_bound` and `spec`, a Vega-Lite v5 spec whose inline values are the rows
+it plots), and `charts_dropped` those it left out, each a `ChartDropped` with `title` and
+`reason` ([charts](../architecture/assistant.md#charts); `()` from an older server);
+`charts=False`, sent in the `loom` object, offers the answer no chart. `screen_withheld`
+says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
+withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
+with no text, citation or chart; `""` when it did not, and from an older server. A
 verified `live` citation names the call it verified against: `operation` (also its
 `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
@@ -559,8 +576,10 @@ run the caller cannot read, of another org, past retention or with no record rai
 404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than
 `completion.feedback_note_chars` (the server's `answer_feedback_note_chars`, 2,000 by
 default) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
-returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`)
-and `recorded_at`.
+returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`),
+`recorded_at`, `drafts_opened` (the review drafts a person's `wrong` filed or found on
+the cited items) and `answer_report` (whether the label waits for the namespace's admins).
+An older server sends neither of the last two.
 
 ### Audience labels
 
@@ -605,8 +624,11 @@ What an agent framework holds between turns:
   and valid JSON result budgeting.
   `loom_remember` also accepts `files`, `tags` and `source_resource_id`. These
   preserve a finding's supporting references; inspect the server receipt before
-  claiming a code link was resolved. `only=["loom_recall", "loom_update"]`
-  opts into correction of an existing key. This optional tool requires an explicit
+  claiming a code link was resolved. `loom_remember` and `loom_note` take `labels`
+  (`[]` for the user's own words), which a bot's write needs when its run read nothing
+  ([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from));
+  a refused write raises `ValidationError` with reason `derivation_required`.
+  `only=["loom_recall", "loom_update"]` opts into correction of an existing key. This optional tool requires an explicit
   named `user_id`; `None`, an empty name and `"-"` refuse before a request because
   they mean all users to the key-update operation. Names with surrounding whitespace
   also refuse rather than resolve under a different identity. A correction keeps
@@ -988,10 +1010,19 @@ Every error subclasses `loom.errors.LoomError` and carries `.code` (the
 server's `detail.code`), `.status`, `.request_id` and `.detail` (the server's
 whole `detail` object: a 422's `errors`, a `SCHEMA_PENDING`'s `table` and
 `migration`, an assistant error's `reason`, `next_step` and `outcome`
-([failures and next steps](../architecture/assistant.md#failures-and-next-steps))). The
-class follows `detail.code`, else the HTTP status when the
-body has no code (`loom.errors.from_response`); a 429 is always `RateLimited`
-and a 5xx always a `BackendUnavailable`.
+([failures and next steps](../architecture/assistant.md#failures-and-next-steps))), and
+`.reason`, the server's `detail.reason` ('' when it names none). The class follows a
+`detail.reason` with a class of its own under its code, then `detail.code`, else the HTTP
+status when the body has no code (`loom.errors.from_response`); a 429 is always
+`RateLimited` and a 5xx always a `BackendUnavailable`. The reasons with a class of their
+own ([refusal reasons](./errors.md#refusal-reasons)):
+
+- `DelegationRequired` (an `AuthInvalid`) for `delegation_required`: `.consent_link` is
+  the page to show the person the call acts for, and only that person. The message never
+  holds it, and a stored or bot login neither renews its token nor resends the call for it.
+- `LabelRefused` (a `ValidationError`) for `derivation_required`, `derivation_unknown`,
+  `derived_from_mirror` and `label_too_wide`: nothing was stored, and `.namespaces` names
+  the namespaces the write read.
 
 `.category` (an `ErrorCategory`, one of six names) and `.retryable` read the server's
 `detail` ([the error envelope](./errors.md#the-error-envelope-over-http)). For an error
@@ -1091,28 +1122,30 @@ whose body has neither, or one the SDK raised itself:
 `knowledge.wait_for_ingest` running out raises the built-in `TimeoutError`, not a
 `LoomError`, so it has neither field.
 
-| Class                  | Code(s)                                                       | Notes                                                                                                                                        |
-| ---------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ValidationError`      | `VALIDATION_FAILED`; status 400, 422                          |                                                                                                                                              |
-| `AuthInvalid`          | `AUTH_INVALID`; status 401                                    |                                                                                                                                              |
-| `AuthInsufficient`     | `AUTH_INSUFFICIENT`; status 403                               |                                                                                                                                              |
-| `NotFound`             | `RESOURCE_NOT_FOUND`; status 404                              |                                                                                                                                              |
-| `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code   | `.current_sha256`: a write retries with it; empty for a `high` row, read by key; `memory.verify` and a definition approval read again first  |
-| `IdempotentConflict`   | `IDEMPOTENT_CONFLICT`                                         |                                                                                                                                              |
-| `WrongCell`            | `WRONG_CELL`                                                  | subclass of `PreconditionFailed`; `.org` and `.cell` (the org's cell, or ''): look its host up with the router's `GET /cells/lookup`         |
-| `AnswerAlreadyStarted` | `ANSWER_ALREADY_STARTED`                                      | subclass of `PreconditionFailed`; `.reason` (`running` or `completed`) and `.run_id` of the answer the turn key already started              |
-| `Locked`               | `LOCKED`; status 423                                          | nothing stored; `.reason`, `.repo`, `.repo_path` name a mirrored document's file to edit and commit, `.refused_action` a locked memory's act |
-| `BackendUnavailable`   | `BACKEND_UNAVAILABLE`, any 5xx, and `NETWORK` (no response)   | `cannot reach <base_url>: …`, `no response from <base_url>: …` (a write that broke off, a timeout), or `response from <base_url> cut off: …` |
-| `RateLimited`          | `RATE_LIMITED`; status 429                                    | subclass of `BackendUnavailable`; `.retry_after_s`                                                                                           |
-| `Overloaded`           | `OVERLOADED`                                                  | subclass of `BackendUnavailable`; `.retry_after_s`                                                                                           |
-| `BackendTimeout`       | `BACKEND_TIMEOUT`                                             | subclass of `BackendUnavailable`                                                                                                             |
-| `SchemaPending`        | `SCHEMA_PENDING`                                              | subclass of `BackendUnavailable`                                                                                                             |
-| `IdempotentInProgress` | `IDEMPOTENT_IN_PROGRESS`                                      | subclass of `BackendUnavailable`; `.retry_after_s`; retried by the transport                                                                 |
-| `LoomError`            | any other code on any other status, and `OVERRIDE_NOT_STORED` | match on `.code`; a 409 `PINNED_CONFLICT` is a `PreconditionFailed`                                                                          |
-| `LoomError`            | `INVALID_RESPONSE`                                            | a 2xx body that is not a JSON object                                                                                                         |
-| `NotAppliedError`      | `NOT_APPLIED`                                                 | a 2xx answer that shows a field the call sent was not applied; `.fields` (`.field` the first), `.stored`; retryable only when nothing stored |
-| `OlderReplicaError`    | `GUARD_NOT_APPLIED`                                           | subclass of `NotAppliedError`; a write sent `expected_revision` and was stored without the check: read the document back                     |
-| `PrivateNotKept`       | `PRIVATE_NOT_KEPT`                                            | subclass of `NotAppliedError`; an older server stored a `private=True` save for every reader of the namespace; the message says where        |
+| Class                  | Code(s)                                                                                                                | Notes                                                                                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ValidationError`      | `VALIDATION_FAILED`; status 400, 422                                                                                   |                                                                                                                                              |
+| `LabelRefused`         | `VALIDATION_FAILED` with reason `derivation_required`, `derivation_unknown`, `derived_from_mirror` or `label_too_wide` | subclass of `ValidationError`; nothing stored; `.namespaces` names what the write read                                                       |
+| `AuthInvalid`          | `AUTH_INVALID`; status 401                                                                                             |                                                                                                                                              |
+| `DelegationRequired`   | `AUTH_INVALID` with reason `delegation_required`                                                                       | subclass of `AuthInvalid`; `.consent_link`, to show the person the call acts for alone; no token is renewed and the call is not resent       |
+| `AuthInsufficient`     | `AUTH_INSUFFICIENT`; status 403                                                                                        |                                                                                                                                              |
+| `NotFound`             | `RESOURCE_NOT_FOUND`; status 404                                                                                       |                                                                                                                                              |
+| `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code                                                            | `.current_sha256`: a write retries with it; empty for a `high` row, read by key; `memory.verify` and a definition approval read again first  |
+| `IdempotentConflict`   | `IDEMPOTENT_CONFLICT`                                                                                                  |                                                                                                                                              |
+| `WrongCell`            | `WRONG_CELL`                                                                                                           | subclass of `PreconditionFailed`; `.org` and `.cell` (the org's cell, or ''): look its host up with the router's `GET /cells/lookup`         |
+| `AnswerAlreadyStarted` | `ANSWER_ALREADY_STARTED`                                                                                               | subclass of `PreconditionFailed`; `.reason` (`running` or `completed`) and `.run_id` of the answer the turn key already started              |
+| `Locked`               | `LOCKED`; status 423                                                                                                   | nothing stored; `.reason`, `.repo`, `.repo_path` name a mirrored document's file to edit and commit, `.refused_action` a locked memory's act |
+| `BackendUnavailable`   | `BACKEND_UNAVAILABLE`, any 5xx, and `NETWORK` (no response)                                                            | `cannot reach <base_url>: …`, `no response from <base_url>: …` (a write that broke off, a timeout), or `response from <base_url> cut off: …` |
+| `RateLimited`          | `RATE_LIMITED`; status 429                                                                                             | subclass of `BackendUnavailable`; `.retry_after_s`                                                                                           |
+| `Overloaded`           | `OVERLOADED`                                                                                                           | subclass of `BackendUnavailable`; `.retry_after_s`                                                                                           |
+| `BackendTimeout`       | `BACKEND_TIMEOUT`                                                                                                      | subclass of `BackendUnavailable`                                                                                                             |
+| `SchemaPending`        | `SCHEMA_PENDING`                                                                                                       | subclass of `BackendUnavailable`                                                                                                             |
+| `IdempotentInProgress` | `IDEMPOTENT_IN_PROGRESS`                                                                                               | subclass of `BackendUnavailable`; `.retry_after_s`; retried by the transport                                                                 |
+| `LoomError`            | any other code on any other status, and `OVERRIDE_NOT_STORED`                                                          | match on `.code`; a 409 `PINNED_CONFLICT` is a `PreconditionFailed`                                                                          |
+| `LoomError`            | `INVALID_RESPONSE`                                                                                                     | a 2xx body that is not a JSON object                                                                                                         |
+| `NotAppliedError`      | `NOT_APPLIED`                                                                                                          | a 2xx answer that shows a field the call sent was not applied; `.fields` (`.field` the first), `.stored`; retryable only when nothing stored |
+| `OlderReplicaError`    | `GUARD_NOT_APPLIED`                                                                                                    | subclass of `NotAppliedError`; a write sent `expected_revision` and was stored without the check: read the document back                     |
+| `PrivateNotKept`       | `PRIVATE_NOT_KEPT`                                                                                                     | subclass of `NotAppliedError`; an older server stored a `private=True` save for every reader of the namespace; the message says where        |
 
 A model call the inference gateway refused for its identity raises `AuthInsufficient`
 with code `MODEL_CALL_REFUSED` (403, never retried). One it asked to wait raises

@@ -53,7 +53,8 @@ SETTLE_UNMINED = (
 STUCK_STEP = (
     "Loom retries this page every turn. If the code host reports an outage, wait for it to "
     "end, then run: {command}. Raising knowledge_page_retries only gives the page more "
-    "time at the smallest size in each turn."
+    "time at the smallest size in each turn, which is knowledge_page_size_floor: lowering "
+    "that lets a page stuck above size 1 be asked smaller."
 )
 # How the list of a github source's repositories words the status of one whose listing is
 # stuck at a page: the wire's `no_access` there is an outage of the code host, not a refusal.
@@ -119,7 +120,18 @@ INSPECT_SECTIONS = (
     (
         "repositories",
         "sync",
-        ("repository", "status", "reason", "reset_at", "last_synced_at", "stamp", "documents"),
+        (
+            "repository",
+            "status",
+            "reason",
+            "reset_at",
+            "last_synced_at",
+            "stamp",
+            "documents",
+            "pulls_status",
+            "pull_documents",
+            "backfill_stamp",
+        ),
     ),
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),
@@ -391,7 +403,13 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
         for line in _text(_stuck_worded(out), INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
-        for line in _deferred(out) + _retirements(out) + _profile_block(out) + _not_read(out):
+        for line in (
+            _history_fields(out)
+            + _deferred(out)
+            + _retirements(out)
+            + _profile_block(out)
+            + _not_read(out)
+        ):
             print(line)
         for line in waiting(out):
             print(line, file=sys.stderr)
@@ -400,6 +418,18 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     if args.json:
         return _call(args, "knowledge.source.inspect", body, notes=waiting)
     return _call(args, "knowledge.source.inspect", body, show=show)
+
+
+def _history_fields(out: dict[str, Any]) -> list[str]:
+    """The fields of an issue's history the source's documents show as History turns, as
+    its `kind_options.issue_event_fields` answers them; nothing for a source that takes
+    none or an answer without them."""
+    options = out.get("kind_options")
+    fields = options.get("issue_event_fields") if isinstance(options, dict) else None
+    if not isinstance(fields, list):
+        return []
+    shown = ", ".join(_one_line(str(f)) for f in fields)
+    return [f"History fields: {shown or 'none'}"]
 
 
 def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:

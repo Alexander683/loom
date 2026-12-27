@@ -3,8 +3,9 @@ assistant on its offline provider.
 
 `assistant.ask`, the whole chat route and the streamed chat route each take `live: false`
 and say it back: `live` on the response or on the `loom.citations` event, never named in
-`ignored_args`, and no step of the answer runs a live operation. A request that sends no
-`live` gets no echo of it.
+`ignored_args`, no step of the answer runs a live operation, and its coverage reports the
+live leg skipped as the request filtered it out, which leaves it as complete as the same
+question asked with no `live`. A request that sends no `live` gets no echo of it.
 
 The test asks questions, so it runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states
 that the server answers with its offline provider (`LOOM_ASSISTANT_PROVIDER=fake`), as
@@ -35,6 +36,15 @@ OFFLINE_MODEL = "fake-echo-1"
 TOKEN_TTL_S = 2 * 3600
 ROUTE = "/v1/assistant/chat/completions"
 QUESTION = "Which tickets are open?"
+SKIPPED = {"leg": "live", "state": "skipped", "reason": "filtered_out"}
+
+
+def assert_live_skipped(coverage: dict[str, Any] | None, plain: dict[str, Any] | None) -> None:
+    """`coverage` reports the live leg skipped as filtered out, a narrowing that leaves it
+    as complete as `plain`, the coverage of the same question asked with no `live` (None
+    when that answer read nothing that reports one)."""
+    assert coverage is not None and SKIPPED in coverage["legs"], coverage
+    assert coverage["complete"] is (plain["complete"] if plain else True), (coverage, plain)
 
 
 async def test_live_false_is_applied_and_echoed_on_every_route(
@@ -76,12 +86,14 @@ async def test_live_false_is_applied_and_echoed_on_every_route(
         assert "live" not in answer.get("ignored_args", []), answer
         unset = (await sent("/v1/assistant.ask", scope)).json()
         assert unset.get("live") is None, unset
+        assert_live_skipped(answer["coverage"], unset["coverage"])
 
         messages = [{"role": "user", "content": QUESTION}]
         whole = (await sent(ROUTE, {"messages": messages, "loom": {"live": False}})).json()
         assert whole["live"] is False, whole
         plain = (await sent(ROUTE, {"messages": messages})).json()
         assert "live" not in plain, plain
+        assert_live_skipped(whole["coverage"], plain["coverage"])
 
         streamed = await sent(
             ROUTE, {"messages": messages, "stream": True, "loom": {"live": False}}
@@ -95,3 +107,4 @@ async def test_live_false_is_applied_and_echoed_on_every_route(
         [checked] = [e for e in events if e.get("object") == "loom.citations"]
         assert checked["live"] is False, checked
         assert "live.query" not in {step["op"] for step in checked["steps"]}, checked
+        assert_live_skipped(checked["coverage"], plain["coverage"])

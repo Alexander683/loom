@@ -1,13 +1,13 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import { type AnswerLabel, type Completion, submitAnswerFeedback } from "../../api/assistantChat";
 import { CopyButton } from "../../components/CopyButton";
 import { IconButton } from "../../components/IconButton";
 import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Alert, Chip, Unavailable } from "../../components/ui";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { fieldError } from "../../components/ui/fieldError";
+import { type AnswerLabel, type Completion, submitAnswerFeedback } from "../../api/assistantChat";
 import { chatOff, useDock } from "../../lib/assistantDock";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { fmtDuration } from "../../lib/duration";
@@ -15,6 +15,7 @@ import { ApiError } from "../../lib/errors";
 import { fmtCount } from "../../lib/format";
 import { useStore } from "../../lib/state";
 import { usd } from "../../lib/usd";
+import { ANSWER_READ_HOME_ONLY, ANSWER_SET_UNREAD, homeKind } from "../../lib/answerSetWords";
 import { AnswerText, citationKey, citationNumbers, numberedCitations } from "./AnswerText";
 import { CodeBlock } from "./CodeBlock";
 import {
@@ -33,6 +34,7 @@ import {
   useChat,
   type Turn,
 } from "./chatStore";
+import { AnswerSetPicker } from "./AnswerSetPicker";
 import type { Sent } from "./FeedbackDialog";
 import { Sources } from "./Sources";
 import { MAX_MESSAGE_CHARS, contextLength, pageContext, withContext } from "./pageContext";
@@ -42,6 +44,15 @@ export const KEPT_HERE = "Chats are kept in this browser for 30 days.";
 
 // A starter's card and its reads: a chunk of their own, loaded when a conversation shows one.
 const Card = lazy(() => import("./cards/Card").then((m) => ({ default: m.Card })));
+// An answer's charts and the lines for those it left out: one chunk, loaded when an answer
+// holds either.
+const AnswerChart = lazy(() => import("./AnswerChart").then((m) => ({ default: m.AnswerChart })));
+const DroppedCharts = lazy(() => import("./AnswerChart").then((m) => ({ default: m.DroppedCharts })));
+
+/** What a turn says of charts its stored copy left out to fit. */
+const notKeptLine = (n: number) =>
+  n === 1 ? "1 chart was not kept in this browser." : `${n} charts were not kept in this browser.`;
+
 // The feedback dialog: a chunk of its own, loaded on a thumbs-down.
 const FeedbackDialog = lazy(() => import("./FeedbackDialog").then((m) => ({ default: m.FeedbackDialog })));
 
@@ -129,8 +140,7 @@ function CopyAnswer({ text, answer }: { text: string; answer: number }) {
   );
 }
 
-/** The run of an answer that takes a label: the run id a label names and the characters a
- *  note may hold. */
+/** The run a label names and the characters its note may hold. */
 interface LabelledRun {
   runId: string;
   noteChars: number;
@@ -476,6 +486,22 @@ export function AssistantChat({
                       <div className="px-3" aria-busy={t.state === "answering" || undefined}>
                         <p className="section-label">Ask AI</p>
                         {t.answer && <AnswerText text={t.answer} cite={numberedCitations(numbers, rows, rowPrefix)} />}
+                        {t.charts?.length ? (
+                          <Suspense fallback={null}>
+                            {t.charts.map((c, k) => (
+                              // An answer's charts never change order: keyed by place.
+                              <AnswerChart key={k} chart={c} />
+                            ))}
+                          </Suspense>
+                        ) : null}
+                        {t.state === "done" && t.chartsDropped?.length ? (
+                          <Suspense fallback={null}>
+                            <DroppedCharts dropped={t.chartsDropped} />
+                          </Suspense>
+                        ) : null}
+                        {t.chartsNotKept ? (
+                          <p className="mt-1 text-xs text-text-muted">{notKeptLine(t.chartsNotKept)}</p>
+                        ) : null}
                         {/* The working line: the latest step while the answer reads, never blank. */}
                         {t.state === "answering" && (!t.answer || latestStep(t)) && (
                           <p className={t.answer ? "text-xs text-text-muted" : "text-sm text-text-muted"}>
@@ -500,7 +526,15 @@ export function AssistantChat({
                             numbers={numbers}
                             idPrefix={rowPrefix}
                             namespace={namespace}
+                            history={t.decisionHistory}
                           />
+                        )}
+                        {/* What the answer's namespace set left unread, never named. */}
+                        {listed && (t.unreadCount ?? 0) > 0 && (
+                          <p className="mt-2 text-xs text-text-muted">{ANSWER_SET_UNREAD}</p>
+                        )}
+                        {listed && t.homeOnly && (
+                          <p className="mt-2 text-xs text-text-muted">{ANSWER_READ_HOME_ONLY(homeKind(namespace))}</p>
                         )}
                         {t.state === "stopped" && <p className="text-xs text-text-muted mt-1">Stopped.</p>}
                         {t.error && (
@@ -559,17 +593,24 @@ export function AssistantChat({
           }}
         >
           <div className="assistant-column space-y-2">
-            {context && (
-              <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="assistant-page-chip">
-                <Chip
-                  label={`Includes: ${context.chip}`}
-                  tip="Your question names this page; × leaves it out"
-                  removeLabel="Don't include this page"
-                  onRemove={() => {
-                    useDock.setState({ pageOff: true, item: null });
-                    field.current?.focus();
-                  }}
-                />
+            {/* The namespaces the answer reads, while it can ask, then the page the question
+                names. */}
+            {(!blocked || context) && (
+              <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="assistant-chip-row">
+                {!blocked && <AnswerSetPicker home={namespace} />}
+                {context && (
+                  <span className="contents" data-testid="assistant-page-chip">
+                    <Chip
+                      label={`Includes: ${context.chip}`}
+                      tip="Your question names this page; × leaves it out"
+                      removeLabel="Don't include this page"
+                      onRemove={() => {
+                        useDock.setState({ pageOff: true, item: null });
+                        field.current?.focus();
+                      }}
+                    />
+                  </span>
+                )}
               </div>
             )}
             {edited && (

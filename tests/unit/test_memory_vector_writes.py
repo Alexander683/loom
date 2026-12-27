@@ -26,7 +26,7 @@ import pytest
 from server.core import instances
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.memory.domain.vector_index import COPIED_COLUMNS, MEMORY_INDEX
+from server.memory.domain.vector_index import COPIED_COLUMNS, KEY_LEG_MIGRATION, MEMORY_INDEX
 from server.memory.store import inserts, refusals
 from server.memory.store import vector_index as repo
 from server.memory.store.shared import insert_shared_embedding
@@ -176,24 +176,22 @@ async def test_no_key_row_while_a_process_below_the_key_leg_is_live(install: Any
 async def test_the_key_leg_waits_for_the_fleet_and_an_unread_one_writes_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The gate reads every deployment's live processes: a heartbeat read that fails
-    answers no key row and is not kept, so the next write asks again."""
-    repo._key_leg.clear()
-    calls: list[bool] = []
+    """The gate is the fleet gate of the key leg's migration: a heartbeat read that
+    fails answers no key row and is not kept, so the next write asks again."""
+    instances._fleet.clear()
+    calls: list[int] = []
 
-    async def read_live(_ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
-        calls.append(all_deployments)
-        if len(calls) == 1:
-            raise RuntimeError("heartbeats unread")
-        return [{"schema_version": repo.KEY_LEG_MIGRATION}]
+    async def fleet_state(_ch: Any, migration: int) -> bool | None:
+        calls.append(migration)
+        return None if len(calls) == 1 else True
 
-    monkeypatch.setattr(instances, "read_live", read_live)
-    monkeypatch.setattr(repo, "_default_client", lambda: object())
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "get_client", lambda: object())
     assert await repo.key_leg() is False
     assert await repo.key_leg() is True
     assert await repo.key_leg() is True
-    assert calls == [True, True]
-    repo._key_leg.clear()
+    assert calls == [repo.KEY_LEG_MIGRATION] * 2
+    instances._fleet.clear()
 
 
 @pytest.mark.parametrize(
@@ -320,8 +318,12 @@ async def test_a_promoted_copy_gets_its_index_row_first(
     assert (copy["agent"], copy["scope"], copy["created_at"]) == ("_shared", "shared", CREATED)
 
 
-def test_the_memory_index_migration_is_the_file_that_creates_its_table() -> None:
-    (path,) = (ROOT / "schemas/migrations").glob(f"{MEMORY_INDEX.migration:03d}_*.sql")
+def test_the_memory_index_migration_is_the_key_legs_after_its_tables() -> None:
+    """No build begins while a process below the index's migration is live: the key leg's,
+    so every build copies both legs, and a later one than the tables' creation."""
+    assert MEMORY_INDEX.migration == KEY_LEG_MIGRATION
+    (path,) = (ROOT / "schemas/migrations").glob("*_memory_vectors.sql")
+    assert int(path.name.split("_", 1)[0]) < MEMORY_INDEX.migration
     text = path.read_text()
     assert re.search(r"CREATE TABLE IF NOT EXISTS loom\.memory_vectors\b", text)
     assert re.search(r"CREATE TABLE IF NOT EXISTS loom\.memory_vector_state\b", text)

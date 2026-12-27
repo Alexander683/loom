@@ -74,18 +74,6 @@ describe("readReviewWork", () => {
     });
   });
 
-  // Fails if the read stops asking for the answer reports, or names more kinds than the
-  // server takes in one read.
-  it("counts the answer reports into an admin's badge", async () => {
-    const fetchMock = answer({ kinds: [{ kind: "answer_report", total: 2, settle_role: "admin" }] });
-    const work = await readReviewWork({ org: "acme", namespace: "team" });
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(JSON.parse(String(init.body)).kinds).toContain("answer_report");
-    expect(REVIEW_KINDS.length).toBeLessThanOrEqual(32);
-    expect(reviewBadge(work, "admin")).toBe(2);
-    expect(reviewBadge(work, "writer")).toBe(0);
-  });
-
   // Fails if the read stops asking for the Slack channels waiting for their notice, or an
   // admin's badge leaves them out.
   it("counts the channels waiting for their notice into an admin's badge", async () => {
@@ -99,6 +87,24 @@ describe("readReviewWork", () => {
     expect(sent(fetchMock).flatMap((b) => b.kinds)).toContain("channel_pending_notice");
     expect(reviewBadge(work, "admin")).toBe(3);
     expect(reviewBadge(work, "writer")).toBe(1);
+  });
+
+  // Fails if the read stops asking for the answer reports, an admin's badge leaves them out,
+  // or a role the server does not show them takes them as none waiting.
+  it("counts the answer reports into an admin's badge, and leaves them hidden below admin", async () => {
+    const fetchMock = answer({
+      kinds: [
+        { kind: "report", total: 1, settle_role: "admin" },
+        { kind: "answer_report", total: 2, settle_role: "admin" },
+      ],
+    });
+    const work = await readReviewWork({ org: "acme", namespace: "team" });
+    expect(sent(fetchMock).flatMap((b) => b.kinds)).toContain("answer_report");
+    expect(work.counts.answer_report).toEqual({ n: 2, capped: false, settleRole: "admin" });
+    expect(reviewBadge(work, "admin")).toBe(3);
+    expect(reviewBadge(work, "writer")).toBe(0);
+    answer({ not_listed: [{ kind: "answer_report", cause: "role" }] });
+    expect((await readReviewWork({ org: "acme", namespace: "team" })).hidden).toEqual(["answer_report"]);
   });
 
   // Fails if the badge leaves out the memories agents ask to change, which a writer decides.

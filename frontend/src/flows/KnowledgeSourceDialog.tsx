@@ -755,14 +755,14 @@ function SourceRegistration({
       }
       // A refused add preserves the draft; it never switches account or content.
       if (dryRun) setChecked(null);
-      const lines = slack ? slackRefusalLines(e) : null;
+      const channelLines = slack ? slackRefusalLines(e) : null;
       const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
       const said = form.kind === "recording" ? recordingRefusal(e, form) : null;
       // A tier that differs from the deployment's: the alert names both tiers, and the
       // override reason field, or the line for a person who is no admin, shows.
       const tiers = tierRefusal(e);
       if (tiers) setDeploymentTier(tiers.deploymentTier);
-      if (lines) setRefusal(lines);
+      if (channelLines) setRefusal(channelLines);
       else if (pasted) setDatabase(pasted);
       else setError(tiers?.text ?? said ?? humanizeError(e));
       if (github) setRefusedChecks(checkLines(e));
@@ -983,7 +983,8 @@ function SourceRegistration({
           <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
       )}
-      {!worker && lines && <SourceChecklist lines={lines} />}
+      {/* A refused add's checklist replaces the one of the check before it. */}
+      {!worker && <SourceChecklist lines={refusedChecks ?? lines} />}
       {/* The statement a github source's private repositories need, for this check's. */}
       {!worker && privateAsked && checked && (
         <Checkbox
@@ -1051,7 +1052,6 @@ function SourceRegistration({
           }}
         />
       )}
-      {refusedChecks && <SourceChecklist lines={refusedChecks} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -1111,7 +1111,7 @@ export function CheckSourceDialog({
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {/* A github source's checklist, reached or refused. */}
-      {lines && <SourceChecklist lines={lines} />}
+      <SourceChecklist lines={lines} />
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

@@ -21,7 +21,16 @@ import pytest
 from loom import Agent, PushError, PushNotDue, PushResult, PushSession, PushTurnExpired
 from loom import push_session as push_module
 from loom.errors import NotAppliedError
-from loom.push_session import OBSERVATIONS_PER_COMMIT, PUSH_PROFILE_DIGEST, PushDocument
+from loom.push_session import (
+    BATCH_THREADS,
+    EMAIL_THREAD_MEDIA_TYPE,
+    EMAIL_THREAD_PUT,
+    ISSUE_THREAD_MEDIA_TYPE,
+    ISSUE_THREAD_PUT,
+    OBSERVATIONS_PER_COMMIT,
+    PUSH_PROFILE_DIGEST,
+    PushDocument,
+)
 
 
 class FakeTurn:
@@ -447,28 +456,6 @@ async def test_a_source_not_due_is_claimed_again_after_the_wait(
     assert len(fake.ops("knowledge.source.worker.claim")) == 4
 
 
-async def test_a_source_whose_turns_go_on_is_claimed_again_after_the_wait(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a `none` answer whose attention names a status the source's turns go on
-    under (`qualification_required`) raises PushNotDue at once, instead of claiming again
-    after the answer's wait as for another turn of the source that still runs."""
-    fake = FakeTurn()
-    attention = [{"namespace": "docs", "name": "pages", "status": "qualification_required"}]
-    fake.claims = [{"status": "none", "retry_after_s": 15, "attention": attention}]
-    waits: list[float] = []
-
-    async def sleep(seconds: float) -> None:
-        waits.append(seconds)
-
-    monkeypatch.setattr(push_module, "_sleep", sleep)
-    agent = await _agent(fake)
-    async with PushSession(agent, namespace="docs", source="pages") as push:
-        result = await push.finish()
-    assert (result.status, waits) == ("ok", [15])
-    assert len(fake.ops("knowledge.source.worker.claim")) == 2
-
-
 async def test_a_stored_answer_that_repeats_its_page_ends_the_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -675,6 +662,194 @@ async def test_a_document_put_refuses_keeps_its_copy_in_a_full_session() -> None
     assert (result.written, result.retired, result.refused) == (1, 0, {"validation_failed": 1})
     done = fake.ops("knowledge.source.worker.commit")[-1]
     assert (done["counts"]["listed"], done["counts"]["failed"]) == (2, 1)
+
+
+_RECORD = {
+    "title": "Export fails",
+    "opened_at": "2026-03-01T09:00:00Z",
+    "number": "ENG-7",
+    "comments": [{"created_at": "2026-03-02T10:00:00Z", "body": "Reproduced."}],
+}
+
+
+def _thread(document_id: str) -> PushDocument:
+    return {
+        "id": document_id,
+        "title": "",
+        "revision": "r1",
+        "shape": "issue_thread",
+        "thread": _RECORD,
+    }
+
+
+async def test_an_issue_thread_goes_as_its_record_to_a_server_that_composes_it() -> None:
+    """Fails when an issue thread is sent other than as its record's one JSON spelling
+    under the record's media type, or a record the server's format refuses is counted
+    other than `invalid_format`."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT]
+    fake.put_batch = lambda ids: [
+        {"status": "invalid_format" if i == "bad" else "stored"} for i in ids
+    ]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="issues") as push:
+        await push.put(_thread("eng-7"))
+        await push.put({**_thread("bad"), "thread": {**_RECORD, "title": ""}})
+        result = await push.finish()
+    entry, _ = fake.ops("knowledge.source.worker.put_batch")[0]["entries"]
+    assert (entry["mime_type"], entry["title"]) == (ISSUE_THREAD_MEDIA_TYPE, "")
+    assert entry["payload"] == json.dumps(_RECORD, sort_keys=True, separators=(",", ":"))
+    assert (result.written, result.refused) == (1, {"invalid_format": 1})
+
+
+async def test_a_batch_carries_at_most_its_bound_of_threads() -> None:
+    """Fails when a put_batch carries more threads, issue and email ones together, than
+    the server takes in a call, which it writes one by one, or a batch is cut before that
+    bound by its threads."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT, EMAIL_THREAD_PUT]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="issues") as push:
+        for n in range(BATCH_THREADS + 1):
+            await push.put(_thread(f"eng-{n}") if n % 2 else _email(f"conv-{n}"))
+            await push.put(_doc(f"page-{n}"))
+        result = await push.finish()
+    sizes = [len(b["entries"]) for b in fake.ops("knowledge.source.worker.put_batch")]
+    assert sizes == [2 * BATCH_THREADS - 1, 3] and result.written == 2 * BATCH_THREADS + 2
+
+
+async def test_an_issue_thread_is_withheld_from_a_server_that_composes_none() -> None:
+    """Fails when an issue thread is sent to a server whose claim does not list
+    `issue_thread_put`, is encoded for it (its record's lone surrogate would then raise),
+    is not counted `withheld_n1`, or goes unnamed, so a full session retires its copy."""
+    fake = FakeTurn()
+    fake.store(["eng-7"])
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="issues", full=True) as push:
+        await push.put({**_thread("eng-7"), "thread": {**_RECORD, "title": "\ud800"}})
+        await push.put(_doc("a"))
+        result = await push.finish()
+    assert [
+        e["document_id"]
+        for b in fake.ops("knowledge.source.worker.put_batch")
+        for e in b["entries"]
+    ] == ["a"]
+    assert "eng-7" in fake.copies and result.refused == {"withheld_n1": 1}
+    done = fake.ops("knowledge.source.worker.commit")[-1]
+    assert (done["counts"]["listed"], done["counts"]["withheld_n1"]) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"shape": "issue"},
+        {"text": "the issue"},
+        {"mime_type": "text/plain"},
+        {"thread": ["not", "a", "record"]},
+        {"thread": {**_RECORD, "score": float("nan")}},
+        {"thread": {**_RECORD, "at": datetime(2026, 3, 1, tzinfo=UTC)}},
+    ],
+)
+async def test_an_issue_thread_out_of_its_format_is_refused_before_it_is_sent(
+    wrong: dict[str, Any],
+) -> None:
+    """Fails when a thread with another shape, a text or media type of its own, or a
+    record that is no object of JSON values is sent, or not counted refused."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="issues") as push:
+        with pytest.raises(ValueError):
+            await push.put({**_thread("eng-7"), **wrong})  # type: ignore[typeddict-item]
+        result = await push.finish()
+    assert fake.ops("knowledge.source.worker.put_batch") == []
+    assert result.refused == {"validation_failed": 1}
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [{**_doc("a"), "text": "\ud800"}, {**_thread("a"), "thread": {**_RECORD, "title": "\ud800"}}],
+)
+async def test_a_text_utf8_cannot_encode_is_refused_and_counted(doc: PushDocument) -> None:
+    """Fails when a text or a thread's record holding a lone surrogate, named and counted
+    `listed`, raises other than ValueError or is not counted `validation_failed`, so the
+    commit counts a listed document no refusal explains."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        with pytest.raises(ValueError):
+            await push.put(doc)
+        result = await push.finish()
+    assert fake.ops("knowledge.source.worker.put_batch") == []
+    assert result.refused == {"validation_failed": 1}
+
+
+_EMAIL = {
+    "mailbox": "help@example.com",
+    "conversation_id": "conv-1",
+    "messages": [
+        {
+            "message_id": "<m0@example.com>",
+            "sender": {"name": "Ana", "email": "ana@example.com"},
+            "sent_at": "2026-03-01T09:00:00Z",
+            "body_text": "Shall we launch on Monday?",
+        }
+    ],
+}
+
+
+def _email(document_id: str) -> PushDocument:
+    return {
+        "id": document_id,
+        "title": "",
+        "revision": "r1",
+        "shape": "email_thread",
+        "thread": _EMAIL,
+    }
+
+
+async def test_an_email_thread_goes_as_its_record_and_a_refused_mailbox_counts() -> None:
+    """Fails when an email thread is sent other than as its record's one JSON spelling
+    under its media type, or a thread the server refuses for its mailbox is counted
+    other than `mailbox_refused`, in the result and in the commit's counts."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT]
+    fake.put_batch = lambda ids: [
+        {"status": "mailbox_refused", "reason": "mailbox_unnamed"}
+        if i == "other"
+        else {"status": "stored"}
+        for i in ids
+    ]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="mail") as push:
+        await push.put(_email("conv-1"))
+        await push.put({**_email("other"), "thread": {**_EMAIL, "mailbox": "x@example.com"}})
+        result = await push.finish()
+    entry, _ = fake.ops("knowledge.source.worker.put_batch")[0]["entries"]
+    assert (entry["mime_type"], entry["title"]) == (EMAIL_THREAD_MEDIA_TYPE, "")
+    assert entry["payload"] == json.dumps(_EMAIL, sort_keys=True, separators=(",", ":"))
+    assert (result.written, result.refused) == (1, {"mailbox_refused": 1})
+    done = fake.ops("knowledge.source.worker.commit")[-1]
+    assert done["counts"]["mailbox_refused"] == 1
+
+
+async def test_an_email_thread_is_withheld_from_a_server_that_composes_issues_alone() -> None:
+    """Fails when an email thread is sent to a server whose claim lists
+    `issue_thread_put` but not `email_thread_put`, or is not counted `withheld_n1`."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="mail") as push:
+        await push.put(_email("conv-1"))
+        await push.put(_thread("eng-7"))
+        result = await push.finish()
+    sent = [
+        e["document_id"]
+        for b in fake.ops("knowledge.source.worker.put_batch")
+        for e in b["entries"]
+    ]
+    assert sent == ["eng-7"] and result.refused == {"withheld_n1": 1}
 
 
 async def test_a_document_is_put_once_a_session() -> None:

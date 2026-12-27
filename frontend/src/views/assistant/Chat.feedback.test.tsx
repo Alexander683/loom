@@ -1,7 +1,7 @@
 // The thumbs under an Ask AI answer and the feedback dialog a thumbs-down opens. A label is
-// `POST /v1/assistant.feedback.submit` with the answer's run id (`run_id` in the completion
-// of the stream's `loom.done` event); the dialog's owner line reads `stewardship.get`. Ask again streams a new answer
-// from `/v1/assistant/chat/completions`.
+// `POST /v1/assistant.feedback.submit` with the answer's run id (`run_id` in the stream's
+// `loom.done` completion); the dialog's owner line reads `stewardship.get`. Ask again
+// streams a new answer from `/v1/assistant/chat/completions`.
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,12 +28,11 @@ const alice = { subject: "alice", org: "acme", scope: "-", user: "-" };
 const HELP = "https://loom.clickhouse.com/docs/features/dashboard#answer-feedback";
 const TO_ADMINS = "A note goes to this namespace's admins, with your name.";
 
-/** A completion whose run takes a label, as `loom.done` carries it. */
+/** The completion of an answer from a server that predates labels: its cost, time and run. */
+const plain: Completion = { costUsd: 0.0123, costStatus: "reported", durationMs: 900, runId: RUN };
+/** The completion of an answer whose run takes a label, with a note of up to 500 characters. */
 const ran = (over: Partial<Completion> = {}): Completion => ({
-  costUsd: null,
-  costStatus: "unknown",
-  durationMs: 0,
-  runId: RUN,
+  ...plain,
   feedbackRecorded: true,
   feedbackNoteChars: 500,
   ...over,
@@ -127,8 +126,9 @@ describe("the thumbs", () => {
       done({ id: "a" }),
       done({ id: "b", completion: undefined }),
       done({ id: "c", completion: ran({ feedbackRecorded: false, feedbackNoteChars: 0 }) }),
-      done({ id: "d", completion: { costUsd: null, costStatus: "unknown", durationMs: 0, runId: RUN } }),
+      done({ id: "d", completion: plain }),
       done({ id: "e", state: "answering" }),
+      done({ id: "f", completion: ran({ runId: undefined }) }),
     ]);
     expect(screen.getByRole("button", { name: "Good answer, answer 1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Bad answer, answer 1" })).toBeInTheDocument();
@@ -193,7 +193,11 @@ describe("the thumbs", () => {
     await act(async () => {
       event({ choices: [{ delta: { content: "On Thursdays." } }] });
       event({ object: "loom.citations", id: RUN2, choices: [], citations: [], support: "none" });
-      event({ object: "loom.done", id: RUN2, completion: { run_id: RUN2, duration_ms: 0, feedback_recorded: true } });
+      event({
+        object: "loom.done",
+        id: RUN2,
+        completion: { run_id: RUN2, duration_ms: 900, feedback_recorded: true, feedback_note_chars: 500 },
+      });
       stream.enqueue(enc.encode("data: [DONE]\n\n"));
       stream.close();
     });

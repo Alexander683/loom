@@ -2507,10 +2507,14 @@ async def test_a_read_before_the_reconcile_leaves_the_head_a_restored_clickhouse
     text = {"source_uri": late, "title": late, "content": "A text written before it."}
     refused = api.call("knowledge.upsert", **text)
     assert refused.status_code == 409, refused.text[:400]
+    detail = refused.json()["detail"]
+    assert detail["reason"] == "head_unpublished" and repr(late) in detail["message"], detail
     assert await d.unchanged()
     for named in (0, int(d.written["revision"])):
         guarded = api.ok("knowledge.upsert", **text, expected_revision=named)
         assert guarded["outcome"] == "conflict" and not guarded["written"], guarded
+        if named == 0:  # the revision a read serves: its note says a fresh read changes nothing
+            assert guarded["note"].startswith(f"Not written: {late} has a newer version"), guarded
         assert await d.unchanged()
 
     rc = await _reconcile_clickhouse(d.point, stores, d.org)
@@ -2545,6 +2549,7 @@ async def test_a_delete_before_the_reconcile_is_refused_and_leaves_the_head_a_re
 
     refused = api.call(op, **named)
     assert refused.status_code == 409, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     assert await d.unchanged()
     if op == "knowledge.delete":
         guarded = api.ok(op, **named, expected_revision=int(d.written["revision"]))
@@ -2586,6 +2591,7 @@ async def test_a_delete_before_the_reconcile_is_refused_over_the_older_row_a_res
     assert api.live(late) == (row == "live")
     refused = api.call(op, **named)
     assert refused.status_code == 409, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     assert await d.unchanged()
     if op == "knowledge.delete":
         guarded = api.ok(op, **named, expected_revision=int(d.written["revision"]))
@@ -2806,6 +2812,7 @@ async def test_a_list_delete_before_the_reconcile_retires_no_chunk_beside_a_head
     assert await live_chunks() == stored
     refused = api.call("knowledge.bulk_delete", source_uris=[late, bare])
     assert refused.status_code == 409, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     recorded = _outbox_rows(ch_client, refused.headers["X-Request-Id"])
     assert (await live_chunks(), recorded) == (stored, [])
     assert await d.unchanged()
@@ -2835,6 +2842,7 @@ async def _purged_then_restored(
     text_written_again: bool = False,
     written_since_the_purge: str = "",
     before_the_restore: Any = None,
+    published_copies: bool = False,
 ) -> tuple[Any, str, str, str, datetime, tuple[Any, int]]:
     """(admin, org, namespace, address, point, head and count): a Postgres restore drill
     of one org, to a point before its one document was removed for privacy and purged.
@@ -2845,7 +2853,9 @@ async def _purged_then_restored(
     restore brings back carries the earlier one. With `written_since_the_purge`, a
     document of that text was written at the address after the purge: ClickHouse holds
     its row, above the head the restore brings back. `before_the_restore` is awaited with
-    the point once the purge and that write are done, before the rows are put back."""
+    the point once the purge and that write are done, before the rows are put back. With
+    `published_copies` the restore brings the published copy of the head's version back
+    too, which holds its text."""
     from server.core import pg
     from tests.integration.test_erasure_legal_holds import _admin, _rows
 
@@ -2853,6 +2863,8 @@ async def _purged_then_restored(
     ns, uri = f"rr-{tag}", f"doc://removed-{tag}.md"
     # The restore puts the org's document count back with its heads.
     tables = (*_PG_TABLES, "org_usage_counts")
+    if published_copies:
+        tables = (*tables, "knowledge_published")
     api = _admin(control_plane_url, mint_test_token, org, ns)
     api.add(uri)
     owed = await pg.fetchval(
@@ -3436,6 +3448,101 @@ async def test_a_publication_parks_the_delivery_of_a_document_whose_removal_read
     assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
     got = api.ok("knowledge.get", source_uri=live)
     assert got["found"] and got["content"] == written["content"]
+
+
+@pytest.mark.parametrize("head", [_NAMED, _EARLIER_TEXT])
+async def test_a_read_serves_no_owed_head_of_a_document_whose_removal_reads_purged(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    head: str,
+) -> None:
+    """The head of a document whose privacy removal record reads `purged`, still owed to
+    ClickHouse, which holds no row of its address, beside a live document of the
+    namespace. The head carries the id the record names or the id of an earlier text,
+    and its delivery holds its text. `knowledge.get` of the address answers no document,
+    a metadata edit 404, and a delete, a delete of both addresses and a text write 409;
+    a delete or a text write that names a revision answers `conflict`. After each,
+    ClickHouse holds no row of the address, Postgres holds the head, its delivery, its
+    content key and the org's document count as they were, and the live document reads
+    as written. The reconcile of a Postgres restore, with `--apply`, then deletes the
+    head and its delivery, and a text write of the address is stored. Fails when a read
+    serves the head, or a request stores a row built from it."""
+    from tests.integration.test_erasure_legal_holds import _rows
+
+    api, org, ns, uri, point, _ = await _purged_then_restored(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        "restorepurgedread",
+        text_written_again=head == _EARLIER_TEXT,
+        published_copies=True,
+    )
+    live = "doc://made-up/two"
+    api.add(live)
+    written = api.ok("knowledge.get", source_uri=live)
+    assert written["found"]
+    await _owed_and_due(org, ns, uri)
+    before = await _head_and_count(org, ns, uri)
+    held = await _source_rows(org, ns, uri)
+    assert before[0] is not None and before[1] == 2
+    assert (held["knowledge_heads"], held["knowledge_deliveries"]) == (1, 1)
+    (delivery,) = await _deliveries(org, ns, uri)
+    assert not delivery[0]  # owed: due, or parked by a publication
+
+    text = {"source_uri": uri, "title": uri, "content": "A text written over it."}
+    revision = int(before[0][1])
+    # Each call, and the fields of its answer the case reads.
+    calls: list[tuple[str, dict[str, Any], tuple[str, ...]]] = [
+        ("knowledge.get", {"source_uri": uri}, ("found",)),
+        ("knowledge.update_metadata", {"source_uri": uri, "description": "edited"}, ()),
+        ("knowledge.delete", {"source_uri": uri}, ()),
+        (
+            "knowledge.delete",
+            {"source_uri": uri, "expected_revision": revision},
+            ("outcome", "deleted"),
+        ),
+        ("knowledge.bulk_delete", {"source_uris": [uri, live]}, ()),
+        ("knowledge.upsert", text, ()),
+        ("knowledge.upsert", {**text, "expected_revision": 0}, ("outcome", "written")),
+    ]
+    answered = []
+    for op, body, fields in calls:
+        got = api.call(op, **body)
+        answered.append(
+            (
+                op,
+                got.status_code,
+                {f: got.json().get(f) for f in fields},
+                _rows(ch_client, "loom.documents", org, ns, uri),
+                await _head_and_count(org, ns, uri) == before,
+                await _source_rows(org, ns, uri) == held,
+                api.live(live),
+            )
+        )
+    # No row of the address in ClickHouse; the head, the count, the delivery and the
+    # key as they were; the document beside it live.
+    unchanged = (0, True, True, True)
+    assert answered == [
+        ("knowledge.get", 200, {"found": False}, *unchanged),
+        ("knowledge.update_metadata", 404, {}, *unchanged),
+        ("knowledge.delete", 409, {}, *unchanged),
+        ("knowledge.delete", 200, {"outcome": "conflict", "deleted": False}, *unchanged),
+        ("knowledge.bulk_delete", 409, {}, *unchanged),
+        ("knowledge.upsert", 409, {}, *unchanged),
+        ("knowledge.upsert", 200, {"outcome": "conflict", "written": False}, *unchanged),
+    ]
+    assert _rows(ch_client, "loom.document_removals", org, ns, live) == 0
+    got = api.ok("knowledge.get", source_uri=live)
+    assert got["found"] and got["content"] == written["content"]
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    left = await _source_rows(org, ns, uri)
+    assert (left["knowledge_heads"], left["knowledge_deliveries"]) == (0, 0)
+    assert api.ok("knowledge.upsert", **text)["written"]
+    got = api.ok("knowledge.get", source_uri=uri)
+    assert got["found"] and got["content"] == text["content"]
 
 
 _THE_RETRY = "the retry statement of the Postgres page"
@@ -5623,6 +5730,172 @@ async def test_a_postgres_restore_lists_an_erasure_abandoned_since_the_point_and
     assert await _resume_erasure(o.org, listed) == 0
     assert ledger_row()[0] == "completed"
     assert await drill.named() == 0
+
+
+async def test_the_open_erasures_of_the_postgres_ledger_are_those_unfinished_or_abandoned_since_the_point_that_the_worker_resumes(
+    stores: Any,
+) -> None:
+    """Of eight erasures of one org, the open ones of a ClickHouse restored to a point half
+    a second past a whole second are the unfinished one and those abandoned from that
+    whole second on that were requested within the days the recovery worker resumes,
+    oldest request first: a user's requested seven days before the run is among them. A
+    session's requested then and abandoned after the point is not, and the ledger's list
+    of the abandoned ones the worker no longer resumes answers it alone. A completed one
+    and one abandoned before that second are in neither, and `completed_since` answers
+    the one completed after."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    org = unique_org("open")
+    second = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    point = second + timedelta(milliseconds=500)
+    marks: dict[str, tuple[Any, timedelta]] = {
+        "abandoned after the point": (pg_ledger.abandon, timedelta(seconds=5)),
+        "abandoned in the second of the point": (pg_ledger.abandon, timedelta(0)),
+        "abandoned before the point": (pg_ledger.abandon, -timedelta(seconds=1)),
+        "open": (None, timedelta(0)),
+        "completed after the point": (pg_ledger.complete, timedelta(seconds=5)),
+        "completed before the point": (pg_ledger.complete, -timedelta(seconds=1)),
+    }
+    names: dict[str, str] = {}
+    try:
+        for n, (name, (mark, after)) in enumerate(marks.items()):
+            erasure_id = str(uuid.uuid4())
+            names[erasure_id] = name
+            await pg_ledger.record(
+                {
+                    "org": org,
+                    "id": erasure_id,
+                    "scope_type": "user_id",
+                    "scope_value": "u1",
+                    # Requested in the order listed, a minute apart, before the point.
+                    "requested_at": second - timedelta(minutes=len(marks) - n),
+                }
+            )
+            if mark is not None:
+                await mark(org, erasure_id, second + after)
+        # Two requested seven days before the run and abandoned after the point: the
+        # recovery worker resumes a user's for 89 days and a session's for six.
+        session = json.dumps({"namespace": "a", "session_id": "s1"})
+        week_old = {"a user's": ("user_id", "u2"), "a session's": ("session", session)}
+        for name, (scope_type, scope_value) in week_old.items():
+            erasure_id = str(uuid.uuid4())
+            names[erasure_id] = f"{name}, requested a week ago, abandoned after the point"
+            await pg_ledger.record(
+                {
+                    "org": org,
+                    "id": erasure_id,
+                    "scope_type": scope_type,
+                    "scope_value": scope_value,
+                    "requested_at": datetime.now(UTC) - timedelta(days=7),
+                }
+            )
+            await pg_ledger.abandon(org, erasure_id, second + timedelta(seconds=5))
+
+        def named(entries: list[dict[str, Any]]) -> list[str]:
+            return [names[str(e["id"])] for e in entries if e["org"] == org]
+
+        assert named(await pg_ledger.still_open(point)) == [
+            "a user's, requested a week ago, abandoned after the point",
+            "abandoned after the point",
+            "abandoned in the second of the point",
+            "open",
+        ]
+        assert named(await pg_ledger.abandoned_past_recovery(point)) == [
+            "a session's, requested a week ago, abandoned after the point"
+        ]
+        assert named(await pg_ledger.completed_since(point)) == ["completed after the point"]
+    finally:
+        await pg.execute("DELETE FROM loom.erasure_ledger WHERE org = $1", org)
+
+
+async def test_a_clickhouse_restore_requeues_an_erasure_abandoned_since_the_point_and_a_recovery_pass_completes_it(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """A user's erasure is registered after the copy and its Postgres ledger row is marked
+    abandoned (out of attempts); ClickHouse is put back and holds no ledger row of it. The
+    reconcile leaves the erasure to the recovery worker: ClickHouse's row reads
+    `in_progress` under the worker's actor and the Postgres row reads open. The worker's
+    pass on that row completes it: no row of the org holds the user's text and the
+    Postgres row reads completed. A session erasure of the org abandoned after the point
+    and requested seven days before the run is not requeued: ClickHouse holds no row of
+    it and its Postgres row reads abandoned."""
+    from server.core import pg
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app.saga import RECOVERY_WORKER_ACTOR, begin_erasure
+    from server.erasure.store import ledger as erasure_ledger
+    from server.erasure.store import pg_ledger
+    from server.erasure.workers import recovery
+
+    o = _Org(control_plane_url, mint_test_token)
+    await o.set("u1", "k1", f"alpha: {_SECRET}")
+    await _settled(o.org)
+    backup = _ch_copy(ch_client, o.org, _CH_TABLES)
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before everything below, at a second's grain
+    # Registered in this process, no step run: the row an abandonment leaves in Postgres.
+    request = ErasureRequestInput(
+        org=o.org, scope_type="user_id", scope_value="u1", requester="drill"
+    )
+    _input, _row, erasure_id, _now = await begin_erasure(request)
+    await pg_ledger.abandon(o.org, erasure_id, datetime.now(UTC))
+    # A session erasure the recovery worker resumes no longer: its ledger row alone,
+    # requested seven days before the run and abandoned after the point.
+    older = str(uuid.uuid4())
+    await pg_ledger.record(
+        {
+            "org": o.org,
+            "id": older,
+            "scope_type": "session",
+            "scope_value": json.dumps({"namespace": "a", "session_id": "s1"}),
+            "requested_at": datetime.now(UTC) - timedelta(days=7),
+        }
+    )
+    await pg_ledger.abandon(o.org, older, datetime.now(UTC))
+
+    async def marks(of: str = erasure_id) -> tuple[bool, bool]:
+        """Whether the Postgres ledger row reads abandoned, and completed."""
+        row = await pg.fetchrow(
+            "SELECT abandoned_at, completed_at FROM loom.erasure_ledger WHERE org = $1 AND id = $2",
+            o.org,
+            uuid.UUID(of),
+        )
+        return row["abandoned_at"] is not None, row["completed_at"] is not None
+
+    def ledger_rows(of: str = erasure_id) -> list[tuple[str, str]]:
+        return ch_client.query(
+            "SELECT toString(status), actor FROM loom.erasure_requests FINAL "
+            "WHERE org = {o:String} AND id = {id:UUID}",
+            settings=_SEQUENTIAL,
+            parameters={"o": o.org, "id": of},
+        ).result_rows
+
+    assert await marks() == await marks(older) == (True, False)
+    _ch_put_back(ch_client, o.org, backup)
+    assert ledger_rows() == [] and _ch_text(ch_client, o.org, _SECRET) > 0
+
+    rc = await _reconcile_clickhouse(point, stores, o.org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    assert ledger_rows() == [("in_progress", RECOVERY_WORKER_ACTOR)]
+    assert await marks() == (False, False)
+    assert ledger_rows(older) == [] and await marks(older) == (True, False)
+    await pg.execute(
+        "DELETE FROM loom.erasure_ledger WHERE org = $1 AND id = $2", o.org, uuid.UUID(older)
+    )
+
+    # The worker resumes a row whose last checkpoint is older than its threshold.
+    async def stuck() -> list[Any]:
+        rows = await erasure_ledger.list_stuck_in_progress(
+            stale_threshold_seconds=0, max_attempts=5, batch_size=100_000, ch=stores
+        )
+        return [r for r in rows if str(r["id"]) == erasure_id]
+
+    (row,) = await eventually(stuck, description="the requeued erasure's row past the threshold")
+    result = recovery.RecoveryResult()
+    assert await recovery._recover_one(row=row, cfg=recovery.RecoveryConfig(), result=result)
+    assert (result.completed, result.errors) == (1, [])
+    assert _ch_text(ch_client, o.org, _SECRET) == 0
+    assert await marks() == (False, True)
 
 
 async def test_a_reconcile_cut_off_at_a_group_removal_is_run_again(

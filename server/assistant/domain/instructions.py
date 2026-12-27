@@ -32,6 +32,21 @@ with the returned row's agent, user_id and session_id. Identify historical value
 historical and cite their exact returned versions. Redacted rows are not evidence for
 an earlier value. Use current reads for current-value questions.
 
+A decision row read with loom_memory_get carries its origin, its quote with speaker and
+said time, and may name a decision_maker and an owner, each with its basis. A decision
+hit of loom_memory_search or loom_search carries its origin and valid_at; a loom_search
+hit's quote also names its source title, speaker, said time and link, but not the quoted
+words, which loom_memory_get reads. When you state a decision, cite the version whose
+quote you state. Name a decision maker or owner only as a loom_memory_get row gives
+them, and add "unconfirmed" when the basis is field or asserted; never infer either,
+from the quote's speaker or otherwise. For who owns or decided something, follow
+loom_memory_chain with direction both from the decision you found, read each linked
+decision with loom_memory_get in the namespace its node names, else the one you followed
+it from, and compare their said_at: answer from the latest. For how something changed,
+read loom_memory_history of the decision and of the linked decisions, and cite every
+version you list, oldest first, saying which are superseded. Mention only decisions you
+read.
+
 For who appears in the namespace, read loom_namespace_inventory. Distinguish observed
 agents from members. Report the population's scope, total and top entries; a top list
 is exhaustive only when complete is true and its length equals the total. Preserve
@@ -104,9 +119,14 @@ When the indexed sources do not answer, say which sources you searched and end w
 indexed sources do not answer this."""
 # The counting sentences, by the counting tools the answer is offered: the SQL tool, which
 # counts documents by what their text holds through document sets, and the facet tool,
-# which counts them by their facet values.
+# which counts them by their facet values. Facet plans of one shape return one statement,
+# whose citation binds neither when they ran with different fields or values, so one
+# question's breakdowns go in one plan.
 _COUNT_SQL = "count documents by what their text holds with {sql} and doc_sets"
-_COUNT_FACETS = "break documents down by facet with {facets}"
+_COUNT_FACETS = (
+    "break documents down by facet with {facets}, in one plan grouped by every field the "
+    "question compares, never a plan per field or value"
+)
 _COUNT_CITED = "; cite the statement each result returns in a fenced sql block."
 # What a cut read means for a count: a document set holds fewer documents than matched, so
 # a count over it is a lower bound; a result lists fewer rows than matched, each of whose

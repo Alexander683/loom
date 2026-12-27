@@ -14,9 +14,18 @@ from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 
-from server.assistant.domain import context, live_cites
+from server.assistant.app import sink
+from server.assistant.app.charts import CHART_TOOL
+from server.assistant.domain import budgets, context, live_cites
 from server.assistant.domain.budgets import WRAPPED_UP_CODE, WRAPPED_UP_TEXT
-from server.assistant.domain.recoverable import PAGE_EXPIRED_CODE, Recoverable, classify
+from server.assistant.domain.live_cites import LIVE_OP
+from server.assistant.domain.recoverable import (
+    PAGE_EXPIRED_CODE,
+    Recoverable,
+    classify,
+    handle_expired,
+    load_refusal,
+)
 from server.assistant.domain.repeat import (
     WIDEN_FIELD,
     hit_ids,
@@ -26,6 +35,7 @@ from server.assistant.domain.repeat import (
     widen_key,
 )
 from server.assistant.domain.searched import page_handle
+from server.auth import audience_label, reach
 from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import (
@@ -35,16 +45,15 @@ from server.core.errors import (
     RateLimitedError,
     error_class,
 )
-from server.core.read_envelope import RESUME_ARGS
+from server.core.read_envelope import RESUME_ARGS, LegCoverage
 from server.identity.domain.read_scope import keeps_audience
 from server.live.api.models import LiveCallIn
 from server.live.app.query import parse_address
-from server.live.domain.model import Operation as LiveOperation
 from server.llm import endpoint_posture
 from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
 from server.observability.cost_accumulator import CostWatch, watch_costs
-from server.operations.base import Operation
+from server.operations.base import Operation, nested_unmarked
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -104,34 +113,28 @@ _CODE_SET = frozenset({"namespace", "lesson_namespaces", "token_budget"})
 # most the MCP transport adds after fitting: ignored_args, request_id, a degraded note.
 RESULT_HEADROOM_CHARS: Final = 512
 
-# The live op, whose calls each count as one tool call of the answer.
-LIVE_OP: Final = "live.query"
 # The read of a page of an earlier call's stored result that a cut live result's `next`
 # names, in place of calls: accepted as it is sent and never offered, as `_CONTINUED` is.
 _LIVE_PAGE: Final = frozenset({"handle", "offset", "limit", "format"})
 # The input the host sets on every live request that runs calls: how long it may wait.
 _LIVE_DEADLINE: Final = "deadline_ms"
 # The keys of an ad hoc statement on a live source: an answer runs approved operations
-# only, so a call carrying one is refused before the rest of its keys are checked.
+# only, so a call carrying one is refused before the rest of its keys are checked, and
+# the call the model is offered holds none of them (`_named_calls`).
 _AD_HOC_KEYS: Final = frozenset({"source", "sql", "promql"})
 _CALL_KEYS: Final = frozenset(LiveCallIn.model_fields)
-# not a setting: the time kept back before the answer's end for its closing model turn,
-# which a live request never waits into
-LIVE_CLOSING_RESERVE_MS: Final = 15_000
-# not a setting: the least time worth sending a live call in, after that reserve; with
-# less left, the call is refused
+# What the model reads of one call of `live.query`, in place of `LiveCallIn`'s own
+# description, which names the ad hoc statements an answer never runs.
+_NAMED_CALL: Final = (
+    "One call of an approved operation: its `op`, <namespace>/<live source>/<operation>, "
+    "and its typed `params`."
+)
+# not a setting: the least time worth sending a live call in, before the answer's
+# wrap-up threshold; with less left, the call is refused
 LIVE_MIN_DEADLINE_MS: Final = 1000
-# A whole live request refused for load or availability: the model is told and answers
-# without it, as from a partial read. Any other op's refusal ends the answer. A 429 (the
-# live plane's rate limit, or the server's own admission, `SERVER_BUSY`) comes back as an
-# `isError` result and a 503 as a JSON-RPC error, each with its code and retry hint in its
-# body (`server.transport.mcp_refusals`).
-_LIVE_REFUSALS: Final = {
-    "RATE_LIMITED": "live operations are rate limited: answer without them, or say when",
-    "SERVER_BUSY": "the server is busy: answer without live operations, or say when",
-    "OVERLOADED": "live operations are overloaded: answer without them",
-    "BACKEND_UNAVAILABLE": "live operations are unavailable: answer without them",
-}
+# The refusal of a chart declaration past the tool budget, uncounted: it spends nothing,
+# so it never ends the answer as an op call past the budget does.
+_NO_CALLS_LEFT: Final = Recoverable("TOOL_BUDGET", "the answer has no tool calls left")
 
 
 def set_app(app: Any) -> None:
@@ -153,6 +156,16 @@ class Receipt:
     # call (`endpoint_posture.watch_quotes`).
     quoted: frozenset[tuple[str, str]] = frozenset()
     quoted_records: frozenset[endpoint_posture.RecordKind] = frozenset()
+    # How many items of the result its answer's audience may not read
+    # (`sink.withheld_items`): above zero, `result` is `withheld_result`'s and nothing the
+    # call answered reached the model.
+    withheld: int = 0
+
+
+def withheld_result(withheld: int) -> dict[str, Any]:
+    """What the model and the receipt read of a result withheld for the answer's audience:
+    how many of its items the audience may not read, and none of its content."""
+    return {"withheld_for_audience": withheld}
 
 
 # What became of a call: it answered (`ok`), was refused in a way the model can correct
@@ -165,8 +178,9 @@ CallOutcome = Literal["ok", "recoverable", "repeat", "wrapped_up"]
 class CallRecord:
     """One tool call of an answer: its id, its op and arguments (as sent, or as asked for
     a call that was not sent), who asked for it, its outcome, the result the model is
-    shown, a recoverable refusal's code, how long it ran, what it cost, and the receipt of
-    a call that answered."""
+    shown, a recoverable refusal's code, how long it ran, what it cost, the receipt of a
+    call that answered, and the coverage leg a refusal marks with no receipt to hold it (a
+    live request refused for load, `Recoverable.leg`)."""
 
     call_id: str
     op: str
@@ -178,6 +192,7 @@ class CallRecord:
     duration_ms: int = 0
     cost_usd: float = 0.0
     receipt: Receipt | None = None
+    leg: LegCoverage | None = None
 
 
 class Sent(NamedTuple):
@@ -224,6 +239,9 @@ class Refusal:
 
 # What a tool answers a request with: its structured result, or its refusal.
 Reply = dict[str, Any] | Refusal
+# A tool's reply with its result's label (`_meta.ifc`); None for a refusal or for a
+# result that serves no labelled item, as any result of an op that labels none.
+LabelledReply = tuple[Reply, dict[str, Any] | None]
 
 
 def _refused_under_audience(op: Operation) -> bool:
@@ -243,23 +261,29 @@ class Tools:
         run_id: str,
         members: tuple[str, ...] = (),
         *,
-        narrowed: bool = False,
+        destination: reach.Audience = reach.SELF,
         repeat_results: bool = False,
         ends: float = math.inf,
-        live_operations: Mapping[str, LiveOperation] | None = None,
+        live: bool | None = None,
     ) -> None:
-        """`narrowed`: the answer's token is bound to a narrowed audience. `ends`: the
-        loop time the answer is cut at. `live_operations`: the approved operations
-        `live.query`'s description lists, by address."""
+        """`destination`: the audience the answer's token is bound to, spelled as the
+        token carries it, when it narrows what the asker reads; `reach.SELF` for an answer
+        to its asker alone. A result it may not read is withheld (`dispatch`). `ends`: the
+        loop time the answer is cut at. `live`: the request's `live` option, which every
+        `search.query` call carries when it is set."""
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
         # The answer's set, the home namespace first: what its token reads.
         self.members = members or (namespace,)
-        self.narrowed = narrowed
+        self.destination = destination
+        self.narrowed = destination.kind != "self"
         # Whether a repeat carries the result it repeats: where the provider may clear old
         # tool results from its context, the model may no longer see it.
         self.repeat_results = repeat_results
         self.ends = ends
-        self.live_operations = live_operations or {}
+        self.live = live
+        # Each offered live operation's title, by address, which its calls carry: set
+        # with the offer, from the answer's catalogue (`agent._mode`).
+        self.live_titles: dict[str, str] = {}
         # The model is not handed a tool that always refuses: SQL without a ClickHouse
         # user per statement to run it as, or an op the audience's gate refuses.
         sql = settings.ch_users_per_statement()
@@ -268,10 +292,11 @@ class Tools:
             op.mcp_tool_name: op
             for op in ops
             if (sql or op.name != "insights.query")
-            and not (narrowed and _refused_under_audience(op))
+            and not (self.narrowed and _refused_under_audience(op))
         }
         self._tool_names = {op.name: op.mcp_tool_name for op in ops}
-        # Every call in call order, and the receipts of those that answered.
+        # Every call in the order it ran, a turn's chart declarations after its op calls,
+        # and the receipts of those that answered.
         self.calls: list[CallRecord] = []
         self.receipts: list[Receipt] = []
         # The calls the tool budget counts: those sent, each call of a live request, and a
@@ -281,13 +306,18 @@ class Tools:
         # from the moment its call passes its checks; a call the op refused as the model
         # can correct holds its `repeat.sent_key` instead.
         self.seen: dict[str, Sent] = {}
+        # The repeat keys of the chart declarations refused since the answer last held a
+        # new query result (`hold_refusal`, `recheck`).
+        self.refusals: list[str] = []
         # Each page handle a reply's `cut.next` named, mapped to the key of the search it
         # continues: a page call carries no filters to key that search by. A live call's
         # handle maps to the key of the request that stored it.
         self.pages: dict[str, str] = {}
         # Each live handle, mapped to the `cite` marker of the call whose rest it stores.
-        self.live_cites: dict[str, str] = {}
-        # The signature of each call a reply's `cut.next` named (`_next_calls`).
+        self.handle_cites: dict[str, str] = {}
+        # The signature of each call a reply named to read on (`_next_calls`): its
+        # `cut.next`, a live call's own included, its graph's and each graph node's. Such a
+        # call may name an input outside the tool's bounded schema.
         self.handed: set[str] = set()
         # Each widenable search without its width, mapped to the widest call of it.
         self.widths: dict[str, Widest] = {}
@@ -297,6 +327,12 @@ class Tools:
     def name_of(self, op: str) -> str:
         """The tool name an assistant op is called by, as the MCP listing names it."""
         return self._tool_names[op]
+
+    def counts(self, name: str, args: Mapping[str, Any]) -> int:
+        """The tool calls a call of tool `name` with `args` counts once it is sent: one per
+        call of a live request (`_counted`), else one."""
+        op = self.operations.get(name)
+        return _counted(args) if op is not None and op.name == LIVE_OP else 1
 
     def inputs(self, op: Operation) -> frozenset[str]:
         """What a call of `op` may name: its `ASSISTANT_OP_INPUTS` row, else the shared
@@ -314,10 +350,13 @@ class Tools:
         """The arguments a call of `op` carries whatever the model sent: the op's own, and
         on a search of the set the whole set, so that one call reads all of it
         (`search.query` reads only the names it lists; `knowledge.search` reads its home
-        `namespace` once, listed or not)."""
+        `namespace` once, listed or not), and on `search.query` the request's `live`
+        option when it is set, which decides whether it reads live sources too."""
         out = dict(ASSISTANT_FORCED_ARGS.get(op, {}))
         if op in ASSISTANT_SET_SEARCH_OPS and len(self.members) > 1:
             out["namespaces"] = list(self.members)
+        if op == "search.query" and self.live is not None:
+            out["live"] = self.live
         return out
 
     def _hidden(self, op: str) -> set[str]:
@@ -375,18 +414,16 @@ class Tools:
                 for k in schema.get("required", [])
                 if k in schema["properties"] and k != "namespace"
             ]
-            if "$defs" in schema:
-                schema["$defs"] = _unmarked(schema["$defs"])
+            schema = nested_unmarked(schema)
+            if op.name == LIVE_OP:
+                schema["$defs"] = _named_calls(schema["$defs"])
             tools.append(
                 {
                     "type": "function",
                     "function": {
                         "name": name,
                         "description": (
-                            context.live_description(
-                                self.live_operations,
-                                context_bytes=settings.assistant_max_context_bytes,
-                            )
+                            context.LIVE_DESCRIPTION
                             if op.name == LIVE_OP
                             else context.description(op.name, over_a_set=len(self.members) > 1)
                         ),
@@ -419,7 +456,10 @@ class Tools:
         call's id (`_repeat_of`), uncounted; past the tool budget the answer ends; a live
         request is then checked before it is sent (`_live_refusal`). A call that passes
         holds its repeat key and is counted, a live request once per call. Returns the call
-        to send, or the record of one that is not sent."""
+        to send, or the record of one that is not sent. A chart declaration is checked as
+        `_declaration` says."""
+        if name == CHART_TOOL:
+            return self._declaration(CallRecord(call_id, name, raw, origin, "ok"))
         op = self.operations.get(name)
         if op is None:
             raise AssistantUpstreamError(
@@ -513,6 +553,38 @@ class Tools:
         self.calls_used += counted
         return Prepared(record, name, key, search, timing=timing)
 
+    def _declaration(self, record: CallRecord) -> Prepared | CallRecord:
+        """A chart declaration (`charts.CHART_TOOL`) checked: it calls no op and spends
+        nothing, so no scope, schema or wrap-up check applies, and past the tool budget it
+        is refused unrun and uncounted (`_NO_CALLS_LEFT`), never ending the answer. As an
+        op call, a repeat of an identical one is answered with that call's id, uncounted;
+        any other is counted. The host runs it, never `dispatch`, and holds the key of one
+        it refused only until the answer holds a new query result (`hold_refusal`)."""
+        key = repeat_key(record.op, record.arguments)
+        if (first := self.seen.get(key)) is not None:
+            record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
+            return record
+        if self.calls_used >= settings.assistant_max_tool_calls:
+            metrics.record_assistant_recoverable(_NO_CALLS_LEFT.code)
+            return _refused(record, "recoverable", _NO_CALLS_LEFT)
+        self.seen[key] = Sent(record.call_id, key)
+        self.calls_used += 1
+        return Prepared(record, record.op, key, key)
+
+    def hold_refusal(self, p: Prepared) -> None:
+        """Hold a refused declaration's repeat key until `recheck`: until then the same
+        declaration sent again repeats its refusal, uncounted, as nothing it is checked
+        against has changed."""
+        self.refusals.append(p.key)
+
+    def recheck(self) -> None:
+        """Free the repeat keys of the declarations refused so far, so each one sent again
+        is checked again and counted: the answer holds a new query result, which may be
+        what it names or change the rows it names."""
+        for key in self.refusals:
+            self.seen.pop(key, None)
+        self.refusals.clear()
+
     def _live_checked(
         self, record: CallRecord, args: dict[str, Any], key: str
     ) -> tuple[int, dict[str, int]] | CallRecord:
@@ -532,12 +604,15 @@ class Tools:
         return _counted(args), timing
 
     def _live_time_ms(self) -> int | None:
-        """The time a live request may use: what is left before the answer ends, less the
-        closing turn's reserve; None for an answer with no end."""
+        """The time a live request may use: what is left before the answer's wrap-up
+        threshold, `assistant_wrap_up_share` of its time budget (`agent._projection`),
+        past which it is asked to answer from what it holds; None for an answer with no
+        end."""
         if math.isinf(self.ends):
             return None
-        left = (self.ends - asyncio.get_running_loop().time()) * 1000
-        return int(left) - LIVE_CLOSING_RESERVE_MS
+        now = asyncio.get_running_loop().time()
+        spent = budgets.time_spent(self.ends, now, settings.assistant_answer_ttl_s)
+        return int(spent.left(settings.assistant_wrap_up_share) * 1000)
 
     def _live_refusal(self, args: Mapping[str, Any], left_ms: int | None) -> Recoverable | None:
         """Why a `live.query` request is refused before it is sent, as the model reads it,
@@ -586,15 +661,19 @@ class Tools:
         """A live request's result as its receipt and the model read it: each call that
         answered takes its `cite` marker, after the result bounds, which hold the result as
         it came, so the receipt and the model read the same marked calls; a page read's
-        calls take the marker of the call whose stored rows they read. Each handle a call
-        names is kept with the request that stored it, `search`, which its expiry frees to
-        run again (`dispatch`)."""
-        result = live_cites.annotate(result, paged=self.live_cites.get(_live_handle(args), ""))
+        calls take the marker of the call whose stored rows they read, and a call of an
+        offered operation its title. Each handle a call names is kept with the request
+        that stored it, `search`, which its expiry frees to run again (`dispatch`), and
+        each call's own `cut.next`, a page read or a capped reduction's wider plan, is sent
+        with every argument it carries, as a reply's is (`handed`)."""
+        paged = self.handle_cites.get(_live_handle(args), "")
+        result = live_cites.annotate(result, self.live_titles, paged=paged)
         for call in live_cites.calls(result):
+            self.handed.update(_next_calls(call))
             if named := live_cites.handle_id(call):
                 self.pages.setdefault(named, search)
                 if cite := call.get("cite"):
-                    self.live_cites.setdefault(named, cite)
+                    self.handle_cites.setdefault(named, cite)
         return result
 
     def _repeat_of(self, call_id: str) -> dict[str, Any]:
@@ -610,22 +689,24 @@ class Tools:
     async def dispatch(self, p: Prepared) -> CallRecord:
         """Send a prepared call and fill its record: a receipt of what it answered, or a
         recoverable refusal, either of which ends its send (`Prepared.ended`). A whole live
-        request refused for load is recoverable too, and the same request may be sent
-        again (`_load_refusal`). Any other refusal ends the answer (`_ending`)."""
+        request refused for load is recoverable too (`recoverable.load_refusal`): its
+        record holds the `live` leg it marks, and the same request may be sent again. Any
+        other refusal ends the answer (`_ending`)."""
         record, started = p.record, time.monotonic()
         live = record.op == LIVE_OP
 
         # The tool's cost and its waits on model providers are the answer's too.
-        async def requested() -> tuple[Reply, CostWatch, endpoint_posture.Quotes]:
+        async def requested() -> tuple[LabelledReply, CostWatch, endpoint_posture.Quotes, set[str]]:
             with (
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
                 endpoint_posture.watch_quotes() as quoted,
+                audience_label.watch_refined_labelled() as labelled,
             ):
-                reply = await self._request(p.tool, {**record.arguments, **p.timing})
-            return reply, watch, quoted
+                answered = await self._request(p.tool, {**record.arguments, **p.timing})
+            return answered, watch, quoted, labelled
 
-        reply, watch, quoted = await _isolated(requested())
+        (reply, ifc), watch, quoted, labelled = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
@@ -633,15 +714,14 @@ class Tools:
         record.duration_ms = int((time.monotonic() - started) * 1000)
         record.cost_usd = watch.cost_usd
         if isinstance(reply, Refusal):
-            load = _load_refusal(reply.body) if live else None
-            refusal = load or classify(reply.body, reply.text)
+            refusal = classify(reply.body, reply.text, op=record.op)
             if refusal is None:
                 raise _ending(reply.body or {})
             metrics.record_assistant_recoverable(refusal.code)
-            if load is not None:
-                # It may pass later, so it is no completed request.
+            if refusal.leg is not None:
+                # Refused for load: it may pass later, so it is no completed request.
                 self.seen.pop(p.key, None)
-            elif refusal.code == PAGE_EXPIRED_CODE or (live and _expired_handle(reply.body)):
+            elif refusal.code == PAGE_EXPIRED_CODE or (live and handle_expired(reply.body)):
                 # An expired page names its search to run again, whose pages may carry the
                 # same handles while its hits have not changed (`search_pages.store_page`):
                 # neither the search nor any of its pages is a completed request any more.
@@ -655,10 +735,16 @@ class Tools:
                 self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
             p.ended = True
             return _refused(record, "recoverable", refusal)
-        result = self._live_answered(reply, record.arguments, p.search) if live else reply
-        self.handed.update(_next_calls(result))
-        if parked := _next_page(result):
-            self.pages[parked] = p.search
+        withheld = await self._withheld(p.tool, reply, ifc, labelled)
+        if withheld:
+            # Nothing of it reaches the model: no content, quote, page or call to read on.
+            result: dict[str, Any] = withheld_result(withheld)
+            quoted = endpoint_posture.Quotes()
+        else:
+            result = self._live_answered(reply, record.arguments, p.search) if live else reply
+            self.handed.update(_next_calls(result))
+            if parked := _next_page(result):
+                self.pages[parked] = p.search
         record.outcome, record.result = "ok", result
         record.receipt = Receipt(
             record.op,
@@ -669,9 +755,35 @@ class Tools:
             record.cost_usd,
             quoted=frozenset(quoted.scopes),
             quoted_records=frozenset(quoted.records),
+            withheld=withheld,
         )
         p.ended = True
         return record
+
+    async def _withheld(
+        self,
+        tool: str,
+        reply: dict[str, Any],
+        ifc: dict[str, Any] | None,
+        labelled: AbstractSet[str],
+    ) -> int:
+        """How many items of `tool`'s structured `reply`, labelled `ifc`, the answer's
+        destination may not read (`sink.withheld_items`), `labelled` naming the namespaces
+        whose `labelled` label its read refined for the destination; 0 for an answer to its
+        asker alone, which checks nothing."""
+        if not self.narrowed:
+            return 0
+        op = self.operations[tool]
+        found = await sink.withheld_items(
+            self.org,
+            op.name,
+            ifc,
+            reply.get("audience"),
+            self.destination,
+            content_op=op.returns_content,
+            labelled=labelled,
+        )
+        return found.withheld
 
     def commit(self, records: Sequence[CallRecord]) -> None:
         """Keep `records` and the receipts of those that answered, in call order, a wider
@@ -687,7 +799,11 @@ class Tools:
         """Leave out of a search's result the hits the earlier calls of its search returned
         when it is wider than all of them, with `widens`, the widest earlier call, and
         `already_returned`, how many it left out, then add its hits to its search's.
-        Commits run in call order, so calls sent together widen as calls sent one by one."""
+        Commits run in call order, so calls sent together widen as calls sent one by one. A
+        result withheld for the answer's audience holds no hits and widens nothing: the
+        model reads its count alone."""
+        if receipt.withheld:
+            return
         op = self.operations[self.name_of(record.op)]
         if (width_key := widen_key(op.name, record.arguments, _default_width(op))) is None:
             return
@@ -746,10 +862,11 @@ class Tools:
             },
         )
 
-    async def _request(self, name: str, arguments: dict[str, Any]) -> Reply:
-        """The tool's structured answer, or its refusal (`isError`). A failed request, a
-        JSON-RPC error, a malformed envelope and an answer over either size bound end the
-        answer: an oversized result never enters its context."""
+    async def _request(self, name: str, arguments: dict[str, Any]) -> LabelledReply:
+        """The tool's structured answer, or its refusal (`isError`), with the result's
+        label (`_meta.ifc`), which is no model text and is kept apart from what the model
+        reads. A failed request, a JSON-RPC error, a malformed envelope and an answer over
+        either size bound end the answer: an oversized result never enters its context."""
         async with self._client() as client:
             response = await client.post(
                 "/mcp?toolset=assistant",
@@ -771,15 +888,15 @@ class Tools:
             if (error := envelope.get("error")) is not None:
                 # A whole live request refused for load is the model's to read.
                 body = error.get("data") if isinstance(error, dict) else None
-                if self.operations[name].name == LIVE_OP and _load_refusal(body):
-                    return Refusal(body, "")
+                if self.operations[name].name == LIVE_OP and load_refusal(body):
+                    return Refusal(body, ""), None
                 raise AssistantUpstreamError(
                     "an assistant tool failed or was refused", reason="tool_failed"
                 )
             result = envelope["result"]
             if result.get("isError"):
                 body = result.get("structuredContent")
-                return Refusal(body if isinstance(body, dict) else None, _text_of(result))
+                return Refusal(body if isinstance(body, dict) else None, _text_of(result)), None
             structured = result["structuredContent"]
             if not isinstance(structured, dict):
                 raise ValueError("not an object")
@@ -790,7 +907,8 @@ class Tools:
                 raise AssistantUpstreamError(
                     "a tool exceeded its response bound", reason="result_bound"
                 )
-            return structured
+            # The result's own label is no model text, and the bound above leaves it out.
+            return structured, _result_label(result)
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             raise AssistantUpstreamError(
                 "an assistant tool returned a malformed result", reason="tool_failed"
@@ -862,21 +980,21 @@ def _next_page(result: dict[str, Any]) -> str:
     return handle if isinstance(handle, str) else ""
 
 
-def _unmarked(defs: dict[str, Any]) -> dict[str, Any]:
-    """The nested models of an input schema without the fields the MCP listing hides
-    (`MCP_HIDDEN`), such as `links`' `authority` and `as_of`, which a call may still
-    name."""
-    return {
-        name: {
-            **body,
-            "properties": {
-                k: v for k, v in body["properties"].items() if not v.get("x-mcp-hidden")
-            },
-        }
-        if "properties" in body
-        else body
-        for name, body in defs.items()
-    }
+def _named_calls(defs: dict[str, Any]) -> dict[str, Any]:
+    """`live.query`'s nested models with each call an approved operation's alone: no ad
+    hoc statement (`_AD_HOC_KEYS`), which the host refuses, and its `op` required."""
+    call = defs[LiveCallIn.__name__]
+    properties = {k: v for k, v in call["properties"].items() if k not in _AD_HOC_KEYS}
+    named = {**call, "description": _NAMED_CALL, "properties": properties, "required": ["op"]}
+    return {**defs, LiveCallIn.__name__: named}
+
+
+def _result_label(result: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A tool result's label, its `_meta.ifc`; None for a result that serves no labelled
+    item, as any result of an op that labels none (`result_labels.op_meta`)."""
+    meta = result.get("_meta")
+    ifc = meta.get("ifc") if isinstance(meta, dict) else None
+    return ifc if isinstance(ifc, dict) else None
 
 
 def _text_of(result: Mapping[str, Any]) -> str:
@@ -887,9 +1005,9 @@ def _text_of(result: Mapping[str, Any]) -> str:
 
 
 def _live_inputs(raw: Mapping[str, Any], offered: AbstractSet[str]) -> dict[str, Any]:
-    """A live request's inputs without `deadline_ms`, the host's alone, or a null input it
-    is offered or a null page input: a model filling in defaults may send one, and a null
-    `handle` is no page read."""
+    """`raw` without `deadline_ms`, which the host sets, and without any offered input or
+    page input sent as null: a model filling in defaults may send one, and a null `handle`
+    is no page read."""
     return {
         k: v
         for k, v in raw.items()
@@ -920,35 +1038,15 @@ def _live_handle(args: Mapping[str, Any]) -> str:
 
 
 def _live_deadline_ms(left_ms: int | None) -> int:
-    """The longest a live request may wait: `live_query_deadline_s`, and never into the
-    answer's closing turn, `left_ms` away (None for no end)."""
+    """The longest a live request may wait: `live_query_deadline_s`, and never past the
+    answer's wrap-up threshold, `left_ms` away (None for no end)."""
     most = max(1, int(settings.live_query_deadline_s * 1000))
     return most if left_ms is None else min(most, left_ms)
 
 
-def _load_refusal(body: Mapping[str, Any] | None) -> Recoverable | None:
-    """A whole request refused for load or availability, as the model reads a live one:
-    its code, a fixed message and, when the refusal names one, when to ask again. The body
-    is an `isError` result's (a 429) or a JSON-RPC error's `data` (a 503). None for any
-    other."""
-    if not isinstance(body, Mapping):
-        return None
-    code = body.get("code")
-    if not isinstance(code, str) or (message := _LIVE_REFUSALS.get(code)) is None:
-        return None
-    wait = body.get("retry_after_s")
-    if not isinstance(wait, int | float) or isinstance(wait, bool) or wait < 0:
-        return Recoverable(code, message)
-    return Recoverable(code, message, retry_after_s=math.ceil(wait))
-
-
-def _expired_handle(body: Mapping[str, Any] | None) -> bool:
-    """Whether a live page read was refused for a handle that expired."""
-    return isinstance(body, Mapping) and body.get("reason") == "handle_expired"
-
-
 def _refused(record: CallRecord, outcome: CallOutcome, refusal: Recoverable) -> CallRecord:
     record.outcome, record.result, record.code = outcome, refusal.result(), refusal.code
+    record.leg = refusal.leg
     return record
 
 

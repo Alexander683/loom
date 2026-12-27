@@ -155,7 +155,7 @@ def _stored_upstream_ids(values: list[str]) -> list[str]:
     """The values, each `<kind>:<id>` of a kind a preview searches, a user id written as its
     kind's maps store it (`speaker_match.item_id`): the preview keys the person by that
     form and answers it in `matched_ids`. A user id no map can store would match no one,
-    and is refused."""
+    and is refused, as is a code-host login with a `:`, which no login holds."""
     out: list[str] = []
     for value in values:
         kind, sep, ident = value.partition(":")
@@ -165,7 +165,7 @@ def _stored_upstream_ids(values: list[str]) -> list[str]:
                 "identifiers.upstream_ids: each is KIND:ID, KIND one of "
                 f"{', '.join(UPSTREAM_KINDS)}; give a chat member id as slack_user_ids"
             )
-        if not keys_items(kind, ident):
+        if not keys_items(kind, ident) and ":" not in ident:
             out.append(value)
         elif stored := item_id(kind, ident):
             out.append(f"{kind}:{stored}")
@@ -427,6 +427,14 @@ class SpeakerQuotingDecision(BaseModel):
     # `imported` or `external` for a decision copied from outside Loom, whose outcome MCP
     # fences as data; '' otherwise.
     source_class: str = ""
+    # Kept: only earlier versions or pending proposals quote the person, and an erasure
+    # removes their words from them.
+    scrub_only: bool = False
+    # Kept whatever it quotes: another writer than the decision extractor holds it, and an
+    # erasure deletes the extractor's alone. Without `scrub_only` its current version
+    # quotes the person and stays as written; their words leave its earlier versions and
+    # pending proposals.
+    kept: bool = False
 
 
 class SpeakerNamingDecision(BaseModel):
@@ -435,6 +443,12 @@ class SpeakerNamingDecision(BaseModel):
     outcome: Annotated[str, CONTENT]
     # As `SpeakerQuotingDecision.source_class`.
     source_class: str = ""
+    # A stored record or a pending proposal links the person as owner or decision maker.
+    by_field: bool = False
+    # Kept whatever `include_naming_decisions` asks: another writer than the decision
+    # extractor holds it, and an erasure deletes the extractor's alone; the person is
+    # removed from it instead.
+    kept: bool = False
 
 
 class SpeakerDerivedRow(BaseModel):
@@ -693,9 +707,10 @@ class SuppressionEntryOut(BaseModel):
     retitle_later: bool
     # The documents it keeps out whole that Loom does not store: each added to its erasure
     # and left out while its source's version holds the person's identifiers or names. One
-    # stored again once a version held none is not counted; a copy in the namespace's
-    # mirror, whose state is not read, counts while the entry holds it. None when the count
-    # could not be read within `erasure_held_out_read_s` (noted in `degraded`).
+    # stored again once a version held none is not counted, unless the label condition
+    # hides it from the caller; a copy in the namespace's mirror, whose state is not read,
+    # counts while the entry holds it. None when the count could not be read within
+    # `erasure_held_out_read_s` (noted in `degraded`).
     documents_held_out: int | None = 0
     # Written in a namespace its erasure's preview did not search: it keeps the person out
     # only of the documents added from here, and `limited_line` says so.

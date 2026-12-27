@@ -12,6 +12,7 @@ from pathlib import Path
 
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.label_scope import LABELLED_BLOCKS_MIGRATION, WRITE_LABELS_MIGRATION
+from server.core.per_item_scope import LIMITS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION
 from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
@@ -92,6 +93,10 @@ TRANSIENT_TABLES = {
     "answer_feedback": (
         "answer labels and notes, kept for the retention an admin sets"
         " (answer_feedback_retention_days)"
+    ),
+    "decision_strata": (
+        "a measurement task's sample and labels (references, never an item's words), kept"
+        " for the task's fixed lifetime"
     ),
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
@@ -545,11 +550,29 @@ def test_the_journal_files() -> None:
         "438_github_boards_gate.sql",
         "439_person_erasure_copies_gate.sql",
         "440_documents_source_link_index.sql",
-        "441_vector_staging_tables.sql",
-        "442_memory_vector_key_leg.sql",
-        "443_answer_feedback.sql",
-        "454_terms_attestation_gate.sql",
-        "460_rolling_mining_gate.sql",
+        "441_chunk_vectors_in_copy.sql",
+        "442_answer_feedback.sql",
+        "443_namespace_answer_defaults.sql",
+        "444_vector_staging_tables.sql",
+        "445_person_decision_versions_gate.sql",
+        "446_idempotency_touched_labelled.sql",
+        "447_entity_type_writes.sql",
+        "448_vector_index_retention.sql",
+        "449_decision_revision_gate.sql",
+        "450_memory_vector_key_leg.sql",
+        "451_decision_strata.sql",
+        "452_namespace_decision_categories.sql",
+        "453_ontology_files.sql",
+        "454_class_index_tables.sql",
+        "455_content_screen_terms.sql",
+        "456_decision_versions_gate.sql",
+        "457_decision_lineage_links_gate.sql",
+        "458_collection_per_item_limits.sql",
+        "466_discussion_turn_kind.sql",
+        "467_issue_thread_shape_gate.sql",
+        "468_email_thread_shape_gate.sql",
+        "469_terms_attestation_gate.sql",
+        "470_rolling_mining_gate.sql",
     ]
 
 
@@ -582,6 +605,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
+    assert (MIGRATIONS / f"{LIMITS_MIGRATION}_collection_per_item_limits.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:
@@ -735,10 +759,10 @@ def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:
-    """Exactly four migration statements declare an HNSW index, the CREATEs of
-    loom.chunk_vectors and loom.memory_vectors and of their staging tables, one index each,
-    and the schema holds those four alone: every other vector search is an exact
-    cosineDistance scan."""
+    """Exactly fourteen migration statements declare an HNSW index, the CREATEs of
+    loom.chunk_vectors, loom.memory_vectors and each vector class's loom.<class>_hnsw and
+    of their staging tables, one index each, and the schema holds those alone: every other
+    vector search is a cosineDistance scan."""
     from server.core.schema.journal import sorted_migrations, split_statements
     from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
 
@@ -752,7 +776,7 @@ def test_vector_indexes_are_declared_only_on_index_tables() -> None:
         f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
     ]
     assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
-    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 4
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 14
     assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 

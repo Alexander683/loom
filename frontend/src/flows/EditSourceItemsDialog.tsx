@@ -78,6 +78,9 @@ import {
   trackerItemSets,
   trackerItemText,
   trackerOptions,
+  orderedFields,
+  sameFields,
+  storedHistoryFields,
   trackerSetChanges,
   unattestedRepositories,
   underWindow,
@@ -108,6 +111,7 @@ import { useClassification } from "./SlackPrivateChannels";
 import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
+import { IssueHistoryFields } from "./IssueHistoryFields";
 import { PullsSwitch } from "./sourceKinds/github";
 import { DataSetChecks, LinearArchived, LinearPrivateTeamsFixed } from "./sourceKinds/linear";
 import { DatabaseRefusal, NotionExclusionFields } from "./sourceKinds/notion";
@@ -274,6 +278,11 @@ function EditSourceItems({
   const [storedArchived, setStoredArchived] = useState(lifecycle?.archived ?? null);
   const [archived, setArchived] = useState(storedArchived);
   const archivedChanged = archived !== storedArchived;
+  // Its history fields as the entry answers them, and as the form has them; null: the
+  // source reads no issue history, or the server does not answer them.
+  const [storedHistory, setStoredHistory] = useState(() => storedHistoryFields(source));
+  const [history, setHistory] = useState(storedHistory?.fields ?? null);
+  const historyChanged = storedHistory !== null && history !== null && !sameFields(history, storedHistory.fields);
   // A page store source that reads its workspace takes exclusions to add; the held ones are
   // rows, removed as any item is.
   const workspace = source.kind === "notion" && items.some((item) => item.type === "workspace");
@@ -313,23 +322,29 @@ function EditSourceItems({
     const n = repositoryStates.get(id)?.pull_documents ?? 0;
     return pullsMoved && item.pulls !== true && n > 0 ? [pullsOffLine(id, n)] : [];
   });
-  // A github source's boards as inspect answers them; null until read, and when the read
-  // failed, which leaves each item's board numbers without titles.
-  const [known, setKnown] = useState<BoardsKnown | null>(null);
-  const [boardsRead, setBoardsRead] = useState(0);
-  useAbortableEffect(
-    async (signal, live) => {
-      if (!github || !permitted) return;
-      const d = await inspectKnowledgeSource({ org, namespace }, source.name, { signal });
-      if (live())
-        setKnown({ boards: d?.boards ?? [], proposed: d?.proposed_boards ?? [], capped: d?.proposals_capped ?? 0 });
-    },
-    [github, permitted, org, namespace, source.name, boardsRead],
-  );
   // Its board rules as the server holds them, and as the form has them; null: the source
   // takes no kind options.
   const [storedRules, setStoredRules] = useState(() =>
     github && source.kind_options ? (source.kind_options.board_rules ?? []) : null,
+  );
+  // A github source's boards as inspect answers them; null until read, when the read
+  // failed, which leaves each item's board numbers without titles, and while the source
+  // selects no board and has no board rules, for which inspect answers none.
+  const [known, setKnown] = useState<BoardsKnown | null>(null);
+  const [boardsRead, setBoardsRead] = useState(0);
+  const holdsBoards = items.some((item) => itemBoards(item).length > 0) || Boolean(storedRules?.length);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!github || !permitted) return;
+      if (!holdsBoards) {
+        setKnown(null);
+        return;
+      }
+      const d = await inspectKnowledgeSource({ org, namespace }, source.name, { signal });
+      if (live())
+        setKnown({ boards: d?.boards ?? [], proposed: d?.proposed_boards ?? [], capped: d?.proposals_capped ?? 0 });
+    },
+    [github, permitted, holdsBoards, org, namespace, source.name, boardsRead],
   );
   const [rulesText, setRulesText] = useState((storedRules ?? []).join("\n"));
   const rules = storedRules === null ? [] : boardRulesOf(rulesText);
@@ -355,6 +370,7 @@ function EditSourceItems({
     ...(unshareSent !== null ? { unshare_bound_s: unshareSent } : {}),
     ...(archivedChanged && archived !== null ? { archived } : {}),
     ...(rulesChanged ? { board_rules: rules } : {}),
+    ...(historyChanged && storedHistory ? { issue_event_fields: orderedFields(storedHistory.kind, history) } : {}),
   };
   const switched = {
     ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
@@ -375,6 +391,7 @@ function EditSourceItems({
     setsChanged && `data sets changed for ${setChanges.length} ${setChanges.length === 1 ? "item" : "items"}`,
     archivedChanged && `archived issues ${archived === "retire" ? "retired" : "kept"}`,
     rulesChanged && (rules.length ? "board rules changed" : "board rules cleared"),
+    historyChanged && (history.length ? `history fields set to ${history.join(", ")}` : "issue history turned off"),
     ...repositoryChanges.flatMap(({ item, pullsMoved, boardsMoved }) => {
       const id = String(item.id ?? "");
       const chosen = itemBoards(item);
@@ -432,6 +449,7 @@ function EditSourceItems({
     pulls,
     boards,
     rules,
+    history,
   ]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
@@ -454,7 +472,8 @@ function EditSourceItems({
     archivedChanged ||
     addedExclusions.length > 0 ||
     repositoriesChanged ||
-    rulesChanged;
+    rulesChanged ||
+    historyChanged;
   // A slack source's added channels and a wider window need the check's notice and the
   // person's statement; a removal, a narrower window or a switch alone needs neither.
   const needsNotice = slack && (links.length > 0 || widens);
@@ -631,6 +650,7 @@ function EditSourceItems({
       if (unshareSent !== null) setStoredUnshare(unshareSent);
       setStoredArchived(archived);
       if (storedRules !== null) setStoredRules(rules);
+      if (storedHistory !== null && history !== null) setStoredHistory({ ...storedHistory, fields: history });
     }
     if (!missed.includes("backfill_days")) setStoredDays(days ?? storedDays);
     if (!missed.includes("add_items") && !missed.includes("remove_items")) {
@@ -758,6 +778,9 @@ function EditSourceItems({
       const freshArchived = trackerOptions(fresh)?.archived ?? null;
       setStoredArchived(freshArchived);
       setArchived(freshArchived);
+      const freshHistory = storedHistoryFields(fresh);
+      setStoredHistory(freshHistory);
+      setHistory(freshHistory?.fields ?? null);
       const freshDays = slack ? (fresh.backfill_days ?? null) : null;
       setStoredDays(freshDays);
       setDaysText(freshDays === null ? "" : String(freshDays));
@@ -1105,6 +1128,14 @@ function EditSourceItems({
           />
         )}
         {archived !== null && <LinearArchived value={archived} onChange={setArchived} />}
+        {storedHistory && history !== null && (
+          <IssueHistoryFields
+            id="source-history-fields"
+            kind={storedHistory.kind}
+            value={history}
+            onChange={setHistory}
+          />
+        )}
         {lifecycle && <LinearPrivateTeamsFixed access={lifecycle.privateTeams} />}
         {comments !== null && <SourceComments checked={comments} onChange={setComments} id="source-comments" />}
         {storedRolling !== null && (

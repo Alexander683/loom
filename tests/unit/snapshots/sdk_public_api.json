@@ -192,6 +192,7 @@
           "namespaces",
           "audience",
           "live",
+          "charts",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -213,6 +214,7 @@
           "namespaces",
           "audience",
           "live",
+          "charts",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -250,6 +252,7 @@
           "source_id",
           "item",
           "request_id",
+          "run",
           "limit"
         ],
         "reads_page": [
@@ -262,6 +265,7 @@
           "source_id",
           "item",
           "request_id",
+          "run",
           "limit",
           "cursor"
         ]
@@ -815,6 +819,23 @@
             ]
           }
         },
+        "content": {
+          "class": "ContentOps",
+          "methods": {
+            "screen": [
+              "body",
+              "options"
+            ],
+            "screen_terms_list": [
+              "body",
+              "options"
+            ],
+            "screen_terms_set": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "context": {
           "class": "ContextOps",
           "methods": {
@@ -1115,6 +1136,19 @@
               "options"
             ],
             "traverse": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "governance": {
+          "class": "GovernanceOps",
+          "methods": {
+            "declassify": [
+              "body",
+              "options"
+            ],
+            "labelled_list": [
               "body",
               "options"
             ]
@@ -1694,6 +1728,14 @@
               "body",
               "options"
             ],
+            "suites_decision_label": [
+              "body",
+              "options"
+            ],
+            "suites_decision_sample": [
+              "body",
+              "options"
+            ],
             "suites_dismiss_drafts": [
               "body",
               "options"
@@ -2260,6 +2302,10 @@
         "namespace": {
           "class": "NamespaceOps",
           "methods": {
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "audit": [
               "body",
               "options"
@@ -2345,6 +2391,10 @@
               "options"
             ],
             "ontology_verbs": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
               "body",
               "options"
             ],
@@ -3219,11 +3269,21 @@
           "symbol_id",
           "top_k"
         ],
+        "file_catalog": [
+          "namespace",
+          "path_prefix",
+          "extension"
+        ],
+        "file_selection": [
+          "query",
+          "namespace"
+        ],
         "files": [
           "glob",
           "stem",
           "path_prefix",
-          "limit"
+          "limit",
+          "include_declarations"
         ],
         "first_build": [
           "sha",
@@ -3359,6 +3419,7 @@
           "include_body",
           "source_mode",
           "include_history",
+          "include_relationships",
           "include_examples",
           "example_context_lines",
           "include_lessons",
@@ -3607,7 +3668,12 @@
           "category",
           "top_k",
           "with_outcome_only",
-          "namespaces"
+          "namespaces",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "record": [
           "category",
@@ -3630,7 +3696,10 @@
           "files",
           "source_resource_id",
           "source_class",
-          "answered_via"
+          "answered_via",
+          "owner",
+          "due",
+          "evidence"
         ],
         "review": [
           "memory_id",
@@ -3639,11 +3708,16 @@
           "outcome",
           "reasoning",
           "alternatives",
+          "owner",
+          "due",
+          "decision_maker",
           "reason",
-          "note"
+          "note",
+          "proposed_revision_id"
         ],
         "review_queue": [
           "origin",
+          "kind",
           "source",
           "has_check_flags",
           "needs_evidence",
@@ -4512,13 +4586,15 @@
           "stated_dates_only",
           "if_version",
           "fields",
-          "follow"
+          "follow",
+          "with_entity_types"
         ],
         "get_by_id": [
           "memory_id",
           "known_as_of",
           "as_of",
-          "stated_dates_only"
+          "stated_dates_only",
+          "with_entity_types"
         ],
         "history": [
           "memory_key",
@@ -4569,7 +4645,12 @@
           "stated_dates_only",
           "cursor",
           "include_per_item",
-          "private_to"
+          "private_to",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "lock": [
           "memory_key",
@@ -4622,6 +4703,7 @@
           "valid_to",
           "char_limit",
           "relations",
+          "entity_types",
           "dry_run",
           "proposed",
           "citations",
@@ -4729,6 +4811,7 @@
           "stated_dates_only",
           "since",
           "until",
+          "entity_type",
           "include_tags",
           "include_usage",
           "include_duplicates",
@@ -4777,6 +4860,7 @@
           "valid_to",
           "char_limit",
           "relations",
+          "entity_types",
           "dry_run",
           "wait_for_verdict",
           "proposed",
@@ -4855,6 +4939,7 @@
           "reason",
           "entities",
           "relations",
+          "entity_types",
           "revive",
           "run_id"
         ],
@@ -4867,6 +4952,7 @@
           "concepts",
           "entities",
           "relations",
+          "entity_types",
           "revive"
         ],
         "verify": [
@@ -4988,7 +5074,8 @@
           "link_suggestions",
           "coverage_sweep",
           "document_review",
-          "facet_person_grouping"
+          "facet_person_grouping",
+          "assistant_default_namespaces"
         ],
         "register_category": [
           "name",
@@ -5711,6 +5798,7 @@
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
+    "AssistantChart",
     "AssistantCitation",
     "AssistantCompletion",
     "AssistantHistoryUsed",
@@ -5725,6 +5813,7 @@
     "BackendUnavailable",
     "CallResult",
     "Capabilities",
+    "ChartDropped",
     "DEFAULT_RETRY_POLICY",
     "Datapack",
     "DelegatedToken",
@@ -5735,6 +5824,7 @@
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
+    "LabelRefused",
     "Locked",
     "LoomError",
     "MemoryGrantStore",

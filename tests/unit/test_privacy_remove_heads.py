@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from server.core import ch_params, pg
+from server.core.hashing import sha256_text
 from server.knowledge.app import document_removals as app
 from server.knowledge.app import document_state, removal_requests
 from server.knowledge.app.document_state import HeadFacts
@@ -19,7 +20,7 @@ from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import document_removals as store
 from server.knowledge.store import documents, pg_documents
-from server.knowledge.store.pg_documents import HeadMoved
+from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
 from tests.unit.test_document_removals import (
     ACTOR,
     DOC_A,
@@ -52,16 +53,23 @@ _HEAD_FACTS = document_state.head_facts
 
 class _HeadRead:
     """`writes.unpublished_head`: keeps each `read` it is handed and answers `kept` for
-    a list that names it. Every read names `scope`, an org and a namespace."""
+    a list that names it. Every read names `scope`, an org and a namespace. `refusal`
+    stands in for `writes.head_refusal`: `kept` is a head the facts read leaves out, or
+    with `moved` one a write committed since that read."""
 
     def __init__(self, kept: str | None, scope: tuple[str, str] = (ORG, NS)) -> None:
         self.kept, self.scope = kept, scope
         self.reads: list[dict[str, int]] = []
+        self.moved = False
 
     async def __call__(self, org: str, namespace: str, read: dict[str, int]) -> str | None:
         assert (org, namespace) == self.scope
         self.reads.append(dict(read))
         return self.kept if self.kept in read else None
+
+    async def refusal(self, org: str, namespace: str, uri: str) -> HeadMoved:
+        assert (org, namespace, uri) == (*self.scope, self.kept)
+        return HeadMoved(uri) if self.moved else HeadUnpublished(uri)
 
 
 @pytest.fixture
@@ -82,6 +90,7 @@ def _head_read(
 ) -> _HeadRead:
     read = _HeadRead(kept, scope)
     monkeypatch.setattr(app.writes, "unpublished_head", read)
+    monkeypatch.setattr(app.writes, "head_refusal", read.refusal)
     return read
 
 
@@ -124,8 +133,24 @@ async def test_a_removal_is_refused_before_any_record_while_an_address_has_a_hea
     with pytest.raises(HeadMoved) as refused:
         await _remove([ONE, TWO])
     assert (refused.value.source_uri, refused.value.status_code) == (ONE, 409)
+    assert refused.value.to_detail()["reason"] == "head_unpublished"
     assert _nothing_written(world, settled)
     assert read.reads == [{ONE: version, TWO: 9}]
+
+
+# Fails when the removal answers the reason of a head ClickHouse does not hold for a head
+# a write committed after its facts read: it holds no claim across its two reads.
+async def test_a_removal_refused_for_a_head_written_since_its_facts_read_keeps_the_answer_of_a_moved_head(
+    world: _World, monkeypatch: pytest.MonkeyPatch, settled: list[list[Removal]]
+) -> None:
+    read = _head_read(monkeypatch, ONE)
+    read.moved = True
+    world.heads = {ONE: _head()._replace(version=7)}
+    with pytest.raises(HeadMoved) as refused:
+        await _remove([ONE])
+    assert not isinstance(refused.value, HeadUnpublished)
+    assert "reason" not in refused.value.to_detail()
+    assert _nothing_written(world, settled)
 
 
 # Fails when a refused call writes over the open record of its cause.
@@ -290,14 +315,21 @@ class _Stores:
         self.heads: dict[str, _Row] = {}  # Postgres
         self.rows: dict[str, _Row] = {}  # ClickHouse
         self.committed_since = 0  # versions a write added to each head after the facts read
+        # each read of the `purged` privacy removal records: the addresses it asked for
+        self.records_asked: list[list[tuple[str, str, str]]] = []
 
 
 @pytest.fixture
 def stores(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Stores:
     """`privacy_remove` on the real `document_state.head_facts` and the real
     `writes.unpublished_head`, under the Postgres authority, over stand-ins for the store
-    functions the two read."""
+    functions the two read. The read of the `purged` privacy removal records, which the
+    facts read sends for a head still owed above ClickHouse's row, answers no record."""
     s = _Stores()
+
+    async def purges(addresses: Sequence[tuple[str, str, str]], *, ch: Any = None) -> list[Any]:
+        s.records_asked.append(list(addresses))
+        return []
 
     async def heads(
         org: str, ns: str, uris: Sequence[str], *, columns: tuple[str, ...] = ()
@@ -338,6 +370,7 @@ def stores(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Stores:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", heads)
     monkeypatch.setattr(pg_documents, "head_hashes", head_hashes)
+    monkeypatch.setattr(store, "purges", purges)
     monkeypatch.setattr(documents, "_read", read)
     monkeypatch.setattr(documents, "_head_rows", head_rows)
     monkeypatch.setattr(documents, "_default_client", lambda: object())
@@ -362,7 +395,9 @@ async def test_a_removal_is_refused_over_a_published_head_clickhouse_holds_no_ro
     assert _nothing_written(world, settled)
 
 
-# Fails when the head read refuses a head ClickHouse holds, or is owed, at its version.
+# Fails when the head read refuses a head ClickHouse holds, or is owed, at its version,
+# or when the facts read answers a head still owed above ClickHouse's row without asking
+# once for the `purged` privacy removal records at its address.
 @pytest.mark.parametrize(
     ("head", "row", "doc_id"),
     [
@@ -390,6 +425,8 @@ async def test_a_removal_goes_on_where_the_facts_read_answered_the_head(
     assert [(r["state"], r["doc_id"]) for r in world.records(ONE)] == [("removed", doc_id)]
     assert world.records(TWO) == []
     assert world.tombstoned == [([ONE], app.REVIEW_ROUTE, ACTOR)]
+    owed = head is not None and head.owed
+    assert stores.records_asked == ([[(ORG, NS, sha256_text(ONE))]] if owed else [])
 
 
 # Fails when a head one version above the row the facts read answered does not refuse

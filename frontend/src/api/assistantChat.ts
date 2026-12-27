@@ -60,6 +60,28 @@ export interface Citation {
   fetchedAt?: string;
   rowCount?: number | null;
   complete?: boolean;
+  /** The decision a verified memory citation names; absent for any other citation. */
+  decision?: CitationDecision;
+}
+
+/** A cited decision as the server served it: the title of the source its quote is from,
+ *  and the line every client shows for it, which the server builds and a client never
+ *  rewords. */
+export interface CitationDecision {
+  sourceTitle: string;
+  line: string;
+}
+
+/** One cited version of a decision: the 1-based number of the citation it rests on in the
+ *  answer's citations, and the line to show for it ("Version 2, superseded: …"). */
+export interface HistoryVersion {
+  citation: number;
+  line: string;
+}
+
+/** The cited versions of one decision, in the order they were said. */
+export interface DecisionHistory {
+  versions: HistoryVersion[];
 }
 
 /** One leg of an answer's coverage (server/core/read_envelope.py): a state or reason this
@@ -188,7 +210,7 @@ export interface Completion {
   costUsd: number | null;
   costStatus: "reported" | "estimated" | "unknown";
   durationMs: number;
-  /** The run a label names; absent from a server that does not say. */
+  /** The run a label names; absent from a completion that carries none. */
   runId?: string;
   /** Whether the answer's run takes a label (`submitAnswerFeedback`); absent from a server
    *  that does not say, which predates answer feedback. */
@@ -202,6 +224,21 @@ export interface Completion {
 export const amountOf = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
 
+/** A completion's run: its id when it is a non-empty string, and whether it takes a label,
+ *  with the characters a note may hold, when that is a boolean; each absent otherwise. */
+export function runOf(
+  runId: unknown,
+  recorded: unknown,
+  noteChars: unknown,
+): Pick<Completion, "runId" | "feedbackRecorded" | "feedbackNoteChars"> {
+  return {
+    ...(typeof runId === "string" && runId ? { runId } : {}),
+    ...(typeof recorded === "boolean"
+      ? { feedbackRecorded: recorded, feedbackNoteChars: amountOf(noteChars) ?? 0 }
+      : {}),
+  };
+}
+
 /** The completion `loom.done` carried; null when it holds no time. A cost with a status this
  *  dashboard does not know, or none, reads as unknown. */
 export function completionOf(raw: unknown): Completion | null {
@@ -210,15 +247,10 @@ export function completionOf(raw: unknown): Completion | null {
   if (durationMs === null) return null;
   const cost = amountOf(raw.cost_usd);
   const status = raw.cost_status === "reported" || raw.cost_status === "estimated" ? raw.cost_status : null;
-  const feedback = {
-    ...(typeof raw.run_id === "string" && raw.run_id ? { runId: raw.run_id } : {}),
-    ...(typeof raw.feedback_recorded === "boolean"
-      ? { feedbackRecorded: raw.feedback_recorded, feedbackNoteChars: amountOf(raw.feedback_note_chars) ?? 0 }
-      : {}),
-  };
+  const run = runOf(raw.run_id, raw.feedback_recorded, raw.feedback_note_chars);
   return cost !== null && status
-    ? { costUsd: cost, costStatus: status, durationMs, ...feedback }
-    : { costUsd: null, costStatus: "unknown", durationMs, ...feedback };
+    ? { costUsd: cost, costStatus: status, durationMs, ...run }
+    : { costUsd: null, costStatus: "unknown", durationMs, ...run };
 }
 
 /** The labels an answer's run can hold; a submit also takes `retracted`, which withdraws
@@ -244,19 +276,31 @@ export async function submitAnswerFeedback(
   return post("/v1/assistant.feedback.submit", body, signal);
 }
 
+/** What an answer read of its namespace set: the namespaces, home first, and how many of
+ *  the set it left out, never named. `read` is null from a server that sends neither, a
+ *  release behind, which reads the home namespace only. */
+export interface SetRead {
+  read: string[] | null;
+  unread: number;
+}
+
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
-   *  the server neither serves nor documents, what it read, what its searches covered, and
-   *  what its reads covered (null from a server that sends none), once its text is complete. */
+   *  the server neither serves nor documents, what it read, what its searches covered,
+   *  what its reads covered (null from a server that sends none), what it read of its
+   *  namespace set, and the change history of each decision it cites two or more versions
+   *  of ([] from a server that sends none), once its text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
     unknownNames: string[],
     read: { steps: Step[]; cut: boolean; listed: boolean },
     scope: AnswerScope,
-    coverage?: ReadCoverage | null,
+    coverage: ReadCoverage | null,
+    set: SetRead,
+    history: DecisionHistory[],
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;
@@ -266,10 +310,105 @@ export interface ChatHandlers {
   /** How the answer ran, once its checks passed (`loom.done`; a server that sends none
    *  never calls it). */
   onDone?: (completion: Completion) => void;
+  /** Each chart of the answer, in order, once its checks passed (`loom.chart`; a server
+   *  that sends none never calls it). */
+  onChart?: (chart: Chart) => void;
+  /** The charts the answer declared and left out, before `onCitations`; called only when
+   *  there are some. */
+  onChartsDropped?: (dropped: ChartDropped[]) => void;
+}
+
+/** The marks a chart may take (server/assistant/api/models.py). */
+export const CHART_MARKS = ["bar", "line", "point", "arc"] as const;
+export type ChartMark = (typeof CHART_MARKS)[number];
+export const isChartMark = (v: unknown): v is ChartMark => (CHART_MARKS as readonly unknown[]).includes(v);
+
+/** One chart an answer declared over the rows of its own query result: its title, its mark,
+ *  the result columns it plots on x and y and splits into series by (`color`), the digest of
+ *  the result, how many rows it plots, whether a count is at least the one shown, and its
+ *  Vega-Lite spec, which `chartModel` checks before anything is drawn. */
+export interface Chart {
+  title: string;
+  mark: ChartMark;
+  x: string;
+  y: string;
+  color: string | null;
+  receipt: string;
+  points: number;
+  lowerBound: boolean;
+  spec: unknown;
+}
+
+/** A chart the answer declared and left out, and the server's reason. */
+export interface ChartDropped {
+  title: string;
+  reason: string;
+}
+
+/** The chart a `loom.chart` event carries, its spec untouched; null when a field is missing
+ *  or of the wrong type. */
+export function chartOf(raw: unknown): Chart | null {
+  if (!isRecord(raw)) return null;
+  const { title, mark, x, y, color, receipt, points, lower_bound } = raw;
+  if (typeof title !== "string" || !isChartMark(mark)) return null;
+  if (typeof x !== "string" || typeof y !== "string" || typeof receipt !== "string") return null;
+  if (!(color === undefined || color === null || typeof color === "string")) return null;
+  if (typeof points !== "number" || !Number.isInteger(points) || points < 0 || typeof lower_bound !== "boolean")
+    return null;
+  return {
+    title,
+    mark,
+    x,
+    y,
+    color: color ?? null,
+    receipt,
+    points,
+    lowerBound: lower_bound,
+    spec: raw.spec,
+  };
+}
+
+/** The entries of a `charts_dropped` list whose title and reason are text; [] for any other
+ *  value. */
+export function droppedOf(raw: unknown): ChartDropped[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((d) =>
+    isRecord(d) && typeof d.title === "string" && typeof d.reason === "string"
+      ? [{ title: d.title, reason: d.reason }]
+      : [],
+  );
+}
+
+/** The decision of a citation as the server sent it; absent without a line to show. */
+function decisionOf(raw: unknown): CitationDecision | undefined {
+  return isRecord(raw) && typeof raw.line === "string" && raw.line
+    ? { sourceTitle: textOf(raw.source_title), line: raw.line }
+    : undefined;
+}
+
+/** A version that names its citation by number and carries a line. */
+const isVersion = (v: unknown): v is HistoryVersion =>
+  isRecord(v) &&
+  typeof v.citation === "number" &&
+  Number.isInteger(v.citation) &&
+  v.citation >= 1 &&
+  typeof v.line === "string" &&
+  v.line !== "";
+
+/** The change histories of an answer, as its event or a stored turn holds them: of each
+ *  group the versions `isVersion` keeps, a group left with none dropped; [] for any other
+ *  value. */
+export function historyOf(raw: unknown): DecisionHistory[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((h) => {
+    const versions = (isRecord(h) && Array.isArray(h.versions) ? h.versions : [])
+      .filter(isVersion)
+      .map(({ citation, line }) => ({ citation, line }));
+    return versions.length > 0 ? [{ versions }] : [];
+  });
 }
 
 function citationOf(raw: unknown): Citation | null {
   if (!isRecord(raw) || typeof raw.text !== "string") return null;
+  const decision = decisionOf(raw.decision);
   return {
     kind: textOf(raw.kind),
     text: raw.text,
@@ -289,7 +428,16 @@ function citationOf(raw: unknown): Citation | null {
       rowCount: typeof raw.row_count === "number" ? raw.row_count : null,
       complete: raw.complete === true,
     }),
+    ...(decision && { decision }),
   };
+}
+
+function setReadOf(chunk: Record<string, unknown>): SetRead {
+  const read = Array.isArray(chunk.namespaces_read)
+    ? chunk.namespaces_read.filter((n): n is string => typeof n === "string")
+    : null;
+  const unread = chunk.namespaces_unread_count;
+  return { read, unread: typeof unread === "number" && unread > 0 ? unread : 0 };
 }
 
 /** An error event's payload as an ApiError; `status` 0 says it came inside the stream. */
@@ -318,6 +466,8 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
   if (!isRecord(chunk)) return false;
   if (chunk.error) throw streamError(chunk.error, requestId);
   if (chunk.object === "loom.citations") {
+    const dropped = droppedOf(chunk.charts_dropped);
+    if (dropped.length > 0) on.onChartsDropped?.(dropped);
     const all = Array.isArray(chunk.citations) ? chunk.citations : [];
     on.onCitations?.(
       all.map(citationOf).filter((c): c is Citation => c !== null),
@@ -331,7 +481,14 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
         chunk.not_checked,
       ),
       coverageOf(chunk.coverage),
+      setReadOf(chunk),
+      historyOf(chunk.decision_history),
     );
+    return false;
+  }
+  if (chunk.object === "loom.chart") {
+    const chart = chartOf(chunk.chart);
+    if (chart) on.onChart?.(chart);
     return false;
   }
   if (chunk.object === "loom.step") {
@@ -356,17 +513,20 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
 }
 
 /** Ask the assistant in `namespace`, with the whole conversation in `messages` (its last is
- *  the question). Resolves when the answer ends; an abort of `signal` closes the request
- *  and rejects with the abort. */
+ *  the question). `namespaces`: the namespaces it reads besides `namespace`, sent in the
+ *  body's `loom` object ([] reads `namespace` alone); omitted, the server reads the
+ *  namespace's default set. Resolves when the answer ends; an abort of `signal` closes the
+ *  request and rejects with the abort. */
 export async function streamAssistantChat(
   namespace: string,
   messages: ChatMessage[],
   on: ChatHandlers,
   signal: AbortSignal,
+  { namespaces }: { namespaces?: string[] } = {},
 ): Promise<void> {
   const r = await postStreaming(
     CHAT_PATH,
-    { stream: true, messages },
+    { stream: true, messages, ...(namespaces && { loom: { namespaces } }) },
     { "X-Loom-Namespace": namespace, Accept: "text/event-stream" },
     signal,
   );

@@ -112,6 +112,9 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
+    # A pinned op names its contract: the number rises only with a breaking change.
+    if op.contract >= 1:
+        row["contract"] = op.contract
     return row
 
 
@@ -464,6 +467,15 @@ _INSTEAD: dict[str, str] = {
         "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
         "(the SDK CLI)",
     ),
+    "governance.declassify": person_decision(
+        "on the dashboard's Review queue → Labelled outputs → Declassify, which shows the dry "
+        "run first",
+        "`loom compliance declassify` with --dry-run, then --confirm with the preview's hash",
+    ),
+    "governance.labelled_list": operator_read(
+        "on the dashboard's Review queue → Labelled outputs",
+        "the CLI's `loom call` with this operation",
+    ),
     "knowledge.source.held": person_decision(
         "on the dashboard's Document sources page, where a source's Held link lists each "
         "held value masked",
@@ -519,6 +531,16 @@ _INSTEAD: dict[str, str] = {
         "over HTTP or an SDK, where a namespace admin lists the labels people gave its "
         "assistant answers",
         "the CLI's `loom call` with this operation and the namespace",
+    ),
+    "knowledge.suites.decision_label": person_decision(
+        "over HTTP or an SDK, where a writer of the namespace claims sampled items of its "
+        "decision sample and labels them with their own credential",
+        "the CLI's `loom call` with this operation, the namespace and the action",
+    ),
+    "knowledge.suites.decision_sample": operator_read(
+        "over HTTP or an SDK, where a namespace admin draws, reads and closes a decision "
+        "sample of the namespace",
+        "the CLI's `loom call` with this operation, the namespace and the action",
     ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
@@ -656,6 +678,14 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
         "the CLI's `loom call` with this operation",
+    ),
+    "content.screen_terms.set": person_decision(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms set --file` (the SDK CLI)",
+    ),
+    "content.screen_terms.list": operator_read(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms list` (the SDK CLI)",
     ),
     "admin.users": (
         f"{OPERATOR_READ}, on the dashboard's Users page, or the CLI's `loom call` with this "

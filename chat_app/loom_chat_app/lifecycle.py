@@ -15,6 +15,11 @@ between the passes. Only the admission pass counts the question against its pers
 limit, in every attempt: the count leaves the turn's own row out, so a turn whose
 earlier pass ended before or after the count is counted once.
 
+A direct message that is one of the command words alone (`commands`) passes the same
+checks, then gets the app's own reply as its answer and settles `command`, with no model
+call: in the admission pass, unless it waits behind the asker's earlier turn in the
+thread, and then in the answering pass.
+
 The admission pass records where the answer goes (`audience.resolve`): the question's
 thread, or the asker's direct conversation with the app when not everyone in the
 conversation may read it. Under the second, every post of the turn goes there, and the
@@ -27,12 +32,17 @@ history (`threads.history`). It asks Loom under the turn's request id and audien
 posts nothing until the answer is whole: its citations checked, its completion read, and
 its echo showing it was read for that audience within the answer set. The answer is
 composed and split into at most four messages (`renderer.compose`, `renderer.split`),
-which `Runner.post_parts` posts in order, each marked with its place in the set; an
-answer with no text is never posted. Every other post goes through `Runner.post`. Both
-fence the lease before each post, so a replica whose lease another one took posts
-nothing more, and both post only entries of the message inventory. A resumed turn that
-finds only some of its answer's messages posts the lost-answer note in place of the
-rest.
+which `Runner.post_parts` posts in order, each marked with its place in the set, the
+last ending with the answer's buttons (`feedback.actions_for`), then its charts
+(`charts.post_charts`); an answer with nothing to show is never posted. Every other post
+goes through `Runner.post`. Both fence the lease before each post, so a replica whose
+lease another one took posts nothing more, and both post only entries of the message
+inventory. Just before an answer goes to a conversation's thread, the conversation is
+read again past every cache, its members and membership check included: when it would no
+longer take, in the thread, an answer read for the answer's audience (`audience.covers`),
+or cannot be read, the answer goes to the asker alone instead. A resumed turn that finds
+only some of its answer's messages, or a refusal the platform would repeat after some of
+them posted, posts the lost-answer note in place of the rest.
 """
 
 from __future__ import annotations
@@ -40,6 +50,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import secrets
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -49,6 +60,9 @@ from loom_chat_app import (
     admission,
     alerts,
     audience,
+    charts,
+    commands,
+    feedback,
     identity,
     inventory,
     limits,
@@ -72,7 +86,9 @@ from loom_chat_app.adapters.base import (
 )
 from loom_chat_app.admission import ConversationFacts, Refused
 from loom_chat_app.audience import Resolution
+from loom_chat_app.catalog import Catalog, Reader
 from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.home import Home
 from loom_chat_app.loom_client import (
     AnswerResult,
     Asker,
@@ -98,7 +114,7 @@ from loom_chat_app.progress import (
     label_of,
 )
 from loom_chat_app.readiness import State as ReadinessState
-from loom_chat_app.renderer import compose, ir, split
+from loom_chat_app.renderer import compose, ir
 from loom_chat_app.store.base import (
     REPLAYED,
     Delivery,
@@ -106,6 +122,7 @@ from loom_chat_app.store.base import (
     StoreUnavailable,
     Turn,
     posted_item,
+    posted_items,
 )
 
 # The reason a drain hands a turn back with. Its attempt is not counted, but it may have
@@ -140,6 +157,11 @@ class LeaseLost(Exception):
     """The fence found another replica's live lease on the turn."""
 
 
+class AnswerLost(Exception):
+    """The platform refused a message of an answer after an earlier one posted: the
+    lost-answer note took the place of the rest, and the turn settled."""
+
+
 class Runner:
     """Runs the turns the scheduler leased, one call per turn and pass."""
 
@@ -154,6 +176,7 @@ class Runner:
         holder: str,
         directory: audience.Directory | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cfg = cfg
         self.store = store
@@ -161,7 +184,10 @@ class Runner:
         self.loom = loom
         self.readiness = readiness  # the replica's readiness now (`Readiness.current`)
         self.holder = holder
-        self.clock = clock  # what the late-reply line measures an answer's delay by
+        # What the late-reply line measures an answer's delay by, and the sources list a
+        # channel's wait; `monotonic` ends a kept catalogue view, which a step of the wall
+        # clock must not do.
+        self.clock = clock
         # The scheduler takes one before it leases a turn for its answering pass.
         self.slots = limits.Slots(cfg.limits.inflight_per_replica)
         self.conversations = admission.ConversationCache()
@@ -169,6 +195,8 @@ class Runner:
         self.directory = directory or audience.Directory(adapter, cfg.audience)
         self.membership = audience.MembershipCheck(adapter, self.directory, loom, cfg.audience)
         self.progress = Progress(self)
+        self.catalog = Catalog(cfg, loom, self.directory, clock=clock, monotonic=monotonic)
+        self.home = Home(cfg, adapter, loom, readiness, self.catalog, self.grants)
 
     def answer_target(self, turn: Turn) -> Target:
         """Where the turn's answer goes, and so where a resumed turn looks for it: the
@@ -182,6 +210,9 @@ class Runner:
         return _thread(turn)
 
     async def run_turn(self, turn: Turn) -> None:
+        # A Stop that reaches this replica during the pass finds the pass's run, and the
+        # poll does for one that reached another replica.
+        self.progress.runs[turn.turn_id] = Run()
         try:
             # One request id for every Loom call, note and settle of the turn, kept
             # across attempts. Set here, so the handlers below settle under it too.
@@ -227,6 +258,11 @@ class Runner:
         resumed = turn.attempts > 1 or turn.reason in _RESUMED_REASONS
         if resumed and await self._resume(turn, look=_may_read_target(turn, info)):
             return
+        if turn.stop_requested_at is not None:
+            # Stopped while it waited, or while the replica running it was lost: it ends
+            # before its checks, with no Loom call. The row holds where it is answered.
+            await self._end_stopped(turn, "remote")
+            return
         ctx = await self._checks(turn, info)
         if ctx is None:
             return
@@ -234,16 +270,51 @@ class Runner:
         if turn.was == "stored":
             # The admission pass: no slot and no order rule; it never asks for an answer.
             # The asker sees the first signals before the turn waits for anything: a
-            # question behind their earlier one in the thread gets the queued note.
+            # question behind their earlier one in the thread gets the queued note. A
+            # command needs no slot: it is answered now, unless it waits behind the
+            # asker's earlier turn, as a question would.
             waiting = await self._waiting(turn)
+            if waiting != "own_turn" and (cmd := self._command_of(ctx)):
+                await self._command(turn, ctx, cmd)
+                return
             if waiting == "own_turn":
                 await self._queued_note(turn)
             title = threads.session_title(ctx.question.text)
             await self.progress.begin(turn, ctx, title=title, waiting=waiting)
+            if await self._stopped(turn):
+                return
             if not await self.store.mark_admitted(turn.turn_id, self.holder):
                 metrics.TURNS.add(1, {"event": "lease_lost"})
             return
         await self._answer(turn, ctx)
+
+    def _command_of(self, ctx: TurnContext) -> commands.CommandName | None:
+        """The command the question is, as it reads now; only in a direct conversation of
+        the asker and the app, so a mention in a channel is a question."""
+        if ctx.kind != "direct":
+            return None
+        return commands.match(ctx.question.text, self.cfg.ui.commands)
+
+    async def _command(self, turn: Turn, ctx: TurnContext, cmd: commands.CommandName) -> None:
+        """Answer the command with the app's own reply, where the answer goes, and settle
+        the turn `command` with the command as its reason: no model is asked. An asker
+        Loom refuses to act for is refused as a question of theirs is."""
+        reply = await commands.run(
+            cmd,
+            Reader(turn.workspace, turn.requester, ctx.asker),
+            cfg=self.cfg,
+            catalog=self.catalog,
+            state=self.readiness(),
+            loom=self.loom,
+            request_id=turn.request_id,
+        )
+        if isinstance(reply, Refused):
+            await self._refuse(turn, reply, ctx.kind)
+            return
+        entry, vars = reply
+        target = self.answer_target(turn)
+        await self.post(turn, target, entry, vars, part="answer", kind=ctx.kind)
+        await self.finish(turn, "posted", "command", cmd)
 
     async def _waiting(self, turn: Turn) -> Waiting:
         """What the admitted turn waits for: the asker's earlier open turn in the thread,
@@ -317,7 +388,7 @@ class Runner:
                 await self._note(turn, "unavailable", vars, kind=kind)
                 await self.finish(turn, "failed", "error", "audience_changed")
                 return None
-            await self._record_delivery(turn, res.delivery)
+            await self.record_delivery(turn, res.delivery)
             turn = dataclasses.replace(turn, delivery=res.delivery)
         if isinstance(decision, identity.Mapped):
             confirmed = await identity.confirm_grant(
@@ -328,9 +399,7 @@ class Runner:
                 required=self.cfg.identity.required_grant,
             )
             if isinstance(confirmed, Retry):
-                await self._requeue(
-                    turn, "stored", counted=True, reason=confirmed.reason, delay_s=confirmed.after_s
-                )
+                await self._retry(turn, confirmed)
                 return None
             if isinstance(confirmed, Refused):
                 if confirmed.entry == "unavailable":  # the app's side, never the person's
@@ -342,35 +411,47 @@ class Runner:
                     )
                 await self._refuse(turn, confirmed, kind)
                 return None
-        return TurnContext(kind, _asker(decision), asked, res)
+        return TurnContext(kind, identity.asker(decision), asked, res)
 
     async def _resolve(
-        self, turn: Turn, facts: ConversationFacts, state: ReadinessState
+        self, turn: Turn, facts: ConversationFacts, state: ReadinessState, *, fresh: bool = False
     ) -> tuple[Resolution, ConversationKind] | Refused:
         """The conversation's audience and where its answer goes (`audience.resolve`),
         with the conversation's kind as the membership check last read it; the refusal
-        when its members cannot be read, by the membership check or after it. Its members
-        are read only when the rules need them (`audience.reads_members`); a mapped
-        private conversation's membership check reads them first, afresh, and the read
-        for its guests finds them kept."""
+        when its members cannot be read, by the membership check or after it, or are read
+        with no reader among them. Its members are read only when the rules need them
+        (`audience.reads_members`); a mapped private conversation's membership check reads
+        them first, afresh, and the read for its guests finds them kept. `fresh`: `facts`
+        were read from the platform just now, and the membership check, which takes their
+        kind, or the members where no check read them, are read now, whatever is kept."""
         member = None
         if audience.reads_members(facts.kind, turn.conversation, self.cfg.audience):
             ref = ConversationRef(turn.workspace, turn.conversation)
             group = self.cfg.audience.map.get(turn.conversation)
             if group and facts.kind == "private":
-                member = await self.membership.check(ref, group, request_id=turn.request_id)
+                member = await self.membership.check(
+                    ref, group, request_id=turn.request_id, kind=facts.kind if fresh else None
+                )
                 if member.reason == "platform_failed":
                     # Nothing of the members was kept, so a read of them would ask again.
                     return admission.LOOKUP_FAILED
                 if member.reason == "became_public":
                     facts = dataclasses.replace(facts, kind="public")
+            # A check reads the members afresh, unless it found the conversation public.
+            read = member is not None and member.reason != "became_public"
             try:
-                members = await self.directory.members(ref)
+                members = await self.directory.members(ref, fresh=fresh and not read)
             except PlatformError as e:
                 logs.warning("members_lookup_failed", turn_id=turn.turn_id, error=e.code)
                 return admission.LOOKUP_FAILED
-            guests = any(p.is_guest for p in audience.readers(members))
-            facts = dataclasses.replace(facts, has_guests=guests)
+            people = audience.readers(members)
+            if not people:
+                # The asker is one, so a list with no reader is no answer, as the
+                # membership check reads it: a guest left out of it would read the answer.
+                error = audience.NO_READERS
+                logs.warning("members_lookup_failed", turn_id=turn.turn_id, error=error)
+                return admission.LOOKUP_FAILED
+            facts = dataclasses.replace(facts, has_guests=any(p.is_guest for p in people))
         res = audience.resolve(
             facts, turn.conversation, cfg=self.cfg.audience, member=member, groups=state.groups
         )
@@ -441,17 +522,17 @@ class Runner:
 
     def _vars(self, entry: str, turn: Turn) -> dict[str, str]:
         """The vars a note's entry fills, of those every note may name."""
-        known = {
-            "help": inventory.help_text(self.cfg.ui.help_pointer),
-            "request_id": turn.request_id,
-        }
-        return {name: known[name] for name in inventory.var_names(entry)}
+        return inventory.note_vars(entry, self.cfg.ui.help_pointer, turn.request_id)
 
     async def expire(self, turn: Turn) -> None:
         """Refuse a turn whose wait for a slot ran out, leased by `expire_queued`: the
-        asker reads `busy`, and the turn is never answered late."""
+        asker reads `busy`, and the turn is never answered late. One its asker stopped
+        while it waited ends stopped instead, as when it is picked."""
         try:
-            await self._busy(turn, self._known_kind(turn))
+            if turn.stop_requested_at is not None:
+                await self._end_stopped(turn, "remote")
+            else:
+                await self._busy(turn, self._known_kind(turn))
         except LeaseLost:
             metrics.TURNS.add(1, {"event": "lease_lost"})
 
@@ -471,10 +552,8 @@ class Runner:
     async def _answer(self, turn: Turn, ctx: TurnContext) -> None:
         """The answering pass, under a slot, after the requester's earlier turns in the
         thread ended."""
-        if turn.stop_requested_at is not None:
-            # Stopped while it waited, or while the replica running it was lost.
-            await self.post_stopped(turn)
-            await self.finish(turn, "posted", "stopped", "remote")
+        if cmd := self._command_of(ctx):
+            await self._command(turn, ctx, cmd)
             return
         await self.progress.begin(turn, ctx, title=threads.session_title(ctx.question.text))
         keep = self.cfg.threads.history_messages
@@ -511,8 +590,7 @@ class Runner:
             await self._failed(turn, f, ctx.kind)
             return
         if not isinstance(answer, AnswerResult):
-            await self.post_stopped(turn)
-            await self.finish(turn, "posted", "stopped", answer)
+            await self._end_stopped(turn, answer)
             return
         if (used := answer.history_used) is not None:
             logs.info(
@@ -523,51 +601,84 @@ class Runner:
                 left_out=used.left_out,
                 cut=used.cut,
             )
-        if not answer.text.strip():
+        if entry := audience.screen_withheld_entry(answer):
+            # Nothing is posted for the conversation's audience: the asker alone is told.
+            await self._note(turn, entry, {}, kind=ctx.kind, run_id=answer.run_id)
+            outcome = answer.outcome or "no_answer"
+            await self.finish(turn, "failed", outcome, "screen_withheld", run_id=answer.run_id)
+            return
+        if not audience.echo_ok(answer, res, self.cfg.loom):
+            vars = {"request_id": turn.request_id}
+            await self._note(turn, "unavailable", vars, kind=ctx.kind, run_id=answer.run_id)
+            if await self.finish(turn, "failed", "error", "audience_echo", run_id=answer.run_id):
+                metrics.AUDIENCE_MISMATCH.add(1)
+            return
+        # A direct conversation is the asker's and the app's alone, whatever becomes of it.
+        moved = (
+            turn.delivery == "thread"
+            and res.rule != "direct"
+            and not await self._destination_holds(turn, answer)
+        )
+        if moved:
+            if ctx.asker.kind == "automation":
+                # A bot cannot be sent a direct message, and the conversation no longer
+                # takes the answer.
+                if await self.finish(
+                    turn, "failed", "skipped", "automation_restricted", run_id=answer.run_id
+                ):
+                    metrics.DESTINATION_CHANGED.add(1)
+                return
+            await self.record_delivery(turn, "asker")
+            turn = dataclasses.replace(turn, delivery="asker")
+        parts, vars = await self._compose(turn, ctx, answer)
+        if not parts:
+            # Nothing to show, such as an answer of only markers Loom could not verify.
             vars = {"request_id": turn.request_id}
             await self._note(turn, "empty_answer", vars, kind=ctx.kind, run_id=answer.run_id)
             await self.finish(turn, "failed", "error", "empty_answer", run_id=answer.run_id)
             return
-        failed = ""
-        if not audience.echo_ok(answer, res, self.cfg.loom):
-            failed = "audience_echo"
-        elif res.rule == "map" and not await self._members_hold(turn):
-            failed = "audience_changed"
-        if failed:
-            vars = {"request_id": turn.request_id}
-            await self._note(turn, "unavailable", vars, kind=ctx.kind, run_id=answer.run_id)
-            settled = await self.finish(turn, "failed", "error", failed, run_id=answer.run_id)
-            if settled and failed == "audience_echo":
-                metrics.AUDIENCE_MISMATCH.add(1)
-            return
-        parts, vars = await self._compose(turn, ctx, answer)
         withheld = audience.withheld_note_due(answer, res)
-        if turn.delivery == "asker":
-            noted = await self._deliver(
-                turn, parts, vars, run_id=answer.run_id, withheld=withheld, kind=ctx.kind
-            )
-        else:
-            target = self.answer_target(turn)
-            await self.post_parts(turn, target, "answer", parts, vars, run_id=answer.run_id)
-            noted = withheld and await self._withheld_note(turn, target, kind=ctx.kind)
-        if await self.finish(turn, "posted", answer.outcome or "ok", "", run_id=answer.run_id):
+        try:
+            if turn.delivery == "asker":
+                noted, target = await self._deliver(
+                    turn, parts, vars, answer=answer, withheld=withheld, kind=ctx.kind
+                )
+            else:
+                target = self.answer_target(turn)
+                await self.post_parts(
+                    turn, target, "answer", parts, vars, run_id=answer.run_id, kind=ctx.kind
+                )
+                noted = withheld and await self._withheld_note(turn, target, kind=ctx.kind)
+        except AnswerLost:
+            return
+        if answer.charts:
+            # The answer shows, so its signals clear before its charts are drawn and
+            # posted, under the lease; the turn settles once they are.
+            await self._settle(turn, END_MARK["posted"], keep_run=True)
+            await charts.post_charts(self, turn, answer, target, enabled=self.cfg.charts.enabled)
+        reason = "destination_changed" if moved else ""
+        if await self.finish(turn, "posted", answer.outcome or "ok", reason, run_id=answer.run_id):
             if res.fallback:
                 metrics.AUDIENCE_MAP_FALLBACK.add(1)
             if noted:
                 metrics.WITHHELD_NOTES.add(1)
+            if moved:
+                metrics.DESTINATION_CHANGED.add(1)
         # An answer got through: the next misconfiguration alerts the owner again.
         await alerts.release(self.store, "loom_misconfigured")
 
     async def _compose(
         self, turn: Turn, ctx: TurnContext, answer: AnswerResult
     ) -> tuple[list[tuple[ir.Block, ...]], dict[str, str]]:
-        """The answer's messages, and the vars each records: the answer's text as it was
-        parsed. For an answer that found nothing, the owner line is read acting for the
-        asker, or as the app for an automation, within `OWNER_LINE_S`; an unmapped
-        person's answer reads none."""
+        """The answer's messages, none when it has nothing to show, and the vars each
+        records: the answer's text as it was parsed. For an answer that found nothing, the
+        owner line is read acting for the asker, or as the app for an automation, within
+        `OWNER_LINE_S`; an unmapped person's answer reads none."""
         ui, home = self.cfg.ui, self.cfg.loom.namespace
         show = ui.show_statements
         text, numbered = await compose.answer_text(self.adapter, answer, show_statements=show)
+        if not (blocks := compose.parse(answer, text, ui)):
+            return [], {}
         owner = None
         asker = ctx.asker
         if ui.owner_line and answer.support == "none" and asker.kind != "unmapped":
@@ -580,23 +691,19 @@ class Runner:
                 request_id=turn.request_id,
                 timeout_s=OWNER_LINE_S,
             )
-        body, tail = compose.answer_document(
+        parts, cut = compose.answer_parts(
             answer,
-            text,
+            blocks,
             numbered,
+            self.adapter.limits,
             ui=ui,
             home=home,
             header=await self._header(turn, ctx),
             owner=owner,
             files=ctx.question.files,
+            trailer=charts.dropped_lines(answer),
+            actions=feedback.actions_for(turn, answer, feedback=self.cfg.feedback.enabled),
         )
-        cut: list[int] = []
-
-        def omission(chars: int) -> ir.Block:
-            cut.append(chars)
-            return compose.omission(chars, ui=ui, home=home, run_id=answer.run_id)
-
-        parts = split.parts(body, tail, self.adapter.limits, omission=omission)
         if cut:
             metrics.RENDERER_OMISSIONS.add(1, {"kind": "answer_cut"})
         return parts, {"answer": text}
@@ -625,31 +732,40 @@ class Runner:
         parts: Sequence[tuple[ir.Block, ...]],
         vars: Mapping[str, str],
         *,
-        run_id: str,
+        answer: AnswerResult,
         withheld: bool,
         kind: ConversationKind,
-    ) -> bool:
+    ) -> tuple[bool, Target]:
         """The answer in the asker's direct conversation, each message recorded where it
         landed as it lands, so a resumed turn finds the conversation and a follow-up under
         the last message finds the turn; the note beside it when due, and the pointer only
-        the asker sees in the conversation; whether the note was posted."""
-        dm = self.answer_target(turn)
+        the asker sees in the conversation. Whether the note was posted, and where the
+        answer's charts follow it: the top of the conversation it landed in."""
+        dm, place = self.answer_target(turn), audience.answer_place(turn.delivery)
 
         async def landed(post: Posted) -> None:
-            await self._record_delivery(
+            await self.record_delivery(
                 turn, "asker", dm_conversation=post.conversation, dm_message_key=post.key
             )
 
         posted = await self.post_parts(
-            turn, dm, "answer", parts, vars, run_id=run_id, place="dm", landed=landed
+            turn,
+            dm,
+            "answer",
+            parts,
+            vars,
+            run_id=answer.run_id,
+            kind=kind,
+            place=place,
+            landed=landed,
         )
         last = posted[-1]
         noted = False
         if withheld:
             beside = Target(last.conversation, last.key)
-            noted = await self._withheld_note(turn, beside, place="dm")
+            noted = await self._withheld_note(turn, beside, place=place)
         await self._pointer(turn, kind)
-        return noted
+        return noted, Target(last.conversation, "")
 
     async def _withheld_note(
         self,
@@ -661,10 +777,17 @@ class Runner:
     ) -> bool:
         """Tell the asker beside their answer that the audience left out sources they may
         read (`_aside`); whether it was posted."""
-        entry, failed = "withheld_for_audience", "withheld_note_failed"
-        return await self._aside(turn, target, entry, "note", failed, kind=kind, place=place)
+        return await self._aside(
+            turn,
+            target,
+            "withheld_for_audience",
+            "note",
+            log_event="withheld_note_failed",
+            kind=kind,
+            place=place,
+        )
 
-    async def _record_delivery(
+    async def record_delivery(
         self, turn: Turn, delivery: Delivery, *, dm_conversation: str = "", dm_message_key: str = ""
     ) -> None:
         """Record where the turn's answer goes, under the turn's lease."""
@@ -678,12 +801,23 @@ class Runner:
         if not recorded:
             raise LeaseLost(turn.turn_id)
 
-    async def _members_hold(self, turn: Turn) -> bool:
-        """Whether every member of the mapped conversation is still in its group, as the
-        membership check kept it, before the answer read under the group is posted."""
+    async def _destination_holds(self, turn: Turn, answer: AnswerResult) -> bool:
+        """Whether the question's conversation, read again past every cache just before
+        the answer is posted in it, still takes its answers in the thread under an audience
+        the answer's echoed audience covers (`audience.covers`): the conversation is read
+        once, and its members and a mapped one's membership check, which takes the
+        conversation's kind from that read, are read now. A lookup that fails, or a
+        conversation admission now refuses, does not hold."""
         ref = ConversationRef(turn.workspace, turn.conversation)
-        group = self.cfg.audience.map[turn.conversation]
-        return (await self.membership.check(ref, group, request_id=turn.request_id)).ok
+        info = await admission.lookup(self.adapter, ref, cache=self.conversations, fresh=True)
+        facts = admission.admit(info)
+        if isinstance(facts, Refused):
+            return False
+        resolved = await self._resolve(turn, facts, self.readiness(), fresh=True)
+        if isinstance(resolved, Refused):
+            return False
+        now, _ = resolved
+        return now.delivery == "thread" and audience.covers(answer.audience or None, now.audience)
 
     async def _note(
         self,
@@ -699,19 +833,20 @@ class Runner:
         when given, and under `asker` delivery with the pointer the asker alone sees in
         the conversation."""
         target = self.answer_target(turn)
-        if turn.delivery != "asker":
-            await self.post(
-                turn, target, entry, vars, part="note", run_id=run_id, kind=kind, place=place
-            )
-            return
-        await self.post(turn, target, entry, vars, part="note", run_id=run_id, place="dm")
-        await self._pointer(turn, kind)
+        place = audience.answer_place(turn.delivery) or place
+        await self.post(
+            turn, target, entry, vars, part="note", run_id=run_id, kind=kind, place=place
+        )
+        if turn.delivery == "asker":
+            await self._pointer(turn, kind)
 
     async def _pointer(self, turn: Turn, kind: ConversationKind | None) -> None:
         """Point the asker alone at what was posted in their direct conversation
         (`_aside`)."""
         target = _thread(turn)
-        await self._aside(turn, target, "delivered_pointer", "pointer", "pointer_failed", kind=kind)
+        await self._aside(
+            turn, target, "delivered_pointer", "pointer", log_event="pointer_failed", kind=kind
+        )
 
     async def _aside(
         self,
@@ -719,36 +854,42 @@ class Runner:
         target: Target,
         entry: str,
         part: Part,
-        failed: str,
         *,
+        log_event: str,
         kind: ConversationKind | None = None,
         place: ir.Place | None = None,
     ) -> bool:
         """A post that follows the one the asker reads, the answer or a note: the
         platform refusing it, as when the asker left the conversation meanwhile, is
-        logged as `failed`, and the turn settles from what was posted; whether it was
+        logged as `log_event`, and the turn settles from what was posted; whether it was
         posted."""
         try:
             await self.post(turn, target, entry, {}, part=part, kind=kind, place=place)
         except PlatformError as e:
-            logs.warning(failed, turn_id=turn.turn_id, error=e.code)
+            logs.warning(log_event, turn_id=turn.turn_id, error=e.code)
             return False
         return True
 
     async def _unless_stopped(self, turn: Turn, req: AskRequest) -> AnswerResult | StopSource:
         """Loom's answer, or who stopped it first. The stream runs as a task of its own
         beside the turn's Stop: a Stop cancels it, which closes the response, so Loom
-        stops the answer and records it as cancelled. An answer whose stream ended first
-        posts whole, whatever Stop comes after."""
-        run = self.progress.runs[turn.turn_id] = Run()
+        stops the answer and records it as cancelled. A Stop during the pass's checks
+        asks Loom nothing. An answer whose stream ended first posts whole: the pass's run
+        is marked posting, so a Stop while it posts is told it came too late."""
+        run = self.progress.runs[turn.turn_id]
+        if run.source is not None:
+            return run.source
         stream = asyncio.create_task(self._whole_answer(turn, req))
         stopped = asyncio.create_task(run.stopped.wait())
         alive = asyncio.create_task(self.progress.keep_alive(turn))
         try:
             done, _ = await asyncio.wait({stream, stopped}, return_when=asyncio.FIRST_COMPLETED)
-            return stream.result() if stream in done else run.source or "remote"
+            if stream not in done:
+                return run.source or "remote"
+            answer = stream.result()
+            run.posting = True
+            return answer
         finally:
-            del self.progress.runs[turn.turn_id]
             stopped.cancel()
             alive.cancel()
             if not stream.done():
@@ -788,9 +929,7 @@ class Runner:
             backoff_s=self._backoff(turn),
         )
         if isinstance(act, Retry):
-            await self._requeue(
-                turn, "stored", counted=True, reason=act.reason, delay_s=act.after_s
-            )
+            await self._retry(turn, act)
             return
         if isinstance(act, Requeue):
             await self._overloaded(turn, act, kind)
@@ -812,7 +951,12 @@ class Runner:
 
     async def _overloaded(self, turn: Turn, act: Requeue, kind: ConversationKind) -> None:
         """Loom had no room: wait again with the attempt not counted, the turn's wait for
-        a slot kept, or `busy` once the retry would end past `limits.queue_wait_s`."""
+        a slot kept, or `busy` once the retry would end past `limits.queue_wait_s`. The
+        progress message says queued first, while this pass leases the turn, so it never
+        overwrites the steps of the replica that picks the turn next."""
+        await self.progress.show_now(turn, QUEUED)
+        if await self._stopped(turn):
+            return
         kept = await self.store.requeue_kept(
             turn.turn_id,
             self.holder,
@@ -823,8 +967,6 @@ class Runner:
         if kept:
             metrics.TURNS.add(1, {"event": "requeued"})
             metrics.REQUEUED.add(1, {"reason": act.reason})
-            self.progress.show(turn, QUEUED)
-            await self.progress.flush(turn.turn_id)
             return
         await self._busy(turn, kind)
 
@@ -846,12 +988,7 @@ class Runner:
         if not seqs:
             return False
         if not whole(seqs):
-            target, place = self.answer_target(turn), self.progress_place(turn)
-            vars = {"request_id": turn.request_id}
-            await self.post(
-                turn, target, "lost_answer", vars, part="note", run_id=run_id, place=place
-            )
-            await self.finish(turn, "failed", "error", "lost_answer", run_id=run_id)
+            await self._lost_answer(turn, run_id=run_id)
             return True
         await self.finish(turn, "posted", "ok", "found_post", run_id=run_id)
         return True
@@ -868,12 +1005,13 @@ class Runner:
         kind: ConversationKind | None = None,
         place: ir.Place | None = None,
     ) -> Posted | None:
-        """Where a running turn posts all but its answer: the fence, the inventory entry
-        rendered for the adapter, for its own visibility or `place`, the post with the
-        metadata that marks it as the app's, then its record in `marks.posted`. A
-        `private` entry is a reply in the question's thread of a direct conversation
-        (`kind`; when unknown, the turn's event kind tells), and elsewhere a message only
-        the asker sees, which carries no metadata, is not recorded and returns None."""
+        """Where a running turn posts every message but a composed answer, which goes
+        through `post_parts`: the fence, the inventory entry rendered for the adapter, for
+        its own visibility or `place`, the post with the metadata that marks it as the
+        app's, then its record in `marks.posted`. A `private` entry is a reply in the
+        question's thread of a direct conversation (`kind`; when unknown, the turn's event
+        kind tells), and elsewhere a message only the asker sees, which carries no
+        metadata, is not recorded and returns None."""
         if not await self.store.fence(turn.turn_id, self.holder, self.cfg.store.lease_ttl_s):
             raise LeaseLost(turn.turn_id)
         payload = inventory.render(self.adapter, entry_id, vars, place=place)
@@ -896,13 +1034,18 @@ class Runner:
         vars: Mapping[str, str],
         *,
         run_id: str,
+        kind: ConversationKind | None = None,
         place: ir.Place | None = None,
         landed: Callable[[Posted], Awaitable[None]] | None = None,
     ) -> list[Posted]:
         """Post a composed entry's messages in order, as `Runner.post` posts one: before
         each the fence, so a lost lease posts nothing further; each with the metadata of
-        the answer and its place in the set, `seq` `k/n`, then its record and `landed`."""
-        posted = []
+        the answer and its place in the set, `seq` `k/n`, then its record and `landed`.
+        A refusal the platform would repeat, after a message landed, posts the
+        lost-answer note in place of the rest (`_lost_answer`, `kind` as `Runner.post`
+        takes it) and raises `AnswerLost`; a retried attempt finds the messages that
+        landed (`_resume`)."""
+        posted: list[Posted] = []
         for payload in inventory.render_parts(self.adapter, entry_id, parts, vars, place=place):
             if not await self.store.fence(turn.turn_id, self.holder, self.cfg.store.lease_ttl_s):
                 raise LeaseLost(turn.turn_id)
@@ -916,27 +1059,58 @@ class Runner:
                 "part": "answer",
                 "seq": seq,
             }
-            post = await self.adapter.post(target, payload, metadata=metadata)
+            try:
+                post = await self.adapter.post(target, payload, metadata=metadata)
+            except PlatformError as e:
+                if e.retryable or not posted:
+                    raise
+                logs.warning("answer_part_refused", turn_id=turn.turn_id, error=e.code, detail=seq)
+                try:
+                    await self._lost_answer(turn, run_id=run_id, kind=kind)
+                except PlatformError:
+                    raise e from None
+                raise AnswerLost(turn.turn_id) from e
             await self.store.add_posted(turn.turn_id, _item(post, "answer", seq))
             if landed is not None:
                 await landed(post)
             posted.append(post)
         return posted
 
-    def progress_place(self, turn: Turn) -> ir.Place | None:
-        """Where the turn's progress message and `Stopped.` go beside its answer: the
-        asker's direct conversation under `asker` delivery, else the question's thread."""
-        return "dm" if turn.delivery == "asker" else None
+    async def _lost_answer(
+        self, turn: Turn, *, run_id: str, kind: ConversationKind | None = None
+    ) -> None:
+        """The lost-answer note in place of the messages of the answer that never posted,
+        where the answer goes and with the asker's pointer as any note (`_note`), and the
+        turn settled `failed` with the reason `lost_answer`."""
+        vars = {"request_id": turn.request_id}
+        await self._note(turn, "lost_answer", vars, kind=kind, run_id=run_id)
+        await self.finish(turn, "failed", "error", "lost_answer", run_id=run_id)
 
     async def post_stopped(self, turn: Turn) -> None:
         """`Stopped.` where the turn's answer would have gone."""
-        target, place = self.answer_target(turn), self.progress_place(turn)
+        target, place = self.answer_target(turn), audience.answer_place(turn.delivery)
         await self.post(turn, target, "stopped", {}, part="stopped", place=place)
 
+    async def _end_stopped(self, turn: Turn, source: StopSource) -> None:
+        await self.post_stopped(turn)
+        await self.finish(turn, "posted", "stopped", source)
+
+    async def _stopped(self, turn: Turn) -> bool:
+        """End the turn when its asker's Stop reached this pass before it hands the turn
+        back to wait; True when it did. A Stop after that finds the turn waiting and
+        ends it, and one in between is seen when the turn is picked or its wait expires."""
+        run = self.progress.runs.get(turn.turn_id)
+        if run is None or run.source is None:
+            return False
+        await self._end_stopped(turn, run.source)
+        return True
+
     async def stop_unleased(self, turn: Turn, source: StopSource) -> None:
-        """End a turn no replica leases on its asker's Stop, with no Loom call: its post
-        takes the turn's lease through the fence, then the turn settles stopped. A pick
-        that leased the turn first leaves it to that pass, which sees the Stop."""
+        """End a turn that waits on its asker's Stop, with no Loom call: it is leased out
+        of its wait, so of two Stops, or a Stop and a pick, one alone ends it, and a pass
+        that picked it first sees the Stop. `Stopped.` is best effort."""
+        if not await self.store.take_waiting(turn.turn_id, self.holder, self.cfg.store.lease_ttl_s):
+            return
         try:
             await self.post_stopped(turn)
         except LeaseLost:
@@ -992,22 +1166,29 @@ class Runner:
             await self._settle(turn, END_MARK[state])
         return settled
 
-    async def _settle(self, turn: Turn, end: EndMark) -> None:
-        """Clear the ended turn's signals, best effort: the sweep retries what is left."""
+    async def _settle(self, turn: Turn, end: EndMark, *, keep_run: bool = False) -> None:
+        """Clear the turn's signals, best effort: the sweep retries what an ended turn
+        left (`Progress.settle`)."""
         try:
-            await self.progress.settle(turn, end)
+            await self.progress.settle(turn, end, keep_run=keep_run)
         except StoreUnavailable as e:
             logs.warning("store_unavailable", turn_id=turn.turn_id, error=str(e))
 
     async def maintain(self) -> None:
-        """The reaper pass: lapsed leases back to `stored`, or `dead` at the limit, whose
-        signals are cleared; then the signals other ended turns left."""
+        """The reaper pass: lapsed leases back to `stored`, or `dead` at the limit. The
+        settle sweep clears a dead turn's signals, so a platform slow to clear never
+        delays the reaper."""
         for turn_id, state in await self.store.reap(self.cfg.store.max_attempts):
             if state == "dead":
                 logs.warning("turn_dead", turn_id=turn_id, reason="max_attempts")
-                if (dead := await self.store.turn(turn_id)) is not None:
-                    await self._settle(dead, "failed")
-        await self.progress.settle_leftovers()
+
+    async def _retry(self, turn: Turn, retry: Retry) -> None:
+        """Back to `stored` for a later attempt after `retry`'s wait, unless the asker
+        stopped the turn during this pass."""
+        if not await self._stopped(turn):
+            await self._requeue(
+                turn, "stored", counted=True, reason=retry.reason, delay_s=retry.after_s
+            )
 
     async def _requeue(
         self,
@@ -1067,11 +1248,8 @@ def _may_read_target(turn: Turn, info: ConversationInfo | None) -> bool:
 def _answer_seqs(turn: Turn) -> list[str]:
     """The place in the set of each answer message the turn's record of its posts holds,
     "" for one recorded without."""
-    posted = turn.marks.get("posted")
     return [
-        str(item.get("seq") or "")
-        for item in (posted if isinstance(posted, list) else ())
-        if isinstance(item, Mapping) and item.get("part") == "answer"
+        str(item.get("seq") or "") for item in posted_items(turn) if item.get("part") == "answer"
     ]
 
 
@@ -1085,14 +1263,6 @@ def whole(seqs: Sequence[str]) -> bool:
     if len(counts) != 1 or not (n := next(iter(counts))).isdigit():
         return False
     return set(seqs) == {f"{k}/{n}" for k in range(1, int(n) + 1)}
-
-
-def _asker(decision: identity.Mapped | identity.Automation | identity.Unmapped) -> Asker:
-    if isinstance(decision, identity.Mapped):
-        return Asker("person", decision.subject)
-    if isinstance(decision, identity.Automation):
-        return Asker("automation")
-    return Asker("unmapped", platform_user=decision.platform_user)
 
 
 def _item(posted: Posted, part: str, seq: str = "") -> dict[str, str]:

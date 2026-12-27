@@ -6,7 +6,8 @@
  * the answer ends. An answer that began is never resent: asking again is a new answer,
  * with its own spend. `namespaces` names more namespaces for the answer to read beside its
  * own, `audience` the reader it is written for: the answer reads only what that reader
- * may also read, and `live: false` runs no live operation.
+ * may also read, `live: false` runs no live operation, and `charts: false` offers the
+ * answer no chart.
  *
  *     for await (const event of loom.assistant.stream({ namespace, question })) {
  *       if (event.type === "text") process.stdout.write(event.text);
@@ -55,15 +56,16 @@ export interface AssistantCitation {
   ref: string;
   /** A verified help citation's section anchor on its page; '' otherwise. */
   anchor: string;
-  /** The cited item's title. */
+  /** The cited item's title; for a decision, the title of the source its quote is from. */
   title: string;
-  /** The item's https link at its source. */
+  /** The item's https link at its source; for a decision, its quote's link, at the quote's
+   *  offset when the read places the quote on the recording it opens. */
   link: string;
-  /** The date to show, ISO UTC: the modified date, else the created one. */
+  /** The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one. */
   date: string;
-  /** Which date `date` is: `created`, `modified`, or '' for none. */
+  /** Which date `date` is: `created`, `modified` (for a decision, its said time), or '' for none. */
   dateKind: "created" | "modified" | "";
-  /** When the item last changed at its source, ISO UTC. */
+  /** When the item last changed at its source, ISO UTC; for a decision, its `decision.saidAt`. */
   modifiedAt: string;
   /** When the item was created at its source, ISO UTC. */
   createdAt: string;
@@ -106,6 +108,80 @@ export interface AssistantCitation {
   fetchedAt: string;
   /** For live: how many rows the call's reply carried; null otherwise. */
   rowCount: number | null;
+  /** For a citation of a decision, where it came from, its quote, who decided it and owns
+   *  it, and the line to show; null for any other, and from an older server. Its `title`,
+   *  `link` and `date` are then the quote's source title, its link at the quote's offset
+   *  and when it was said. */
+  decision: CitationDecision | null;
+}
+
+/** The decision a verified memory citation names, as the read it matched served it. A text
+ *  field the read did not carry is ''. */
+export interface CitationDecision {
+  /** Where the decision came from: `meeting`, `chat`, `document` or `recorded`. */
+  origin: string;
+  /** The title of the source the decision's quote is from, on one line. */
+  sourceTitle: string;
+  /** Who said the decision's quote, as the source labels them. */
+  speaker: string;
+  /** When the quote was said, else when the decision was made, ISO UTC. */
+  saidAt: string;
+  /** Milliseconds into the recording where the quote starts; null for none. */
+  offsetMs: number | null;
+  /** The recording file `offsetMs` counts from, 1-based, when there are several; 0 for one
+   *  file or none, and for file 1 when only a search hit gives the quote. */
+  recordingFile: number;
+  /** Who made the decision, as its row names them. */
+  decisionMaker: string;
+  /** How the decision maker is known: `stated`, `field`, `asserted`, `reviewed` or `self`;
+   *  `field` and `asserted` are leads no person confirmed. '' with no decision maker. */
+  decisionMakerBasis: string;
+  /** Whether the decision maker resolved to a person the reader can read; the line quotes a
+   *  name that did not. */
+  decisionMakerResolved: boolean;
+  /** Who carries the decision out, as its row names them. */
+  owner: string;
+  /** How the owner is known: `stated`, `field`, `asserted` or `reviewed`; `field` and
+   *  `asserted` are leads no person confirmed. '' with no owner. */
+  ownerBasis: string;
+  /** Whether the owner resolved to a person the reader can read; the line quotes a name that
+   *  did not. */
+  ownerResolved: boolean;
+  /** The memory version the citation names, as a decimal string. */
+  version: string;
+  /** Whether the version is the decision's current one or a later one superseded it, as a
+   *  history read gave it; '' when no read the citation matched says. */
+  state: VersionState;
+  /** The line every client shows; each name and title in it is folded to NFKC, without
+   *  double quotes, semicolons or their look-alikes, and cut to 80 characters. */
+  line: string;
+}
+
+/** Whether a decision's version is its current one or a later one superseded it; '' when
+ *  the read did not say. */
+export type VersionState = "current" | "superseded" | "";
+
+/** One cited version of a decision in its change history. */
+export interface HistoryVersion {
+  /** The 1-based number of the citation it rests on in `citations`. */
+  citation: number;
+  /** The decision's memory key. */
+  memoryKey: string;
+  /** The namespace the version was read in. */
+  namespace: string;
+  /** The memory version cited, as a decimal string. */
+  version: string;
+  /** When the version's quote was said, ISO UTC; '' when unknown. */
+  saidAt: string;
+  /** `current` or `superseded`, as its read gave it; '' when it did not. */
+  state: VersionState;
+  /** The line every client shows: `Version <n>[, <state>]: <decision line>`. */
+  line: string;
+}
+
+/** The cited versions of one decision, in the order they were said. */
+export interface DecisionHistory {
+  versions: HistoryVersion[];
 }
 
 /** One document set a sql citation's statement read: every filter of the set as the op
@@ -225,6 +301,31 @@ export interface AssistantHistoryUsed {
   cut: number;
 }
 
+/** One chart the answer declared over the rows of one of its own query results: its title
+ *  (ending " (lower bound)" when a count it plots is at least the one shown), its mark,
+ *  the result columns on `x` and `y` and the one that splits the rows into series (`color`,
+ *  null for one series), the digest of the result it plots (`receipt`), how many rows it
+ *  plots (`points`), and `spec`, a Vega-Lite v5 spec whose inline values are those rows,
+ *  unchanged. */
+export interface AssistantChart {
+  title: string;
+  mark: "bar" | "line" | "point" | "arc" | (string & {});
+  x: string;
+  y: string;
+  color: string | null;
+  receipt: string;
+  points: number;
+  lowerBound: boolean;
+  spec: Record<string, unknown>;
+}
+
+/** A chart the answer declared and left out: its title and the reason, such as
+ *  `unknown_receipt`, `missing_column` or `too_many_points`. */
+export interface ChartDropped {
+  title: string;
+  reason: string;
+}
+
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
 export interface AssistantAnswer {
   text: string;
@@ -264,28 +365,49 @@ export interface AssistantAnswer {
    *  predates fitting, which reads no `name` or `speaker` and refuses a history over its
    *  context bound. */
   historyUsed: AssistantHistoryUsed | null;
-  /** The namespaces it read: its own first, then each named one its caller (and its
-   *  audience) may read; [] from an older server. */
+  /** The namespaces it read: its own first, then each one of its set (those named, or
+   *  its namespace's default answer set) its caller (and its audience) may read; [] from
+   *  an older server. */
   namespacesRead: string[];
-  /** How many named namespaces it left out, never which. */
+  /** How many namespaces of its set it left out, never which. */
   namespacesUnreadCount: number;
   /** The audience it was written for, as the server reads it (stripped and lower-cased);
    *  '' for none. */
   audience: string;
   /** The `live` option it applied; null when none was sent. */
   live: boolean | null;
+  /** The charts it declared over its own query results, in the order it declared them;
+   *  [] from an older server and with `charts: false`. The text is the same either way. */
+  charts: AssistantChart[];
+  /** The charts it left out, each with why; [] from an older server. */
+  chartsDropped: ChartDropped[];
+  /** Why the outbound screen withheld an answer written for an audience wider than its
+   *  asker, with no text, citation or chart: `block` (it held what the org keeps out of
+   *  shared conversations) or `unavailable` (the screen could not run); '' when it did
+   *  not, and from an older server. */
+  screenWithheld: string;
+  /** The change history of each decision it cites two or more versions of, in the order of
+   *  its first citation; [] from an older server. */
+  decisionHistory: DecisionHistory[];
 }
 
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
 export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure" | "retracted";
 
-/** What `feedback` answers: the label stored, whether a person or automation gave it, and
- *  when. */
+/** What `feedback` answers: the label stored, whether a person or automation gave it, when,
+ *  and what it opened for the namespace's maintainers. */
 export interface AnswerFeedback {
   run_id: string;
   label: AnswerLabel;
   labeler_kind: string;
   recorded_at: string;
+  /** The review drafts (open knowledge reports on the items the answer cited) the label
+   *  holds, filed now or by an earlier send of it; 0 for any label but a person's `wrong`,
+   *  and absent from an older server. */
+  drafts_opened?: number;
+  /** True when the label waits for the admins of the answer's namespace as an answer report
+   *  (a person's thumbs-down with a note); absent from an older server. */
+  answer_report?: boolean;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -319,8 +441,9 @@ export interface AskInput {
    *  deployment's effort, and a request may ask more or less. */
   effort?: "low" | "medium" | "high";
   /** More namespaces to read beside `namespace`; one the caller cannot read is left out
-   *  and counted. A server that did not read them throws `NotAppliedError` once the
-   *  answer ends, in place of the answer. */
+   *  and counted. Absent reads the namespace's default answer set, and [] the namespace
+   *  alone. A server that did not read them throws `NotAppliedError` once the answer
+   *  ends, in place of the answer. */
   namespaces?: string[];
   /** The reader the answer is written for (`group:<id>`, `everyone`, `public` or
    *  `user:<person>`): it reads only what that reader may read too. Sent in the
@@ -331,6 +454,8 @@ export interface AskInput {
   /** `false` runs no live operation. A server that did not apply it throws
    *  `NotAppliedError` once the answer ends. */
   live?: boolean;
+  /** `false` offers the answer no chart; charts are on by default, so only `false` is sent. */
+  charts?: boolean;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -369,6 +494,7 @@ export function assistantChat(transport: Transport): AssistantChat {
       ...(input.namespaces === undefined ? {} : { namespaces: [...input.namespaces] }),
       ...(input.audience ? { audience: input.audience } : {}),
       ...(input.live === undefined ? {} : { live: input.live }),
+      ...(input.charts === false ? { charts: false } : {}),
     };
     const body = {
       stream: true,
@@ -441,6 +567,10 @@ export function assistantChat(transport: Transport): AssistantChat {
         namespacesUnreadCount: 0,
         audience: "",
         live: null,
+        charts: [],
+        chartsDropped: [],
+        screenWithheld: "",
+        decisionHistory: [],
       };
       // What the answer echoed of what it read, as the server sent it.
       const echo: Record<string, unknown> = {};
@@ -637,6 +767,7 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     parameterDigest: text(c.parameter_digest),
     fetchedAt: text(c.fetched_at),
     rowCount: typeof c.row_count === "number" && Number.isInteger(c.row_count) ? c.row_count : null,
+    decision: isObject(c.decision) ? decisionOf(c.decision) : null,
   };
 }
 
@@ -665,6 +796,71 @@ function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
     truncated: d.truncated === true,
     cut: text(d.cut),
   };
+}
+
+/** A citation's decision as the server sent it; a field it leaves out reads as empty, and an
+ *  offset that is no whole count of milliseconds as null. */
+function decisionOf(d: Record<string, unknown>): CitationDecision {
+  return {
+    origin: text(d.origin),
+    sourceTitle: text(d.source_title),
+    speaker: text(d.speaker),
+    saidAt: text(d.said_at),
+    offsetMs: typeof d.offset_ms === "number" && Number.isInteger(d.offset_ms) && d.offset_ms >= 0 ? d.offset_ms : null,
+    recordingFile: count(d.recording_file),
+    decisionMaker: text(d.decision_maker),
+    decisionMakerBasis: text(d.decision_maker_basis),
+    decisionMakerResolved: d.decision_maker_resolved === true,
+    owner: text(d.owner),
+    ownerBasis: text(d.owner_basis),
+    ownerResolved: d.owner_resolved === true,
+    version: text(d.version),
+    state: stateOf(d.state),
+    line: text(d.line),
+  };
+}
+
+/** A version's state as the server sent it; '' for one this SDK does not know. */
+function stateOf(v: unknown): VersionState {
+  return v === "current" || v === "superseded" ? v : "";
+}
+
+/** A change history as the server sent it; a version that names no citation is skipped. */
+function historyOf(h: Record<string, unknown>): DecisionHistory {
+  const versions = (Array.isArray(h.versions) ? h.versions : []).filter(isObject).flatMap((v) =>
+    typeof v.citation === "number" && Number.isInteger(v.citation) && v.citation >= 1
+      ? [
+          {
+            citation: v.citation,
+            memoryKey: text(v.memory_key),
+            namespace: text(v.namespace),
+            version: text(v.version),
+            saidAt: text(v.said_at),
+            state: stateOf(v.state),
+            line: text(v.line),
+          },
+        ]
+      : [],
+  );
+  return { versions };
+}
+
+/** A chart as the server sent it; null when it is malformed. */
+function chartOf(c: Record<string, unknown>): AssistantChart | null {
+  const { title, mark, x, y, color, receipt, points, spec } = c;
+  if (
+    typeof title !== "string" ||
+    typeof mark !== "string" ||
+    typeof x !== "string" ||
+    typeof y !== "string" ||
+    typeof receipt !== "string" ||
+    !(color === null || color === undefined || typeof color === "string") ||
+    typeof points !== "number" ||
+    !Number.isInteger(points) ||
+    !isObject(spec)
+  )
+    return null;
+  return { title, mark, x, y, color: color ?? null, receipt, points, lowerBound: c.lower_bound === true, spec };
 }
 
 /** A number the server sent, or null when it is none. */
@@ -746,12 +942,27 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
     answer.namespacesUnreadCount = count(event.namespaces_unread_count);
     answer.audience = String(event.audience ?? "");
     answer.live = typeof event.live === "boolean" ? event.live : null;
+    answer.chartsDropped = (Array.isArray(event.charts_dropped) ? event.charts_dropped : [])
+      .filter(isObject)
+      .flatMap((d) =>
+        typeof d.title === "string" && typeof d.reason === "string" ? [{ title: d.title, reason: d.reason }] : [],
+      );
+    answer.decisionHistory = (Array.isArray(event.decision_history) ? event.decision_history : [])
+      .filter(isObject)
+      .map(historyOf);
+    return "";
+  }
+  // One chart per event, in the order the answer declared them; a malformed one is skipped.
+  if (event.object === "loom.chart") {
+    const chart = isObject(event.chart) ? chartOf(event.chart) : null;
+    if (chart) answer.charts.push(chart);
     return "";
   }
   // How the answer ran, which the answer carries: no event of its own.
   if (event.object === "loom.done") {
     answer.completion = completionOf(event.completion);
     answer.ignoredArgs = (Array.isArray(event.ignored_args) ? event.ignored_args : []).map(String);
+    answer.screenWithheld = typeof event.screen_withheld === "string" ? event.screen_withheld : "";
     return "";
   }
   // The steps so far while the answer streams, which the answer carries; the end of its

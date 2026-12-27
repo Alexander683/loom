@@ -104,6 +104,7 @@ from server.cli._client import (
     stored_without,
     typed_command,
     unapplied,
+    undeclared_hint,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -360,6 +361,11 @@ def _register_reads(ssub: Any) -> None:
     p_list = ssub.add_parser("list", help=text, description=text)
     _common(p_list)
     shown = p_list.add_mutually_exclusive_group()
+    shown.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the answer as JSON, as the command does without --progress or --unread",
+    )
     shown.add_argument(
         "--progress",
         action="store_true",
@@ -1446,7 +1452,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--mailbox",
         action="append",
         default=None,
-        metavar="ADDRESS",
+        metavar="MAILBOX",
         help="A mailbox or list archive the mail source reads; repeatable. The mailboxes "
         "given replace the stored list, and the attestation of one they drop is withdrawn",
     )
@@ -1455,7 +1461,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         nargs=3,
         action="append",
         default=[],
-        metavar=("ADDRESS", "PURPOSE", "OWNER"),
+        metavar=("MAILBOX", "PURPOSE", "OWNER"),
         help="A person admin's attestation of a mailbox the directory reports no type for: "
         "its purpose and the team that owns it; repeatable, three values each. Adds or "
         "replaces this mailbox's attestation; others stay",
@@ -1464,7 +1470,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--withdraw-attestation",
         action="append",
         default=[],
-        metavar="ADDRESS",
+        metavar="MAILBOX",
         help="Withdraw this mailbox's attestation; repeatable. Others stay",
     )
     p.add_argument(
@@ -1923,8 +1929,8 @@ def _ask(
     line = detail_line(status, _phrase(status), answered_detail(out))
     refusal = detail if isinstance(detail, dict) else {}
     lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
-    if refusal.get("code") == "SESSION_PROTECTION_REQUIRED" and not declares():
-        lines.append(UNDECLARED_HINT)
+    if hint := undeclared_hint(str(refusal.get("code") or "")):
+        lines.append(hint)
     if status == 401 and not token:
         lines.append(not_signed_in(args))
     if routeless:
@@ -2712,8 +2718,8 @@ def unread_counts(unread: dict[str, Any]) -> str:
 def _progress_words(progress: dict[str, Any]) -> str:
     """A source's `progress` in the words the dashboard shows without the rate: its items
     and documents done, of the upstream's estimate, and the pages a worker committed, "so
-    far" while its listing runs; only the documents the caller may read of a mirrored
-    source. '—' when it says nothing."""
+    far" while its listing runs. '—' when it says nothing, as for a source whose counts the
+    caller is not shown (`scope: admitted`), whose figures the list leaves null."""
 
     def number(key: str) -> int | None:
         value = progress.get(key)
@@ -2722,9 +2728,9 @@ def _progress_words(progress: dict[str, Any]) -> str:
     def noun(n: int, singular: str) -> str:
         return singular if n == 1 else f"{singular}s"
 
-    done, estimate = number("documents_done"), number("documents_total_estimate")
     if progress.get("scope") == "admitted":
-        return "—" if done is None else f"{done:,} {noun(done, 'document')} you can read"
+        return "—"
+    done, estimate = number("documents_done"), number("documents_total_estimate")
     parts = []
     items, total = number("items_done"), number("items_total")
     if items is not None and total is not None:
@@ -2829,9 +2835,16 @@ def _retention_command(args: argparse.Namespace) -> str:
 
 def _profile_command(args: argparse.Namespace) -> str:
     """The update that sets the profile an add sent, from the same file, in the run's
-    namespace, org and server (`_again`)."""
-    flags = ["--name", args.name, "--profile-file", args.profile_file, "--apply"]
+    namespace, org and server (`_again`); a profile read from standard input is printed as
+    `<file>`, as `_replayed_flags` prints it."""
+    flags = ["--name", args.name, "--profile-file", _replayed_path(args.profile_file), "--apply"]
     return _again(args, "update", flags, notified=False)
+
+
+def _replayed_path(path: str) -> str:
+    """A file flag's value in a printed command: `<file>` for `-`, standard input, which a
+    replayed command would wait on with nothing to read."""
+    return "<file>" if path == "-" else path
 
 
 def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -3206,7 +3219,7 @@ def _replayed_flags(
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]
     if args.config is not None:
-        flags += option("--config", "<file>" if args.config == "-" else args.config)
+        flags += option("--config", _replayed_path(args.config))
     flags += [*_option_flags(args), *_private_flags(args)]
     flags += _credential_flags(args)
     for kind in args.include or []:
@@ -3220,9 +3233,7 @@ def _replayed_flags(
         flags += option("--rule-json", rule)
     flags += _rate_flags(args) + _tier_flags(args)
     if args.profile_file is not None:
-        flags += option(
-            "--profile-file", "<file>" if args.profile_file == "-" else args.profile_file
-        )
+        flags += option("--profile-file", _replayed_path(args.profile_file))
     days = out.get("backfill_days")
     return flags, [] if days is None else option("--backfill-days", str(days))
 
@@ -4361,7 +4372,7 @@ def _config_refusal(args: argparse.Namespace, detail: Mapping[str, Any]) -> list
     if args.mining is not None:
         flags.append("--mining" if args.mining else "--no-mining")
     flags += _option_flags(args)
-    flags += option("--config", "<file>" if args.config == "-" else args.config)
+    flags += option("--config", _replayed_path(args.config))
     command = _again(args, "update", flags, confirm=_PARTICIPANTS)
     return _notice_lines(str(detail.get("notice") or ""), _TELL_PARTICIPANTS, command)
 

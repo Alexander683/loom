@@ -1151,6 +1151,7 @@ Which indexed files have this NAME — an rg-style glob (`tests/queries/0_statel
 | `stem` | `str` | `''` | A basename without extension, matched exactly or as its leading prefix; exact matches sort first. '' = no stem filter. |
 | `path_prefix` | `str` | `''` | Only paths under this prefix; '' = no prefix filter. |
 | `limit` | `int` | `50` | At most this many files (1..500). |
+| `include_declarations` | `bool` | `False` | Include indexed callable and type declarations only for a complete, fresh listing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -1748,7 +1749,7 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `extractor_stamp` | `str` | The extractor stamp the entry's rows were recorded at; '' when none is. |
 | `stage_stamps` | `dict[str, str]` | The stamp per ingest stage a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies. |
 | `language_stamps` | `dict[str, str]` | The stamp per language family a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
-| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} when none are. |
+| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
 
 ## `code.pr_check`
 
@@ -1959,7 +1960,7 @@ Add a repository's branch as a new read-only index.
 | `branch` | `str` | `''` | Blank asks the remote for its symbolic default branch. |
 | `name` | `str` | `''` | The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repository's path. |
 | `join_policy` | `Literal['open', 'approval']` | `'open'` | `open`: any org member joins at once; `approval`: a maintainer approves each request. |
-| `classification` | `Literal['standard', 'restricted']` | `'standard'` | `standard` or `restricted` (a reader needs an approved grant and a token that names the namespace). |
+| `classification` | `Literal['standard', 'restricted']` | `'standard'` | `standard` or `restricted` (a reader needs an approved grant, and a token that names the namespace or the reader's own sign-in). |
 | `access_token` | `str` | `''` | Token for a private HTTPS remote; stored encrypted, never returned. |
 | `git_proxy_identity` | `str` | `''` | The user name this repository's git presents to the deployment's git proxy; only a platform admin may set it. |
 | `path_prefixes` | `list[str]` | *(computed)* | Path prefixes to index (`src/`, `lib/`); blank entries are dropped, [] indexes the whole tree. |
@@ -2463,7 +2464,7 @@ Report the progress of a SCIP upload batch: parts received and apply status.
 
 ## `code.search`
 
-Find implementations by question, behavior or identifier using `query`.
+Find implementations with `query`.
 
 `POST /v1/code.search` · MCP `loom_code_search` · role `viewer` · read · stable
 
@@ -2490,7 +2491,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", "builtin:pick" (the… |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
-| `bodies` | `Literal['auto', 'none'] \| None` | `None` | auto includes source, none returns pointers. |
+| `bodies` | `Literal['auto', 'none', 'preview', 'paths'] \| None` | `None` | paths or preview lines. auto gives source, none cards. |
 | `kind_prior` | `Literal['off', 'default', 'flat', 'structural', 'functions_first'] \| None` | `None` | Chunk-kind prior override: None = code_search_kind_prior; "default" / "flat" pick a table, "structural" applies only the phrasing rule, "functions_first" is flat's table with an issue body ranked functions first, "off" disables. |
 | `pr_leg_before` | `datetime \| None` | `None` | Only PRs merged strictly before this instant may vote — the time-travel pin a bench mined from merged PRs needs so the fix PR cannot vote for its own files. |
 | `embedding_model` | `str` | `''` | Bench-only override of the embedding_model label the legs read: "" = the deployment embedder's model name. |
@@ -2652,6 +2653,7 @@ Find an exact definition by name or path:line.
 | `include_body` | `bool` | `True` | Include retained implementation source when available; false returns metadata. |
 | `source_mode` | `Literal['inline', 'numbered']` | `'inline'` | Return raw bodies by default or prefix source lines with their numbers. |
 | `include_history` | `bool` | `True` | Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition. |
+| `include_relationships` | `bool` | `True` | Include citations, type hierarchy, registrations and fan-in by default, keeping fan-in for filtering and sorting even when false. |
 | `include_examples` | `bool` | `True` | Attach `examples` (call sites that use the symbol) to the first definition. |
 | `test_examples_only` | `bool` | `False` | Restrict usage examples to indexed tests. |
 | `example_context_lines` | `int` | `0` | Retained source lines on each side of a usage example. |

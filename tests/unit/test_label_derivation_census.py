@@ -43,6 +43,10 @@ CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
 # take the label columns their caller computed. A statement at module level is listed
 # under the name it is assigned to.
 SITES: dict[tuple[str, str], str] = {
+    ("server/core/schema/prechecks.py", "FILL_COPY"): (
+        "carry:the copy rows an upgrade writes for the chunk rows a store from before the "
+        "copy holds, selected from those rows with their label columns"
+    ),
     ("server/identity/store/skills.py", "insert_rows"): (
         "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "
         "first three are listed in UNLABELLED, and skill.delete rewrites a row it read with "
@@ -160,6 +164,15 @@ _COMPOSITE = (
 NOT_STORING: dict[str, str] = {
     "admin.users": _READS,
     "assistant.ask": "answers from reads and stores no row of a labelled table",
+    "assistant.feedback.close": (
+        "stores the closed copy of a viewer's label on an answer in loom.answer_feedback, "
+        "which the table census lists unlabelled"
+    ),
+    "assistant.feedback.list": _READS,
+    "assistant.feedback.submit": (
+        "stores a viewer's label and note on an answer in loom.answer_feedback, which the "
+        "table census lists unlabelled"
+    ),
     "blacklist.add": "stores a pattern; the rows holding it are tombstoned with their columns",
     "blacklist.remove": "removes a pattern from loom.blacklist, no labelled table",
     "code.calibrate": _CODE,
@@ -217,6 +230,10 @@ NOT_STORING: dict[str, str] = {
     "erasure.suppressions_list": _READS,
     "erasure.suppressions_remove": "removes a speaker suppression, no labelled table",
     "extraction_policy.set": "stores an extraction policy, no labelled table",
+    "governance.declassify": (
+        "rewrites the rows it selects with their label narrowed by the namespaces it drops; "
+        "its reason goes to the audit row alone"
+    ),
     "grants.accept_invite": _GRANTS,
     "grants.create": _GRANTS,
     "grants.invite": _GRANTS,
@@ -227,6 +244,7 @@ NOT_STORING: dict[str, str] = {
     "inbox.policy_set": "stores an inbox's poster policy, no labelled table",
     "inbox.principals": _READS,
     "inbox.register": "registers an inbox in loom.task_inboxes, no labelled table",
+    "instance.absorb": _TRANSFER,
     "instance.bundle.get_part": _TRANSFER,
     "instance.bundle.put_part": _TRANSFER,
     "instance.export": _TRANSFER,
@@ -304,12 +322,24 @@ NOT_STORING: dict[str, str] = {
     "knowledge.source.worker_resources": _READS,
     "knowledge.source.worker_unlink": _WORKER_SETUP,
     "knowledge.suites.add_draft": _SUITE,
+    "knowledge.suites.decision_label": (
+        "stores a decision sample's claims, labels and adjudications (spans, pointers and "
+        "dates) in loom.decision_strata, which the table census lists unlabelled"
+    ),
+    "knowledge.suites.decision_sample": (
+        "stores a decision sample's rule and item references in loom.decision_strata, which "
+        "the table census lists unlabelled"
+    ),
     "knowledge.suites.dismiss_drafts": _SUITE,
     "knowledge.suites.get": _READS,
     "knowledge.suites.publish": "stores a regression suite, an unlabelled table",
     "knowledge.suites.submit_results": _SUITE,
     "knowledge.synthesize": "answers a synthesis of documents it reads; stores none",
     "knowledge.vector_search_set": "stores a namespace's vector search method",
+    "live.catalogue.confirm": (
+        "confirms a held catalogue partition in the catalogue's state row and an audit row; "
+        "the next refresh writes loom.entity_records, which the table census lists unlabelled"
+    ),
     "live.source.add": _LIVE,
     "live.source.approve": _LIVE,
     "live.source.check": _LIVE,
@@ -340,6 +370,9 @@ NOT_STORING: dict[str, str] = {
     "memory_schema.approve": _SCHEMA,
     "memory_schema.propose": _SCHEMA,
     "memory_schema.register": _SCHEMA,
+    "namespace.apply_ontology": (
+        "stores an ontology file's terms and its applied version, no labelled table"
+    ),
     "namespace.confirm_ontology": "confirms an ontology's code references, no labelled table",
     "namespace.guide_set": "stores the namespace guide, an unlabelled table",
     "namespace.list": _READS,
@@ -448,6 +481,10 @@ UNLABELLED: dict[str, str] = {
     "memory.import_curated": "stores a curated file's memories in the namespace",
     "memory.import_evidence": "stores raw evidence and digests in the namespace",
     "memory.move": "moves a memory to a new key in the namespace",
+    "memory.proposal_decide": (
+        "writes each decided proposal again with every column of its row; a reject stores "
+        "the reason it sends, under its row's label"
+    ),
     "memory.record.write": "stores a record in the namespace",
     "memory.set_aside": "rewrites a row with the set-aside note it sends, under its row's label",
     "memory.set_from_messages": "stores extracted memories in the namespace",

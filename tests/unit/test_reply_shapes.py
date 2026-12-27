@@ -44,8 +44,10 @@ BY_NAME = {op.name: op for op in ALL_OPERATIONS}
 # The ops whose reply is never cut, each with why.
 WHOLE_ONLY = {
     "audit.reads": "its `next` resumes after the page's last row, past any row a cut left out",
+    "content.screen": "a host posts the `redacted` text as served, so a cut would post part of it",
     "erasure.speaker_preview": "a confirmation erases what the preview lists",
     "memory.chain": "its edges name its nodes, and its own boolean `cut` is the walk's",
+    "namespace.plan_ontology": "an apply sent its `expect` writes what the plan previewed",
 }
 # The write ops that take `reply_chars` and ignore it, each with why.
 WRITES_WITH_THE_FIELD = {
@@ -258,6 +260,7 @@ DECLARED = {
     ),
     "memory.search": ("items", ("results",), ("top_k", "bodies")),
     "knowledge.list": ("items", ("rows",), ("limit",)),
+    "memory.history": ("items", ("decision_versions", "rows"), ("limit",)),
     "ops.capabilities": ("items", ("ops",), ()),
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
@@ -287,8 +290,10 @@ DECLARED = {
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
     "audit.reads": ("whole", (), ("limit",)),
+    "content.screen": ("whole", (), ("text",)),
     "erasure.speaker_preview": ("whole", (), ("namespaces",)),
     "memory.chain": ("whole", (), ("depth", "direction")),
+    "namespace.plan_ontology": ("whole", (), ("only",)),
 }
 
 
@@ -487,6 +492,18 @@ def test_every_narrow_name_is_an_input_field():
         for name in op.reply_shape.narrow:
             assert name in op.input_model.model_fields, (op.name, name)
     assert set(NARROW_HINTS) <= {n for op in ALL_OPERATIONS for n in op.input_model.model_fields}
+
+
+def test_a_field_that_shortens_one_lists_items_names_a_list_the_shape_cuts():
+    """Fails when `narrow_items` names a field the shape does not offer or a list it does not
+    cut, or when a shape that offers `snippet_chars` does not say which list it shortens."""
+    for op in ALL_OPERATIONS:
+        if (shape := op.reply_shape) is None:
+            continue
+        shortens = dict(shape.narrow_items)
+        assert set(shortens) <= set(shape.narrow), op.name
+        assert set(shortens.values()) <= set(shape.paths), op.name
+        assert ("snippet_chars" in shape.narrow) == ("snippet_chars" in shortens), op.name
 
 
 def _offset_shape_problems(op) -> list[str]:

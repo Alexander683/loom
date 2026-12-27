@@ -21,13 +21,18 @@ EffectiveKind = Literal["person", "automation", "judge"]
 # An answer's run id, as the native runtime names it (`agent.State.run_id`).
 RUN_ID_PATTERN: Final = r"^assistant-[0-9a-f]{32}$"
 MAX_CITED_ITEMS: Final = 64  # not a setting: bounds one answer row's array
-MAX_NOTE_CHARS: Final = 8000  # the wire bound: the most answer_feedback_note_chars allows
+# not a setting: the request schema's `maxLength` on a note, and the ceiling of
+# answer_feedback_note_chars, the setting that lowers it
+MAX_NOTE_CHARS: Final = 8000
 EPOCH: Final = datetime(1970, 1, 1)  # closed_at of an open label
-LIST_WINDOW_DAYS: Final = 30  # the list's default window before `until`
+# not a setting: the list's default window before `until`, which the request schema's
+# description of `since` states as 30 days; a caller widens it with `since`
+LIST_WINDOW_DAYS: Final = 30
 MAX_LIST_LIMIT: Final = 200  # not a setting: the most answers one list page holds
 MAX_DRAFTS_PER_LABEL: Final = 16  # not a setting: bounds one label's report writes
 # The labels a thumbs-down sends: with a note, each one waits for the home namespace's
-# admins as an answer report. The store's `OPEN_REPORT_SQL` holds the same list.
+# admins as an answer report. The store's `OPEN_REPORT_SQL` writes them as literals, so
+# each is a plain word.
 REPORT_LABELS: Final = ("wrong", "partly_correct", "unsure")
 # A person's label outranks automation's, which outranks the judge's.
 _RANK: Final[Mapping[str, int]] = {"person": 3, "automation": 2, "judge": 1}
@@ -74,8 +79,8 @@ class FinishedAnswer:
 @dataclass(frozen=True, slots=True)
 class AnswerRecord:
     """An answer row as stored: what a label is checked against and copies, and the items
-    its reads verified, which a person's `wrong` files review drafts for. A label keeps
-    no citation."""
+    the answer cited, on which a person's `wrong` files review drafts. A label keeps no
+    citation."""
 
     org: str
     home: str
@@ -108,7 +113,6 @@ def audience_admits(audience: str, principals: frozenset[str]) -> bool:
 class LabelRow:
     """One labeler's latest label of a run, or the online judge's."""
 
-    kind: Literal["label", "judge"]
     labeler: str
     labeler_kind: EffectiveKind  # a judge row reads 'judge'
     label: str

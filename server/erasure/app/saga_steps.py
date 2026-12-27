@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any
 
 from server.auth import alias_rows, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -41,11 +41,14 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import (
+    BUILD,
     CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
     IVF,
+    METHOD,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
     VERIFYING,
@@ -99,7 +102,7 @@ from server.knowledge.app import (
     org_identity,
     source_claims,
     speaker_documents,
-    vector_copy_backfill,
+    vector_copy_state,
     vector_ivf_maintenance,
 )
 from server.knowledge.app import mirrors as knowledge_mirrors
@@ -357,6 +360,14 @@ async def _step_delete_answer_feedback_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_decision_strata_by_user(org: str, user_id: str) -> int:
+    """The user's claims, labels and adjudications, and the decision samples they drew,
+    under any spelling the directory ties to the user."""
+    return await ledger_steps.delete_decision_strata_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
     """The runs' reads that name the user in `subjects`: as end user, token subject, run
     family or one of the request's principals, under any spelling the directory ties to
@@ -385,6 +396,29 @@ async def _step_delete_run_reads_by_session(org: str, namespace: str, session_id
 async def _step_delete_pg_run_reads_by_session(org: str, namespace: str, session_id: str) -> int:
     """`_step_delete_run_reads_by_session` under the Postgres authority."""
     n = await pg_steps.delete_pg_run_reads_by_session(org, namespace, session_id)
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_run_reads_by_ns(org: str, namespace: _NS) -> int:
+    """The runs' reads of the namespace (`_forget_recorded_reads`): a read after the step
+    that gave it a new incarnation stores a row under that one, which this deletes, and a
+    mirror or a shadow has no incarnation of its own."""
+    n = await ledger_steps.delete_run_reads_by_namespace(org, namespace)
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_pg_run_reads_by_ns(org: str, namespace: _NS) -> int:
+    """`_step_delete_run_reads_by_ns` under the Postgres authority."""
+    n = await pg_steps.delete_pg_run_reads_by_namespace(org, namespace)
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_pg_run_read_items_by_ns(org: str, namespace: _NS) -> int:
+    """The item entries of the runs' reads of the namespace (`_step_delete_run_reads_by_ns`)."""
+    n = await pg_steps.delete_pg_run_read_items_by_namespace(org, namespace)
     await _forget_recorded_reads(org)
     return n
 
@@ -755,9 +789,6 @@ def _dependents(
     )
 
 
-# The key of a user saga's ledger row `detail` that pins the person hashes of the user's
-# verified emails (`pin_person_hashes`).
-PINNED_PERSON_HASHES: Final = "person_hashes"
 # The ledger row of the user saga whose steps or census run (`pinning_in`); None outside one.
 _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.ContextVar(
     "loom_erasure_pin_row", default=None
@@ -770,21 +801,12 @@ async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
     `detail`, which each checkpoint writes, and under Postgres in the saga's Postgres ledger
     row too, which keeps the first pin and which a replay after a ClickHouse restore reads.
     Each run writes the pin there again. Raises when the directory cannot be read."""
-    hashes = pinned_person_hashes(row)
+    hashes = receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
-        row["detail"] = pin_detail(hashes, str(row.get("detail") or ""))
+        row["detail"] = receipts.pin_detail(hashes, str(row.get("detail") or ""))
     if pg.enabled():
         await erasure_pg_ledger.pin_person_hashes(org, str(row["id"]), hashes)
-
-
-def pin_detail(hashes: Sequence[str] | None, detail: str = "") -> str:
-    """The ledger row `detail` of a user saga that pins `hashes`, with every other key of
-    `detail` kept (`receipts.with_key`), such as a run's record of the copies it reached;
-    `detail` as it is for None, no pin, and for one that is no JSON object."""
-    if hashes is None:
-        return detail
-    return receipts.with_key(detail, PINNED_PERSON_HASHES, list(hashes))
 
 
 @contextmanager
@@ -798,13 +820,6 @@ def pinning_in(row: Mapping[str, Any]) -> Iterator[None]:
         _PIN_ROW.reset(token)
 
 
-def pinned_person_hashes(row: Mapping[str, Any]) -> list[str] | None:
-    """The person hashes a user saga's ledger row pins in its `detail`; None while it
-    pins none, as a row an older build wrote."""
-    hashes = receipts.key_of(str(row.get("detail") or ""), PINNED_PERSON_HASHES)
-    return [str(h) for h in hashes] if isinstance(hashes, list) else None
-
-
 async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     """The entity person keys of the user's verified emails (`aliases.verified_spellings`):
     an address the account only claims reaches no one's entity rows, since a tie to
@@ -815,13 +830,12 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     email and the entity hash key cannot be loaded: the step fails closed and the saga
     runs it again."""
     row = _PIN_ROW.get()
-    hashes = None if row is None else pinned_person_hashes(row)
+    hashes = None if row is None else receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
     if not hashes:
         return []
-    await entity_key.ensure()
-    return keyed_hash.contact_keys(hashes)
+    return await scope_entity_keys(hashes)
 
 
 async def _verified_person_hashes(org: str, user_id: str) -> list[str]:
@@ -1586,6 +1600,11 @@ async def _step_delete_pg_document_catalog_by_ns(org: str, namespace: _NS) -> in
     return gone + await pg_steps.delete_pg_document_catalog_by_namespace(org, namespace)
 
 
+# The state tables of the class indexes, whose `build` row's cursor and recall sample are
+# keys of base rows: they encode key columns such as a user id or an entity's text.
+_CLASS_STATE_TABLES = frozenset(spec.state_table for spec in CLASS_INDEXES.values())
+
+
 async def wait_out_fill(
     spec: IndexSpec, org: str, namespaces: Sequence[str] | None, sleep: _Sleep
 ) -> None:
@@ -1606,30 +1625,49 @@ async def _drop_index_by_user(spec: IndexSpec, org: str, user_id: str, sleep: _S
     namespaces by the first request when it resumes. Before it reads which namespaces
     hold the user's vectors it waits out every fill statement of the org: one that
     read the user's source rows before the earlier steps removed them has then
-    committed, so the namespace it filled is among them, and one that started later
-    copies no row of the user. That is the step's one wait for a fill, a fill time limit
-    at most: a statement that commits after the drop holds no vector of the user, and
-    the build the second request starts drops what it wrote. Between the first request
-    and the drop the step waits `SEARCH_HOLD_SECONDS`: a search that read the state
-    before that request may still read the index, and a dropped partition would answer
-    it with none of the other users' rows. The user's own rows are retired by then, so
-    no search returns one meanwhile. The staging table a build fills is read and dropped
-    with the index table, before it (`steps_index_vectors.drop_index_by_namespace`)."""
-    table = spec.index_table
+    committed, so the namespace it filled is among them, and a fill that started later
+    copies no row of the user from the source table. A build's swap, which the build
+    stamps as a fill, can still move staging rows filled before those steps into the
+    index table after the wait: the staging table is read first and dropped first
+    (`steps_index_vectors.namespaces_of_user`, `drop_index_by_namespace`), so the
+    namespace is found in one table or the other, and a swap after the staging drop
+    moves no row. That is the step's one wait for a fill, a fill time limit at most: a
+    fill that commits after the drop holds no vector of the user, and the build the
+    second request starts drops what it wrote. Between the first request and the drop
+    the step waits `SEARCH_HOLD_SECONDS`: a search that read the state before that
+    request may still read the index, and a dropped partition would answer it with none
+    of the other users' rows. The user's own rows are retired by then, so no search
+    returns one meanwhile."""
     await wait_out_fill(spec, org, None, sleep)
     namespaces = sorted(
         {
-            *await index_vector_steps.namespaces_of_user(org, user_id, table=table),
+            *await index_vector_steps.namespaces_of_user(org, user_id, table=spec.index_table),
             *await index_state.pending_drops(spec, org),
         }
     )
+    return await _drop_and_rebuild(spec, org, namespaces, sleep)
+
+
+async def _drop_and_rebuild(
+    spec: IndexSpec, org: str, namespaces: Sequence[str], sleep: _Sleep
+) -> int:
+    """Drop the index of `namespaces` and have it built again, keeping its state: a reset
+    request marking the drop, `SEARCH_HOLD_SECONDS`, the partition drop, then the request
+    that makes an overlapping build one no search uses (`_drop_index_by_user`). A class
+    index's `build` row leaves with the partitions, before that request: its cursor and
+    recall sample may be keys of the erased rows, and the build the request starts
+    begins with no row."""
     if not namespaces:
         return 0
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
     )
     await sleep(SEARCH_HOLD_SECONDS)
-    dropped = await index_vector_steps.drop_index_by_namespace(org, namespaces, table=table)
+    dropped = await index_vector_steps.drop_index_by_namespace(
+        org, namespaces, table=spec.index_table
+    )
+    if spec.state_table in _CLASS_STATE_TABLES:
+        await ledger_steps.delete_index_build_row(org, namespaces, table=spec.state_table)
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
     )
@@ -1650,7 +1688,7 @@ async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _S
 
 
 async def _clustered_of(
-    org: str, user_id: str, state: vector_copy_backfill.ClusterState
+    org: str, user_id: str, state: vector_copy_state.ClusterState
 ) -> tuple[list[str], list[str]]:
     """Of the org's namespaces, in its `state`, where the user wrote a document: those
     whose `ivf` build is under way, whose generation goes with the user's erasure, since
@@ -1676,10 +1714,11 @@ async def _clustered_of(
 
 
 async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
-    """Delete every generation of the document centroids of `namespaces`, the copies the
-    back-fill clustered that no read serves yet (`vector_copy_backfill.trained_namespaces`),
-    whose centroids are means of a sample of chunk rows; then each copy's row that names a
-    generation the back-fill trained forgets it (`vector_copy_backfill.forget_clusters`),
+    """Delete every generation of the document centroids of `namespaces`, the copies an
+    earlier build's back-fill clustered that no read serves
+    (`vector_copy_state.trained_namespaces`), whose centroids are means of a sample of chunk
+    rows; then each copy's row that names a generation the back-fill trained forgets it
+    (`vector_copy_state.forget_clusters`),
     and only then each `generation` row a check named one in meanwhile names none,
     keeping only the keys of its detail the next training reads
     (`methods.GENERATION_RETRAIN_KEYS`), so reads scan the copy as one cluster. A saga
@@ -1689,7 +1728,7 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
     keep = set(namespaces)
     with doc_filter_scope(None):
         await memory_steps.delete_document_centroids(org, sorted(keep))
-    await vector_copy_backfill.forget_clusters(org, keep, actor=ERASURE_ACTOR)
+    await vector_copy_state.forget_clusters(org, keep, actor=ERASURE_ACTOR)
     rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
     for row in rows:
         if row["value"] and row["namespace"] in keep:
@@ -1708,11 +1747,12 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
 
 
 async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
-    """Wait until no batch or training of the copy back-fill in these namespaces, or in
-    any of the org for None, can still write: a batch that read a chunk row before
-    `chunks.supersede` ended would write its copy row back after the delete, and a
-    training that sampled it would write centroids the erasure did not see. The
-    back-fill records each one's start on the namespace's `copy/documents` row first."""
+    """Wait until no batch or training of the copy back-fill of a build of the previous
+    release, which may still serve beside this one, in these namespaces, or in any of the
+    org for None, can still write: a batch that read a chunk row before `chunks.supersede`
+    ended would write its copy row back after the delete, and a training that sampled it
+    would write centroids the erasure did not see. The back-fill records each one's start
+    on the namespace's `copy/documents` row first."""
     wait_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
@@ -1721,28 +1761,28 @@ async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: 
 async def _step_delete_chunk_ivf_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
-    """The vector copy rows of the user's chunks. It first waits out every fill of the
-    org, the index builds' and the copy back-fill's: one that read the user's chunk rows
-    before `chunks.supersede` ended has then committed, so the namespaces read next hold
-    its rows, and a training that sampled them has written its centroids. The centroids
-    the copy back-fill trained and no read serves yet, for the namespaces it touches and
-    each whose trained walk is under way, are deleted and their clusters forgotten
-    (`_forget_centroids`). Then each namespace that holds a row of the user, and each
-    where the user wrote a document whose `ivf` build is under way or that serves a
-    generation (`_clustered_of`), is re-centred under its clusters lease before the rows
-    go (`vector_ivf_maintenance.recentre_and_delete`). A saga that stops inside the step
-    finds the same namespaces again by the rows and documents left, and goes on from the
-    clusters its earlier runs moved."""
+    """The vector copy rows of the user's chunks. It first waits out every fill of the org,
+    the index builds' and an earlier build's copy back-fill's: one that read the user's
+    chunk rows before `chunks.supersede` ended has then committed, so the namespaces read
+    next hold its rows, and a training that sampled them has written its centroids. The
+    centroids that back-fill trained and no read serves, for the namespaces the step
+    touches, are deleted and their clusters forgotten (`_forget_centroids`). Then each
+    namespace that holds a row of the user, and each where the user wrote a document whose
+    `ivf` build is under way or that serves a generation (`_clustered_of`), is re-centred
+    under its clusters lease before the rows go
+    (`vector_ivf_maintenance.recentre_and_delete`). A saga that stops inside the step finds
+    the same namespaces again by the rows and documents left, and goes on from the clusters
+    its earlier runs moved."""
     await wait_out_fill(DOCUMENT_INDEX, org, None, sleep)
     await wait_out_copy_fill(org, None, sleep)
     scope = memory_steps.chunk_ivf_of_user(user_id)
     erased = memory_steps.erasable(scope)
     models = await vector_ivf_maintenance.erased_models(org, erased)
-    state = await vector_copy_backfill.cluster_state(org)
-    if trained := vector_copy_backfill.trained_namespaces(state, models):
+    state = await vector_copy_state.cluster_state(org)
+    if trained := vector_copy_state.trained_namespaces(state, models):
         await _forget_centroids(org, trained)
         # a build may have moved on while the centroids were deleted
-        state = await vector_copy_backfill.cluster_state(org)
+        state = await vector_copy_state.cluster_state(org)
     building, serving = await _clustered_of(org, user_id, state)
     return await vector_ivf_maintenance.recentre_and_delete(
         org,
@@ -1860,24 +1900,14 @@ async def rebuild_document_index(
     org: str, namespaces: Sequence[str], *, sleep: _Sleep = asyncio.sleep
 ) -> int:
     """Drop the document index of `namespaces` and have it built again from their live
-    chunks, keeping its state: the sequence `_drop_index_by_user` runs (a fill wait, a
-    reset request marking the drop, `SEARCH_HOLD_SECONDS`, the partition drop, the
-    request that makes an overlapping build one no search uses). For a namespace whose
-    held documents stay while the erasure or a release deletes the others."""
+    chunks, keeping its state: the sequence `_drop_index_by_user` runs (a fill wait, then
+    `_drop_and_rebuild`). For a namespace whose held documents stay while the erasure or
+    a release deletes the others."""
     names = sorted(set(namespaces))
     if not names:
         return 0
-    spec = DOCUMENT_INDEX
-    await wait_out_fill(spec, org, names, sleep)
-    await index_state.request_reset(
-        spec, org, names, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
-    )
-    await sleep(SEARCH_HOLD_SECONDS)
-    dropped = await index_vector_steps.drop_index_by_namespace(org, names, table=spec.index_table)
-    await index_state.request_reset(
-        spec, org, names, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
-    )
-    return dropped
+    await wait_out_fill(DOCUMENT_INDEX, org, names, sleep)
+    return await _drop_and_rebuild(DOCUMENT_INDEX, org, names, sleep)
 
 
 # The steps that delete rows of a document table (`mutations.DOC_FILTER_KINDS`) or
@@ -2075,6 +2105,96 @@ async def _step_drop_memory_vectors_by_ns(
     return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
+async def _step_drop_entity_class_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The entity index of every namespace that holds a vector or a memory row of the
+    user (`_drop_index_by_user`): an entity row of another user can name a memory key of
+    the user. After `entity_vectors.delete` and `summaries.tombstone`, which remove the
+    rows it copies, and before `memory.retire`, which deletes the memory rows that name
+    those namespaces. The code, tracker and other classes copy no row of a person."""
+    return await _drop_index_by_user(CLASS_INDEXES["entities"], org, user_id, sleep)
+
+
+async def _step_mark_conversation_class_vectors_by_user(org: str, user_id: str) -> int:
+    """Ask for the conversation index of each namespace that may hold a copy of a turn
+    of the user to be built again, its drop to come: one whose graph holds a row of the
+    user, or a turn of the user (`steps_index_vectors.CONVERSATIONS_USER_NAMESPACES`), or
+    where the user saved a message (`steps_pg.erased_messages`) and the state holds a
+    `method` or `build` row: no graph is built or kept without them. A save writes no
+    index row, so the copy of a turn written unowned and saved by the user names no
+    user, and only the turn's own row names its namespace. Before
+    `conversations.tombstone`, which deletes those rows; `class_vectors.drop_conversations`
+    finds the namespaces by this request (`index_state.pending_drops`). Deletes nothing."""
+    spec = CLASS_INDEXES["conversations"]
+    found = await index_vector_steps.namespaces_of_user(org, user_id, table=spec.index_table)
+    saved = {namespace for namespace, *_ in (await pg_steps.erased_messages(org)).saved}
+    if saved:
+        # Read now, as a decision read: a short answer would keep a graph that holds a
+        # copy of a saved turn. A state that cannot be read keeps every saved namespace.
+        with decision_reads():
+            rows = await index_state.state_rows(spec, org, fresh=True)
+        if rows is not None:
+            saved &= {str(r["namespace"]) for r in rows if r.get("slot") in (METHOD, BUILD)}
+    namespaces = sorted({*found, *saved})
+    if namespaces:
+        await index_state.request_reset(
+            spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
+        )
+    return 0
+
+
+async def _step_drop_conversation_class_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The conversation index of every namespace `class_vectors.mark_conversations` asked
+    to drop or that holds a vector of the user (`_drop_index_by_user`), after
+    `conversations.tombstone` and `summaries.tombstone`, which remove the turns and
+    digests it copies."""
+    return await _drop_index_by_user(CLASS_INDEXES["conversations"], org, user_id, sleep)
+
+
+async def _step_drop_conversation_class_vectors_by_session(
+    org: str, namespace: str, session_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's conversation index, built again from its live turns, when its
+    graph or staging table holds a turn of the session, or an earlier run of the step
+    left its drop to come: after `conversations.tombstone`, which deletes the turns it
+    copies. No row leaves a graph one by one, so every partition of the namespace goes
+    (`_drop_and_rebuild`), and its reads scan until the build is ready again."""
+    spec = CLASS_INDEXES["conversations"]
+    await wait_out_fill(spec, org, [namespace], sleep)
+    held = await index_vector_steps.holds_session_turns(org, namespace, session_id)
+    if not held and namespace not in await index_state.pending_drops(spec, org):
+        return 0
+    return await _drop_and_rebuild(spec, org, [namespace], sleep)
+
+
+async def _step_drop_class_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's index of each class with a shared graph table, and its state
+    (`_drop_index_by_ns`)."""
+    dropped = 0
+    for spec in CLASS_INDEXES.values():
+        dropped += await _drop_index_by_ns(spec, org, namespace, sleep)
+    return dropped
+
+
+async def drop_class_vectors_of_build(cls: VectorClass, org: str, namespace: str) -> int:
+    """Every partition of the namespace in the class's graph table and its staging table,
+    for the class's index build, as `drop_chunk_vectors_of_build` is for the document
+    index: the rows are copies of vectors the class's base tables still hold."""
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=CLASS_INDEXES[cls].index_table
+    )
+
+
+async def delete_class_vector_build_row(cls: VectorClass, org: str, namespace: str) -> None:
+    """The class index's `build` row of a namespace that holds no `method` row."""
+    await ledger_steps.delete_index_build_row(org, namespace, table=CLASS_INDEXES[cls].state_table)
+
+
 async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
     """`entity_names.prune`, once the graph projections recorded in flight in the user's
     namespaces have ended. A projection a `memory.set` left running checks its row once,
@@ -2187,6 +2307,7 @@ async def forget_copy_by_user(org: str, user_id: str) -> int:
         named=pg_steps.pg_people(),
         encoded=pg_steps.pg_encoded_people(),
         bound=pg_steps.pg_people_args(names, await memory_names.named_memories(org, spellings)),
+        widen=pg_steps.pg_people_spellings,
     )
 
 
@@ -2197,10 +2318,11 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
     ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
-    ("run_reads.delete", ledger_steps.delete_run_reads_by_namespace),
-    ("pg_run_reads.delete", pg_steps.delete_pg_run_reads_by_namespace),
-    ("pg_run_read_items.delete", pg_steps.delete_pg_run_read_items_by_namespace),
+    ("run_reads.delete", _step_delete_run_reads_by_ns),
+    ("pg_run_reads.delete", _step_delete_pg_run_reads_by_ns),
+    ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_ns),
     ("answer_feedback.delete", ledger_steps.delete_answer_feedback_by_namespace),
+    ("decision_strata.delete", ledger_steps.delete_decision_strata_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
@@ -2250,6 +2372,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_user),
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),
     ("answer_feedback.delete", _step_delete_answer_feedback_by_user),
+    ("decision_strata.delete", _step_delete_decision_strata_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
@@ -2417,6 +2540,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("summaries.tombstone", graph_steps.delete_summaries_by_user),
     ("records.tombstone", graph_steps.delete_records_by_user),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
+    # The entity index's partitions of every namespace that holds a vector or a memory row
+    # of the user, once its entity rows and summaries are gone, while the memory rows
+    # still name their namespaces.
+    ("class_vectors.drop_entities", _step_drop_entity_class_vectors_by_user),
     # Last of the steps that find rows by the user's memory keys: the memory rows are
     # deleted here, not in `memory.tombstone`, so those steps can read them. It also deletes
     # the search rows and shared copies written since, the user's included, then rebuilds
@@ -2527,7 +2654,14 @@ USER_STEPS: tuple[UserStep, ...] = (
     # That is a bound in time, not an order: one still running could write the
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
+    # While the user's turns still name the namespaces whose conversation index copies
+    # them: before `conversations.tombstone`, the late steps' first delete of a turn.
+    ("class_vectors.mark_conversations", _step_mark_conversation_class_vectors_by_user),
     *_LATE_STEPS_USER,
+    # The conversation index's partitions of every namespace that holds a vector of the
+    # user or that `class_vectors.mark_conversations` named, after `conversations.tombstone`
+    # above removes the turns they are copies of.
+    ("class_vectors.drop_conversations", _step_drop_conversation_class_vectors_by_user),
     ("label_state.delete", _step_delete_label_sets_by_user),
     ("pg_label_state.delete", _step_delete_pg_label_sets_by_user),
     # The saga runs it after the external backends too: it fails while a read after its
@@ -2647,6 +2781,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("label_state.delete", _step_delete_label_state_by_ns),
     ("pg_label_state.delete", pg_steps.delete_pg_label_state_by_namespace),
     *_LATE_STEPS_NS,
+    # The class indexes and their state, after the steps that delete the rows they are
+    # copies of (`conversations.tombstone` and `code_index.purge` above).
+    ("class_vectors.drop", _step_drop_class_vectors_by_ns),
     # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
     # namespace's ClickHouse rows: its results, and the definitions the first
     # Postgres-mode boot copied and left there.
@@ -2693,6 +2830,8 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_session),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_session),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
+    # The namespace's conversation index, once the turns it copies are gone.
+    ("class_vectors.drop_conversations", _step_drop_conversation_class_vectors_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_session),
     ("change_requests.delete", memory_steps.delete_change_requests_by_session),

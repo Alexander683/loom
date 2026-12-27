@@ -95,10 +95,11 @@ def _answer_item(header: tuple[Any, ...] = ()) -> dict[str, Any]:
         support="supported",
     )
     numbered_text, numbered = sources.number(answer.text, answer.citations)
+    parsed = compose.parse(answer, numbered_text, UiConfig())
     body, tail = compose.answer_document(
-        answer, numbered_text, numbered, ui=UiConfig(), home="handbook", header=header
+        answer, parsed, numbered, ui=UiConfig(), home="handbook", header=header
     )
-    [part] = split.parts(body, tail, blocks.LIMITS, omission=lambda chars: ir.Rule())
+    [part], _ = split.parts(body, tail, blocks.LIMITS, omission=lambda chars: ir.Rule())
     [rendered] = inventory.render_parts(adapter(Api()), "answer", [part], {})
     payload = {"run_id": "run-1", "turn_id": "turn-1", "part": "answer", "seq": "1/1"}
     return {

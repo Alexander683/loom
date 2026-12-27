@@ -27,6 +27,7 @@ import pytest
 from server.auth.context import set_current_auth
 from server.core.errors import CursorFiltersChangedError, OverloadedError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import LabelScope
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.domain.discussion import TurnMap
@@ -38,7 +39,7 @@ from server.memory.api.models_decision import (
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
-from server.memory.domain.review_state import ReviewRecord
+from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS, ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
 from server.memory.store import review_queue as store
@@ -190,6 +191,7 @@ class _Queue:
         self.events: list[str] = []
         self.round: set[str] = set()  # reads that each wait for the others to start
         self.queue_calls: list[tuple[store.QueueFilters, Any, int]] = []
+        self.proposals: dict[str, list[Any]] = {}  # memory_key -> its pending proposals
         q = self
 
         def raising(name: str) -> None:
@@ -210,7 +212,9 @@ class _Queue:
         async def fleet() -> bool:
             return q.fleet
 
-        async def queue_keys(org: str, ns: str, f: Any, *, aliases: Any, after: Any, limit: int):
+        async def queue_keys(
+            org: str, ns: str, f: Any, *, aliases: Any, after: Any, limit: int, **kw: Any
+        ):
             raising("queue_keys")
             q.queue_calls.append((f, after, limit))
             rows = [
@@ -218,15 +222,16 @@ class _Queue:
                 for k in q.keys
                 if (f.since is None or k.item_time >= f.since)
                 and (not f.participant_mine or k.caller_item)
+                and set(k.kinds) & set(f.kinds)
             ]
-            rows.sort(key=lambda k: (-k.item_time.timestamp(), k.memory_key))
+            rows.sort(key=lambda k: (-k.item_time.timestamp(), k.memory_key, k.memory_id))
             total, mine = len(rows), sum(k.caller_item for k in rows)
             if after is not None:
                 rows = [
                     k
                     for k in rows
                     if k.item_time < after[0]
-                    or (k.item_time == after[0] and k.memory_key > after[1])
+                    or (k.item_time == after[0] and (k.memory_key, k.memory_id) > after[1:])
                 ]
             page = rows[: limit + 1]
             return store.KeyPage(page, total if page else 0, mine if page else 0)
@@ -299,6 +304,9 @@ class _Queue:
             raising("aliases")
             return list(q.aliases)
 
+        async def pending_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
+            return {k: list(q.proposals[k]) for k in keys if k in q.proposals}
+
         monkeypatch.setattr(rq, "review_fleet_ready", fleet)
         monkeypatch.setattr(rq.store, "queue_keys", queue_keys)
         monkeypatch.setattr(rq.store, "marked_keys", marked_keys)
@@ -312,6 +320,7 @@ class _Queue:
         monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
         monkeypatch.setattr(discussion_reads, "turn_texts", turn_texts)
         monkeypatch.setattr(rq, "caller_aliases", caller_aliases)
+        monkeypatch.setattr(rq.decision_proposals, "pending_of", pending_of)
         monkeypatch.setattr(rq, "utc_now", lambda: NOW)
 
         # The use-guidance reads of a page's rows: no code link, no tracked source, no
@@ -345,6 +354,8 @@ class _Queue:
                 item_time=e.item_time,
                 has_flags=bool(e.check_flags),
                 caller_item=caller_item,
+                kinds=("unconfirmed",),
+                agent=EXTRACTOR_AGENT,
             )
         )
         emails = (ANA,) if caller_item else ()
@@ -379,6 +390,7 @@ def _filters(**over: Any) -> store.QueueFilters:
     base: dict[str, Any] = {
         "origins": ("meeting", "chat"),
         "since": None,
+        "kinds": ("unconfirmed",),
         "source": "",
         "source_uri": "",
         "memory_key": "",
@@ -390,10 +402,6 @@ def _filters(**over: Any) -> store.QueueFilters:
     return store.QueueFilters(**base)
 
 
-# The namespace condition the page's caller takes from label_scope.
-_NAMES = "(namespace = {ls_t0:String})"
-
-
 def _cte(sql: str, name: str, following: str) -> str:
     return sql[sql.index(f"{name} AS (") : sql.index(f"{following} AS (")]
 
@@ -401,19 +409,31 @@ def _cte(sql: str, name: str, following: str) -> str:
 # ---- S-Q1 and S-Q2 ----
 
 
+def _page_sql(f: Any, *, after: bool) -> str:
+    return store.queue_keys_sql(f, after=after, label=LabelScope(targets=(NS,)), params={})
+
+
 def test_the_page_statement_reads_decision_rows_under_the_label_condition() -> None:
-    """The decision rows take the namespace condition after FINAL."""
-    m = _cte(store.queue_keys_sql(_filters(), _NAMES, after=False), "m", "mine")
-    assert "FROM loom.memory FINAL" in m and _NAMES in m
+    """The decision rows take the whole label condition after FINAL."""
+    params: dict[str, Any] = {}
+    sql = store.queue_keys_sql(
+        _filters(), after=False, label=LabelScope(targets=(NS,)), params=params
+    )
+    m = _cte(sql, "m", "mine")
+    assert "FROM loom.memory FINAL" in m and "(namespace = {ls_t0:String})" in m
+    assert params["ls_t0"] == NS
 
 
 def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
-    sql = store.queue_keys_sql(_filters(), _NAMES, after=False)
+    sql = _page_sql(_filters(), after=False)
     assert sql.count("LIMIT 1 BY memory_key") == 1
     assert len(re.findall(r"\bFROM e\b", sql)) == 1
     assert "FROM n" in _cte(sql, "m", "mine") and "FROM n" in _cte(sql, "mine", "k")
     mine = _cte(sql, "mine", "k")
     assert "source_uri IN (SELECT source_uri FROM n" in mine
+    # The unconfirmed kind alone reads none of the other kinds' tables.
+    for table in ("decision_proposals", "memory_records", "xe AS ("):
+        assert table not in sql, table
     outer = sql[sql.rindex("SELECT memory_key, mid") :]
     for wide in ("value", "quotes", "check_flags"):
         assert wide not in outer, wide
@@ -425,15 +445,61 @@ def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
     assert "QUALIFY 1\n" in sql  # no cursor condition on a first page
     assert "count() OVER () AS total" in outer
     assert "countIf(caller_item) OVER () AS participant_items" in outer
-    assert sql.endswith("\nSETTINGS ignore_data_skipping_indices = 'memory_key_ngram'")
+    assert sql.endswith(
+        "\nSETTINGS ignore_data_skipping_indices = 'memory_key_ngram', join_use_nulls = 0"
+    )
+
+
+def test_the_page_statement_groups_every_kind_by_decision() -> None:
+    """Each kind of the default view is one arm of `x`, read with no FINAL-free shortcut,
+    and each decision is one row naming its kinds in their order."""
+    f = _filters(kinds=("proposed_revision", "unconfirmed", "people_lead"))
+    sql = _page_sql(f, after=False)
+    x = _cte(sql, "x", "xe")
+    assert "FROM loom.decision_proposals FINAL" in x and "state = 'pending'" in x
+    assert "FROM loom.memory_records FINAL" in x and "owner_basis" in x
+    assert "value_string IN ('field', 'asserted')" in x and "owner_inactive" not in x
+    xk = _cte(sql, "xk", "u")
+    assert "LEFT JOIN xe" in xk and "'recorded'" in xk
+    g = sql[sql.index("g AS (") :]
+    assert "GROUP BY mid, memory_key, agent" in g and "groupUniqArray(kind)" in g
+    assert "source_uri IN (SELECT source_uri FROM n" in _cte(sql, "mine", "k")
+    assert "UNION ALL SELECT source_uri FROM xe" in _cte(sql, "mine", "k")
+    owner = _page_sql(_filters(kinds=("owner_inactive",)), after=False)
+    assert "hasAny(tags, {owner_tags:Array(String)})" in owner and "n AS (" not in owner
+    assert "/*owned*/" not in owner
+    # The departed owners' tags are bound by the statement; none binds an empty list,
+    # which matches no decision.
+    bound: dict[str, object] = {}
+    store.queue_keys_sql(
+        _filters(kinds=("owner_inactive",)),
+        after=False,
+        label=LabelScope(targets=(NS,)),
+        params=bound,
+        owner_tags=["decision:owner:k1"],
+    )
+    assert bound["owner_tags"] == ["decision:owner:k1"]
+    none: dict[str, object] = {}
+    store.queue_keys_sql(
+        _filters(kinds=("owner_inactive",)),
+        after=False,
+        label=LabelScope(targets=(NS,)),
+        params=none,
+    )
+    assert none["owner_tags"] == []
+    assert "owner_tags" not in store.queue_keys_params(
+        "o", NS, _filters(kinds=("owner_inactive",)), aliases=(), caller="", after=None, limit=1
+    )
 
 
 def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
-    p = store.queue_keys_params("o", NS, _filters(), aliases=(), after=None, limit=20)
+    p = store.queue_keys_params("o", NS, _filters(), aliases=(), caller="", after=None, limit=20)
     assert p["privacy"] == list(PRIVACY_CAUSES)
     assert (p["all"], p["aliases"], p["limit_plus_one"]) == (1, [""], 21)
     since = NOW - timedelta(days=30)
-    p = store.queue_keys_params("o", NS, _filters(since=since), aliases=(ANA,), after=None, limit=1)
+    p = store.queue_keys_params(
+        "o", NS, _filters(since=since), aliases=(ANA,), caller="", after=None, limit=1
+    )
     assert (p["all"], p["since"], p["aliases"]) == (0, since, [ANA])
 
 
@@ -442,31 +508,32 @@ def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
     [
         ({"source_uri": "zoom://m1"}, "source_uri = {source_uri:String}", 2),
         ({"memory_key": "decision:1"}, "memory_key = {memory_key:String}", 3),
-        ({"has_check_flags": True}, "AND e.has_flags", 1),
-        ({"has_check_flags": False}, "AND NOT e.has_flags", 1),
+        ({"has_check_flags": True}, "AND has_flags", 1),
+        ({"has_check_flags": False}, "AND NOT has_flags", 1),
         ({"needs_evidence": True}, "action = 'needs_evidence'", 1),
         ({"participant_mine": True}, "AND caller_item", 1),
-        ({"source": "zoom"}, "e.source_name = {source:String}", 1),
+        ({"source": "zoom"}, "source_name = {source:String}", 1),
     ],
 )
 def test_each_filter_binds_its_condition(over: dict[str, Any], fragment: str, times: int) -> None:
     f = _filters(**over)
-    sql = store.queue_keys_sql(f, _NAMES, after=False)
+    sql = _page_sql(f, after=False)
     assert sql.count(fragment) == times, sql
-    assert fragment not in store.queue_keys_sql(_filters(), _NAMES, after=False)
-    params = store.queue_keys_params("o", NS, f, aliases=(), after=None, limit=20)
+    assert fragment not in _page_sql(_filters(), after=False)
+    params = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
     for name in ("source_uri", "memory_key", "source"):
         assert (name in params) == bool(over.get(name)), name
 
 
 def test_a_later_page_reads_after_its_position() -> None:
-    sql = store.queue_keys_sql(_filters(), _NAMES, after=True)
+    sql = _page_sql(_filters(), after=True)
     assert "item_time < {ct:DateTime64(3, 'UTC')}" in sql and "memory_key > {ck:String}" in sql
+    assert "mid > {cm:String}" in sql
     at = NOW - timedelta(days=2)
     params = store.queue_keys_params(
-        "o", NS, _filters(), aliases=(), after=(at, "decision:2"), limit=20
+        "o", NS, _filters(), aliases=(), caller="", after=(at, "decision:2", "m2"), limit=20
     )
-    assert (params["ct"], params["ck"]) == (at, "decision:2")
+    assert (params["ct"], params["ck"], params["cm"]) == (at, "decision:2", "m2")
 
 
 @pytest.mark.parametrize(("key", "after"), [(False, False), (True, False), (False, True)])
@@ -495,7 +562,16 @@ async def test_a_page_lists_the_waiting_rows_newest_first_with_its_counts(queue:
     assert (out.total, out.participant_items, out.older_total, out.next_cursor) == (2, 1, 0, "")
     (f, after, limit), *more = queue.queue_calls
     assert (after, limit, more) == (None, 20, [])
-    assert f.since == NOW - timedelta(days=30) and f.origins == ("meeting", "chat")
+    assert f.since == NOW - timedelta(days=30)
+    assert f.origins == (*MINED_ORIGINS, "recorded") and f.kinds == DEFAULT_KINDS
+
+
+@pytest.mark.parametrize("origin", ["email", "issue"])
+async def test_the_list_filters_to_the_decisions_of_one_kind_of_thread(
+    queue: _Queue, origin: str
+) -> None:
+    await _list(origin=origin)
+    assert {f.origins for f, _after, _limit in queue.queue_calls} == {(origin,)}
 
 
 async def test_each_row_says_to_validate_its_decision_as_a_lead(queue: _Queue) -> None:
@@ -515,7 +591,11 @@ async def test_the_cursor_names_the_next_position_and_its_filters(queue: _Queue)
     assert _ids(one) == [str(rows[0].memory_id)] and one.next_cursor
     two = await _list(limit=1, cursor=one.next_cursor)
     assert _ids(two) == [str(rows[1].memory_id)]
-    assert queue.queue_calls[-1][1] == (NOW - timedelta(days=1), rows[0].memory_key)
+    assert queue.queue_calls[-1][1] == (
+        NOW - timedelta(days=1),
+        rows[0].memory_key,
+        str(rows[0].memory_id),
+    )
     three = await _list(limit=1, cursor=two.next_cursor)
     assert _ids(three) == [str(rows[2].memory_id)] and three.next_cursor == ""
 
@@ -615,8 +695,9 @@ async def test_older_total_costs_no_statement_on_any_other_page(queue: _Queue) -
     later = await _list(limit=2, cursor=one.next_cursor)
     assert (later.rows, later.total, later.older_total) == ([], 2, 0)
     # The empty later page reads its counts again without the cursor, in the window.
+    second = next(m for m, h in queue.heads.items() if h.memory_key == "decision:2")
     assert [(after, limit) for _, after, limit in queue.queue_calls] == [
-        ((NOW - timedelta(days=2), "decision:2"), 2),
+        ((NOW - timedelta(days=2), "decision:2", second), 2),
         (None, 0),
     ]
     assert all(f.since is not None for f, _, _ in queue.queue_calls)
@@ -650,6 +731,7 @@ async def test_the_fleet_gate_answers_503_before_any_read(queue: _Queue) -> None
         {"needs_evidence": False},
         {"participant_mine": True},
         {"source_uri": "zoom://m1"},
+        {"kind": "proposed_revision"},
     ],
 )
 async def test_marked_wrong_refuses_a_waiting_filter(

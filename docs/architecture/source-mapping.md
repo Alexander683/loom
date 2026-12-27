@@ -207,6 +207,7 @@ twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these ke
 | `fetch.media_type`                                                                                        | `text/plain` (the default), `text/markdown` or `text/html`                                                                                                                                                                                                                                                                                                                                                                    |
 | `fetch.follow_ups`                                                                                        | Up to 16 calls made for each fetched document, each one hop from the fetch or the listing                                                                                                                                                                                                                                                                                                                                     |
 | `fetch.tombstone`, `list.tombstone`                                                                       | An item marked removed: the value at `path` equals one of `equals`                                                                                                                                                                                                                                                                                                                                                            |
+| `fetch.thread`                                                                                            | An issue thread (`shape: issue_thread`) or an email thread (`shape: email_thread`) read as one record the server composes, in place of a text ([an issue thread](#an-issue-thread), [an email thread](#an-email-thread))                                                                                                                                                                                                      |
 | `list.pagination`                                                                                         | `style` (`cursor`, `offset`, `page_number`, and for an HTTP listing `link_header` or `next_url`), `page_size` (1 to 1,000, 100 by default) and, for `next_url`, `next_url_path`                                                                                                                                                                                                                                               |
 | `list.levels`                                                                                             | Up to two listing levels below the listing, each naming the `parent` it lists                                                                                                                                                                                                                                                                                                                                                 |
 | `list.expired_cursor`                                                                                     | The answer that says a cursor expired                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -251,9 +252,11 @@ slices, unions and scripts are refused, so reading a path evaluates nothing the 
 wrote. A JSON path reaches nothing through an absent member or `null`, and a member of
 another type where the path goes on refuses with `protocol`. `[*]` reads every member of
 an array, as `$.labels[*].name` reads the names of an issue's labels as its tags. Only
-the paths that read a list of strings, `tags_path`, `access_emails_path`,
-`access_groups_path` and `access_domains_path`, may hold it; the budget refuses `[*]` in
-every other path, since each reads one value.
+the paths that read a list may hold it: those of a list of strings, `tags_path`,
+`access_emails_path`, `access_groups_path` and `access_domains_path`, and those of an
+issue thread's lists, `fetch.thread.labels_path` and the `items_path` of its
+`comments` and `events` ([an issue thread](#an-issue-thread)). The budget refuses `[*]`
+in every other path, since each reads one value.
 
 The mapped reader runs every key of the format. A host's channel calls tools only, so a
 host leaves out a mapping with an HTTP request, with the warning
@@ -548,6 +551,44 @@ With `fetch.media_type: text/html` the fetched text is HTML: the document's text
 [conversion](#html-conversion) and its media type `text/markdown`, and a title the fetch
 did not give is the page's `<title>`.
 
+### An issue thread
+
+A fetch with a `thread` block (`mapping.Thread`) reads its result as an issue thread:
+the head fields, the author, the comments and the field changes, each through a JSON path
+of the block, a follow-up's result included (`$.follow_ups.<name>`), into one record
+(`mapping_read.thread_record`). The document's text is the record's JSON with its keys
+sorted (`issue_thread.text_of`), under the media type
+`application/vnd.loom.issue-thread+json`, and the server composes it as a native
+tracker's issue. The worker composes nothing, so the copy never depends on its release.
+Such a fetch names no `text_path` and no field profile, and reads a JSON result. Its
+title is the fetch's `title_path` alone, or empty for the server's title from the record;
+its link, revision, dates, author, tags and access read as for any fetch.
+
+A change to a field `event_fields` does not name is dropped before any other value of it
+is read. Every time is written in UTC, an issue without its own opening opens at the
+document's creation time, else its modified time, and a link off `link_origins`, or one
+the put's link rule refuses (`issue_thread.record_link`), is written empty, so no link
+refuses the issue at the server. A title, an opening, a comment's time, a change's field
+or a kept change's time that is missing raises `shape_record_incomplete`. The number, a
+change's field, values and id take a number or a boolean as its JSON text, and any other
+value of another type than its path reads raises `protocol`. Only `labels_path` and the two `items_path` read
+through `[*]` ([version 2](#version-2)). The keys and the record's format
+are in the [guide](../guides/document-worker-as-a-service.md#shapes).
+
+### An email thread
+
+A `thread` block of `shape: email_thread` (`mapping.EmailThread`) reads its result as an
+email thread of a mail source: the mailbox, named or read through `mailbox_path`, the
+conversation id and each message of the `messages` list, through the paths of its
+block, into one record (`mapping_read.email_thread_record`) under the media type
+`application/vnd.loom.email-thread+json`, which the server composes with the mail
+composer. The document names the mailbox (`SyncDocument.mailbox`): the engine sends no
+thread from a mailbox its claim withholds. Of each message's headers only those that
+mark automated mail are kept. A thread with no mailbox or no message, or a message
+without its id or time, raises `shape_record_incomplete`. Only `references_path` and
+each list's `items_path` read through `[*]`. The record's format is in the
+[guide](../guides/document-worker-as-a-service.md#an-email-threads-record).
+
 ## HTML conversion
 
 `to_markdown` turns an HTML page into Markdown text, for the sitemap reader's pages, a
@@ -726,14 +767,15 @@ listing either ends the turn.
 
 A rate limit carries the answer's status and rate-limit headers alone to the server.
 
-**Budget and pacing.** A step of the turn (a listing page, a fetch, a removal check) may
-make more than one call: the pages of the levels above the documents', a restart after
-an expired cursor, a listing page asked again smaller or read in parts
-([page size](#page-size)), and the follow-ups of a fetch.
+**Budget and pacing.** A step of the turn (a listing page, a fetch) may make more than
+one call: the pages of the levels above the documents', a restart after an expired
+cursor, a listing page asked again smaller or read in parts ([page size](#page-size)),
+and the follow-ups of a fetch. A removal check is no step of the turn.
 
 - **The share.** The turn's share of the upstream budget allows the step's first call.
-  The reader awaits the share before each call after it (`sync_types.CallsPerStep`), so
-  every call is one step of the share.
+  The reader awaits the share before each call after it, and before every call of a
+  removal check, its first included (`sync_types.CallsPerStep`), so every call is one
+  step of the share and a check that calls nothing spends none.
 - **The pace.** The mapping's `pacing` spaces the calls at the upstream's own rate as
   well, with at most its `concurrency` in flight at once. A call's own deadline starts
   once its wait is over.
@@ -810,16 +852,17 @@ level that calls a tool and pages by either.
 
 `ReaderError` carries one code and no upstream text.
 
-| Code                  | Raised by the reader when                                                      |
-| --------------------- | ------------------------------------------------------------------------------ |
-| `mapping_changed`     | A mapped tool is missing, not read-only or differs from its pinned digest      |
-| `too_large`           | A result or text is over its bound, or holds the truncation marker             |
-| `denied`              | A result matches `denied`, or an HTTP answer is 403                            |
-| `not_found`           | An HTTP answer is 404 or 410, or a fetch's `tombstone` marks the result        |
-| `upstream_disabled`   | An answer matches an `upstream_disabled` error state                           |
-| `api_version_changed` | The upstream reports another API version than `api_version.value`              |
-| `protocol`            | Any other error result, a not-found answer to `fetch`, or an unreadable result |
-| `timeout`             | A call did not answer by its deadline                                          |
+| Code                      | Raised by the reader when                                                             |
+| ------------------------- | ------------------------------------------------------------------------------------- |
+| `mapping_changed`         | A mapped tool is missing, not read-only or differs from its pinned digest             |
+| `too_large`               | A result or text is over its bound, or holds the truncation marker                    |
+| `denied`                  | A result matches `denied`, or an HTTP answer is 403                                   |
+| `not_found`               | An HTTP answer is 404 or 410, or a fetch's `tombstone` marks the result               |
+| `upstream_disabled`       | An answer matches an `upstream_disabled` error state                                  |
+| `api_version_changed`     | The upstream reports another API version than `api_version.value`                     |
+| `protocol`                | Any other error result, a not-found answer to `fetch`, or an unreadable result        |
+| `shape_record_incomplete` | An issue thread's record lacks a value it needs ([an issue thread](#an-issue-thread)) |
+| `timeout`                 | A call did not answer by its deadline                                                 |
 
 A code raised by a follow-up call of a fetch is marked `follow_up`: it says nothing of
 the document itself, so the turn counts the document `follow_up_failed` and takes it as
@@ -1078,7 +1121,10 @@ listing bounds its rows, from 1970 on, with the walk's first page, as a scalar s
 of that page's statement, and once more after the call's last page. That page is
 `complete` only when both counts and the rows the call named are equal. A row written or
 removed during the call changes one of them, and the reader logs
-`table snapshot changed during its listing` with the three numbers. A row added above
+`table snapshot changed during its listing` with the three numbers. A count that fails
+with `timeout` or `upstream_unavailable`, or answers with no number, says nothing either
+way: the page is not `complete`, the reader logs `table row count unread` with the code,
+and a first page that named no count is followed by no end count. A row added above
 the walk's first row and another removed below its cursor change none, and the call then
 named the table as it ended. A row named twice because an edit moved it after the walk
 passed it, and two rows of one key and one time, named once and counted twice, leave the
@@ -1124,6 +1170,20 @@ and text are its columns of the names the profile maps, after the redactions. Th
 is the record's rendering when the body column is not kept as text. A row the profile
 cannot be applied to raises `profile_refused`, which costs the one document.
 `loom-source-sync spec-check --profile` checks the field profile as the reader does.
+
+**Issue threads.** A profile with a `thread` block reads each row as an issue thread:
+the fetch statement selects its thread columns as `thread_<key>` beside the document's
+own, and the document's text is the record they make with the title, body, link, author
+and creation time (`table._thread_record`), sent under the issue thread's media type for
+the server to compose ([an issue thread](#an-issue-thread)). The statement bounds the
+body, the comments and the changes together, each NULL counted as empty, and answers the
+three empty for a row over 4,000,000 bytes. A comment's or a change's link the put's
+link rule refuses (`issue_thread.record_link`), as the mapped reader's, is sent empty. A comments or changes value that is no
+JSON array of objects raises `shape_column_invalid`, a labels value that is no array of
+strings `protocol`, and a row with no creation time or date `shape_record_incomplete`.
+The columns check reads the thread columns as it reads the mapped ones. A profile with a
+thread and no `body` column is refused at start (`shape_columns_missing`), as is one
+whose `body_format` is not `text` or that maps a `body_format` column or `fields`.
 
 **Removal.** `removed` answers `gone` for a row the table marks deleted or private,
 when this reader's listing read a page before it. A row that is absent by its id
@@ -1351,27 +1411,32 @@ retires nothing on such a reader's word.
 What is counted and what ends the turn. A row for a `put` answer holds for a `put_batch`
 entry answered the same way, or answered `failed` with that refusal's code:
 
-| Event                                                                                                                       | Result                                                                                                                                                                                                    |
-| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A fetch fails with `protocol`, `denied` or `not_found`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                                                                                                                         |
-| A fetch fails with `upstream_unavailable`, or with `timeout` before the turn's deadline                                     | `failed` counts the document and the turn goes on; the third such fetch in a row ends the turn with its code, the page it was on not committed                                                            |
-| A follow-up call of a fetch fails                                                                                           | `failed` counts it under `follow_up_failed`, with no `denied` or `gone`; `upstream_unavailable` or `timeout` holds the cursor and counts toward three in a row, as at a fetch                             |
-| A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`                  | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent                                                                                                                  |
-| `put` answers `over_cap`                                                                                                    | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put                                                                                                           |
-| `put` answers `over_budget`                                                                                                 | `over_budget` counts it and each later document that needs an upload; no `put` is sent                                                                                                                    |
-| `put` answers `access_missing`                                                                                              | `access_missing` counts it and the turn goes on                                                                                                                                                           |
-| A fetch fails with `access_missing` or `acl_stale`                                                                          | The code counts the document, no `put` is sent, and the turn goes on                                                                                                                                      |
-| A fetched document carries an access list and the claim answer does not list `access_lists`                                 | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
-| `put_batch` is refused whole with 413 or 422, or an entry of a call of several is answered `BATCH_SPLIT`                    | The batch, or what the answer left of it, is sent again in halves until the entry at fault goes alone and is counted as its `put` would be; `BATCH_SPLIT` for a lone entry ends the turn with `internal`  |
-| A `put_batch` entry is answered `failed` with `retry_after_s`                                                               | The engine waits once a flush and sends that entry and the rest under the next key; a second wait, one over 60 seconds or one that ends after the turn stops reading ends the turn as `RATE_LIMITED` does |
-| `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                                   | The turn ends with that `error` and `listing: partial`                                                                                                                                                    |
-| `bind` or the listing fails with `too_large`, `denied` or `not_found`                                                       | The turn ends with `protocol`                                                                                                                                                                             |
-| The reader fails with `upstream_disabled`                                                                                   | The turn ends with that `error` and the mapping's `disabled_action` when the claim answer lists `upstream_disabled`, and with `upstream_unavailable` and no `disabled_action` otherwise                   |
-| An op answers what the engine does not know, or is refused with another code                                                | The turn ends with `internal`                                                                                                                                                                             |
-| An op is answered `RATE_LIMITED`, or a `put` or `put_batch` is answered `MODEL_CALL_DEFERRED`                               | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn                                                                                                          |
-| The channel fails under a `put_batch`, or it is answered `IDEMPOTENT_IN_PROGRESS`                                           | The client sends it again once under its key after 1 second, or asks again at waits that double from 1 second for 180 seconds in all; past that the turn ends with `internal`, or as for a wait           |
-| An op is answered `CLAIM_LOST`                                                                                              | No further op is sent                                                                                                                                                                                     |
-| An op after the claim is answered `UNKNOWN_OP`                                                                              | No further op is sent, the turn's last commit included, and the claim ends by its age; except `put_batch`, which sends the batch and the rest of the turn by `put`, none past the deadline                |
+| Event                                                                                                                                                                              | Result                                                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A fetch fails with `protocol`, `denied` or `not_found`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input                                                        | `failed` counts the document and the turn goes on                                                                                                                                                         |
+| A fetch fails with `upstream_unavailable`, or with `timeout` before the turn's deadline                                                                                            | `failed` counts the document and the turn goes on; the third such fetch in a row ends the turn with its code, the page it was on not committed                                                            |
+| A follow-up call of a fetch fails                                                                                                                                                  | `failed` counts it under `follow_up_failed`, with no `denied` or `gone`; `upstream_unavailable` or `timeout` holds the cursor and counts toward three in a row, as at a fetch                             |
+| A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`                                                                         | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent                                                                                                                  |
+| `put` answers `over_cap`                                                                                                                                                           | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put                                                                                                           |
+| `put` answers `over_budget`                                                                                                                                                        | `over_budget` counts it and each later document that needs an upload; no `put` is sent                                                                                                                    |
+| `put` answers `access_missing`                                                                                                                                                     | `access_missing` counts it and the turn goes on                                                                                                                                                           |
+| A fetch fails with `access_missing` or `acl_stale`                                                                                                                                 | The code counts the document, no `put` is sent, and the turn goes on                                                                                                                                      |
+| A fetched document carries an access list and the claim answer does not list `access_lists`                                                                                        | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
+| A fetched document is an issue thread's record, or its fetch fails with `shape_record_incomplete` or `shape_column_invalid`, and the claim answer does not list `issue_thread_put` | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
+| A fetch fails with `shape_record_incomplete` or `shape_column_invalid` and the claim answer lists `issue_thread_put`                                                               | `failed` counts the document under that code and the turn goes on                                                                                                                                         |
+| A fetched document is an email thread's record and the claim answer does not list `email_thread_put`                                                                               | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
+| A fetched document is an email thread's record from a mailbox the claim answer does not name admitted, or `put` answers `mailbox_refused`                                          | `mailbox_refused` counts it, no `put` is sent, and the turn goes on                                                                                                                                       |
+| `put` answers `invalid_format`                                                                                                                                                     | `failed` counts the document under `invalid_format` and the turn goes on                                                                                                                                  |
+| `put_batch` is refused whole with 413 or 422, or an entry of a call of several is answered `BATCH_SPLIT`                                                                           | The batch, or what the answer left of it, is sent again in halves until the entry at fault goes alone and is counted as its `put` would be; `BATCH_SPLIT` for a lone entry ends the turn with `internal`  |
+| A `put_batch` entry is answered `failed` with `retry_after_s`                                                                                                                      | The engine waits once a flush and sends that entry and the rest under the next key; a second wait, one over 60 seconds or one that ends after the turn stops reading ends the turn as `RATE_LIMITED` does |
+| `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                                                                                          | The turn ends with that `error` and `listing: partial`                                                                                                                                                    |
+| `bind` or the listing fails with `too_large`, `denied` or `not_found`                                                                                                              | The turn ends with `protocol`                                                                                                                                                                             |
+| The reader fails with `upstream_disabled`                                                                                                                                          | The turn ends with that `error` and the mapping's `disabled_action` when the claim answer lists `upstream_disabled`, and with `upstream_unavailable` and no `disabled_action` otherwise                   |
+| An op answers what the engine does not know, or is refused with another code                                                                                                       | The turn ends with `internal`                                                                                                                                                                             |
+| An op is answered `RATE_LIMITED`, or a `put` or `put_batch` is answered `MODEL_CALL_DEFERRED`                                                                                      | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn                                                                                                          |
+| The channel fails under a `put_batch`, or it is answered `IDEMPOTENT_IN_PROGRESS`                                                                                                  | The client sends it again once under its key after 1 second, or asks again at waits that double from 1 second for 180 seconds in all; past that the turn ends with `internal`, or as for a wait           |
+| An op is answered `CLAIM_LOST`                                                                                                                                                     | No further op is sent                                                                                                                                                                                     |
+| An op after the claim is answered `UNKNOWN_OP`                                                                                                                                     | No further op is sent, the turn's last commit included, and the claim ends by its age; except `put_batch`, which sends the batch and the rest of the turn by `put`, none past the deadline                |
 
 A `timeout` at or past the turn's deadline, once a commit of the turn landed, is the
 bound of step 5, not a failure. Before any commit it ends the turn with `timeout`, so a
@@ -1379,7 +1444,8 @@ request that never answers backs the source off instead of cutting every turn at
 same place.
 A fetched text that is not UTF-8 also counts its document `failed`. Each commit once a
 document failed carries `failed_reasons`, the turn's failed documents by reason so far:
-the fetch's code, `follow_up_failed`, `invalid_text` for a text that is not UTF-8, or the
+the fetch's code, `follow_up_failed`, `invalid_text` for a text that is not UTF-8,
+`invalid_format` for an issue thread's record the server's format refused, or the
 refusal of the `put` or of a `put_batch` entry in lower case (`checks_required`,
 `source_address_taken`, `validation_failed`). The source's `sync.failed_reasons` shows
 the last turn's.
@@ -1393,16 +1459,17 @@ carries the upstream's answer (`rate_limit_answers`). A document it cut is not c
 `cursor_hold_left` above 0, the page it was on commits its removals with the checkpoint
 the page started from, the turn ends with `listing: partial`, and its last commit says
 `held`. The server starts the next turn a minute later, or at once on a request, and
-that turn lists the page again. The server counts the turns in a row that held one
-cursor and answers `cursor_hold_left` as 3 less that count, so after three of them the
-turn commits the page and moves on, the document counted failed until a listing names it
-again. A commit that moves the checkpoint gives the passes back, and a server that
-answers no `cursor_hold_left` holds no cursor. A full listing held on any page but its
-first goes on from that page's cursor, so, as for any listing that does not fit one
-turn, that pass reports no `absent`. A turn that gives up a file on such a page commits
-no checkpoint inside it (`Listed.checkpoint`), which would pass the failed document too:
-it ends at the file, and its last commit says `held`. Once `cursor_hold_left` is 0, it
-commits the checkpoint before the file.
+that turn lists the page again. The server counts the turns that held the cursor since
+it last moved, a turn that ended on it without holding it counting none, and answers
+`cursor_hold_left` as 3 less that count, so after three of them the turn commits the
+page and moves on, the document counted failed until a listing names it again. A commit
+that moves the checkpoint gives the passes back, and a server that answers no
+`cursor_hold_left` holds no cursor. A full listing held on any page but its first goes
+on from that page's cursor, so, as for any listing that does not fit one turn, that pass
+reports no `absent`. A turn that gives up a file on such a page commits no checkpoint
+inside it (`Listed.checkpoint`), which would pass the failed document too: it ends at
+the file, and its last commit says `held`. Once `cursor_hold_left` is 0, it commits the
+checkpoint before the file.
 
 After `over_cap` and `over_budget` the turn still updates what it can, reports
 removals and ends without an error. When an answer that asks for a wait ends the turn,

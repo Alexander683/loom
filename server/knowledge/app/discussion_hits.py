@@ -93,6 +93,7 @@ def wire_turn(t: discussion.Turn, *, base: int = 0, limit: int | None = None) ->
         turn_id=t.turn_id,
         speaker=t.speaker,
         author_kind=t.author_kind,
+        turn_kind="event" if t.turn_kind == "event" else "message",
         offset_start_ms=t.offset_start_ms,
         offset_end_ms=t.offset_end_ms,
         recording_file=t.recording_file,
@@ -215,8 +216,13 @@ async def document_discussion(
         and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
     )
     keyed = [i for i, p in enumerate(tm.participants) if p.person_keys] if persons else []
-    link, found = await gather_or_cancel(_row_link(org, row, tm), _persons(org, tm, keyed, holders))
-    assert isinstance(link, str) and isinstance(found, list)
+    if keyed:
+        link, found = await gather_or_cancel(
+            _row_link(org, row, tm), _persons(org, tm, keyed, holders)
+        )
+        assert isinstance(link, str) and isinstance(found, list)
+    else:  # no person to look up: the link alone, in this task
+        link, found = await _row_link(org, row, tm), [None] * len(tm.participants)
     answer = DiscussionDocument(
         kind=kind,
         title=row.title,

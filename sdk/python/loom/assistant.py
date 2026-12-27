@@ -4,7 +4,8 @@ agent's namespace; the server checks each citation the answer writes against Loo
 the caller, when the answer ends. An answer that began is never resent: asking again
 is a new answer, with its own spend. `namespaces` names more namespaces for the answer to
 read beside its own, `audience` the reader it is written for: the answer reads only
-what that reader may also read, and `live=False` runs no live operation.
+what that reader may also read, `live=False` runs no live operation, and `charts=False`
+offers the answer no chart.
 
     async for event in agent.assistant.stream("When are deploys frozen?"):
         if isinstance(event, AssistantText):
@@ -70,8 +71,19 @@ class AssistantCitation:
     operation and its bound parameters (`parameter_digest`), when the rows were read
     (`fetched_at`), how many its reply carried (`row_count`), the live `source` it ran on
     and whether it answered every row (`complete`).
-    Each is empty where the read carried none, and from an older server. A citation stays
-    hashable: the hash leaves out `origin` and `doc_sets`, which hold dicts."""
+    Each is empty where the read carried none, and from an older server.
+
+    A verified citation of a decision carries `decision`, the server's dict: `origin`,
+    `source_title`, `speaker`, `said_at`, `offset_ms`, `recording_file`, the
+    `decision_maker` and `owner` with their `_basis` and `_resolved` fields, `version`,
+    `state` (`current`, `superseded` or '' when its read did not say) and `line`, the one
+    line to show for it; its `title` is the title of the source the
+    decision's quote is from, its `link` the quote's link at the quote's offset, and its
+    `modified_at`, and so its `date` (`date_kind` `modified`), the decision's `said_at`.
+    None for any other citation, and from an older server.
+
+    A citation stays hashable: the hash leaves out `origin`, `doc_sets` and `decision`,
+    which hold dicts."""
 
     kind: str
     text: str
@@ -104,6 +116,7 @@ class AssistantCitation:
     parameter_digest: str = ""
     fetched_at: str = ""
     row_count: int | None = None
+    decision: dict[str, Any] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -195,6 +208,36 @@ class AssistantHistoryUsed:
 
 
 @dataclass(frozen=True)
+class AssistantChart:
+    """One chart the answer declared over the rows of one of its own query results:
+    its `title` (ending " (lower bound)" when a count it plots is at least the one
+    shown), its `mark` (`bar`, `line`, `point` or `arc`), the result columns on `x` and
+    `y` and the one that splits the rows into series (`color`, None for one series), the
+    digest of the result it plots (`receipt`, as a citation or the query's own result
+    names it), how many rows it plots (`points`), and `spec`, a Vega-Lite v5 spec whose
+    inline values are those rows, unchanged."""
+
+    title: str
+    mark: str
+    x: str
+    y: str
+    color: str | None
+    receipt: str
+    points: int
+    lower_bound: bool
+    spec: dict[str, Any] = field(hash=False)
+
+
+@dataclass(frozen=True)
+class ChartDropped:
+    """A chart the answer declared and left out: its `title` and the `reason`, such as
+    `unknown_receipt`, `missing_column` or `too_many_points`."""
+
+    title: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class AssistantText:
     """The next piece of the answer's text."""
 
@@ -250,11 +293,28 @@ class AssistantAnswer:
     budget (`AssistantHistoryUsed`); None from a server that predates fitting, which
     reads no `name` or `speaker` and refuses a history over its context bound.
 
-    `namespaces_read`: the namespaces it read, its own first, then each named one its
-    caller (and its `audience`) may read; `namespaces_unread_count`: how many named ones it
-    left out, never which; `audience`: the audience it was written for, as the server
-    reads it (stripped and lower-cased), or ''; `live`: the `live` option it applied,
-    None when none was sent. Each is empty from an older server."""
+    `namespaces_read`: the namespaces it read, its own first, then each one of its set
+    (those named, or its namespace's default answer set) its caller (and its `audience`)
+    may read; `namespaces_unread_count`: how many of the set it left out, never which;
+    `audience`: the audience it was written for, as the server reads it (stripped and
+    lower-cased), or ''; `live`: the `live` option it applied, None when none was sent.
+    Each is empty from an older server.
+
+    `charts`: the charts it declared over its own query results (`AssistantChart`), in
+    the order it declared them; `charts_dropped`: those it left out, each with why
+    (`ChartDropped`). The text is the same either way. Both are empty from an older
+    server and when `charts=False` was sent.
+
+    `screen_withheld`: why the outbound screen withheld an answer written for an audience
+    wider than its asker, `block` (it held what the org keeps out of shared conversations)
+    or `unavailable` (the screen could not run), with no text, citation or chart; '' when
+    it did not, and from an older server.
+
+    `decision_history`: the change history of each decision it cites two or more
+    versions of, as the server's dicts, each with `versions`, in the order they were
+    said: each version's `citation` (its 1-based number in `citations`), `memory_key`,
+    `namespace`, `version`, `said_at`, `state` and `line`, the one line to show for it.
+    Empty from an older server."""
 
     text: str
     run_id: str
@@ -277,6 +337,10 @@ class AssistantAnswer:
     namespaces_unread_count: int = 0
     audience: str = ""
     live: bool | None = None
+    charts: tuple[AssistantChart, ...] = ()
+    charts_dropped: tuple[ChartDropped, ...] = ()
+    screen_withheld: str = ""
+    decision_history: tuple[dict[str, Any], ...] = field(default=(), hash=False)
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -303,8 +367,12 @@ class _Reading:
     wrapped_up: bool = False
     not_checked: tuple[AssistantNotChecked, ...] = ()
     history_used: AssistantHistoryUsed | None = None
+    charts: tuple[AssistantChart, ...] = ()
+    charts_dropped: tuple[ChartDropped, ...] = ()
     # What the answer echoed of what it read, as the server sent it.
     echo: dict[str, Any] = field(default_factory=dict)
+    screen_withheld: str = ""
+    decision_history: tuple[dict[str, Any], ...] = ()
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -330,6 +398,10 @@ class _Reading:
             _int(unread),
             str(self.echo.get("audience") or ""),
             live if isinstance(live := self.echo.get("live"), bool) else None,
+            self.charts,
+            self.charts_dropped,
+            self.screen_withheld,
+            self.decision_history,
         )
 
 
@@ -338,7 +410,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         return str(c.get(key, ""))
 
     origin, tags, doc_sets = c.get("origin"), c.get("tags"), c.get("doc_sets")
-    rows = c.get("row_count")
+    rows, decision = c.get("row_count"), c.get("decision")
     return AssistantCitation(
         text("kind"),
         text("text"),
@@ -373,6 +445,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         parameter_digest=text("parameter_digest"),
         fetched_at=str(c.get("fetched_at") or ""),
         row_count=rows if isinstance(rows, int) and not isinstance(rows, bool) else None,
+        decision=decision if isinstance(decision, dict) else None,
     )
 
 
@@ -468,6 +541,44 @@ def _history_used(raw: Any) -> AssistantHistoryUsed | None:
     )
 
 
+def _chart(raw: Any) -> AssistantChart | None:
+    """The chart a `loom.chart` event carried; None for one that is malformed."""
+    if not isinstance(raw, dict):
+        return None
+    names = ("title", "mark", "x", "y", "receipt")
+    text = {k: v for k in names if isinstance(v := raw.get(k), str)}
+    color, points, spec = raw.get("color"), raw.get("points"), raw.get("spec")
+    if (
+        len(text) < len(names)
+        or not (color is None or isinstance(color, str))
+        or not isinstance(points, int)
+        or isinstance(points, bool)
+        or not isinstance(spec, dict)
+    ):
+        return None
+    return AssistantChart(
+        text["title"],
+        text["mark"],
+        text["x"],
+        text["y"],
+        color,
+        text["receipt"],
+        points,
+        raw.get("lower_bound") is True,
+        spec,
+    )
+
+
+def _charts_dropped(raw: Any) -> tuple[ChartDropped, ...]:
+    return tuple(
+        ChartDropped(d["title"], d["reason"])
+        for d in (raw if isinstance(raw, list) else [])
+        if isinstance(d, dict)
+        and isinstance(d.get("title"), str)
+        and isinstance(d.get("reason"), str)
+    )
+
+
 def _messages(question: str, history: Sequence[Mapping[str, str]] | None) -> list[dict[str, str]]:
     return [*(dict(m) for m in history or []), {"role": "user", "content": question}]
 
@@ -480,9 +591,10 @@ def _options(
     namespaces: Sequence[str] | None,
     audience: str | None,
     live: bool | None,
+    charts: bool | None,
 ) -> dict[str, Any]:
     """The answer's options the request sets, and the audience it is read for, for its
-    `loom` object."""
+    `loom` object. Charts are on by default, so only `charts=False` is sent."""
     named = {
         "answer_chars": answer_chars,
         "turn_key": turn_key,
@@ -491,6 +603,7 @@ def _options(
         "namespaces": None if namespaces is None else list(namespaces),
         "audience": audience or None,
         "live": live,
+        "charts": False if charts is False else None,
     }
     return {k: v for k, v in named.items() if v is not None}
 
@@ -531,6 +644,7 @@ class AssistantClient:
         namespaces: Sequence[str] | None = None,
         audience: str | None = None,
         live: bool | None = None,
+        charts: bool | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -553,15 +667,17 @@ class AssistantClient:
         a-z, 0-9, `.`, `_`, `:` and `-`); a second request with it while the answer runs,
         or within the server's window after it completed, raises `AnswerAlreadyStarted`
         with that answer's `run_id`. `namespaces` names more namespaces to read (one the
-        caller cannot read is left out and counted); `audience` (`group:<id>`,
-        `everyone`, `public` or `user:<person>`) narrows what it reads to what that reader
-        may read too. It goes in the `X-Loom-Audience` header as well as the body, so it
-        must be printable ASCII: for a person whose address is not, send
-        `user:<handle>`. `live=False` runs no live operation. A refusal before the answer
-        starts raises its typed error; a failure once it has started (The native
-        assistant failing, the answer limit) raises the same way, after the text written
-        so far. A server that did not apply `namespaces`, `audience` or `live` raises
-        `NotAppliedError` once the answer ends, in place of the answer.
+        caller cannot read is left out and counted); None reads the namespace's default
+        answer set and [] the namespace alone; `audience` (`group:<id>`, `everyone`,
+        `public` or `user:<person>`) narrows what it reads to what that reader may read
+        too. It goes in the `X-Loom-Audience` header as well as the body, so it must be
+        printable ASCII: for a person whose address is not, send `user:<handle>`.
+        `live=False` runs no live operation, and `charts=False` offers the answer no chart
+        (`AssistantAnswer.charts`). A refusal before the answer starts raises its typed
+        error; a failure once it has started (The native assistant failing, the answer
+        limit) raises the same way, after the text written so far. A server that did not
+        apply `namespaces`, `audience` or `live` raises `NotAppliedError` once the answer
+        ends, in place of the answer.
 
         `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
         `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
@@ -577,7 +693,7 @@ class AssistantClient:
         `text` holds only the text written after the last retry."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
         options = _options(
-            answer_chars, turn_key, history_budget_chars, effort, namespaces, audience, live
+            answer_chars, turn_key, history_budget_chars, effort, namespaces, audience, live, charts
         )
         if options:
             body["loom"] = options
@@ -638,6 +754,7 @@ class AssistantClient:
         namespaces: Sequence[str] | None = None,
         audience: str | None = None,
         live: bool | None = None,
+        charts: bool | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -655,6 +772,7 @@ class AssistantClient:
             namespaces=namespaces,
             audience=audience,
             live=live,
+            charts=charts,
             read_timeout_s=read_timeout_s,
             request_id=request_id,
             on_behalf_of=on_behalf_of,
@@ -695,7 +813,19 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.wrapped_up = event.get("wrapped_up") is True
         reading.not_checked = _not_checked(event.get("not_checked"))
         reading.history_used = _history_used(event.get("history_used"))
+        reading.charts_dropped = _charts_dropped(event.get("charts_dropped"))
+        histories = event.get("decision_history")
+        reading.decision_history = (
+            tuple(h for h in histories if isinstance(h, dict))
+            if isinstance(histories, list)
+            else ()
+        )
         reading.echo = {k: event[k] for k in _ECHO if k in event}
+        return ""
+    if kind == "loom.chart":
+        # One chart per event, in the order the answer declared them.
+        if (chart := _chart(event.get("chart"))) is not None:
+            reading.charts = (*reading.charts, chart)
         return ""
     if kind == "loom.text_retry":
         # The corrected text follows: no earlier piece is part of the answer.
@@ -706,6 +836,8 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.completion = _completion(event.get("completion"))
         ignored = event.get("ignored_args")
         reading.ignored_args = tuple(str(a) for a in ignored) if isinstance(ignored, list) else ()
+        withheld = event.get("screen_withheld")
+        reading.screen_withheld = withheld if isinstance(withheld, str) else ""
         return ""
     if isinstance(kind, str) and kind.startswith("loom."):
         # The steps so far while the answer streams, which the answer carries; the end of
@@ -755,6 +887,7 @@ def _int(value: Any) -> int:
 
 __all__ = [
     "AssistantAnswer",
+    "AssistantChart",
     "AssistantCitation",
     "AssistantClient",
     "AssistantCompletion",
@@ -764,4 +897,5 @@ __all__ = [
     "AssistantText",
     "AssistantTextRetry",
     "AssistantUsage",
+    "ChartDropped",
 ]

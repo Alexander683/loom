@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better.
 
-`POST /v1/assistant.ask` · MCP `loom_assistant_ask` · role `viewer` · write, no replay · not listed under the MCP `all` toolset · experimental
+`POST /v1/assistant.ask` · MCP `loom_assistant_ask` · role `viewer` · write, no replay · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -25,8 +25,9 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `turn_key` | `str \| None` | `None` | A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default. |
 | `history_budget_chars` | `int \| None` | `None` | Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default. |
 | `effort` | `Literal['', 'low', 'medium', 'high']` | `''` | How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. |
-| `namespaces` | `list[str] \| None` | `None` | Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only. |
-| `live` | `bool \| None` | `None` | Live data in this answer: false offers no live operation; null or true offers the named live operations of the namespaces it reads, when they hold any. |
+| `namespaces` | `list[str] \| None` | `None` | Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. |
+| `live` | `bool \| None` | `None` | Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither. |
+| `charts` | `bool` | `True` | Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -44,10 +45,14 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `wrapped_up` | `bool` | True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default. |
 | `not_checked` | `list[AssistantNotChecked]` | The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. |
 | `history_used` | `AssistantHistoryUsed` | How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. |
+| `charts` | `list[AssistantChart]` | The charts the answer declared over its query results, in order. |
+| `charts_dropped` | `list[ChartDropped]` | The charts it declared and left out, each once, with why. |
+| `decision_history` | `list[DecisionHistory]` | The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default. |
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
-| `namespaces_unread_count` | `int \| None` | The requested namespaces left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
+| `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
 | `live` | `bool \| None` | The `live` option this answer applied; null when the request left it unset. |
+| `screen_withheld` | `Literal['', 'block', 'unavailable']` | Why the outbound screen withheld the answer, for an audience wider than the asker: block (it holds what the org keeps out of shared conversations) or unavailable (the screen could not run); '' when it did not. |
 
 ## `assistant.feedback.close`
 
@@ -63,7 +68,7 @@ Close the labeler's label on the run when it waits as an answer report.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `closed` | `bool` | False when that labeler's label on the run waits as no answer report: it is not a person's wrong, partly_correct or unsure with a note, or it is closed already. |
+| `closed` | `bool` | False when that labeler's label on the run is not a waiting answer report: not a person's wrong, partly_correct or unsure with a note, or already closed. |
 
 ## `assistant.feedback.list`
 
@@ -82,21 +87,22 @@ One page of the namespace's labelled answers, newest first.
 | `labeler_kind` | `Literal['person', 'automation', 'judge'] \| None` | `None` | Keep answers whose effective label is of this kind; default any. |
 | `run_id` | `str` | `''` | One answer's run; empty for every run. |
 | `include_notes` | `bool` | `False` | Return notes; a note shows only when you read every namespace the answer read, otherwise its label comes with note_withheld. |
-| `open_only` | `bool` | `False` | Only answers with a label that waits as an answer report (a person's label other than correct, with a note, not closed); `since` then defaults to the retention window. |
+| `open_only` | `bool` | `False` | Only answers with a waiting answer report; `since` then defaults to the retention window. |
 | `limit` | `int` | `50` | Answers per page, at most 200. |
 | `cursor` | `str` | `''` | next_cursor of the previous page; empty for the first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `items` | `list[AnswerFeedbackItem]` |  |
+| `items` | `list[AnswerFeedbackItem]` | The labelled answers of this page, newest first. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
 
 ## `assistant.feedback.submit`
 
 Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label.
 
-`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent · experimental
+`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent, no replay · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -111,7 +117,7 @@ Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retr
 | `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` | The label stored. |
 | `labeler_kind` | `Literal['person', 'automation']` | person or automation, from the credential. |
 | `recorded_at` | `datetime` | When the server stored the label. |
-| `drafts_opened` | `int` | Review drafts (open knowledge reports on the items the answer cited) this label holds: filed now or by an earlier submit of it; 0 for any label but a person's wrong. |
+| `drafts_opened` | `int` | Review drafts (knowledge reports on the items the answer cited) this submit filed or found, whatever their state, on the items still at their cited version in a namespace the labeler reads; 0 for any label but a person's wrong. |
 | `answer_report` | `bool` | True when the label waits for the home namespace's admins as an answer report. |
 
 <!-- prettier-ignore-end -->

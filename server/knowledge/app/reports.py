@@ -45,6 +45,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.repo_base import _CHClient
+from server.identity.app import policy_gate
 from server.knowledge.api.models_reports import (
     KnowledgeReport,
     KnowledgeReportDetail,
@@ -60,8 +61,8 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateInput,
     KnowledgeReportsUpdateOutput,
     KnowledgeReportTarget,
+    RemovalItemWire,
     ResolutionActionWire,
-    TargetDiscussionWire,
 )
 from server.knowledge.app import document_state, record_writes, report_refs
 from server.knowledge.domain import reports as rules
@@ -285,16 +286,16 @@ def _removal_document(row: dict[str, Any], known: bool) -> str:
     return row["target_key"] if known and own else ""
 
 
-async def _discussions(
+async def _removal_items(
     org: str, namespace: str, items: Sequence[tuple[dict[str, Any], str]]
-) -> list[TargetDiscussionWire]:
+) -> list[RemovalItemWire]:
     """What each removal request's document (a row and the address `_removal_document` or
     a decision's citation gives it, '' for none) is, `meeting`, `chat` or `page`: as the
     action that took it out recorded it, which still names it once it is purged, else as
     the namespace's newest stored row at the address says, deleted or not
     (`rules.removal_item`), all such addresses in one read. '' for a purged document no
     action recorded."""
-    recorded = [rules.recorded_discussion(row["resolution_action"], at) for row, at in items]
+    recorded = [rules.recorded_item(row["resolution_action"], at) for row, at in items]
     unread = {at for (_, at), kind in zip(items, recorded, strict=True) if at and not kind}
     heads = await document_state.head_facts(org, namespace, unread) if unread else {}
     return [
@@ -304,11 +305,11 @@ async def _discussions(
 
 
 def _summary(
-    row: dict[str, Any], *, known: bool = True, discussion: TargetDiscussionWire = ""
+    row: dict[str, Any], *, known: bool = True, removal_item: RemovalItemWire = ""
 ) -> KnowledgeReport:
     """A report's row; `known` False leaves out its document's address and revision, which
     a caller who may not know of the document does not read (`known_documents`).
-    `discussion`: what a removal request's document is (`_discussions`)."""
+    `removal_item`: what a removal request's document is (`_removal_items`)."""
     return KnowledgeReport(
         report_id=row["report_id"],
         version=int(row["version"]),
@@ -323,7 +324,7 @@ def _summary(
         updated_at=row["updated_at"],
         remove_what=row["remove_what"],
         resolution_action=served_action(row["resolution_action"]),
-        target_discussion=discussion,
+        removal_item=removal_item,
     )
 
 
@@ -489,13 +490,12 @@ async def write_version(
     *,
     read: Mapping[str, Any] | None,
     actor: str = "",
-    source_class: str = "",
 ) -> None:
     """Write a report version stamped with its writer. `people`: everyone the version
     names (`people_named`) and its writer; `read`: the head the version was built from,
     None for a report's first version. `actor` stamps a server process in place of the
-    token's principal, for a version the server files on a person's behalf (`writer`),
-    with `source_class` (`derived` when empty).
+    token's principal, with `source_class` `derived`, for a version the server files on
+    a person's behalf (`writer`).
 
     ClickHouse-only inserts it inside the write fence both report erasers take, under the
     claim its caller holds. Under the Postgres authority the version is the report's head,
@@ -506,7 +506,7 @@ async def write_version(
     ClickHouse versions first, so a failed rewrite leaves the head to retry from."""
     stamped = record_writes.stamped(row, writer)
     if actor:
-        stamped |= {"actor": actor, "source_class": source_class or "derived"}
+        stamped |= {"actor": actor, "source_class": "derived"}
     if not pg.enabled():
         await record_writes.fenced_insert(
             stamped,
@@ -820,32 +820,23 @@ async def handle_knowledge_reports_submit(
     row["target_sha256"] = input.target_sha256 or target.sha256
     await _check_cited(row, _cited(evidence, input.run_id))
     row["search"] = rules.search_text(search, await _recorded_hits(row, search))
-    state, version, _ = await file_once(row, started_s)
+    state, version = await file_once(row, started_s)
     return KnowledgeReportsSubmitOutput(report_id=report_id, state=state, version=version)
 
 
 async def file_once(
-    row: dict[str, Any], started_s: int, *, actor: str = "", source_class: str = ""
-) -> tuple[rules.ReportState, int, bool]:
-    """Write version 1 of `row` unless its report exists: the report's state and version,
-    and whether this call filed it. ClickHouse-only looks for the report and writes it
-    under the report's claim, so one replica files it; under the Postgres authority no
-    claim is held, and a filing of the same report meets this one as the insert's
-    conflict. Raises `busy()` when the claim is held, or when the report met was erased
-    since. `actor` and `source_class` go to `write_version`."""
+    row: dict[str, Any], started_s: int, *, actor: str = ""
+) -> tuple[rules.ReportState, int]:
+    """Write version 1 of `row` unless its report exists: the report's state and version.
+    ClickHouse-only looks for the report and writes it under the report's claim, so one
+    replica files it; under the Postgres authority no claim is held, and a filing of the
+    same report meets this one as the insert's conflict. Raises `busy()` when the claim
+    is held, or when the report met was erased since. `actor` goes to `write_version`."""
     org, namespace, report_id = row["org"], row["namespace"], row["report_id"]
 
     async def write() -> None:
         people = {row["reporter"], row["user_id"]}
-        await write_version(
-            row,
-            row["reporter"],
-            started_s,
-            people,
-            read=None,
-            actor=actor,
-            source_class=source_class,
-        )
+        await write_version(row, row["reporter"], started_s, people, read=None, actor=actor)
 
     if pg.enabled():
         try:
@@ -854,16 +845,16 @@ async def file_once(
             existing = await reports_store.latest(org, namespace, report_id)
             if existing is None:  # filed and erased since
                 raise busy() from None
-            return existing["state"], int(existing["version"]), False
-        return "open", 1, True
+            return existing["state"], int(existing["version"])
+        return "open", 1
     async with record_writes.claim(claim_name(org, namespace, report_id)) as held:
         if not held:
             raise busy()
         existing = await reports_store.latest(org, namespace, report_id)
         if existing is not None:
-            return existing["state"], int(existing["version"]), False
+            return existing["state"], int(existing["version"])
         await write()
-    return "open", 1, True
+    return "open", 1
 
 
 async def file_answer_drafts(
@@ -871,48 +862,79 @@ async def file_answer_drafts(
 ) -> int:
     """The review drafts a person's `wrong` label on an answer's run opens: one open
     `incorrect` report per target, in the target's namespace, filed under
-    `ANSWER_FEEDBACK_ACTOR` with the labeler as its reporter. A target is skipped when the
-    labeler does not read its namespace now, or when a read of it now no longer holds the
-    cited version (and the cited copy, when the answer read one). A memory target is read
-    as a namespace-wide `memory.get` reads it, so a person's own row never takes a draft
-    from someone else's label. The problem text names the run, so a repeat of the label
-    files nothing new. Returns how many of the drafts exist now, filed by this call or an
-    earlier one; a target whose filing fails is skipped and logged by the error's class."""
+    `ANSWER_FEEDBACK_ACTOR` with the labeler as its reporter. A target is skipped when its
+    namespace takes no drafts (`_takes_drafts`), or when a read of it now no longer holds
+    the cited version (and the cited copy, when the answer read one). A memory target is
+    read as a namespace-wide `memory.get` reads it, so a person's own row never takes a
+    draft from someone else's label. The problem text names the run, so a repeat of the
+    label files nothing new. Returns how many targets hold a draft this call filed or
+    found; a target skipped counts none, even when an earlier call filed its draft. A
+    target whose checks, read or filing meet an erasure, an overload or an unavailable
+    backend is skipped and logged by the error's class: the label is stored already, and
+    the other targets still take theirs."""
+    held = 0
+    started_s = int(time.time())
+    # Each namespace is decided once: the gate asks a namespace once a call, so a later
+    # target there would pass a rule that denied the first.
+    takes: dict[str, bool] = {}
+    for target in targets:
+        try:
+            if target.namespace not in takes:
+                takes[target.namespace] = await _takes_drafts(org, target.namespace)
+            if takes[target.namespace] and await _file_answer_draft(
+                org, run_id, target, labeler, started_s
+            ):
+                held += 1
+        except (ErasureRunningError, OverloadedError, BackendUnavailableError) as e:
+            log.info("answer draft skipped: %s", type(e).__name__)
+    return held
+
+
+async def _takes_drafts(org: str, namespace: str) -> bool:
+    """Whether a person's `wrong` files review drafts in `namespace`: the labeler reads it
+    now, and its history rules admit the label's call there judged as a write, since the
+    drafts are written there, so a rule set that cannot be evaluated refuses them as it
+    refuses a report filed there. A denial is logged by its class."""
     from server.auth.authz import row_in_scope
     from server.operations.base import Role
 
-    held = 0
-    started_s = int(time.time())
-    for target in targets:
-        if not await row_in_scope(org, target.namespace, Role.VIEWER, hides_answer=False):
-            continue
-        row = {
-            **blank_version(org, target.namespace, labeler),
-            "kind": "incorrect",
-            "target_kind": target.kind,
-            "target_key": target.item_key,
-            "problem": rules.check_problem(answer_problem(run_id, target)),
-            "run_id": run_id,
-        }
-        now = await _target_now(row, exact=False)
-        if (
-            now is None
-            or now.version != target.version
-            or (target.doc_id and now.doc_id != target.doc_id)
-        ):
-            continue
-        row["target_copy"] = now.copy
-        if now.identity is not None:
-            row["agent"], row["user_id"], row["session_id"] = now.identity
-        row["target_version"], row["target_sha256"] = now.version, now.sha256
-        row["report_id"] = _report_id(row)
-        try:
-            await file_once(row, started_s, actor=ANSWER_FEEDBACK_ACTOR, source_class="derived")
-        except (ErasureRunningError, OverloadedError, BackendUnavailableError) as e:
-            log.info("answer draft skipped: %s", type(e).__name__)
-            continue
-        held += 1
-    return held
+    if not await row_in_scope(org, namespace, Role.VIEWER, hides_answer=False):
+        return False
+    try:
+        await policy_gate.gate_namespace("assistant.feedback.submit", org, namespace, as_write=True)
+    except policy_gate.PolicyForbiddenError as e:
+        log.info("answer draft skipped: %s", type(e).__name__)
+        return False
+    return True
+
+
+async def _file_answer_draft(
+    org: str, run_id: str, target: CitedItem, labeler: str, started_s: int
+) -> bool:
+    """`file_answer_drafts` for one target in a namespace that takes drafts: whether its
+    draft exists now."""
+    row = {
+        **blank_version(org, target.namespace, labeler),
+        "kind": "incorrect",
+        "target_kind": target.kind,
+        "target_key": target.item_key,
+        "problem": rules.check_problem(answer_problem(run_id, target)),
+        "run_id": run_id,
+    }
+    now = await _target_now(row, exact=False)
+    if (
+        now is None
+        or now.version != target.version
+        or (target.doc_id and now.doc_id != target.doc_id)
+    ):
+        return False
+    row["target_copy"] = now.copy
+    if now.identity is not None:
+        row["agent"], row["user_id"], row["session_id"] = now.identity
+    row["target_version"], row["target_sha256"] = now.version, now.sha256
+    row["report_id"] = _report_id(row)
+    await file_once(row, started_s, actor=ANSWER_FEEDBACK_ACTOR)
+    return True
 
 
 class ReportRead(NamedTuple):
@@ -1051,11 +1073,11 @@ async def handle_knowledge_reports_get(
             requester_email, cited_document = await removal_requests.admin_fields(row)
     # A decision's item is the document it cites, which only the namespace's admins read.
     document = _removal_document(row, known) or cited_document
-    [discussion] = await _discussions(input.org, input.namespace, [(row, document)])
+    [removal_item] = await _removal_items(input.org, input.namespace, [(row, document)])
     # Words about the target may quote it: the reporter reads their own, and anyone reads
     # the rest only while they read what was reported.
     detail = KnowledgeReportDetail(
-        **_summary(row, known=known, discussion=discussion).model_dump(),
+        **_summary(row, known=known, removal_item=removal_item).model_dump(),
         target_changed=changed,
         problem=row["problem"] if mine or quotable else "",
         suggested_correction=row["suggested_correction"] if mine or quotable else "",
@@ -1156,11 +1178,11 @@ async def handle_knowledge_reports_list(
             targets=[_folded(r, known=_addressed(r, known)) for r in rows], truncated=truncated
         )
     items = [(r, _removal_document(r, _addressed(r, known))) for r in rows]
-    discussions = await _discussions(input.org, input.namespace, items)
+    kinds = await _removal_items(input.org, input.namespace, items)
     return KnowledgeReportsListOutput(
         reports=[
-            _summary(r, known=_addressed(r, known), discussion=discussion)
-            for r, discussion in zip(rows, discussions, strict=True)
+            _summary(r, known=_addressed(r, known), removal_item=kind)
+            for r, kind in zip(rows, kinds, strict=True)
         ],
         truncated=truncated,
     )

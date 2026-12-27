@@ -2,8 +2,9 @@
 is cited by the first 12 hex digits of its own receipt digest, `[live:<12 hex>]`, which
 the live plane computes over the operation, its bound parameters and the whole result: a
 citation names what ran, never what the model asked for. A page read of a call's stored
-result carries no receipt, and its rows are cited by that call's marker. Pure: the
-receipts belong to the app layer."""
+result carries no receipt, and its rows are cited by that call's marker. A call of an
+operation the answer offered also carries that operation's title. Pure: the receipts
+belong to the app layer."""
 
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
+# The op whose results this module reads.
+LIVE_OP: Final = "live.query"
 # The hex digits of a receipt digest a citation writes: the grammar's minimum.
 CITE_LEN: Final = 12
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
@@ -50,24 +53,35 @@ def succeeded(call: Mapping[str, Any]) -> bool:
     return call.get("status") in _ANSWERED and digest(call) != ""
 
 
-def annotate(result: dict[str, Any], *, paged: str = "") -> dict[str, Any]:
-    """`result` with each successful call given its `cite` marker. A page read of a
-    stored result answers calls with no receipt: with `paged`, the marker of the call
-    whose stored rows it read, each of them that answered takes that marker, as that
-    call's digest covers every row it read, the stored ones included. Every other call is
-    left as it is. `cite` is not part of the digest, which reads `receipt.digest` alone."""
+def annotate(
+    result: dict[str, Any], titles: Mapping[str, str] | None = None, *, paged: str = ""
+) -> dict[str, Any]:
+    """`result` with each successful call given its `cite` marker, and each call whose
+    `op` has an entry in `titles` given that `title`. A page read of a stored result
+    answers calls with no receipt: with `paged`, the marker of the call whose stored rows
+    it read, each of them that answered takes that marker, as that call's digest covers
+    every row it read, the stored ones included. Neither key is part of the digest, which
+    reads `receipt.digest` alone."""
     found = result.get("calls")
     if not isinstance(found, list):
         return result
-    return {**result, "calls": [_marked(c, paged) for c in found]}
+    return {**result, "calls": [_marked(c, titles or {}, paged) for c in found]}
 
 
-def _marked(call: Any, paged: str) -> Any:
-    if not isinstance(call, dict) or call.get("status") not in _ANSWERED:
+def _marked(call: Any, titles: Mapping[str, str], paged: str) -> Any:
+    if not isinstance(call, dict):
         return call
-    if own := digest(call):
-        return {**call, "cite": f"[live:{own[:CITE_LEN]}]"}
-    return {**call, "cite": paged} if paged else call
+    marks: dict[str, str] = {}
+    if isinstance(op := call.get("op"), str) and (title := titles.get(op)):
+        marks["title"] = title
+    if call.get("status") in _ANSWERED and (cite := _cite(call) or paged):
+        marks["cite"] = cite
+    return {**call, **marks} if marks else call
+
+
+def _cite(call: Mapping[str, Any]) -> str:
+    own = digest(call)
+    return f"[live:{own[:CITE_LEN]}]" if own else ""
 
 
 def matches(

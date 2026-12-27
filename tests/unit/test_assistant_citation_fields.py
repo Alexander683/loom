@@ -23,6 +23,7 @@ from server.insights.app import doc_sets
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.app import hit_documents
 from server.observability import degradations
+from tests.unit import _decision_reads as decision_reads
 from tests.unit._assistant_script import Turn, run_answer
 
 HOME = "acme-handbook"
@@ -79,6 +80,7 @@ EVERY_FIELD = {
     "parameter_digest": "",
     "fetched_at": None,
     "row_count": None,
+    "decision": None,
 }
 # Every field a verified citation may carry beyond the check itself, as an unread one has it.
 EMPTY = {
@@ -169,21 +171,21 @@ def test_the_stream_the_whole_answer_and_the_op_carry_the_same_citation(
     def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
         return {"results": [HIT] if name == "loom_knowledge_search" else []}
 
-    def answered(*, live: bool) -> tuple[Any, list[Any]]:
+    def answered(*, progress: bool) -> tuple[Any, list[Any]]:
         text = f"Deploys freeze on Fridays {CITED}."
         return run_answer(
             monkeypatch,
             "When do deploys freeze?",
             turns=[Turn(text)],
             tools_answer=tools_answer,
-            live=live,
+            progress=progress,
         )
 
-    _, events = answered(live=True)
+    _, events = answered(progress=True)
     (streamed,) = next(
         e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"
     )["citations"]
-    whole, _ = answered(live=False)
+    whole, _ = answered(progress=False)
     output = AssistantAskOutput(citations=whole.citations).model_dump(mode="json")
     assert output["citations"] == [streamed] == [c.model_dump() for c in whole.citations]
     assert streamed["verified"] and {k: streamed[k] for k in EVERY_FIELD} == EVERY_FIELD
@@ -278,6 +280,18 @@ def test_a_live_row_names_its_discussion_from_its_metadata_and_no_topic(reads: R
     reads.rows = [_row("chat/ops/2026-03-03", metadata=json.dumps(metadata))]
     (cited,), _ = _checked("[doc:chat/ops/2026-03-03]", [_grep((HOME, "chat/ops/2026-03-03"))])
     assert (cited.discussion, cited.topic) == ("chat", "")
+
+
+def test_a_mirrored_chat_line_in_an_answer_that_is_not_mirrored_cites_no_discussion(
+    reads: Reads,
+) -> None:
+    # A mirror's namespace is never in the set of an answer that is not mirrored, so the
+    # row that would name the discussion is never read.
+    mirror, uri = "acme-mirror", "chat/ops/2026-03-03"
+    metadata = {"source_kind": "slack", "source_modified_at": MODIFIED}
+    reads.rows = [_row(uri, namespace=mirror, metadata=json.dumps(metadata))]
+    (cited,), _ = _checked(f"[doc:{uri}]", [_grep((mirror, uri))])
+    assert (cited.discussion, cited.topic) == ("", "") and reads.row_reads == []
 
 
 def test_tags_and_the_snippet_are_cut_to_their_bounds(reads: Reads) -> None:
@@ -417,17 +431,235 @@ def test_an_unverified_citation_carries_no_field_even_beside_a_verified_one_of_i
     assert read.verified and read.title == "Title of handbook/oncall.md"
 
 
-def test_a_memory_citation_has_no_title_or_link(reads: Reads) -> None:
+def test_a_memory_citation_that_is_no_decision_has_no_title_link_or_decision(
+    reads: Reads,
+) -> None:
     rows = [{"value": "Deploys freeze on Fridays.", "version": 3, "tags": ["policy"]}]
     receipt = _receipt("memory.history", {"rows": rows}, memory_key="policy/deploys")
     (cited,), _ = _checked("[memory:policy/deploys@v3]", [receipt])
-    assert cited.verified and (cited.title, cited.link) == ("", "")
+    assert cited.verified and (cited.title, cited.link, cited.decision) == ("", "", None)
     assert (cited.snippet, cited.tags, cited.namespace) == (
         "Deploys freeze on Fridays.",
         ["policy"],
         HOME,
     )
     assert reads.row_reads == []
+
+
+DECISION_KEY = "decision:0a1b2c"
+SAID = "2026-03-04T10:12:34+00:00"
+RECORDING = "https://media.example.com/r/planning"
+QUOTE = decision_reads.quote(
+    text="We ship the rollout on Monday.",
+    speaker="Ana Diaz",
+    said_at=SAID,
+    offset_start_ms=754_000,
+    link=RECORDING,
+    link_kind="recording",
+    time_precision="turn",
+)
+# A decision row as memory.get serves it: its origin, quote, valid_at and people.
+GOT = decision_reads.got(
+    version=7,
+    value="Ship the rollout on Monday.",
+    origin="meeting",
+    quote=QUOTE,
+    valid_at="2026-03-09T08:00:00Z",
+    created_at=CREATED,
+    decision_maker="Ana Diaz",
+    decision_maker_basis="stated",
+    owner="Bo Chen",
+    owner_basis="asserted",
+)
+
+
+def test_a_decision_row_read_by_key_cites_its_quote_at_its_offset_said_time_and_people(
+    reads: Reads,
+) -> None:
+    receipt = _receipt("memory.get", GOT, memory_key=DECISION_KEY)
+    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [receipt])
+    assert cited.verified and cited.decision is not None
+    assert (cited.title, cited.link) == ("", f"{RECORDING}#t=754")
+    assert (cited.date, cited.date_kind, cited.created_at) == (SAID, "modified", CREATED)
+    assert cited.decision.model_dump() == {
+        "origin": "meeting",
+        "source_title": "",
+        "speaker": "Ana Diaz",
+        "said_at": SAID,
+        "offset_ms": 754_000,
+        "recording_file": 0,
+        "decision_maker": "Ana Diaz",
+        "decision_maker_basis": "stated",
+        "decision_maker_resolved": False,
+        "owner": "Bo Chen",
+        "owner_basis": "asserted",
+        "owner_resolved": False,
+        "version": "7",
+        "state": "",
+        "line": (
+            'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); '
+            'decided by "Ana Diaz"; owner "Bo Chen" (unconfirmed)'
+        ),
+    }
+    # The locator stays the item's own: the decision's origin is `decision.origin`.
+    assert cited.origin is None
+
+
+def test_a_decision_with_no_quote_is_dated_when_it_was_made(reads: Reads) -> None:
+    receipt = _receipt("memory.get", {**GOT, "quote": None}, memory_key=DECISION_KEY)
+    hit = decision_reads.search_hit(
+        memory_key=DECISION_KEY, version=7, origin="meeting", valid_at=SAID
+    )
+    search = _receipt("memory.search", {"results": [hit]}, query="rollout")
+    for read, made in ((receipt, "2026-03-09T08:00:00+00:00"), (search, SAID)):
+        (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [read])
+        assert cited.decision is not None and cited.decision.said_at == made
+        assert (cited.date, cited.date_kind, cited.link) == (made, "modified", "")
+
+
+# Where GOT's quote was said, as a search.query memory hit serves it: with its source's
+# title, without how precisely its time is known.
+FOUND = decision_reads.searched(
+    quote={
+        "source_title": "Weekly planning",
+        "speaker": "Ana Diaz",
+        "said_at": SAID,
+        "offset_start_ms": 754_000,
+        "link": RECORDING,
+        "link_kind": "recording",
+    },
+    memory_key=DECISION_KEY,
+    version=7,
+    origin="meeting",
+    valid_at="2026-03-09T08:00:00Z",
+)
+
+
+def _found(*hits: dict[str, Any]) -> Receipt:
+    return _receipt("search.query", {"memory": {"results": list(hits)}}, query="rollout")
+
+
+def test_a_decision_found_by_search_query_cites_its_quote_and_source_title(reads: Reads) -> None:
+    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [_found(FOUND)])
+    assert cited.verified and cited.decision is not None
+    # The hit states no time precision, so its recording link opens at the start.
+    assert (cited.title, cited.link, cited.date) == ("Weekly planning", RECORDING, SAID)
+    assert (cited.decision.speaker, cited.decision.offset_ms) == ("Ana Diaz", 754_000)
+
+
+def test_a_decision_read_after_its_search_hit_cites_the_rows_quote(reads: Reads) -> None:
+    hit = decision_reads.search_hit(memory_key=DECISION_KEY, version=7, origin="meeting")
+    searched = _receipt("memory.search", {"results": [hit]}, query="rollout")
+    got = _receipt("memory.get", GOT, memory_key=DECISION_KEY)
+    for first, title in ((_found(FOUND), "Weekly planning"), (searched, "")):
+        (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [first, got])
+        assert cited.decision is not None and cited.decision.speaker == "Ana Diaz"
+        assert (cited.title, cited.link, cited.date) == (title, f"{RECORDING}#t=754", SAID)
+        assert (cited.decision.source_title, cited.decision.owner) == (title, "Bo Chen")
+
+
+# A memory.chain read from the decision: its seed's decision record, and a later decision
+# of another namespace of the answer's set that revises it.
+CHAINED = decision_reads.chain(
+    DECISION_KEY,
+    {
+        "memory_key": DECISION_KEY,
+        "namespace": HOME,
+        "version": 7,
+        "origin": "meeting",
+        "quote": QUOTE,
+        "owner": "Bo Chen",
+        "owner_basis": "stated",
+    },
+    edges=[
+        {
+            "from_key": "decision:9f8e",
+            "to_key": DECISION_KEY,
+            "relation": "revises",
+            "from_namespace": "acme-ops",
+        }
+    ],
+    linked=[("decision:9f8e", "acme-ops")],
+)
+
+
+def test_a_decision_chain_verifies_a_citation_of_its_seeds_version(reads: Reads) -> None:
+    receipt = _receipt("memory.chain", CHAINED, memory_key=DECISION_KEY, direction="both")
+    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [receipt])
+    assert cited.verified and cited.decision is not None
+    assert (cited.namespace, cited.link) == (HOME, f"{RECORDING}#t=754")
+    assert (cited.decision.owner, cited.decision.version) == ("Bo Chen", "7")
+
+
+def test_a_decision_chain_verifies_nothing_but_its_seeds_version(reads: Reads) -> None:
+    receipt = _receipt("memory.chain", CHAINED, memory_key=DECISION_KEY, direction="both")
+    # A linked node names a key and no version; another version of the seed was not read.
+    for text in ("[memory:decision:9f8e@v1]", f"[memory:{DECISION_KEY}@v6]"):
+        (cited,), _ = _checked(text, [receipt])
+        assert (cited.verified, cited.reason) == (False, "this answer did not read this source")
+        assert cited.decision is None
+    # A seed that is no decision has no record to match.
+    plain = _receipt("memory.chain", decision_reads.chain("note:1"), memory_key="note:1")
+    (cited,), _ = _checked("[memory:note:1@v1]", [plain])
+    assert not cited.verified
+
+
+# A memory.history read of the decision: version 6 said in a meeting, superseded by
+# version 7.
+HISTORY = decision_reads.history(
+    [
+        decision_reads.history_row(7, {"owner": "Bo Chen", "owner_basis": "stated"}),
+        decision_reads.history_row(6, {"owner": "Ana Diaz", "owner_basis": "field"}),
+    ],
+    [
+        decision_reads.decision_version(
+            version_id="r6",
+            said_at="2026-03-02T09:00:00Z",
+            superseded=True,
+            lineage=[
+                decision_reads.lineage(
+                    origin="meeting",
+                    source_title="Weekly planning",
+                    speaker="Ana Diaz",
+                    said_at="2026-03-02T09:00:00Z",
+                    link=RECORDING,
+                    offset_ms=754_000,
+                )
+            ],
+            memory_versions=["6"],
+        ),
+        decision_reads.decision_version(
+            version_id="r7", said_at=SAID, current=True, memory_versions=["7"]
+        ),
+    ],
+)
+
+
+def test_a_decision_history_version_cites_its_quote_and_state(reads: Reads) -> None:
+    receipt = _receipt("memory.history", HISTORY, memory_key=DECISION_KEY)
+    old, new = _checked(f"[memory:{DECISION_KEY}@v6] [memory:{DECISION_KEY}@v7]", [receipt])[0]
+    assert old.verified and old.decision is not None
+    assert (old.title, old.link, old.date) == (
+        "Weekly planning",
+        RECORDING,
+        "2026-03-02T09:00:00+00:00",
+    )
+    assert (old.decision.state, old.decision.owner, old.decision.owner_basis) == (
+        "superseded",
+        "Ana Diaz",
+        "field",
+    )
+    assert old.decision.line == (
+        'Decision, meeting: Weekly planning, said by "Ana Diaz" on 2 Mar 2026 (at 12:34);'
+        ' owner "Ana Diaz" (unconfirmed)'
+    )
+    # A version no source names is recorded, dated when the version was said.
+    assert new.verified and new.decision is not None
+    assert (new.decision.origin, new.decision.state, new.date) == ("recorded", "current", SAID)
+    # A history that lists no decision versions is no decision's.
+    bare = _receipt("memory.history", {**HISTORY, "decision_versions": []}, memory_key=DECISION_KEY)
+    (plain,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [bare])
+    assert plain.verified and plain.decision is None
 
 
 def test_a_help_citation_carries_no_item_field(reads: Reads) -> None:

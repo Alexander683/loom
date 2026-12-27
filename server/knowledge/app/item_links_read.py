@@ -20,6 +20,7 @@ search with `expand` reads those of every hit it serves at once, at depth 1 (`ex
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import time
 from collections import defaultdict
@@ -41,13 +42,13 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from server.auth.context import current_auth
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
-from server.auth.machines import fleet_at_cached
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
 from server.core.background import bounded_gather
-from server.core.ch import plain_reads, query_step_tag, query_tag
+from server.core.ch import decision_reads, plain_reads, query_step_tag, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
+from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import (
     Applied,
@@ -123,7 +124,7 @@ from server.knowledge.store import documents
 from server.knowledge.store import item_links as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import entity_read
+from server.memory.app import decision_ends, entity_read
 from server.memory.domain import prompt_fence
 from server.memory.domain.entity_kinds import LiveCall
 from server.memory.domain.provenance import fenced_class
@@ -414,13 +415,14 @@ async def seed_refs(
         found.setdefault(
             address,
             SeedRef(
-                *at,
-                address,
-                item[0],
-                (),
-                str(head.get("title") or ""),
-                _source_tags(tags, str(head.get("actor") or "")),
-                fenced_class(str(head.get("source_class") or "")),
+                namespace=at[0],
+                source_uri=at[1],
+                address=address,
+                shown_namespace=item[0],
+                keys=(),
+                title=str(head.get("title") or ""),
+                tags=_source_tags(tags, str(head.get("actor") or "")),
+                source_class=fenced_class(str(head.get("source_class") or "")),
             ),
         )
     seeds: dict[int | str, SeedRef] = {}
@@ -435,14 +437,14 @@ async def _row_seed(org: str, row: DocumentRow, namespace: str) -> SeedRef:
     address its node shows (a mirrored copy's without its suffix)."""
     address = strip_mirror(row.source_uri, row.tags)
     ref = SeedRef(
-        row.namespace,
-        row.source_uri,
-        address,
-        namespace,
-        (),
-        row.title,
-        _source_tags(row.tags, row.actor),
-        fenced_class(row.source_class),
+        namespace=row.namespace,
+        source_uri=row.source_uri,
+        address=address,
+        shown_namespace=namespace,
+        keys=(),
+        title=row.title,
+        tags=_source_tags(row.tags, row.actor),
+        source_class=fenced_class(row.source_class),
     )
     (keyed,) = await with_keys(org, [ref])
     return keyed
@@ -687,16 +689,21 @@ async def resolve[K: Hashable](
     is absent, as one that names nothing. So an item the reader cannot read never decides
     where an end is found. An alias counts only when the reader may read the item that
     asserts it (a mirror holds no mapping of a source's own, whose access list could be
-    checked)."""
+    checked). A finding resolves to its record (`findings.resolve_records`) and a
+    decision or version to the mined decision (`decision_ends.resolve`), as an end and as
+    the owner of its links, or to nothing, so a link that names one the reader cannot
+    read is left out."""
     org = scope.org
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}
     owners = set(owners)
-    # A record's own label columns are not read: a namespace whose rows the reader's label
-    # scope may leave out shows none of its records.
+    # A record's or decision's own label columns are not read: a namespace whose rows the
+    # reader's label scope may leave out shows none of its records or decisions.
     record_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
-    records = await findings.resolve_records(
-        org, record_namespaces, [*(e.address for e in ends.values()), *(u for _, u in owners)]
+    named = [*(e.address for e in ends.values()), *(u for _, u in owners)]
+    records, decisions = await asyncio.gather(
+        findings.resolve_records(org, record_namespaces, named),
+        decision_ends.resolve(org, record_namespaces, named),
     )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
@@ -705,16 +712,23 @@ async def resolve[K: Hashable](
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
         elif end.address in records:
             if (node := records[end.address]) is not None:
-                out[k] = _finding_end(end.address, node)
+                out[k] = _node_end(end.address, node, "record")
+        elif end.address in decisions:
+            if (decision := decisions[end.address]) is not None:
+                out[k] = _node_end(end.address, decision, "decision")
         else:
             items[k] = end
-    # A finding's links are owned by its record: readable where the record is.
-    record_owners: dict[Address, Admitted | None] = {
-        (ns, uri): None
-        for ns, uri in owners
-        if uri in records and (node := records[uri]) is not None and node.namespace == ns
+    # A finding's links are owned by its record, and a decision's lineage by the decision:
+    # readable where the record or the decision is.
+    held = {
+        uri: node.namespace
+        for uri, node in (*records.items(), *decisions.items())
+        if node is not None
     }
-    owners = {(ns, uri) for ns, uri in owners if uri not in records}
+    record_owners: dict[Address, Admitted | None] = {
+        (ns, uri): None for ns, uri in owners if held.get(uri) == ns
+    }
+    owners = {(ns, uri) for ns, uri in owners if uri not in records and uri not in decisions}
     if not items and not owners:
         return out, record_owners
     aliases: dict[int, list[Mapping[str, Any]]] = {}
@@ -746,8 +760,12 @@ async def resolve[K: Hashable](
     return out, record_owners | {a: seen[a] for a in owners if a in live}
 
 
-def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
-    """A finding's record as a link end: live, titled with its own text, of its class."""
+def _node_end(
+    address: str, node: findings.RecordNode | decision_ends.DecisionEnd, kind: str
+) -> Resolved:
+    """A finding's record (`record`), or a decision or one of its versions (`decision`),
+    as a link end: live in the namespace that stores it, titled with its own text, of its
+    class."""
     return Resolved(
         address,
         node.namespace,
@@ -755,7 +773,7 @@ def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
         address,
         "live",
         node.title,
-        kind="record",
+        kind=kind,
         source_class=node.source_class,
     )
 
@@ -786,13 +804,13 @@ def _found(
         if (owner := _alias_owner(alias)) is not None:
             copies.append(seen[owner])
     return Resolved(
-        strip_mirror(uri, tags),
-        ns,
-        _shown(scope, ns, uri, tags),
-        uri,
-        "live" if _live(pick) else "gone",
-        str(pick.get("title") or ""),
-        _source_tags(tags, str(pick.get("actor") or "")),
+        address=strip_mirror(uri, tags),
+        namespace=ns,
+        shown_namespace=_shown(scope, ns, uri, tags),
+        source_uri=uri,
+        state="live" if _live(pick) else "gone",
+        title=str(pick.get("title") or ""),
+        tags=_source_tags(tags, str(pick.get("actor") or "")),
         revision=int(pick.get("revision") or 0),
         source_class=fenced_class(str(pick.get("source_class") or "")),
         moved_from=end.address if moved else None,
@@ -2301,23 +2319,30 @@ async def expand(
     """Each hit's readable links at depth 1 as a search answer serves them, aligned with
     `hits`: the first `limit` in served order over what the read gathered, and a cut
     with the fetch that reads the rest. A hit follows its shown namespace's `follows`,
-    and one shown in a namespace that has none is not expanded. The read stops past
-    `max(limit, knowledge_links_hub_degree)` links, so for an item with at most that many
-    they are the first page `knowledge.get` serves, and a busier item reads pages of that
-    many rows plus one until it holds more. As `knowledge.get`, it sets no cap on its
-    pages: rows the reader may not read fill no seed, and a cap would cut off just the
-    items whose rows are out of reach. One paged end read serves the items of every hit,
-    a second only items sharing a key with one already read or following other
-    relations. No row stored under a derived rule's name of a hit's namespace is read
-    (`RelationIndex.derived_names`). Hits of one item share its expansion; a hit placed
-    nowhere, or whose address no link can name, has none. The entity ends of every hit
-    resolve in one `entity_read.resolve_links` call, as the hit's item mentions each
-    (`_with_entities`). The answer retains the proof of every mirrored copy the
-    expansion rests on: each seed's and those its served links rest on (`_admitted`)."""
-    placed, seen = await _placed(scope, hits)
+    and one shown in a namespace that has none is neither placed nor expanded. The read
+    stops past `max(limit, knowledge_links_hub_degree)` links, so for an item with at
+    most that many they are the first page `knowledge.get` serves, and a busier item
+    reads pages of that many rows plus one until it holds more. As `knowledge.get`, it
+    sets no cap on its pages: rows the reader may not read fill no seed, and a cap would
+    cut off just the items whose rows are out of reach. One paged end read serves the
+    items of every hit, a second only items sharing a key with one already read or
+    following other relations. No row stored under a derived rule's name of a hit's
+    namespace is read (`RelationIndex.derived_names`). Hits of one item share its
+    expansion; a hit placed nowhere, or whose address no link can name, has none. The
+    entity ends of every hit resolve in one `entity_read.resolve_links` call, as the
+    hit's item mentions each (`_with_entities`). The answer retains the proof of every
+    mirrored copy the expansion rests on: each seed's and those its served links rest
+    on (`_admitted`)."""
+    followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
+    if not followed:
+        return [_UNEXPANDED] * len(hits)
+    placed: list[Address | None] = [None] * len(hits)
+    found, seen = await _placed(scope, [hits[i] for i in followed])
+    for i, at in zip(followed, found, strict=True):
+        placed[i] = at
     shown: dict[Address, HitAt] = {}
     for at, hit in zip(placed, hits, strict=True):
-        if at is not None and hit.namespace in follows:
+        if at is not None:
             shown.setdefault(at, hit)
     refs = [SeedRef(*at, hit.source_uri, hit.namespace, ()) for at, hit in shown.items()]
     seeds = {_at(ref): ref for ref in await with_keys(scope.org, refs) if ref.keys}
@@ -2361,6 +2386,8 @@ async def expand(
 # ---- a writer's read-back of its own rows ----
 
 OWNED_ENDS_MAX: Final = 20_000  # not a setting: a bound on one read, not a page
+# not a setting: the decisions one read finds holding a link to another decision
+LINEAGE_HOLDERS_MAX: Final = 10_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -2394,10 +2421,14 @@ async def owned_ends(
     by end: rows of `asserters` only (`item_links.owns`), at their stored authority, which
     `authority` filters. Neither another writer's rows on the same end nor the serving
     rule of an extractor's audit apply: a reader reads those through `node_links`. No
-    reach check: the caller's own gate admitted `namespace` (a worker for its own
-    source). No label condition: a caller rewrites or retracts every row it holds and
-    serves none of them. `limit` rows at most in all. ValueError for an empty class or an
-    empty entry of one, which would read other writers' rows."""
+    reach check: the caller's own gate admitted `namespace` (a github source's board step
+    for its own source, the code plane's closure readers for the repository's). No label
+    condition: the board step rewrites or retracts rows that carry their owner head's
+    label columns and serves none of them, and the closure readers (`closing._closure`)
+    serve rows owned under `code:closing/`, which carry no label columns and where a
+    caller's write stores no document (`document_review.refuse_reserved_address`). `limit`
+    rows at most in all. ValueError for an empty class or an empty entry of one, which
+    would read other writers' rows."""
     prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
     if not prefixes or not all(prefixes):
         raise ValueError("owned_ends: an empty asserter class reads other writers' rows")
@@ -2427,3 +2458,18 @@ async def owned_ends(
             )
         )
     return out
+
+
+async def lineage_holders(org: str, address: str) -> list[Address]:
+    """Where each decision whose lineage holds a `restates` or `revises` link to the
+    decision `address` stores it, and its address, in every namespace and with no reach
+    check: only the lineage writer reads it, to send each such decision's set without the
+    link once `address` is purged. At most `LINEAGE_HOLDERS_MAX`; one keyed read."""
+    with query_step_tag("knowledge.links.lineage_holders"), decision_reads():
+        return await store.holders_at(
+            org,
+            address,
+            relations=("restates", "revises"),
+            asserter=LINEAGE_ASSERTER,
+            limit=LINEAGE_HOLDERS_MAX,
+        )

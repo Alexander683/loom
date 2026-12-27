@@ -66,7 +66,10 @@ protocol words this server serves (`server_features`), so a worker sends a field
 a server that reads it; `upstream_disabled`, the commit's error code for an API the
 upstream's admin turned off, only once every live process takes it, and `originals`, a
 put of a file uploaded under the turn's claim or of a transcript
-(`app.worker_originals`), likewise.
+(`app.worker_originals`), likewise, `issue_thread_put`, a put of an issue thread's
+record the server composes (`app.worker_threads`), likewise, and `email_thread_put`, a
+put of an email thread's record, composed per part from a mailbox the source's guard
+admits (`app.worker_mail`), likewise.
 
 The copies of a source assigned with `access: mirrored` live in its namespace's mirror,
 the turn's `home` (`mirrors.assigned_home`), each with the access list its upload
@@ -124,8 +127,8 @@ from typing import Any, Final, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
-from server.core import leases, naming, request_work, source_context
-from server.core.ch import own_write_reads, sequential_reads
+from server.core import instances, leases, naming, request_work, source_context
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
     ChecksRequiredError,
@@ -209,7 +212,16 @@ from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.source_worker_budget import WORKER_FEATURES, TurnBudget
-from server.knowledge.domain import access_list, card_tags, convert, entry_links, hidden_text, media
+from server.knowledge.domain import (
+    access_list,
+    card_tags,
+    convert,
+    email_thread,
+    entry_links,
+    hidden_text,
+    issue_thread,
+    media,
+)
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain import source_worker_held as holds
@@ -253,6 +265,7 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.source_fields import (
     BYTES_KEY,
     DATE_KEY,
+    DOCUMENT_ID_KEY,
     stamped,
     stored_date,
     stored_link,
@@ -565,14 +578,18 @@ async def handle_knowledge_source_worker_claim(
     answer = await _claim(input, lists_stored=lists_stored)
     # Every answer, `none` included: the list is how a worker learns that lists are stored.
     features = [ACCESS_LISTS_FEATURE] if lists_stored else []
-    if features and await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
+    if features and await instances.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
         features.append(DISCOVERABILITY_FEATURE)
-    if await machines.fleet_at_cached(domain.UPSTREAM_DISABLED_MIGRATION):
+    if await instances.fleet_at_cached(domain.UPSTREAM_DISABLED_MIGRATION):
         features.append(UPSTREAM_DISABLED_FEATURE)
-    if await machines.fleet_at_cached(WORKER_ORIGINALS_MIGRATION):
+    if await instances.fleet_at_cached(WORKER_ORIGINALS_MIGRATION):
         features.append(ORIGINALS)
-    if await machines.fleet_at_cached(MAIL_SOURCES_MIGRATION):
+    if await instances.fleet_at_cached(MAIL_SOURCES_MIGRATION):
         features.append(mail_guard.FEATURE)
+    if await instances.fleet_at_cached(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION):
+        features.append(issue_thread.PUT_FEATURE)
+    if await instances.fleet_at_cached(email_thread.EMAIL_THREAD_SHAPE_MIGRATION):
+        features.append(email_thread.PUT_FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -1004,7 +1021,7 @@ async def _qualify_noted(
     under the same lease, so neither loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
-        await _retire_uris(turn, [copy_uri(turn.src, stale_id)])
+        await retire_uris(turn, [copy_uri(turn.src, stale_id)])
     async with source_ops.sources_lease(src.org, src.namespace):
         stored = await source_ops._read_state(src)
         after = domain.json_object(stored.get("detail", ""))
@@ -1127,11 +1144,12 @@ def _blocked(src: KnowledgeSource, reason: str) -> KnowledgeSourceWorkerAttentio
 async def _item_floor(src: KnowledgeSource) -> str:
     """The earliest item time a new copy of `src` is stored at, as the turn answers it
     (`Controls.upload_floor`); '' for a source that takes no retention or none of it.
-    ControlsUnreadable when the controls cannot be read."""
+    ControlsUnreadable when the controls, or an acting change row, cannot be read, as the
+    served gate and the source's listed state judge them (`controls_for_turn`)."""
     if not domain.retention_governed(src):
         return ""
     now = utc_now()
-    controls = await source_controls.controls_of(src)
+    controls = await source_controls.controls_for_turn(src)
     return iso_utc_ms(controls.upload_floor(window_anchor(src.created_at, now), now))
 
 
@@ -1832,7 +1850,7 @@ async def _probe_retired(turn: Turn, qualified: Mapping[str, Any]) -> None:
     if not document_id:
         return
     try:
-        await _retire_uris(turn, [copy_uri(turn.src, document_id)])
+        await retire_uris(turn, [copy_uri(turn.src, document_id)])
     except Exception as e:  # noqa: BLE001 — the commit landed; a probe left behind admits no reader
         log.warning(
             "knowledge.source.worker: retiring the access probe failed: %s", type(e).__name__
@@ -2304,7 +2322,7 @@ async def _retire_observed(
     """The addresses of the copies `input.observations` report the upstream no longer
     serves, less the `absent` ones with `absent_held` (over the share nothing a listing
     lacks is retired), and how many of them the commit retired before its checkpoint
-    (`_retire_uris`): a retirement that fails, or that unread holds keep back, refuses
+    (`retire_uris`): a retirement that fails, or that unread holds keep back, refuses
     the commit. A `revoked` last commit retires none here: they go past the lease with
     every other copy (`_retire_revoked`), so unread holds do not refuse it. Either way
     their open media jobs are asked to stop (`_cancel_media_jobs`)."""
@@ -2313,7 +2331,7 @@ async def _retire_observed(
         for seen in input.observations
         if not (absent_held and seen.kind == observations.ABSENT)
     ]
-    retired = 0 if revoked else await _retire_uris(turn, observed)
+    retired = 0 if revoked else await retire_uris(turn, observed)
     await _cancel_media_jobs(turn, observed)
     return observed, retired
 
@@ -2340,12 +2358,14 @@ async def cancel_jobs(org: str, home: str, jobs: Sequence[Mapping[str, Any]]) ->
         await ingest_jobs.request_cancel(org, home, job["ingestion_id"], author)
 
 
-async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
+async def retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     """Retire the turn's copies at the addresses `uris` under the turn's lease, proved
     again first: the copies past the source's retention that no hold keeps through the
     retention funnel (`_retire_past_retention`), the rest by one bulk delete, a held one
     kept with a deferral the release leg retires. An address the source holds no copy at
-    is ignored. How many were retired. HoldsUnreadableError when the holds cannot be
+    is ignored. An email thread's first part takes its later parts with it
+    (`_later_parts`), also once the first is gone. How many were retired.
+    HoldsUnreadableError when the holds cannot be
     read, or a hold placed since the read refuses the delete, after any copy the
     retention funnel removed: such a copy has no queue entry, so the caller does not go
     past it, and the next call retires it or defers it under that hold."""
@@ -2354,6 +2374,8 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     src = turn.src
     item = _retirement(turn, _REPORTED)
     held = await source_retirements.copies_at(item, list(uris))
+    if parts := await _later_parts(turn, uris):
+        held = sorted({*held, *await source_retirements.copies_at(item, parts)})
     if not held:
         return 0
     await _still_current(turn)
@@ -2364,6 +2386,25 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
         ):
             raise HoldsUnreadableError(unreadable_message("retire"))
     return len(held)
+
+
+async def _later_parts(turn: Turn, uris: Sequence[str]) -> list[str]:
+    """The addresses of the later parts of each email thread whose first part's copy is at
+    one of `uris` (`email_thread.parts_of`), live or deleted: a first part a build that
+    writes no thread retired alone leaves no later part behind. Read
+    only for a mail source, whose state keeps its mailboxes' entries: no other source
+    writes a thread, whose mailbox the guard admits only on stored evidence."""
+    if mail_guard.STATE_KEY not in turn.detail:
+        return []
+    src = turn.src
+    parts: list[str] = []
+    for head in (await document_state.head_facts(src.org, turn.home, uris)).values():
+        document_id = head.metadata.get(DOCUMENT_ID_KEY)
+        if not isinstance(document_id, str):
+            continue
+        for n in range(1, email_thread.parts_of(head.metadata)):
+            parts.append(copy_uri(src, email_thread.part_id(document_id, n)))
+    return parts
 
 
 async def _retire_past_retention(turn: Turn, uris: list[str]) -> list[str]:
@@ -2783,6 +2824,7 @@ async def keeps_chunks(
     *,
     access: access_list.AccessList | None,
     item_sha256: str = "",
+    route: str = WORKER_PUT,
 ) -> bool:
     """Write the copy at `uri` in `home` as its document row alone when it holds the
     `upload`'s title, text and tags, character for character, and say whether it did. The
@@ -2799,7 +2841,7 @@ async def keeps_chunks(
     `guard`, as the upsert's writes are. A copy another write changed since the put read
     it is left to the upsert, and so is one whose claim another write holds: the upsert
     waits for the claim. A mirrored source's row takes the upload's `access` list, which
-    may differ from the copy's."""
+    may differ from the copy's. `route`: the op that uploads it, which its effects name."""
     # not served: compares an upload with the stored text
     title, text, tags = upload
     async with source_claims.claim_source(src.org, home, uri, wait_s=0) as held:
@@ -2832,9 +2874,7 @@ async def keeps_chunks(
             except PublicationPending:  # committed; the worker publishes it
                 return True
         await document_effects.after_publish(
-            WriteContext.stored(
-                row, route="knowledge.source.worker.put", actor=SYNC_WORKER_ACTOR, prior=live
-            )
+            WriteContext.stored(row, route=route, actor=SYNC_WORKER_ACTOR, prior=live)
         )
     return True
 
@@ -2900,22 +2940,27 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
     return (await turn_controls(turn)).policy
 
 
-async def kept_by_controls(turn: Turn, date: str, *, held: bool) -> bool:
+async def kept_by_controls(
+    turn: Turn, date: str, *, copy_held: Callable[[], Awaitable[bool]]
+) -> bool:
     """Whether the source's retention or first-run window keeps out an upload whose stored
     source date is `date` ('' for none): its item time is past retention, or before the
-    window with no copy stored (`held` false). An upload with no item time, or one of a
-    source that takes no retention (a mirrored one, whatever controls row it kept from
-    before an access switch), is never kept out. PreconditionFailedError
-    `retention_unreadable` when the controls cannot be read (`turn_controls`)."""
+    window with no copy stored (`copy_held` answers false). `copy_held` is awaited only
+    for an upload before the window and within retention, so a put inside the window
+    reads no copy here. An upload with no item time, or one of a source that takes no
+    retention (a mirrored one, whatever controls row it kept from before an access
+    switch), is never kept out. PreconditionFailedError `retention_unreadable` when the
+    controls cannot be read (`turn_controls`)."""
     if not domain.retention_governed(turn.src):
         return False
     controls = (await turn_controls(turn)).controls
     if (at := lineage.item_time_of({DATE_KEY: date})) is None:
         return False
     now = utc_now()
-    return controls.keeps_out(
-        at, held=held, anchor=window_anchor(turn.src.created_at, now), now=now
-    )
+    if controls.past_retention(at, now):
+        return True
+    anchor = window_anchor(turn.src.created_at, now)
+    return controls.before_window(at, anchor) and not await copy_held()
 
 
 def turn_profiles(turn: Turn) -> source_profile.ProfileMemo:
@@ -2960,6 +3005,19 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         from server.knowledge.app import worker_originals  # it builds on this module
 
         return await worker_originals.put(turn, input, declared, now)
+    if input.mime_type == issue_thread.MEDIA_TYPE:
+        # An older build refuses the record as invalid input, so the worker would count
+        # its document failed.
+        await machines.require_fleet_cached(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION)
+        from server.knowledge.app import worker_threads  # it builds on this module
+
+        return await worker_threads.put(turn, input, declared, now)
+    if input.mime_type == email_thread.MEDIA_TYPE:
+        # An older build would store the record's JSON as text.
+        await machines.require_fleet_cached(email_thread.EMAIL_THREAD_SHAPE_MIGRATION)
+        from server.knowledge.app import worker_mail  # it builds on this module
+
+        return await worker_mail.put(turn, input, declared, now)
     homed = await put_home(turn, input, now)
     if isinstance(homed, KnowledgeSourceWorkerPutOutput):
         return homed
@@ -3092,7 +3150,7 @@ async def _upload_permissions(
     permissions = upload.access.to_domain(
         max_entries=int(settings.knowledge_source_acl_max_entries), now=now
     )
-    if permissions.discoverability and not await machines.fleet_at_cached(
+    if permissions.discoverability and not await instances.fleet_at_cached(
         access_list.DISCOVERABILITY_MIGRATION
     ):
         # A live older build reads a list with a key it does not know as unread, so the
@@ -3168,7 +3226,7 @@ def upload_fields(
         "source_reader": turn.config.reader,
         "source_name": src.name,
         "source_revision": upload.revision,
-        "source_document_id": upload.document_id,
+        DOCUMENT_ID_KEY: upload.document_id,
         "source_link": checked.link,
         "ingested_from": upload.document_id,
         "ingested_format": ingested_format,
@@ -3202,12 +3260,18 @@ def same_content(held: dict[str, Any], seen: screening.Screened) -> bool:
     return bool(held["searchable"]) and (own or held["content_sha256"]) == item_digest(seen)
 
 
+def secret_refusal(e: SecretRefusedError) -> ValidationError:
+    """A secret policy's refusal as a worker's upload answers it: VALIDATION_FAILED,
+    reason `secret_refused`, with the same `kinds`, a code every worker build counts
+    against the one document and goes on past."""
+    return ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"])
+
+
 async def screened_upload(
     src: KnowledgeSource, uri: str, content: str, title: str, policy: screening.ScreenPolicy
 ) -> screening.Screened:
     """A copy's `content` and `title` screened under `policy`: a refusal is
-    VALIDATION_FAILED, reason `secret_refused`, a code every worker build counts against
-    the one document and goes on past."""
+    `secret_refusal`'s."""
     try:
         return await screening.screen_text(
             org=src.org,
@@ -3219,7 +3283,7 @@ async def screened_upload(
             policy=policy,
         )
     except SecretRefusedError as e:
-        raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
+        raise secret_refusal(e) from e
 
 
 async def unfurled_upload(
@@ -3237,11 +3301,12 @@ async def unfurled_upload(
     (`screening.masking_policy`), its original kept as `seen` keeps it
     (`screening.quoted`); `seen` itself when nothing was quoted. With it, the unfurl: the
     whole text and the sections over it; None for a writer with no option. Only a copy
-    about to be written is unfurled."""
+    about to be written is unfurled. A put batch's copy fetches under the batch's
+    deadline (`w.unfurl_by`): UnfurlDeferred when its timeout does not fit before it."""
     if w.unfurl is None:
         return seen, None
-    if w.turn is not None:  # a put's: a media job answers no op
-        note_costlier_budget_shape(WORKER_PUT, "unfurl")
+    if w.turn is not None:  # an upload's: a media job answers no op
+        note_costlier_budget_shape(w.op, "unfurl")
     address, erased = quoting
     u = await unfurl_app.apply(
         w.unfurl,
@@ -3249,6 +3314,7 @@ async def unfurled_upload(
         item_sha256=item_digest(seen),
         where=unfurl_app.source_key(w.src),
         skip=hidden.ranges() if hidden is not None else (),
+        deadline=w.unfurl_by() if w.unfurl_by is not None else None,
         held=functools.partial(erased.held_pages, address),
     )
     if u.content == copy.text:
@@ -3336,7 +3402,6 @@ async def _store_upload(
     nothing."""
     src = turn.src
     uri = copy_uri(src, input.document_id)
-    has_copy = await holds_copy(src, home, uri, input.moved_from)
     # No status of its own for any, decided in put_batch's order: a worker that does not
     # know one fails its turn on it. The exclusion list and the keep-out entries name a
     # document by its address in the namespace; a copy past retention is left to the
@@ -3344,7 +3409,11 @@ async def _store_upload(
     address = assigned_uri(src.source_id, input.document_id)
     if (
         await excluded(turn, address)
-        or await kept_by_controls(turn, upload.date, held=has_copy)
+        or await kept_by_controls(
+            turn,
+            upload.date,
+            copy_held=functools.partial(holds_copy, src, home, uri, input.moved_from),
+        )
         or (kept := await keep_out(turn, address, uri, upload.title, text)).held
     ):
         await admitted(turn, uri)
@@ -3393,11 +3462,13 @@ class Copy(NamedTuple):
 class CopyWriter(NamedTuple):
     """What a source's copy is written under: the source, the guard its storage writes
     run in, its secret policy, its bound on a copy's list (`assigned_bound_s`, 0 for a
-    namespace source), its copy cap, the time lists are judged at, its label and its
-    unfurl option (`unfurl_option`, None for none). A put's label is the declaration its
-    copy is labelled from, and its writer names its turn, whose access probe takes none of
-    the cap and whose record each outcome updates; a media job's is the label the put that
-    queued it computed (`upload_label`), and its writer names no turn."""
+    namespace source), its copy cap, the time lists are judged at, its label, its unfurl
+    option (`unfurl_option`, None for none), the op that uploads it, which labels,
+    routes, counts and audits the copy, and a put batch's unfurl deadline (`unfurl_by`,
+    None for any other writer). A put's label is the declaration its copy is labelled
+    from, and its writer names its turn, whose access probe takes none of the cap and
+    whose record each outcome updates; a media job's is the label the put that queued it
+    computed (`upload_label`), and its writer names no turn."""
 
     src: KnowledgeSource
     guard: Callable[[], contextlib.AbstractAsyncContextManager[None]]
@@ -3408,11 +3479,22 @@ class CopyWriter(NamedTuple):
     label: LabelSet | write_labels.Declared
     turn: Turn | None = None
     unfurl: UnfurlConfig | None = None
+    op: str = WORKER_PUT
+    # The `monotonic()` time the batch's fetches start by, taken at its first unfurl.
+    unfurl_by: Callable[[], float] | None = None
 
 
-async def turn_writer(turn: Turn, declared: write_labels.Declared, now: datetime) -> CopyWriter:
-    """The writer of a put's copy under `turn`, under the turn's commit guard and the
-    controls the turn read (`turn_controls`)."""
+async def turn_writer(
+    turn: Turn,
+    declared: write_labels.Declared,
+    now: datetime,
+    *,
+    op: str = WORKER_PUT,
+    unfurl_by: Callable[[], float] | None = None,
+) -> CopyWriter:
+    """The writer of a copy `op` uploads under `turn`, under the turn's commit guard and
+    the controls the turn read (`turn_controls`), and a put batch's unfurl deadline
+    (`unfurl_by`)."""
     controls = await turn_controls(turn)
     return CopyWriter(
         src=turn.src,
@@ -3424,6 +3506,8 @@ async def turn_writer(turn: Turn, declared: write_labels.Declared, now: datetime
         label=declared,
         turn=turn,
         unfurl=controls.unfurl,
+        op=op,
+        unfurl_by=unfurl_by,
     )
 
 
@@ -3461,23 +3545,24 @@ async def write_copy(
     bytes. A new copy past the source's cap is `over_cap` (`CopyRoom`).
 
     A put's copy about to be written is labelled from its declaration (`upload_label`),
-    and a media job's with the label its put computed (`w.label`), its label's removal
-    entries stored first, so a copy answered `unchanged` or `over_cap` reads no run
-    record; one whose write is then refused (`over_budget`, a required suite) has read
-    them. A stored copy counts its declaration (`labels.count_stored`; a mirror's
-    count is private work, which the mirror's scope drops) and leaves one audit row with
-    its label's fields, the implicit declaration's included, and its address only by its
-    hash. A required suite's refusal is recorded in the turn's record, then raised;
-    ModelCallDeferred and ModelEndpointInsecure (an embedding call not sent for its
-    endpoint) go on.
+    and a media job's with the label its put computed (`w.label`), so a copy answered
+    `unchanged` or `over_cap` reads no run record. Its label's removal entries are stored
+    once the write is judged and prepared (`before_store`), so one whose write is then
+    refused (`over_budget`, a required suite) leaves none. A stored copy counts its
+    declaration (`labels.count_stored`; a mirror's count is private work, which the
+    mirror's scope drops) and leaves one audit row with its label's fields, the implicit
+    declaration's included, and its address only by its hash. A required suite's refusal
+    is recorded in the turn's record, then raised; ModelCallDeferred and
+    ModelEndpointInsecure (an embedding call not sent for its endpoint) go on.
 
     `quoting`: the namespace address of the copy's document and the keep-out entries that
     erased it whole, which let its own text through: a copy about to be written quotes the
     pages its links point to after its text, less each those entries hold
-    (`unfurled_upload`). `hidden`: the passages the file hid, whose links are left alone
-    and which the description, built from the screened text, leaves out. `turn_map`: a
-    transcript's. `stored_original`: the file the text was read from, already stored in
-    `copy.home`."""
+    (`unfurled_upload`; UnfurlDeferred, writing nothing, past a put batch's deadline).
+    `hidden`: the passages the file hid, whose links are left alone and which the
+    description, built from the screened text, leaves out. `turn_map`: a transcript's or
+    an issue thread's. `stored_original`: the file the text was read from, already stored
+    in `copy.home`."""
     src, turn = w.src, w.turn
     # Screened before the hash below, which is then the one the row builder writes, or the
     # one its quoted sections record.
@@ -3504,6 +3589,7 @@ async def write_copy(
                     {**copy.metadata, "source_worker_subject": src.worker_subject},
                     access=copy.access,
                     item_sha256=item_digest(seen),
+                    route=w.op,
                 )
             ):
                 if turn is not None:
@@ -3515,8 +3601,11 @@ async def write_copy(
     stored, unfurled = await unfurled_upload(w, copy, seen, quoting, hidden)
     label = w.label
     if not isinstance(label, LabelSet):
-        label = await upload_label(src.org, copy.home, label)
-    await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
+        label = await upload_label(src.org, copy.home, label, op=w.op)
+
+    async def record() -> None:
+        await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
+
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=copy.home,
@@ -3538,8 +3627,9 @@ async def write_copy(
                 author=src.worker_subject,
                 commit_guard=w.guard,
                 duplicate_hints=False,  # no caller reads a sync write's answer
-                review_route=WORKER_PUT,
+                review_route=w.op,
                 embed_path="worker_put",
+                before_store=record,
                 screened=stored,
                 hidden=hidden,
                 turn_map=turn_map,
@@ -3565,10 +3655,10 @@ async def write_copy(
         raise
     if turn is not None:
         await admitted(turn, copy.uri)
-    write_labels.count_stored(WORKER_PUT, label)
+    write_labels.count_stored(w.op, label)
     # The address only by its hash: the audit log outlives the document.
     await audit.emit(
-        event_type=WORKER_PUT,
+        event_type=w.op,
         org=src.org,
         namespace=copy.home,
         actor=writer_actor() or "-",
@@ -3585,8 +3675,9 @@ async def holds_copy(src: KnowledgeSource, home: str, uri: str, moved_from: str)
     """Whether the source holds the put's document at `home`, as its retention decides
     (`kept_by_controls`): a document at `uri`, or a document that moved while the source's
     own copy at the listed id `moved_from` is, which the commit retires once this one is
-    stored."""
-    with sequential_reads():  # a replica behind a person's write would say free
+    stored. Decision statements, as the batch's read of its copies (`store.documents_at`)."""
+    # Sequential: a replica behind a person's write would say free.
+    with sequential_reads(), decision_reads():
         held = await store.document_at(src.org, home, uri)
         return held is not None or await _owns_copy(src, home, moved_from)
 

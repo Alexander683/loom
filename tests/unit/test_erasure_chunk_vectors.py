@@ -9,10 +9,10 @@ it, a drop inside a fill statement's time limit, a user erasure that reads which
 namespaces hold the user while a fill statement of the org can still commit, a user
 erasure that sleeps a second time limit before its drop, a user erasure that drops a
 partition a search may still read, a namespace erasure that leaves its index state, a
-user erasure that leaves the unserved clusters the copy back-fill trained on a sample
-that may hold the user's vectors or deletes them under a legal hold's filter, and a copy
-row deleted outside its namespace's clusters lease or before the generations but the
-serving one. CH-free; the statements run on a real ClickHouse in
+user erasure that leaves the unserved clusters an earlier copy back-fill trained on a
+sample that may hold the user's vectors or deletes them under a legal hold's filter, and
+a copy row deleted outside its namespace's clusters lease or before the generations but
+the serving one. CH-free; the statements run on a real ClickHouse in
 tests/integration/test_erasure_chunk_vectors.py.
 """
 
@@ -52,8 +52,11 @@ class _StubCH:
         self.reads: list[tuple[str, dict[str, Any]]] = []
         self.executed: list[tuple[str, dict[str, Any]]] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None
+    ) -> list[dict[str, Any]]:
         self.reads.append((sql, params or {}))
+        assert settings == {"use_query_condition_cache": 0}  # it decides the drop
         return [{"partition_id": pid, "n": n} for pid, n in self.partitions]
 
     async def execute(self, sql: str, params: Any = None) -> None:
@@ -118,8 +121,11 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
     namespace's index leaves, not only the user's rows."""
 
     class _Namespaces(_StubCH):
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(
+            self, sql: str, params: Any = None, settings: Any = None
+        ) -> list[dict[str, Any]]:
             self.reads.append((sql, params or {}))
+            assert settings == {"use_query_condition_cache": 0}  # it decides the drop
             if "chunk_vectors_staging" in sql:
                 return [{"namespace": "building"}, {"namespace": "shared"}]
             return [{"namespace": "shared"}, {"namespace": "alices"}]
@@ -127,7 +133,9 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
     ch = _Namespaces([])
     found = asyncio.run(steps.namespaces_of_user("o", "alice", ch=ch))
     assert found == ["alices", "building", "shared"]
-    assert [sql for sql, _ in ch.reads] == [steps.USER_NAMESPACES, steps.STAGING_USER_NAMESPACES]
+    # The staging table first: a build's swap and its staging drop between the two
+    # reads leave the rows in the index table, which the second read finds.
+    assert [sql for sql, _ in ch.reads] == [steps.STAGING_USER_NAMESPACES, steps.USER_NAMESPACES]
     assert steps.USER_NAMESPACES == (
         "SELECT DISTINCT namespace FROM loom.chunk_vectors "
         "WHERE org = {org:String} AND user_id = {uid:String} ORDER BY namespace"
@@ -752,14 +760,15 @@ async def test_a_user_erasure_fails_with_nothing_deleted_while_the_lease_is_held
 async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
     copy_step: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`plain` is copied by centroids the copy back-fill trained on a sample of its
-    chunks, which may hold the user's vectors, and no read serves yet: its centroids are
+    """`plain` is copied by centroids an earlier build's copy back-fill trained on a
+    sample of its chunks, which may hold the user's vectors, and no read serves yet: its
+    centroids are
     deleted, then its copy's row loses the generation, before the copy rows go; its
     `generation` row, which names none, is not written. The org's build states are read
     again after that delete. `served` serves its generation, which the erasure re-centres
     instead, and `kb` is its `ivf` build's."""
-    copy_slot = saga_steps.vector_copy_backfill.COPY_SLOT
-    generation_slot = saga_steps.vector_copy_backfill.GENERATION_SLOT
+    copy_slot = saga_steps.vector_copy_state.COPY_SLOT
+    generation_slot = saga_steps.vector_copy_state.GENERATION_SLOT
     rows = [
         ("plain", copy_slot, vi.BACKFILLING, {"model": "m", "generation": 4, "band": 16}),
         ("served", copy_slot, vi.READY, {"model": "m", "generation": 3}),
@@ -778,16 +787,12 @@ async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
             if slot in slots
         ]
 
-    async def advance(org: str, ns: str, detail: Any, *, actor: str, **_: Any) -> None:
-        copy_step.append(("copy row", ns, detail))
-
     async def erased_namespaces(org: str, **_: Any) -> list[Any]:
         copy_step.append(("erased",))
         return [(ns, "m") for ns in await user_namespaces(org, "alice")]
 
     monkeypatch.setattr(copy_repo, "erased_namespaces", erased_namespaces)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
-    monkeypatch.setattr(saga_steps.vector_copy_backfill.vector_copy_fill, "advance", advance)
 
     await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
     # the namespaces holding the user's rows are read once, for both
@@ -797,7 +802,7 @@ async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
         ("erased",),
         ("states", "o"),
         ("centroids", "o", ("plain",)),
-        ("copy row", "plain", {"model": "m"}),
+        ("slot", "plain", copy_slot, vi.BACKFILLING),
         ("states", "o"),
     ]
     assert ("slot", "plain", generation_slot, "") not in copy_step

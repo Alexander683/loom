@@ -419,6 +419,8 @@ class SpeakerSources:
     # whose copies there the switch is retiring.
     retiring: frozenset[tuple[str, str]] = frozenset()
     served: tuple[KnowledgeSource, ...] = ()  # every served source, by namespace and name
+    # every active source, mirrored ones included, whose identity streams name accounts
+    active: tuple[KnowledgeSource, ...] = ()
     # Namespaces whose mirror copies were not counted (MAX_MIRRORS_COUNTED): none of their
     # sources is answered, and they are not searched.
     uncounted: frozenset[str] = frozenset()
@@ -475,6 +477,7 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
         },
         retiring=frozenset((s.namespace, s.name) for s in found if s.source_id in left),
         served=served_,
+        active=tuple(found),
         uncounted=uncounted,
     )
 
@@ -743,9 +746,10 @@ class SpeakerHeadsUnpublished(Exception):
 
 async def _funnel[T](org: str, ns: str, uris: Sequence[str], call: Awaitable[T]) -> T:
     """`call`, a write of the removal funnel for an erasure. The funnel's refusal over a
-    head ClickHouse does not hold at its version (`HeadMoved`, worded for the caller of
-    a delete) is raised as `SpeakerHeadsUnpublished`, with the documents of `uris` that
-    have such a head counted (`unpublished_heads`), at least the refused one."""
+    head ClickHouse does not hold at its version (`HeadUnpublished` or `HeadMoved`,
+    worded for the caller of a delete) is raised as `SpeakerHeadsUnpublished`, with the
+    documents of `uris` that have such a head counted (`unpublished_heads`), at least
+    the refused one."""
     try:
         return await call
     except HeadMoved as e:
@@ -1474,8 +1478,9 @@ async def purge_revisions(
 ) -> document_purge.RevisionPlan:
     """The named revisions below each document's head (address -> revisions), every row
     that holds them, and a `knowledge.document.purged` row (`older_versions`) for each
-    address that lost one: the head and the revisions not named stay."""
-    plan = await document_purge.purge_revisions(org, ns, revisions)
+    address that lost one: the head and the revisions not named stay. `pass_id` is the
+    erasure's, whose receipt counts the content keys the purge rotates."""
+    plan = await document_purge.purge_revisions(org, ns, revisions, sagas=[pass_id])
     await removal_audit.audit_removed(
         [_removed_row(org, ns, u, older_versions=True) for u in sorted({u for u, _ in plan.pairs})],
         event_type=removal_audit.PURGED,

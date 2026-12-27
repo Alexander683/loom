@@ -13,6 +13,7 @@ export { Agent, Datapack, SENTINEL } from "./agent.js";
 export type {
   AskInput,
   AssistantAnswer,
+  AssistantChart,
   AssistantChat,
   AssistantCitation,
   AssistantCitationDocSet,
@@ -24,6 +25,11 @@ export type {
   AssistantSupport,
   AssistantTurn,
   AssistantUsage,
+  ChartDropped,
+  CitationDecision,
+  DecisionHistory,
+  HistoryVersion,
+  VersionState,
 } from "./assistant.js";
 export type { Postable } from "./audience.js";
 export {
@@ -64,6 +70,7 @@ export {
   IdempotentConflict,
   IdempotentInProgress,
   INVALID_RESPONSE_CODE,
+  LabelRefused,
   Locked,
   LoomError,
   NETWORK_ERROR_CODE,
@@ -105,6 +112,10 @@ export type { AddOptions, PartResult, PublicationOptions, PublicationSet } from 
 export { Publication, PublicationError, publishedOnly } from "./publication.js";
 export type { AccessList, PushDocument, PushErrorOptions, PushResult, PushSessionOptions } from "./push-session.js";
 export {
+  EMAIL_THREAD_MEDIA_TYPE,
+  EMAIL_THREAD_PUT,
+  ISSUE_THREAD_MEDIA_TYPE,
+  ISSUE_THREAD_PUT,
   PUSH_CONTRACT,
   PUSH_PROFILE_DIGEST,
   PUSH_READER,
