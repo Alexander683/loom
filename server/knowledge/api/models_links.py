@@ -156,6 +156,20 @@ class EntityResolution(_Sparse):
     rule: str | None = None
 
 
+class EntityLive(BaseModel):
+    """How to read an entity record's current state: this operation of this live source,
+    with these parameters, as `live.query` runs it. Only a fetch of the entity with
+    `fresh` runs it; no other read that serves it does."""
+
+    # The live source in the record's namespace: `live.query` names the operation as
+    # <namespace>/<registration>/<operation>, with `entity_record.namespace`.
+    registration: str
+    # Its approved operation that reads one record.
+    operation: str
+    # The operation's parameters: the record's key under the parameter its kind binds.
+    params: dict[str, str]
+
+
 class GraphEdge(_Sparse):
     """One logical link, however many rows assert it."""
 
@@ -249,12 +263,14 @@ class GraphNode(_Sparse):
     """One linked item, listed once however many links reach it."""
 
     # Its address: knowledge.get with `namespace` and this `source_uri` reads it (except
-    # kind `record`: memory.record.query reads an agent's finding).
+    # kind `record`: memory.record.query reads an agent's finding; and kind `decision`:
+    # the decision reads serve a mined decision, titled with its outcome).
     address: str
     # Its title; '' for an entity.
     title: Annotated[str, CONTENT] = ""
     # The kind of source that wrote it, `document` for an item no source wrote, `record`
-    # for an agent's finding (a typed record), or an entity's kind.
+    # for an agent's finding (a typed record), `decision` for a mined decision or one of
+    # its versions, or an entity's kind.
     kind: str
     # The namespace to read it in; '' for an entity.
     namespace: str = ""
@@ -281,6 +297,11 @@ class GraphNode(_Sparse):
     truncated: bool | None = None
     # Why its links were cut, and the call that serves the rest.
     cut: NodeCut | None = None
+    # A live entity that resolves to one record whose kind binds a live operation: the
+    # call that reads its current state, never run by the read; left out otherwise. The
+    # node names no namespace: `live.query` needs the record's, which `knowledge.get` of
+    # the node's address answers in `entity_record.namespace`.
+    live: EntityLive | None = None
     # Where the item is stored, a mirror's name and a copy's suffix kept: its field-class
     # masking reads the values stored there (`field_masking`). None for an entity.
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)

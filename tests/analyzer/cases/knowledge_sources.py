@@ -1,5 +1,7 @@
 """Checked source metadata, discovery and exact-identity read statements, the item
-link reads, and the reads of field-class masking."""
+link reads, a writer's read-back of its own rows at an end and a source's board state,
+the decisions holding a lineage link to a purged one, the reads of field-class masking,
+and the one-column card reads."""
 
 from __future__ import annotations
 
@@ -14,17 +16,21 @@ from server.core import pg
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
 from server.knowledge.app.search import HybridSearchQuery, _common_where
+from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER, AuthorityTerms, LinkPosition
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
+    catalog,
     field_classes,
     group_members,
     item_links,
     slack_removals,
     source_access,
+    source_boards,
     source_candidates,
     source_documents,
+    source_passes,
     sources,
 )
 from tests.analyzer.cases._common import MODEL, NS, ORG, SMALL_VEC, rows_by_substring
@@ -66,6 +72,13 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
 async def _field_classes(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await field_classes.declarations(ORG, ch=ch)
     await field_classes.item_values(ORG, [(NS, _URI)], [(NS, "customer")], limit=1001, ch=ch)
+
+
+async def _card_columns(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A source card's grade, and whether its source's documents are produced from Loom
+    reads, which a put of a table or push source reads."""
+    await catalog.card_authority(ORG, NS, "notes", _SOURCE, ch=ch)
+    await catalog.card_derived(ORG, NS, "notes", _SOURCE, ch=ch)
 
 
 async def _identity_groups(ch: RecordingCH, _c: dict[str, Any]) -> None:
@@ -204,10 +217,50 @@ async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await item_links.alias_rows(ORG, [1], [NS], ch=ch)
     await item_links.owned_alias_addresses(ORG, {(NS, _PUBLIC_URI): [_PUBLIC_URI]}, ch=ch)
+    # a writer outside the derive reads its own owners' derivation records back, and counts them
+    await item_links.derivations_by_prefix(ORG, NS, "code:closing/", ch=ch)
+    await item_links.derivation_totals(ORG, NS, "code:closing/", ["closing=0f"], ch=ch)
+
+
+async def _passes(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A page's last good passes and its write rate, in its namespace and a mirror.
+    await source_passes.last_good(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
+    await source_passes.written_since(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
+
+
+async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A board listing's read-back of its own rows at the board, then the source's state.
+    await item_links.owned_end_rows(
+        ORG,
+        NS,
+        ["github://acme/projects/7"],
+        relation="member_of",
+        direction="in",
+        prefixes=["board:widgets/acme/7"],
+        authority="strong",
+        limit=100,
+        ch=ch,
+    )
+    await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
+
+
+async def _holders(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A decision purge's read of the decisions in every namespace whose lineage holds a
+    # scope link to the decision it removes.
+    await item_links.holders_at(
+        ORG,
+        decision_address(NS, "decision:" + "a" * 32),
+        relations=("restates", "revises"),
+        asserter=LINEAGE_ASSERTER,
+        limit=100,
+        ch=ch,
+    )
 
 
 def cases() -> list[Case]:
     return [
+        Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
+        Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(
             "item_link_reads",
             item_links.__name__,
@@ -215,6 +268,7 @@ def cases() -> list[Case]:
             {"as_of": (False, True), "pairs": (False, True)},
         ),
         Case("slack_retention_removed_days", slack_removals.__name__, _slack_removals, {}),
+        Case("source_pass_reads", source_passes.__name__, _passes, {}),
         Case(
             "connected_source_history",
             sources.__name__,
@@ -224,6 +278,7 @@ def cases() -> list[Case]:
         ),
         Case("mirror_access_reads", source_access.__name__, _access, {}),
         Case("field_class_reads", field_classes.__name__, _field_classes, {}),
+        Case("source_card_column_reads", catalog.__name__, _card_columns, {}),
         Case(
             "identity_stream_groups",
             group_members.__name__,

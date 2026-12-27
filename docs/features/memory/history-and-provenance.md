@@ -43,8 +43,8 @@ required evidence: a quarantined procedure loses `inspect_only` and no procedure
 A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
-no rule, and the reader asks the user before acting on it. A meeting or Slack decision
-no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
+no rule, and the reader asks the user before acting on it. A meeting, chat, email or issue
+decision no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
 nobody reviewed `check_flags_open`; a decision whose document was removed while a person
 kept it reads `source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
@@ -235,7 +235,7 @@ the field.
 | `memory.lineage`        | viewer | The promotion trail of a shared memory: who promoted it, from which rows, through which review.                                |
 | `memory.verify`         | writer | Attest that a row is true as the signed-in person or service account, or revoke the attestation.                               |
 | `decision.review`       | viewer | Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark; who may do each is decided per decision. |
-| `decision.review_queue` | viewer | The meeting and Slack decisions that wait for a person, or the decisions marked wrong, a page at a time.                       |
+| `decision.review_queue` | viewer | The meeting, chat, email and issue decisions that wait for a person, or the decisions marked wrong, a page at a time.          |
 | `memory.redact`         | admin  | Scrub the value of one historical version, keeping the row and its audit entry.                                                |
 | `namespace.rollback`    | admin  | Return every memory head in a namespace to its version at a point in time.                                                     |
 | `namespace.snapshot`    | admin  | Export a namespace's curated state as a JSON payload.                                                                          |
@@ -353,6 +353,12 @@ earlier revision it redacts names `expired:anonymize` alone: the expiry reason m
 text copied from outside Loom, and only the anonymized revision names the class it was
 written under. A revision whose text matches a deletion is listed with
 `withheld: "refused"` and no text.
+
+The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
+lists the decision's versions by said time, each with its sources, in `decision_versions`,
+under the same checks
+([a decision's history](../tasks-and-decisions.md#a-decisions-history)). The Python
+client returns them as `rows.decision_versions`.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
@@ -978,7 +984,7 @@ hashes, which the review's record keeps.
 | Python SDK     | `agent.decision.review(memory_id, "confirm", if_match_sha256=sha)`; `"correct"` with `outcome=`, `reasoning=`, `alternatives=`; `"reject"` with `reason=`; `"withdraw"` |
 | TypeScript SDK | The generated op call for `decision.review`                                                                                                                             |
 | CLI            | `loom review confirm\|correct\|reject <memory_id> --namespace <ns> --sha256 <hash> --apply`, `loom review withdraw ...`                                                 |
-| Dashboard      | **Confirm**, **Edit and confirm…** (meeting and chat decisions), **Mark as wrong…** and **Withdraw my confirmation** or **Reopen** in the memory drawer                 |
+| Dashboard      | **Confirm**, **Edit and confirm…** (a conversation's decisions), **Mark as wrong…** and **Withdraw my confirmation** or **Reopen** in the memory drawer                 |
 
 `decision.review_queue` lists the decisions that wait for such a review, and those marked
 wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that-wait-for-review)):
@@ -1376,12 +1382,12 @@ use the source URI with `knowledge.get`. Compare the content with its source and
 person what needs checking. Only a person can record the review. An agent with admin
 access can preview an assignment with `stewardship.assign` and `dry_run: true`.
 
-| Operation            | Role   | Answers                                                                             |
-| -------------------- | ------ | ----------------------------------------------------------------------------------- |
-| `stewardship.assign` | admin  | Name the steward and the interval of a memory or a document, or the fallback.       |
-| `stewardship.review` | writer | Record a person's review of the content they read. It changes no value.             |
-| `stewardship.list`   | viewer | The namespace's items under stewardship, those needing attention first, and counts. |
-| `stewardship.get`    | viewer | One target's assignment, state and newest reviews.                                  |
+| Operation            | Role   | Answers                                                                                          |
+| -------------------- | ------ | ------------------------------------------------------------------------------------------------ |
+| `stewardship.assign` | admin  | Name the steward and the interval of a memory or a document, or the fallback.                    |
+| `stewardship.review` | writer | Record a person's review of the content they read. It changes no value.                          |
+| `stewardship.list`   | viewer | The namespace's items under stewardship you may read, those needing attention first, and counts. |
+| `stewardship.get`    | viewer | One target's assignment, state and newest reviews.                                               |
 
 ```bash
 loom call stewardship.assign namespace=<ns> target_kind=memory target_key=glossary/sla \
@@ -1429,7 +1435,8 @@ is not a grant: give the account one with `grants.create` first. `target_kind=na
 names the fallback steward, a person who answers for every item whose own steward cannot
 act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of the
 item. A namespace holds at most 500 items under stewardship, memories and documents
-together.
+together. The limit counts the items whose memory or document your label scope hides
+too, so an admin refused at it can be listed fewer than 500.
 
 `dry_run:=true` judges an assignment and writes nothing: the answer is the one the call
 would get, with `dry_run: true`, and so is a refusal, such as the 422 for a steward who
@@ -1463,9 +1470,10 @@ steward cannot act:
 `responsible` names who should act: the steward, or the fallback steward when the
 steward is a group or has a problem. `stewardship.list` takes `state`, `problems_only`
 and `mine` (the items the caller is responsible for) as filters; its `counts` cover
-every item whatever the filters. `counts.nobody_to_act` is the number of items that
-have a state and nobody responsible: no steward that can act and no fallback steward
-that can. A document's item carries `open_marks`, the open marks on its sections
+every item the caller is listed, whatever the filters. `counts.nobody_to_act` is the
+number of items that have a state and nobody responsible: no steward that can act and
+no fallback steward that can. A document's item carries `open_marks`, the open marks on
+its sections
 ([stale documents](../living-documents.md#the-stale-list)): null for a memory and when
 the count could not be read, which the answer's `degraded` names as
 `open_marks_unread`. To a writer of the namespace it also carries `open_drafts`, the
@@ -1486,6 +1494,21 @@ A document's item reads `missing` when the document was deleted, belongs to one 
 its row holds no content hash; write such a document again to give it one. A document
 moved to another namespace (`knowledge.move`) detaches the steward as a renamed memory
 does: the assignment names the `source_uri` in the namespace it was made in.
+
+An item whose memory or document your label scope hides
+([labels](../../architecture/labels.md#reading-labelled-rows)), such as a summary a bot
+derived from a namespace you cannot read, is not listed to you and is in none of the
+counts, while it lives and after it is deleted or renamed. `stewardship.get` answers
+`found: false`, `stewardship.assign` answers 404 as for a key nobody holds, and
+`stewardship.review` answers 422 as for an item not under stewardship. Under ClickHouse
+with a memory retention window set, a deleted memory's rows leave when the window
+passes, and its item then reads `missing` to you. A reader of the label sees the item
+as usual, except that a document stored in the namespace's derived shadow, and under the
+Postgres memory authority a memory stored there, reads `missing` to a reader of its label
+([stewardship](../../architecture/stewardship.md#how-a-state-is-derived)). The audit row
+of an assign or a review of such an item names its key, so `audit.list` lists it only to
+the readers of the label, the same way
+([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 
 ### Recording a review
 
@@ -1594,6 +1617,34 @@ Every write that creates or changes memory leaves one hash-only row in `loom.aud
 hash of a `high` row). A removal's row names its caller, which no memory row stores
 ([who removed a memory](#who-removed-a-memory)). Hourly checkpoints chain the log. See
 [audit](../observability/audit.md).
+
+## Labels: `governance.declassify`
+
+A row written from reads of other namespaces is labelled with them and hidden from
+readers who do not read them ([labels](../../architecture/labels.md)). A read that serves
+a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `memory.bulk_get`,
+`knowledge.get`) answers its `label`: the label namespaces, whether the label holds a
+person's entry, and the removals that lapsed whose namespace the reader reads, each with
+why. A holder of a label namespace's declassify role removes it from the labels of
+selected rows after a dry run, and reviews the labelled outputs of the namespaces it
+answers for ([declassify](../../architecture/labels.md#declassify)).
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same
+way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `governance.declassify`
+  ([reference](../../reference/operations/governance.md#governancedeclassify)): in the
+  dashboard, Review queue → Labelled outputs → Declassify, which shows the dry run first;
+  `loom compliance declassify` with `--dry-run`, then `--confirm` with the preview's hash;
+  `loom call governance.declassify`. Not served over MCP: declassifying is a person's
+  decision.
+- `governance.labelled_list`
+  ([reference](../../reference/operations/governance.md#governancelabelled_list)): in the
+  dashboard, Review queue → Labelled outputs; `loom call governance.labelled_list`. Not
+  served over MCP: the titles it lists go to a person.
 
 ## Limits
 

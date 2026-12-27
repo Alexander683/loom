@@ -72,7 +72,7 @@ async def test_current_sources_do_not_admit_blacklisted_digest_text(
     row = source_rows(monkeypatch, facts)
     assert (
         await summary_sources.current_summary_sources(
-            object(), [row], org="o", namespace="ns", label=None
+            object(), [row], org="o", namespace="ns", scope=None
         )
         == []
     )
@@ -90,7 +90,7 @@ async def test_blacklisted_digest_is_refused_before_any_publication(monkeypatch,
 async def test_unmatched_digest_remains_eligible(monkeypatch, blacklist):
     row = source_rows(monkeypatch, ["allowed fact"])
     assert await summary_sources.current_summary_sources(
-        object(), [row], org="o", namespace="ns", label=None
+        object(), [row], org="o", namespace="ns", scope=None
     ) == [row]
 
 
@@ -116,12 +116,12 @@ async def test_policy_unavailability_never_serves_a_proven_digest(monkeypatch, b
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock(side_effect=TimeoutError))
     with pytest.raises(TimeoutError):
         await summary_sources.current_summary_sources(
-            object(), [row], org="o", namespace="ns", label=None
+            object(), [row], org="o", namespace="ns", scope=None
         )
     monkeypatch.setattr(blacklist_policy, "_policy", None)
     with pytest.raises(BackendUnavailableError, match="not wired"):
         await summary_sources.current_summary_sources(
-            object(), [row], org="o", namespace="ns", label=None
+            object(), [row], org="o", namespace="ns", scope=None
         )
 
 

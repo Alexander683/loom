@@ -81,10 +81,10 @@ LIMITS: Final[tuple[Limit, ...]] = (LIMIT_OFF, LIMIT_PEOPLE, LIMIT_ANY)
 # A collection's own limit as stored and served: '' when it sets none, so the deployment's
 # default applies.
 StoredLimit = Literal["", "any", "people", "off"]
-# schemas/migrations/410_collection_per_item_limits.sql, which adds a collection's limits. A
+# schemas/migrations/458_collection_per_item_limits.sql, which adds a collection's limits. A
 # build before it serves per-item content with no limit, so a collection's limit, and a
 # deployment default narrower than `any`, is stored only once every live process runs it.
-LIMITS_MIGRATION: Final = 410
+LIMITS_MIGRATION: Final = 458
 
 
 class CensusClass(StrEnum):

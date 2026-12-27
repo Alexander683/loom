@@ -35,8 +35,7 @@ async def verified_summary_page(
 ) -> list[dict[str, Any]]:
     """Return up to limit+1 proven rows, each naming the class its text is served with
     (`summary_sources.current_summary_sources`), with a request's `label` scope only those
-    whose every source it admits (None for a background job, which serves no reader);
-    refuse an incomplete bounded scan."""
+    whose every source it admits; refuse an incomplete bounded scan."""
     key, ordering, comparison = _ordering(order)
     after: Any = None
     found: list[dict[str, Any]] = []
@@ -64,7 +63,7 @@ async def verified_summary_page(
         )
         found.extend(
             await summary_sources.current_summary_sources(
-                ch, rows, org=org, namespace=namespace, label=label, classed=True
+                ch, rows, org=org, namespace=namespace, classed=True, scope=label
             )
         )
         if len(found) > limit or len(rows) < size:

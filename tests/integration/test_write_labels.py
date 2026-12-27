@@ -2,9 +2,9 @@
 (`server.memory.app.labels.label_for_write`): a run the writer may not cite is refused in
 one body whatever the reason, a companion writer cites its bot's run and its write carries
 the run's reads, a mirror or too many namespaces refuse the write, what everyone in the
-org reads leaves the label and its width, a run that read nothing declares content from
-outside Loom, a cited item adds its namespace and a missing one nothing, and a person's
-write is stored unlabelled and reads back whole."""
+org reads leaves the label and its width, the writer's own cited run that read nothing
+declares content from outside Loom, a cited item adds its namespace and a missing one
+nothing, and a person's write is stored unlabelled and reads back whole."""
 
 from __future__ import annotations
 
@@ -207,7 +207,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
     org = unique_org("labels")
     await _read(org, "tok:jti-p::", PERSON, *(f"repo{i:02}" for i in range(20)))
     ctx = labels.WriteContext(org, "c", OPERATIONS_BY_NAME["memory.set"], None, PERSON, "")
-    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_: ctx))
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_, **__: ctx))
     body = MemorySetInput(
         org=org,
         namespace="c",
@@ -222,7 +222,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
         source_resource_id="ticket-7",
     )
     out = await write.handle_memory_set_op(body)
-    assert (out.label_checked, out.label_unchecked_reason) == (True, "")
+    assert out.label_checked is True
     identity = memory_repo.Identity(
         org=org, namespace="c", agent="a", user_id="u1", session_id="s1"
     )
