@@ -821,3 +821,27 @@ def test_a_qualified_value_must_come_from_the_reported_input(old, new, ok):
         catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
     ):
         assert local and local.shortlist(query, expected_commit=_HEAD) == ((_PATH,) if ok else ())
+
+
+@pytest.mark.parametrize(
+    "parameter,argument,ok",
+    [
+        ("other *service.Response", "other", False),
+        ("other *request.Response", "other", False),
+        ("other *service.Response", "input", True),
+        ("request *service.Message", "request", True),
+    ],
+)
+def test_the_qualified_value_comes_from_the_actual_extraction_argument(parameter, argument, ok):
+    source = _DISPATCH.replace("ctx *Context", parameter).replace(
+        "readPath(input)", f"readPath({argument})"
+    )
+    catalog, sources = _files(source)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert local and local.shortlist(_INCOMING, expected_commit=_HEAD) == (
+            (_PATH,) if ok else ()
+        )
+        assert local.shortlist(_ASK, expected_commit=_HEAD) == (_PATH,)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import sentences
@@ -188,7 +188,7 @@ def _context(report: str, cut: _Removal) -> str | None:
     return report
 
 
-def slice_request(query: str) -> tuple[str, str, str] | None:
+def slice_request(query: str) -> tuple[str, str, str, str | None] | None:
     """The part removed and the value tested must both be explicit."""
     parts = sentences(query)
     if not 1 <= len(parts) <= 2:
@@ -203,7 +203,8 @@ def slice_request(query: str) -> tuple[str, str, str] | None:
     if report is None:
         return None
     # The action is already checked. Keep its named subject as source evidence.
-    return cut.value, cut.part, " ".join((report, cut.subject.partition("the ")[2])).strip()
+    context = " ".join((report, cut.subject.partition("the ")[2])).strip()
+    return cut.value, cut.part, context, cut.carrier
 
 
 _HEADER = re.compile(r"func \((\w+) \*?(\w+)\) (\w+)\(([^()]*)\) bool \{")
@@ -218,7 +219,9 @@ _SLICE = re.compile(
 )
 
 
-def _cut(body: str, params: str, structure: list[str]) -> re.Match[str] | None:
+def _cut(
+    body: str, params: str, structure: list[str]
+) -> tuple[re.Match[str], tuple[str, ...]] | None:
     """Start at method entry or its first dispatch branch, never inside a later block."""
     branch = _BRANCH.match(body)
     offset = branch.end() if branch else 0
@@ -238,14 +241,14 @@ def _cut(body: str, params: str, structure: list[str]) -> re.Match[str] | None:
         return None
     arguments = params.split(", ")
     if not extract:
-        return cut if value + " string" in arguments else None
-    if (
-        extract[1] != value
-        or not extract[2].endswith(value.capitalize())
-        or not any(re.fullmatch(rf"{extract[3]} \*?(?:\w+\.)?\w+", arg) for arg in arguments)
-    ):
+        return (cut, ()) if value + " string" in arguments else None
+    if extract[1] != value or not extract[2].endswith(value.capitalize()):
         return None
-    return cut
+    # Only the argument passed to the extractor can identify the carrier.
+    for arg in arguments:
+        if param := re.fullmatch(rf"{extract[3]} \*?(?:\w+\.)?(\w+)", arg):
+            return cut, (extract[3].lower(), param[1].lower())
+    return None
 
 
 def _span(lines: list[str], row: _Declaration) -> str:
@@ -264,9 +267,12 @@ def _span(lines: list[str], row: _Declaration) -> str:
 class SliceSite(NamedTuple):
     path: str
     exclusive: bool
+    carriers: frozenset[bytes]
 
 
-def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str, SliceSite]]:
+def _sites(
+    text: str, rows: list[_Declaration], digest: Callable[[str], bytes]
+) -> Iterator[tuple[str, str, SliceSite]]:
     # Raw literals and block comments can contain convincing code at line starts.
     if "`" in text or "/*" in text:
         return
@@ -305,7 +311,8 @@ def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str, Slic
             or re.search(rf"\b(?:{receiver}|strings)\b(?!\.)", params + "\n" + body)
         ):
             continue
-        if match := _cut(body, params, structure):
+        if found := _cut(body, params, structure):
+            match, carriers = found
             subject, guard, index, value, pattern = match.groups()
             suffix = re.fullmatch(rf"(?:[a-zA-Z]*{value.capitalize()}|{value})([A-Z][a-z]+)", guard)
             if (
@@ -319,11 +326,15 @@ def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str, Slic
                 # method with no competing functions can rule out another order.
                 remaining = body[match.end() :]
                 exclusive = single and remaining in ("", "\nreturn false\n}", "\nreturn true\n}")
-                yield value, suffix[1].lower(), SliceSite(r.path, exclusive)
+                yield (
+                    value,
+                    suffix[1].lower(),
+                    SliceSite(r.path, exclusive, frozenset(map(digest, carriers))),
+                )
 
 
 def slice_sites(
-    catalog: FileCatalog, sources: Mapping[str, str]
+    catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
 ) -> Iterator[tuple[str, str, SliceSite]]:
     if not all(path.endswith(".go") for path in sources):
         return
@@ -333,4 +344,4 @@ def slice_sites(
             grouped[row.path].append(row)
     for path, text in sources.items():
         if "MatchString(" in text and "Index(" in text:
-            yield from _sites(text, grouped[path])
+            yield from _sites(text, grouped[path], digest)
