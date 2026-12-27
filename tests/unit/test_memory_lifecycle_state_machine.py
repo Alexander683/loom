@@ -251,10 +251,8 @@ async def _walk(monkeypatch: pytest.MonkeyPatch, seed: int) -> Walk:
             await walk.verify()
         else:
             await walk.verify(revoke=True)
-        # A new key answers before its vectors and verdict (`set_after_answer`). That step
-        # lands before the next call: left running, it meets that call's fences at a point
-        # set by how often the code between them yields, and a deletion's gate refuses it
-        # at once under the unit tests' zero admission wait.
+        # A new key's step after the answer (`set_after_answer`) lands before the next call:
+        # left running, it can meet a deletion's gate, which the unit tests' zero wait refuses.
         await after_write.drain()
         walk.check()
     return walk
