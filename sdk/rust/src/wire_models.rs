@@ -12797,6 +12797,12 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub lineage_folded: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub reviews: Option<Option<Vec<ReviewEntry>>>,
     #[serde(
         default,
@@ -102902,6 +102908,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub source_gone: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub lineage_folded: Option<Option<Integer>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
