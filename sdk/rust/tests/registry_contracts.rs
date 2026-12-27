@@ -7254,6 +7254,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:mine_decisions"
     );
     assert_eq!(
+        encoded["mining"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:mining"
+    );
+    assert_eq!(
         encoded["discover_org_wide"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.inspect:discover_org_wide"
@@ -7723,6 +7728,16 @@ fn knowledge_source_add() {
         encoded["tier_check"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.add:tier_check"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.add:applied"
+    );
+    assert_eq!(
+        encoded["mining_origin"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.add:mining_origin"
     );
 }
 #[test]
@@ -8213,6 +8228,16 @@ fn knowledge_source_worker_assign() {
         encoded["contract"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_assign:contract"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker_assign:applied"
+    );
+    assert_eq!(
+        encoded["mining_origin"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign:mining_origin"
     );
 }
 #[test]

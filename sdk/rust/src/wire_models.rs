@@ -74500,6 +74500,10 @@ pub struct KnowledgeSourceAddOutput {
     pub transcription_unread: bool,
     #[serde(default = "default_knowledge_source_add_output_tier_check")]
     pub tier_check: Option<TierCheckView>,
+    #[serde(default = "default_knowledge_source_add_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_knowledge_source_add_output_mining_origin")]
+    pub mining_origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74553,6 +74557,185 @@ impl KnowledgeSourceCrawlOptions {
             directory_subject: directory_subject.into(),
             subjects,
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningSelect {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub channels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub projects: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+}
+impl Default for KnowledgeSourceMiningSelect {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeSourceMiningSelect {
+    pub fn new() -> Self {
+        Self {
+            channels: None,
+            projects: None,
+            labels: None,
+        }
+    }
+    pub fn channels(mut self, channels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.channels = Some(Some(channels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn channels_null(mut self) -> Self {
+        self.channels = Some(None);
+        self
+    }
+    pub fn projects(mut self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.projects = Some(Some(projects.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn projects_null(mut self) -> Self {
+        self.projects = Some(None);
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningExclusion {
+    pub facet: String,
+    pub values: Vec<String>,
+}
+impl KnowledgeSourceMiningExclusion {
+    pub fn new(
+        facet: impl Into<String>,
+        values: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            facet: facet.into(),
+            values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceMiningOptionsResetItem {
+    #[serde(rename = "daily_budget_usd")]
+    DailyBudgetUsd,
+    #[serde(rename = "quiet_period_s")]
+    QuietPeriodS,
+    #[serde(rename = "select")]
+    Select,
+    #[serde(rename = "exclude")]
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningOptions {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub daily_budget_usd: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub quiet_period_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub select: Option<Option<KnowledgeSourceMiningSelect>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub exclude: Option<Option<Vec<KnowledgeSourceMiningExclusion>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reset: Option<Vec<KnowledgeSourceMiningOptionsResetItem>>,
+}
+impl Default for KnowledgeSourceMiningOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeSourceMiningOptions {
+    pub fn new() -> Self {
+        Self {
+            daily_budget_usd: None,
+            quiet_period_s: None,
+            select: None,
+            exclude: None,
+            reset: None,
+        }
+    }
+    pub fn daily_budget_usd(mut self, daily_budget_usd: f64) -> Self {
+        self.daily_budget_usd = Some(Some(daily_budget_usd));
+        self
+    }
+    pub fn daily_budget_usd_null(mut self) -> Self {
+        self.daily_budget_usd = Some(None);
+        self
+    }
+    pub fn quiet_period_s(mut self, quiet_period_s: impl Into<Integer>) -> Self {
+        self.quiet_period_s = Some(Some(quiet_period_s.into()));
+        self
+    }
+    pub fn quiet_period_s_null(mut self) -> Self {
+        self.quiet_period_s = Some(None);
+        self
+    }
+    pub fn select(mut self, select: KnowledgeSourceMiningSelect) -> Self {
+        self.select = Some(Some(select));
+        self
+    }
+    pub fn select_null(mut self) -> Self {
+        self.select = Some(None);
+        self
+    }
+    pub fn exclude(mut self, exclude: Vec<KnowledgeSourceMiningExclusion>) -> Self {
+        self.exclude = Some(Some(exclude));
+        self
+    }
+    pub fn exclude_null(mut self) -> Self {
+        self.exclude = Some(None);
+        self
+    }
+    pub fn reset(mut self, reset: Vec<KnowledgeSourceMiningOptionsResetItem>) -> Self {
+        self.reset = Some(reset);
+        self
     }
 }
 
@@ -77019,9 +77202,15 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub mine_decisions: Option<bool>,
+    pub mine_decisions: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mining: Option<Option<KnowledgeSourceMiningOptions>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -77165,6 +77354,7 @@ impl KnowledgeSourceAddInput {
             crawl_options: None,
             credential: None,
             mine_decisions: None,
+            mining: None,
             repo: None,
             kind_options: None,
             members_notified: None,
@@ -77256,7 +77446,19 @@ impl KnowledgeSourceAddInput {
         self
     }
     pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
-        self.mine_decisions = Some(mine_decisions);
+        self.mine_decisions = Some(Some(mine_decisions));
+        self
+    }
+    pub fn mine_decisions_null(mut self) -> Self {
+        self.mine_decisions = Some(None);
+        self
+    }
+    pub fn mining(mut self, mining: KnowledgeSourceMiningOptions) -> Self {
+        self.mining = Some(Some(mining));
+        self
+    }
+    pub fn mining_null(mut self) -> Self {
+        self.mining = Some(None);
         self
     }
     pub fn repo(mut self, repo: impl Into<String>) -> Self {
@@ -78692,6 +78894,61 @@ pub struct KnowledgeSourceDocument {
     pub item_time: String,
     #[serde(default = "default_knowledge_source_document_time_precision")]
     pub time_precision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningValue {
+    pub id: String,
+    #[serde(default = "default_knowledge_source_mining_value_name")]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningSelected {
+    pub field: String,
+    pub values: Vec<KnowledgeSourceMiningValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningExcluded {
+    pub facet: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningView {
+    #[serde(default = "default_knowledge_source_mining_view_mine_decisions")]
+    pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_mining_view_origin")]
+    pub origin: String,
+    #[serde(default = "default_knowledge_source_mining_view_default_reason")]
+    pub default_reason: String,
+    #[serde(default = "default_knowledge_source_mining_view_select")]
+    pub select: Vec<KnowledgeSourceMiningSelected>,
+    #[serde(default = "default_knowledge_source_mining_view_exclude")]
+    pub exclude: Vec<KnowledgeSourceMiningExcluded>,
+    #[serde(default = "default_knowledge_source_mining_view_daily_budget_usd")]
+    pub daily_budget_usd: f64,
+    #[serde(default = "default_knowledge_source_mining_view_daily_budget_default")]
+    pub daily_budget_default: bool,
+    #[serde(default = "default_knowledge_source_mining_view_spent_today_usd")]
+    pub spent_today_usd: f64,
+    #[serde(default = "default_knowledge_source_mining_view_queued")]
+    pub queued: Integer,
+    #[serde(default = "default_knowledge_source_mining_view_pending")]
+    pub pending: Integer,
+    #[serde(default = "default_knowledge_source_mining_view_discovering")]
+    pub discovering: bool,
+    #[serde(default = "default_knowledge_source_mining_view_quiet_period_s")]
+    pub quiet_period_s: Integer,
+    #[serde(default = "default_knowledge_source_mining_view_quiet_period_default")]
+    pub quiet_period_default: bool,
+    #[serde(default = "default_knowledge_source_mining_view_not_mined")]
+    pub not_mined: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80181,6 +80438,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_inspect_output_mine_decisions")]
     pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_mining")]
+    pub mining: Option<KnowledgeSourceMiningView>,
     #[serde(default = "default_knowledge_source_inspect_output_discover_org_wide")]
     pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_inspect_output_reads_as")]
@@ -80461,6 +80720,57 @@ impl KnowledgeSourceInspectInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceListOutputKnowledgeSourceMiningView {
+    #[serde(
+        default = "default_knowledge_source_list_output_knowledge_source_mining_view_mine_decisions"
+    )]
+    pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_list_output_knowledge_source_mining_view_origin")]
+    pub origin: String,
+    #[serde(
+        default = "default_knowledge_source_list_output_knowledge_source_mining_view_default_reason"
+    )]
+    pub default_reason: String,
+    #[serde(default)]
+    pub select: Option<Vec<KnowledgeSourceMiningSelected>>,
+    #[serde(default)]
+    pub exclude: Option<Vec<KnowledgeSourceMiningExcluded>>,
+    #[serde(
+        default = "default_knowledge_source_list_output_knowledge_source_mining_view_daily_budget_usd"
+    )]
+    pub daily_budget_usd: f64,
+    #[serde(
+        default = "default_knowledge_source_list_output_knowledge_source_mining_view_daily_budget_default"
+    )]
+    pub daily_budget_default: bool,
+    #[serde(
+        default = "default_knowledge_source_list_output_knowledge_source_mining_view_spent_today_usd"
+    )]
+    pub spent_today_usd: f64,
+    #[serde(default = "default_knowledge_source_list_output_knowledge_source_mining_view_queued")]
+    pub queued: Integer,
+    #[serde(default = "default_knowledge_source_list_output_knowledge_source_mining_view_pending")]
+    pub pending: Integer,
+    #[serde(
+        default = "default_knowledge_source_list_output_knowledge_source_mining_view_discovering"
+    )]
+    pub discovering: bool,
+    #[serde(
+        default = "default_knowledge_source_list_output_knowledge_source_mining_view_quiet_period_s"
+    )]
+    pub quiet_period_s: Integer,
+    #[serde(
+        default = "default_knowledge_source_list_output_knowledge_source_mining_view_quiet_period_default"
+    )]
+    pub quiet_period_default: bool,
+    #[serde(
+        default = "default_knowledge_source_list_output_knowledge_source_mining_view_not_mined"
+    )]
+    pub not_mined: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceEntryParticipants {
@@ -80588,6 +80898,8 @@ pub struct KnowledgeSourceEntry {
     pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_entry_mine_decisions")]
     pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_entry_mining")]
+    pub mining: Option<KnowledgeSourceListOutputKnowledgeSourceMiningView>,
     #[serde(default = "default_knowledge_source_entry_discover_org_wide")]
     pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_entry_repo")]
@@ -83095,185 +83407,6 @@ pub struct KnowledgeSourceUpdateOutput {
     pub boards_added: Vec<String>,
     #[serde(default = "default_knowledge_source_update_output_boards_removed")]
     pub boards_removed: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct KnowledgeSourceMiningSelect {
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub channels: Option<Option<Vec<String>>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub projects: Option<Option<Vec<String>>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub labels: Option<Option<Vec<String>>>,
-}
-impl Default for KnowledgeSourceMiningSelect {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-impl KnowledgeSourceMiningSelect {
-    pub fn new() -> Self {
-        Self {
-            channels: None,
-            projects: None,
-            labels: None,
-        }
-    }
-    pub fn channels(mut self, channels: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.channels = Some(Some(channels.into_iter().map(Into::into).collect()));
-        self
-    }
-    pub fn channels_null(mut self) -> Self {
-        self.channels = Some(None);
-        self
-    }
-    pub fn projects(mut self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.projects = Some(Some(projects.into_iter().map(Into::into).collect()));
-        self
-    }
-    pub fn projects_null(mut self) -> Self {
-        self.projects = Some(None);
-        self
-    }
-    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
-        self
-    }
-    pub fn labels_null(mut self) -> Self {
-        self.labels = Some(None);
-        self
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct KnowledgeSourceMiningExclusion {
-    pub facet: String,
-    pub values: Vec<String>,
-}
-impl KnowledgeSourceMiningExclusion {
-    pub fn new(
-        facet: impl Into<String>,
-        values: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        Self {
-            facet: facet.into(),
-            values: values.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum KnowledgeSourceMiningOptionsResetItem {
-    #[serde(rename = "daily_budget_usd")]
-    DailyBudgetUsd,
-    #[serde(rename = "quiet_period_s")]
-    QuietPeriodS,
-    #[serde(rename = "select")]
-    Select,
-    #[serde(rename = "exclude")]
-    Exclude,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct KnowledgeSourceMiningOptions {
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub daily_budget_usd: Option<Option<f64>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub quiet_period_s: Option<Option<Integer>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub select: Option<Option<KnowledgeSourceMiningSelect>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub exclude: Option<Option<Vec<KnowledgeSourceMiningExclusion>>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub reset: Option<Vec<KnowledgeSourceMiningOptionsResetItem>>,
-}
-impl Default for KnowledgeSourceMiningOptions {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-impl KnowledgeSourceMiningOptions {
-    pub fn new() -> Self {
-        Self {
-            daily_budget_usd: None,
-            quiet_period_s: None,
-            select: None,
-            exclude: None,
-            reset: None,
-        }
-    }
-    pub fn daily_budget_usd(mut self, daily_budget_usd: f64) -> Self {
-        self.daily_budget_usd = Some(Some(daily_budget_usd));
-        self
-    }
-    pub fn daily_budget_usd_null(mut self) -> Self {
-        self.daily_budget_usd = Some(None);
-        self
-    }
-    pub fn quiet_period_s(mut self, quiet_period_s: impl Into<Integer>) -> Self {
-        self.quiet_period_s = Some(Some(quiet_period_s.into()));
-        self
-    }
-    pub fn quiet_period_s_null(mut self) -> Self {
-        self.quiet_period_s = Some(None);
-        self
-    }
-    pub fn select(mut self, select: KnowledgeSourceMiningSelect) -> Self {
-        self.select = Some(Some(select));
-        self
-    }
-    pub fn select_null(mut self) -> Self {
-        self.select = Some(None);
-        self
-    }
-    pub fn exclude(mut self, exclude: Vec<KnowledgeSourceMiningExclusion>) -> Self {
-        self.exclude = Some(Some(exclude));
-        self
-    }
-    pub fn exclude_null(mut self) -> Self {
-        self.exclude = Some(None);
-        self
-    }
-    pub fn reset(mut self, reset: Vec<KnowledgeSourceMiningOptionsResetItem>) -> Self {
-        self.reset = Some(reset);
-        self
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88366,6 +88499,10 @@ pub struct KnowledgeSourceWorkerAssignOutput {
     pub switch: KnowledgeSourceWorkerAssignOutputSwitch,
     #[serde(default = "default_knowledge_source_worker_assign_output_contract")]
     pub contract: Option<ContractView>,
+    #[serde(default = "default_knowledge_source_worker_assign_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_knowledge_source_worker_assign_output_mining_origin")]
+    pub mining_origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88534,6 +88671,12 @@ pub struct KnowledgeSourceWorkerAssignInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mine_decisions: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
@@ -88596,6 +88739,7 @@ impl KnowledgeSourceWorkerAssignInput {
             mailboxes: None,
             mailbox_attestations: None,
             mailbox_credential_ack: None,
+            mine_decisions: None,
             preview_sha256: None,
             modes: None,
             lag_bounds: None,
@@ -88721,6 +88865,14 @@ impl KnowledgeSourceWorkerAssignInput {
     }
     pub fn mailbox_credential_ack_null(mut self) -> Self {
         self.mailbox_credential_ack = Some(None);
+        self
+    }
+    pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
+        self.mine_decisions = Some(Some(mine_decisions));
+        self
+    }
+    pub fn mine_decisions_null(mut self) -> Self {
+        self.mine_decisions = Some(None);
         self
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
@@ -89010,6 +89162,12 @@ pub struct KnowledgeSourceWorkerAssignPreviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mine_decisions: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
@@ -89066,6 +89224,7 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
             mailboxes: None,
             mailbox_attestations: None,
             mailbox_credential_ack: None,
+            mine_decisions: None,
             preview_sha256: None,
             modes: None,
             lag_bounds: None,
@@ -89182,6 +89341,14 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
     }
     pub fn mailbox_credential_ack_null(mut self) -> Self {
         self.mailbox_credential_ack = Some(None);
+        self
+    }
+    pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
+        self.mine_decisions = Some(Some(mine_decisions));
+        self
+    }
+    pub fn mine_decisions_null(mut self) -> Self {
+        self.mine_decisions = Some(None);
         self
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
@@ -176361,6 +176528,12 @@ fn default_tier_check_view_override() -> Option<TierOverrideView> {
 fn default_knowledge_source_add_output_tier_check() -> Option<TierCheckView> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_add_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_add_output_mining_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -177192,6 +177365,54 @@ fn default_knowledge_source_inspect_output_uri_prefix() -> String {
 }
 fn default_knowledge_source_inspect_output_mine_decisions() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_mining_view_mine_decisions() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_mining_view_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_view_default_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_value_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_view_select() -> Vec<KnowledgeSourceMiningSelected> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_mining_view_exclude() -> Vec<KnowledgeSourceMiningExcluded> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_mining_view_daily_budget_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_daily_budget_default() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_mining_view_spent_today_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_queued() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_pending() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_discovering() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_mining_view_quiet_period_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_quiet_period_default() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_mining_view_not_mined() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_mining() -> Option<KnowledgeSourceMiningView> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -178101,6 +178322,48 @@ fn default_knowledge_source_entry_uri_prefix() -> String {
 }
 fn default_knowledge_source_entry_mine_decisions() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_mine_decisions() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_default_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_daily_budget_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_daily_budget_default() -> bool
+{
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_spent_today_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_queued() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_pending() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_discovering() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_quiet_period_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_quiet_period_default() -> bool
+{
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_not_mined() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_mining(
+) -> Option<KnowledgeSourceListOutputKnowledgeSourceMiningView> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -179203,6 +179466,12 @@ fn default_knowledge_source_worker_assign_output_switch() -> KnowledgeSourceWork
 }
 fn default_knowledge_source_worker_assign_output_contract() -> Option<ContractView> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_output_mining_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_source_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")

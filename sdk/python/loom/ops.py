@@ -28818,7 +28818,8 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
-    mine_decisions: NotRequired[bool]
+    mine_decisions: NotRequired[Optional[bool]]
+    mining: NotRequired[Optional["KnowledgeSourceMiningOptions"]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[bool]
@@ -28856,6 +28857,31 @@ class KnowledgeSourceCrawlSubject(TypedDict, total=False):
 
     type: Required[Literal["person", "group"]]
     email: Required[str]
+
+
+class KnowledgeSourceMiningOptions(TypedDict, total=False):
+    "A source's decision mining options. Only what is sent changes: a field absent or"
+
+    daily_budget_usd: NotRequired[Optional[float]]
+    quiet_period_s: NotRequired[Optional[int]]
+    select: NotRequired[Optional["KnowledgeSourceMiningSelect"]]
+    exclude: NotRequired[Optional[list["KnowledgeSourceMiningExclusion"]]]
+    reset: NotRequired[list[Literal["daily_budget_usd", "quiet_period_s", "select", "exclude"]]]
+
+
+class KnowledgeSourceMiningSelect(TypedDict, total=False):
+    "The containers whose documents are mined, by field: a document is mined only when,"
+
+    channels: NotRequired[Optional[list[str]]]
+    projects: NotRequired[Optional[list[str]]]
+    labels: NotRequired[Optional[list[str]]]
+
+
+class KnowledgeSourceMiningExclusion(TypedDict, total=False):
+    "A document holding any of `values` for its facet `facet` is not mined."
+
+    facet: Required[str]
+    values: Required[list[str]]
 
 
 class KnowledgeSourceKindOptions(TypedDict, total=False):
@@ -29285,7 +29311,8 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
-    mine_decisions: NotRequired[bool]
+    mine_decisions: NotRequired[Optional[bool]]
+    mining: NotRequired[Optional["KnowledgeSourceMiningOptions"]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[bool]
@@ -29335,6 +29362,8 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
     transcription_unread: NotRequired[bool]
     tier_check: NotRequired[Optional["TierCheckView"]]
+    applied: NotRequired[list["Applied"]]
+    mining_origin: NotRequired[str]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -29749,6 +29778,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    mining: NotRequired[Optional["KnowledgeSourceMiningView"]]
     discover_org_wide: NotRequired[bool]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     reads_as_person: NotRequired[Optional[list[str]]]
@@ -30077,6 +30107,46 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     item_time: NotRequired[str]
     time_precision: NotRequired[str]
+
+
+class KnowledgeSourceMiningView(TypedDict, total=False):
+    "A source's decision mining: its switch and why it holds, what it mines, its budget"
+
+    mine_decisions: NotRequired[bool]
+    origin: NotRequired[str]
+    default_reason: NotRequired[str]
+    select: NotRequired[list["KnowledgeSourceMiningSelected"]]
+    exclude: NotRequired[list["KnowledgeSourceMiningExcluded"]]
+    daily_budget_usd: NotRequired[float]
+    daily_budget_default: NotRequired[bool]
+    spent_today_usd: NotRequired[float]
+    queued: NotRequired[int]
+    pending: NotRequired[int]
+    discovering: NotRequired[bool]
+    quiet_period_s: NotRequired[int]
+    quiet_period_default: NotRequired[bool]
+    not_mined: NotRequired[str]
+
+
+class KnowledgeSourceMiningSelected(TypedDict, total=False):
+    "The containers of one field a source mines."
+
+    field: Required[str]
+    values: Required[list["KnowledgeSourceMiningValue"]]
+
+
+class KnowledgeSourceMiningValue(TypedDict, total=False):
+    "One container a source's mining selection names."
+
+    id: Required[str]
+    name: NotRequired[str]
+
+
+class KnowledgeSourceMiningExcluded(TypedDict, total=False):
+    "A facet rule that keeps a source's documents from being mined."
+
+    facet: Required[str]
+    values: Required[list[str]]
 
 
 class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
@@ -30480,6 +30550,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    mining: NotRequired[Optional["KnowledgeSourceMiningView"]]
     discover_org_wide: NotRequired[bool]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
@@ -31229,31 +31300,6 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     tier_override_reason: NotRequired[Optional[str]]
     unfurl: NotRequired[Optional["UnfurlInput"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
-
-
-class KnowledgeSourceMiningOptions(TypedDict, total=False):
-    "A source's decision mining options. Only what is sent changes: a field absent or"
-
-    daily_budget_usd: NotRequired[Optional[float]]
-    quiet_period_s: NotRequired[Optional[int]]
-    select: NotRequired[Optional["KnowledgeSourceMiningSelect"]]
-    exclude: NotRequired[Optional[list["KnowledgeSourceMiningExclusion"]]]
-    reset: NotRequired[list[Literal["daily_budget_usd", "quiet_period_s", "select", "exclude"]]]
-
-
-class KnowledgeSourceMiningSelect(TypedDict, total=False):
-    "The containers whose documents are mined, by field: a document is mined only when,"
-
-    channels: NotRequired[Optional[list[str]]]
-    projects: NotRequired[Optional[list[str]]]
-    labels: NotRequired[Optional[list[str]]]
-
-
-class KnowledgeSourceMiningExclusion(TypedDict, total=False):
-    "A document holding any of `values` for its facet `facet` is not mined."
-
-    facet: Required[str]
-    values: Required[list[str]]
 
 
 class RungChoice(TypedDict, total=False):
@@ -32323,6 +32369,7 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    mine_decisions: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -32363,6 +32410,7 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    mine_decisions: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -32380,6 +32428,8 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
     switch: NotRequired[Literal["", "narrow", "widen"]]
     contract: NotRequired[Optional["ContractView"]]
+    applied: NotRequired[list["Applied"]]
+    mining_origin: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
@@ -32409,6 +32459,7 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    mine_decisions: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -32443,6 +32494,7 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    mine_decisions: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]

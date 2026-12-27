@@ -208,6 +208,15 @@ def _cursor(org: str) -> Cursor[dict[str, Any]]:
     return Cursor(f"discovery/{org}", {}, namespace=CURSOR_NS)
 
 
+async def backfilling(org: str, source_ids: Iterable[str]) -> set[str]:
+    """Those of `source_ids` whose stored documents the scan has not all found: in
+    backfill, or not mining at its last pass, which backfills a source that starts. One
+    read of the org's discovery state."""
+    state = await _cursor(org).read()
+    known, backfill = set(state.get("mining") or []), state.get("backfill") or {}
+    return {sid for sid in source_ids if sid in backfill or sid not in known}
+
+
 def _version(row: MiningRow | None) -> int:
     return max(row.version + 1 if row is not None else 0, time.time_ns())
 
@@ -1085,6 +1094,7 @@ __all__ = [
     "WORKER",
     "Mining",
     "MiningPassResult",
+    "backfilling",
     "counts_as_try",
     "discover",
     "lease_name",
