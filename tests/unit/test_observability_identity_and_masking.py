@@ -201,16 +201,20 @@ def test_mcp_sets_span_identity_before_running_the_handler() -> None:
         "async def _handled_within_budget("
     )
     handler_at = body.index("result = await gates.handled(op, auth, call.target, input_obj")
-    # `_stamp_call_span`, defined between the two, stamps the admitted call's tenant.
+    # `_stamp_call_span`, defined between `_call_tool` and `_handled_within_budget`, stamps the
+    # admitted call's tenant.
     call_tool, stamp = body[:handler_at].split("\ndef _stamp_call_span(", 1)
     stamp = stamp.split("\nasync def _handled_within_budget(", 1)[0]
     assert "_stamp_call_span(call, input_obj)" in call_tool, (
         "_call_tool must set span identity BEFORE awaiting the handler, or the "
         "provider spans created inside it are unattributed"
     )
-    # A replay's span needs the tenant's tags for erasure.
-    assert call_tool.index("_stamp_call_span(call, input_obj)") < call_tool.index(
-        "await _idempotency_gate("
+    # A replay's span needs the tenant's tags for erasure; the first handler call comes after.
+    stamp_at = call_tool.index("_stamp_call_span(call, input_obj)")
+    assert (
+        stamp_at
+        < call_tool.index("await _idempotency_gate(")
+        < call_tool.index("await _handled_within_budget(")
     )
     assert "set_loom_attributes(" in stamp
     identity = stamp[stamp.index("_span_identity(") :]
