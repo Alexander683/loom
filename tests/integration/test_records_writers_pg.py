@@ -677,7 +677,7 @@ async def test_records_with_no_key_are_queried_from_clickhouse(stores: str, ch_c
 
 
 def _ch_record(org: str, rid: str, key: str, *, version: int, **over: Any) -> dict[str, Any]:
-    row = {
+    row: dict[str, Any] = {
         "record_id": rid,
         "org": org,
         "namespace": NS,
@@ -696,6 +696,7 @@ def _ch_record(org: str, rid: str, key: str, *, version: int, **over: Any) -> di
         "created_at": NOW,
         "updated_at": NOW,
         "tombstoned_at": None,
+        "reach_removed": [],
     }
     return row | over
 
@@ -731,7 +732,8 @@ def _only(org: str, page: Any) -> Any:
 
 
 async def _insert(ch_client: Any, table: str, rows: list[dict[str, Any]]) -> None:
-    columns = list(rows[0])
+    # Every row's columns: a row that lacks one fails rather than losing another's value.
+    columns = list(dict.fromkeys(c for r in rows for c in r))
     ids = ("record_id", "schema_id")
     data = [[UUID(r[c]) if c in ids else r[c] for c in columns] for r in rows]
     ch_client.insert(table, data, column_names=columns)

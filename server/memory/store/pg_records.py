@@ -1030,7 +1030,7 @@ async def scoped_heads(
 ) -> list[dict[str, Any]]:
     """The head of each (namespace, schema_name, memory_key) of `refs` that `label` admits,
     judged as a record write judges the head it folds onto: by its writer's memory row at
-    the key (`_WRITER_LABEL`), since a head holds no label column. Each comes with its
+    the key (`_WRITER_LABEL`), whatever label it was published with. Each comes with its
     record id, writer, JSON, the class it stores (`source_class`, '' for a head an older
     build wrote) and that row's removal entries (`reach_removed`). A key with none, or one
     Postgres cannot store, is absent."""

@@ -188,9 +188,9 @@ def _repairs(
     the record id of the head it would have (`pg_records.head_key`; None for none); and
     the heads it holds an active row of at their version whose label columns differ from
     their writer's row's (`Prior.label`), a version published before this build or before
-    that row took a removal, or from those the head stores as published
-    (`Prior.published`), which a restore of one store or an older build's repair leaves
-    apart. The repair checks each again under the key's lock."""
+    that row took a removal, or from those its close would carry (`Prior.published`),
+    which a restore of one store or an older build's repair leaves apart. The repair
+    checks each again under the key's lock."""
     shown = {str(r["record_id"]): r for r in active}
     stale = [
         (head, newest.get(head.record["record_id"], 0))
@@ -226,7 +226,6 @@ def _repairs(
 
 def _label_drifted(row: dict[str, Any], head: pg_records.Prior) -> bool:
     """Whether the projection's active row of `head` carries other label columns than its
-    writer's row (`Prior.label`) or than its close would (`Prior.published`, when read)."""
+    writer's row (`Prior.label`) or than its close would (`Prior.published`)."""
     shown = label_scope.carried(row)
-    held = [head.label] if head.published is None else [head.label, head.published]
-    return any(shown != label_scope.carried(label or {}) for label in held)
+    return any(shown != label_scope.carried(held or {}) for held in (head.label, head.published))

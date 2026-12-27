@@ -157,12 +157,12 @@ _LABEL = {
 
 def test_the_reconcile_relabels_a_head_the_projection_shows_with_other_label_columns() -> None:
     """A head the projection shows at the head's version with the defaults, as a version
-    published before this build carries them, while its writer's row carries a label: it
-    goes again at that version. One shown with its writer's label, or at an older version
-    (a publish still pending), sends nothing."""
-    drifted = pg_records.Prior(_row(1, "vendor:drifted", version=4), [], _LABEL)
-    equal = pg_records.Prior(_row(2, "vendor:equal", version=4), [], _LABEL)
-    pending = pg_records.Prior(_row(3, "vendor:pending", version=6), [], _LABEL)
+    published before this build carries them, while its writer's row carries a label, which
+    its close carries too: it goes again at that version. One shown with its writer's
+    label, or at an older version (a publish still pending), sends nothing."""
+    drifted = pg_records.Prior(_row(1, "vendor:drifted", version=4), [], _LABEL, _LABEL)
+    equal = pg_records.Prior(_row(2, "vendor:equal", version=4), [], _LABEL, _LABEL)
+    pending = pg_records.Prior(_row(3, "vendor:pending", version=6), [], _LABEL, _LABEL)
     heads = {("vendor", p.record["memory_key"]): p for p in (drifted, equal, pending)}
     active = [
         _row(1, "vendor:drifted", version=4),
@@ -178,15 +178,14 @@ def test_the_reconcile_relabels_a_head_that_stores_another_label_than_the_projec
     while the head stores another as published, as a restore of one store or an older
     build's repair leaves them: it goes again at that version, so the head stores the
     label shown. Fails when it is left, whose close would publish the label it stores,
-    which can lack a removal the version shows. One that stores the label shown, or whose
-    read takes no stored label, sends nothing."""
-    keys = ["vendor:apart", "vendor:stored", "vendor:unread"]
+    which can lack a removal the version shows. One that stores the label shown sends
+    nothing."""
+    keys = ["vendor:apart", "vendor:stored"]
     shown = [_row(n, key, version=4) for n, key in enumerate(keys, 1)]
     apart = pg_records.Prior(shown[0], [], _LABEL, {"reach_removed": []})
     stored = pg_records.Prior(shown[1], [], _LABEL, _LABEL)
-    unread = pg_records.Prior(shown[2], [], _LABEL)
     heads: dict[tuple[str, ...], pg_records.Prior] = {
-        ("vendor", p.record["memory_key"]): p for p in (apart, stored, unread)
+        ("vendor", p.record["memory_key"]): p for p in (apart, stored)
     }
     active = [row | _LABEL for row in shown]
     stale, closing, relabelled = records_boot._repairs(heads, active, {})
@@ -196,7 +195,7 @@ def test_the_reconcile_relabels_a_head_that_stores_another_label_than_the_projec
 async def test_a_dry_run_counts_a_relabelled_head_among_the_heads_to_send(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    head = pg_records.Prior(_row(1, version=4), [], _LABEL)
+    head = pg_records.Prior(_row(1, version=4), [], _LABEL, _LABEL)
 
     async def open_steps(names: list[str]) -> list[str]:
         return []
