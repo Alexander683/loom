@@ -462,3 +462,32 @@ def test_a_local_base_can_supply_an_attribute_hook():
 def test_a_slice_trace_requires_the_indexed_call_in_the_forward_direction():
     for links in ((), ((0, 0, 1, 0),), ((1, 1, 0, 0),)):
         _check(_NUMBER, _SWITCH, (), links=links)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "setattr(Number, 'shorten', lambda self: self)",
+        "Number.__dict__['shorten'] = replacement",
+        "delattr(Number, 'shorten')",
+        "setattr(Number, '__getattribute__', trap)",
+    ],
+)
+def test_the_importing_module_cannot_replace_the_trim_method(change):
+    text = _NUMBER[_FILES[0]] + change + "\n"
+    _check(_NUMBER | {_FILES[0]: text}, _SWITCH, (), links=_EDGE)
+
+
+@pytest.mark.parametrize(
+    "field,expected",
+    [
+        ("_series: tuple[int, ...]", _FILES),
+        ("_series = property(get_values, append_zero)", ()),
+        ("_series: tuple = property(get_values, append_zero)", ()),
+        ("_series: tuple\n    _series = property(get_values, append_zero)", ()),
+    ],
+)
+def test_plain_storage_is_required_even_with_an_inherited_type_hint(field, expected):
+    base = f"class Base:\n    {field}\n"
+    text = base + _NUMBER[_FILES[1]].replace("class Number:", "class Number(Base):")
+    _check(_NUMBER | {_FILES[1]: text}, _SWITCH, expected, links=((0, 0, 1, 2),))

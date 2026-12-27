@@ -207,10 +207,10 @@ def _copy(steps: list[ast.stmt], owner: str, field: str, items: str, end: str) -
     return found
 
 
-def _retained_field(fn: ast.FunctionDef, cls: ast.ClassDef) -> bytes:
+def _retained_field(fn: ast.FunctionDef, cls: ast.ClassDef) -> str:
     """Identify which collection the loop trims without keeping the source."""
     if _params(fn) != ("self",):
-        return b""
+        return ""
     owner = cls.name
     match _body(fn):
         case [
@@ -224,8 +224,24 @@ def _retained_field(fn: ast.FunctionDef, cls: ast.ClassDef) -> bytes:
                 if names[fn.name] == 1 and not any(
                     names[h] for h in ("__getattribute__", "__setattr__", "__new__")
                 ):
-                    return _key(field.lstrip("_"))
-    return b""
+                    return field
+    return ""
+
+
+def _may_replace(tree: ast.Module, method: str) -> bool:
+    # Either module can replace the method on its class or on an instance.
+    return not _writes(tree).isdisjoint(
+        {
+            method,
+            "*",
+            "__dict__",
+            "__str__",
+            "__getattribute__",
+            "__setattr__",
+            "__new__",
+            "__bases__",
+        }
+    )
 
 
 class TailIndex:
@@ -255,6 +271,7 @@ class TailIndex:
                 names[row.name] != 1
                 or names[owner] != 1
                 or any(names[k] for k in ("*", "isinstance", "str", method))
+                or _may_replace(tree, method)
             ):
                 return
             # Only a direct import identifies the type of the string conversion.
@@ -270,7 +287,7 @@ class TailIndex:
                     self._targets[row] = f"{package}.{statement.module}::{owner}::{method}"
             return
         if row.qualified != f"{module}::{cls.name}::{row.name}" or not (
-            marker := _retained_field(node, cls)
+            field := _retained_field(node, cls)
         ):
             return
         classes = self._owners.get(cls.name, ())
@@ -282,18 +299,15 @@ class TailIndex:
             return
         if (classes[0].start, classes[0].end) != (cls.lineno, cls.end_lineno):
             return
-        # A direct instance assignment can hide the very method named by the edge.
-        if not _writes(tree).isdisjoint(
-            {row.name, "*", "__dict__", "__str__", "__getattribute__", "__setattr__", "__new__"}
-        ):
+        if _may_replace(tree, row.name):
             return
         names = _bindings(tree)
         if (
             names[cls.name] == 1
             and not any(names[k] for k in ("*", "len", row.name))
-            and _plain_fields(tree, cls.name, set(), names)
+            and _plain_fields(tree, cls.name, {field}, names)
         ):
-            self._fields[row] = marker
+            self._fields[row] = _key(field.lstrip("_"))
 
     def field(self, caller: _Declaration, target: _Declaration) -> bytes:
         if self._targets.get(caller) != target.qualified:
