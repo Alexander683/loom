@@ -791,17 +791,18 @@ async def _draw(
     """Up to `want` new samples, stored unlabelled, each above the version of a retired
     sample of its link in `retired`: live links of the version not drawn yet, each the
     caller may read and with the match that asserts it in its owner's text now. A round
-    opens one arm for each sample still wanted, from the starts with links left in turn:
-    the first round from the start whose place is the number of samples the version
-    holds, each later one past the last arm of the round before, so successive draws
-    spread their samples over every start before one gives a second. An arm keeps its
-    share of the samples still wanted a round, one while the starts with links left
-    outnumber them, and stops at the last; each link it examines before that moves it
-    past the link, left out (an owner or end the caller cannot read, an end Loom does not
-    store, a match no longer in the text). The rounds run until `want` are kept, the arms
-    run out or DRAW_ROUNDS have read, and the next call within the hour from the first
-    draw reads on from there. The arms move once the samples kept are stored, so a failed
-    insert leaves them where they were."""
+    opens an arm at each start with links left in turn, no more than the samples still
+    wanted: the first round from the start whose place is the number of samples the
+    version holds, each later one past the last arm of the round before, so successive
+    draws spread their samples over every start before one gives a second. An arm keeps
+    its share of the samples still wanted a round, one while the starts with links left
+    are at least as many, and stops at the last; every arm reads PER_START links for each
+    sample of the round's largest share. Each link an arm examines before its last sample
+    moves it past the link, left out (an owner or end the caller cannot read, an end Loom
+    does not store, a match no longer in the text). The rounds run until `want` are kept,
+    the arms run out or DRAW_ROUNDS have read, and the next call within the hour from the
+    first draw reads on from there. The arms move once the samples kept are stored, so a
+    failed insert leaves them where they were."""
     org, owner_namespace, asserter = cut.src.org, cut.owner_namespace, cut.asserter
     starts = await _draw_starts(cut.src, owner_namespace, tag)
     arms_key = (org, owner_namespace, asserter)
