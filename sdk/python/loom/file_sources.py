@@ -31,6 +31,7 @@ from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
+from loom.file_intervals import interval_request, interval_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_lookups import lookup_request, lookup_sites
@@ -633,6 +634,7 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         or absence_request(catalog, query) is not None
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
+        or (all(p.endswith(".py") for p in paths) and interval_request(catalog, query) is not None)
         or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
         or can_check_predicate(query, catalog)
         or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
@@ -935,6 +937,7 @@ def source_catalog(
         _copies=MappingProxyType(returned_copies(python_files, names, trees)),
         _delegated=MappingProxyType(error_operations(catalog, scripts, _digest)),
         _queries=MappingProxyType(query_sites(catalog, scripts, go, _digest)),
+        _intervals=MappingProxyType(interval_sites(catalog, python_files, trees)),
         _limits=_limit_terms(catalog, verified),
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
         _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo)),
@@ -1184,6 +1187,7 @@ class SourceCatalog:
     _headers: Mapping[bytes, HeaderSite] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _fallbacks: tuple[Fallback, ...] = field(repr=False)
+    _intervals: Mapping[bytes, str] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
     _script_errors: tuple[ScriptError, ...] = field(repr=False)
@@ -1500,6 +1504,9 @@ class SourceCatalog:
             return omitted
         if self._interfaces and (default := default_request(query, self.catalog)):
             return _locations(query, default_paths(default, self._interfaces))
+        if self._intervals and (range_key := interval_request(self.catalog, query)):
+            selected = self._intervals.get(range_key)
+            return _locations(query, (selected,)) if selected else ()
         if self._limits and (limit := _limit_request(self.catalog, query)):
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
@@ -1546,6 +1553,11 @@ class SourceCatalog:
             ):
                 return ()
             return _locations(query, (chosen,))
+        return self._rank_sources(query)
+
+    def _rank_sources(self, query: str) -> tuple[str, ...]:
+        """Rank source terms, then check declaration links if no file stands out."""
+        paths: tuple[str, ...] = ()
         if request := _source_query(query, self.catalog):
             paths = self._single(query, request)
         # A comment cannot break a tie between two Go walks. Keep other languages' answers.
