@@ -22899,7 +22899,7 @@ in ClickHouse as before.
      not check this rule: it runs every build with its workers off, so no `ivf` build of
      N begins beside N-1.
 
-932. **A record row names its schema, and over MCP a person with no basis is fenced on a
+939. **A record row names its schema, and over MCP a person with no basis is fenced on a
      decision's record alone** (no migration, nothing stored): nothing is gated. N's
      `memory.record.query` and `memory.record.history` serve `schema_name` on each row,
      and N fences a record's people field that names no basis (`decision_maker`,
