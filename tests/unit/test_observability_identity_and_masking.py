@@ -201,10 +201,12 @@ def test_mcp_sets_span_identity_before_running_the_handler() -> None:
         "async def _handled_within_budget("
     )
     handler_at = body.index("result = await gates.handled(op, auth, call.target, input_obj")
-    before = body[:handler_at]
-    assert "set_loom_attributes(" in before, (
+    # `_stamp_span_identity`, defined between the two, stamps the admitted call's tenant.
+    call_tool, stamp = body[:handler_at].split("\ndef _stamp_span_identity(", 1)
+    assert "_stamp_span_identity(call, input_obj)" in call_tool, (
         "_call_tool must set span identity BEFORE awaiting the handler, or the "
         "provider spans created inside it are unattributed"
     )
-    identity = before[before.index("_span_identity(") :]
-    assert "org=rl_org," in identity and "namespace=rl_ns" in identity
+    assert "set_loom_attributes(" in stamp
+    identity = stamp[stamp.index("_span_identity(") :]
+    assert "org=call.rl_org," in identity and "namespace=call.rl_ns" in identity
