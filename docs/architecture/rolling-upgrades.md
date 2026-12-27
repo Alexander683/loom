@@ -19939,25 +19939,23 @@ in ClickHouse as before.
      N reads the classes and attestation from columns both builds' schema holds:
      `source_url` of `loom.memory_chunks` in the statements that already read each chunk,
      and `source_class` and `verified` of `loom.memory_embeddings`. Only the chunk leg of
-     `memory.search` reads its chunks' parent rows elsewhere under the Postgres
-     authority: from the heads `pg_memory.parent_heads` reads, where on ClickHouse it
-     reads them in the date join it already runs. The observation leg's statement and the
-     read of a set chunk's row (`pool._set_chunk_rows`) read `loom.memory_embeddings`
-     under both authorities. `memory.ask`'s chunk reads and `memory.get` of a `chunk:`
-     key read only the parents' classes, from `loom.memory_embeddings` under both
-     authorities, in one keyed read over the chunks they took
-     (`lookups.with_parent_classes`). A digest's attestation comes from the source heads
-     its text is already checked against. N stores nothing, so a rollback needs no step.
-     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_ask.py`,
-     `tests/unit/test_set_chunk_rows_sql.py`, `tests/unit/test_chunk_leg_pg_heads.py`,
+     `memory.search` reads its chunks' parent rows elsewhere under the Postgres authority:
+     from the heads `pg_memory.parent_heads` reads, where on ClickHouse it reads them in the
+     date join it already runs. The observation leg's statement and the read of a set
+     chunk's row (`pool.read_set_rows`) read `loom.memory_embeddings` under both
+     authorities. `memory.ask`'s chunk reads and `memory.get` of a `chunk:` key read only
+     the parents' classes, from `loom.memory_embeddings` under both authorities, in one
+     keyed read over the chunks they took (`lookups.with_parent_classes`). A digest's
+     attestation comes from the source heads its text is already checked against. N stores
+     nothing, so a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_memory_ask.py`, `tests/unit/test_set_chunk_rows_sql.py`,
+     `tests/unit/test_chunk_leg_pg_heads.py`,
      `tests/unit/test_chunk_hits_resolve_to_parent.py`,
-     `tests/unit/test_identifier_injection_reads.py`,
-     `tests/unit/test_summary_sources.py`,
-     `tests/unit/test_current_state_observation.py`,
-     `tests/unit/test_fold_set_chunks.py`,
+     `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_summary_sources.py`,
+     `tests/unit/test_current_state_observation.py`, `tests/unit/test_fold_set_chunks.py`,
      `tests/unit/test_ask_pool_holds_out_untrusted_rows.py`,
-     `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
-     side; the mixed-version gate does not check this rule.
+     `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's side;
+     the mixed-version gate does not check this rule.
 
 824. **A lesson on a symbol names `imported` for a memory that names no class** (no
      migration; no wire field added or removed). On the lessons of a definition
@@ -20911,15 +20909,20 @@ in ClickHouse as before.
      for the same mark, so before it `knowledge.source.list` and
      `knowledge.source.inspect` answer with an empty `last_good_pass`, and their
      `progress` and the catalogue's carry no rate. The listing progress lives in the
-     sync state (`listing`, `turn_started_at`, `turn_estimate`, `listed_items`, and a
-     Slack channel entry's `walk_documents`); N-1 copies keys it does not know when it
-     rewrites a state and never advances them, so while both builds run the progress
-     counts the turns N runs, and a worker turn N-1 claimed that lapses is dated by the
-     last turn N claimed. A source synced before N keeps no listing, and shows none
-     until a turn on N lists it from its start: a turn that lists only what changed
-     since begins none. A Slack channel walk N-1 starts keeps the count of the walk
-     before it, which N's turns of that walk add to until the channel's next walk starts
-     on N. A native turn on N dates the end of a complete full listing in the sync
+     sync state (`listing`, `counts_turn`, `turn_started_at`, `turn_estimate`,
+     `listed_items`, and a Slack channel entry's `walk_documents`); N-1 copies keys it
+     does not know when it rewrites a state and never advances them, so while both builds
+     run the progress counts the turns N runs. A worker turn's commit on N names the turn
+     in `counts_turn` and dates it by the turn's own claim, which its lease holds. N-1's
+     commits leave `counts_turn` naming an earlier turn, so N never takes their counts
+     for that turn's own: a worker turn whose commits all land on N-1 never shows as
+     running, folds nothing in at its lapse and leaves no pass record. A source synced
+     before N keeps no listing, and shows none until a turn on N lists it from its start:
+     a turn that lists only what changed since begins none, and a GitHub source or a
+     Linear team or workspace source lists from its start only at its first turn, so one
+     synced before N shows none. A Slack channel walk N-1 starts keeps the count of the
+     walk before it, which N's turns of that walk add to until the channel's next walk
+     starts on N. A native turn on N dates the end of a complete full listing in the sync
      state's `last_full_at`, which N-1 keeps and never moves: while both builds run, a
      source shows the last complete listing a turn on N ended, and none before one has.
      N-1 rewrites a mirrored source's namespace row without `last_full_at` and

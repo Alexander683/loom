@@ -340,6 +340,22 @@ the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
 
+When the SDK has its `scip` extra, a Java source catalog can answer
+“Where does the encoder escape Unicode em dash and copyright sign?”
+by looking up both character names. The client checks the Java syntax
+for a comparison, the matching escape string and a write of the same
+value. Both characters must occur in one branch chain. A mode in the
+question must select the lookup table in that chain. Without the Java
+parser this check supplies no suggestion.
+
+For Python classes with the same name, `include_links=True` lets the
+source index check a constructor call across files. For example, “Where
+does `GroupCode` insert its default check before custom rules, and why
+can the suffix `~pilot` skip the regular expression?” asks for two
+locations. The client checks the import, insertion at index zero, literal
+exception and guarded pattern match. Inspect both files to confirm how
+the application uses the check.
+
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided
