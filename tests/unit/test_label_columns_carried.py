@@ -679,6 +679,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
         "identity_agent": "a",
         "record_json": '{"outcome": "Blue-green"}',
         "version": 2,
+        "valid_at": NOW,
         "created_at": NOW,
         "updated_at": NOW,
         "source_class": "derived",
@@ -693,7 +694,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     assert closed["source_class"] == "derived"
     assert _labels(closed) == LABEL
 
-    again = record_rewrites.Restamp('{"outcome": "Canary"}', "active", None, None)
+    again = record_rewrites.Restamp('{"outcome": "Canary"}', "active", None, None, NOW)
     landed = await record_rewrites.restamp(
         *key, {_RECORD: again}, {_RECORD: 3}, version=4, now=NOW, whole=True, ch=kept
     )
@@ -718,6 +719,7 @@ async def test_a_record_restamp_writes_its_field_rows_with_the_records_label(
         "status": "active",
         "version": 2,
         "record_json": json.dumps({"outcome": "Blue-green"}),
+        "valid_at": NOW,
         "valid_to": None,
         "tombstoned_at": None,
         **LABEL,
