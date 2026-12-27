@@ -1394,10 +1394,10 @@ that names the function the leg enters at and how its rows are labelled:
   belongs to another writer, since reads judge the new record by its own writer's row,
   and quotes the head in no conflict row when either row carries a label. The record
   and its field rows it publishes to ClickHouse carry the label of the decision's row,
-  and the head's closed version the label the head was published with (a head that
-  stores none: its writer's row's at the close,
-  [every rewrite carries them](#every-rewrite-carries-them)), so the record history and
-  the record query leave a version out as on ClickHouse. A decision the
+  and the head's closed version the label the head was published with, so the record
+  history and the record query leave a version out as on ClickHouse; a head that stores
+  none closes with its writer's row's label at the close
+  ([every rewrite carries them](#every-rewrite-carries-them)). A decision the
   document still states is revised, the next time the document is mined, when its row
   lacks one of those removals. The source sync does not mine a document again for this
   alone: on a document unchanged since, `loom decisions extract` revises its decisions. A
@@ -3056,14 +3056,16 @@ they copy, and a close of a head that stores none takes its writer's row's at th
 authority that row's removals, on every record a write stores at a key), and the
 declassification rewrites the row alone: under the Postgres authority it rewrites
 `memory_current`, so a read of the record's head, which judges the head by that row,
-serves the record, while `memory.record.query` and
-`memory.record.history` leave its published versions out until the record is written
-again or a `loom reconcile` over its key sends its head again with the row's label. The
-record stays hidden, never served sooner than its row. The other labelled tables keep
-the label columns of the head they are built from, so no selection finds a labelled row
-there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
-[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
-alone, so it would serve the row to readers its items refuse.
+serves the record, while `memory.record.query` and `memory.record.history` leave its
+published versions out. A later write publishes a new version the row's label serves
+while the earlier versions stay out (a head that stores none closes with the row's
+label, so that close is served too), and a `loom reconcile` over its key sends its head
+again with the row's label. The record stays hidden, never served sooner than its row.
+The other labelled tables keep the label columns of the head they are built from, so no
+selection finds a labelled row there (`server/memory/store/declassify.py`,
+`NOT_REWRITTEN`). A row whose label carries [per-item entries](#per-item-entries) is
+never selected: a narrowed label holds entries alone, so it would serve the row to
+readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read

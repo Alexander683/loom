@@ -788,9 +788,9 @@ reads the head with the label of its writer's memory row at the key, as a read j
 and with the label the head stores: it folds onto a head the request is not served as onto
 none, records no conflict row over a head whose writer's row carries a label, keeps no
 value of such a head in another writer's record, which reads judge by that writer's row,
-and publishes the head's closed version with the label the head stores (a head that
-stores none: its writer's row's at the close), so the close reaches the readers its
-version reached ([labels](labels.md#every-rewrite-carries-them)).
+and publishes the head's closed version with the label the head stores, so the close
+reaches the readers its version reached; a head that stores none closes with its
+writer's row's label at the close ([labels](labels.md#every-rewrite-carries-them)).
 It reads its own writer's memory row at the key in the same transaction, and publishes the
 record and its field rows with that row's label, which the new head stores, whichever op
 writes the record, and writes no conflict row when that row carries one. A value the
