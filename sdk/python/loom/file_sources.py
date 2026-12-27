@@ -34,6 +34,7 @@ from loom.file_links import Link
 from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
 from loom.file_ordering import OrderSite, observed_tie, order_operands, order_request, reports_tie
+from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
 from loom.file_query_values import query_request, query_sites
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
@@ -624,6 +625,7 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
         or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
+        or can_check_predicate(query, catalog)
         or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
         or query_request(query, catalog, cold=True) is not None
         or (_slice_query(query) is not None and all(p.endswith(".go") for p in paths))
@@ -931,6 +933,7 @@ def source_catalog(
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
         _diagnostics=MappingProxyType(diagnostic_sites(catalog, rust, _digest)),
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
+        _predicates=MappingProxyType(predicate_sites(catalog, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
     )
 
@@ -1159,6 +1162,7 @@ class SourceCatalog:
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
     _handoffs: tuple[Handoff, ...] = field(repr=False)
+    _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
@@ -1461,6 +1465,8 @@ class SourceCatalog:
             and (selection := overflow_paths(query, self._overflows, _digest)) is not None
         ):
             return selection
+        if self._predicates and (guard := predicate_paths(query, self._predicates, _digest)):
+            return guard
         if self._omitted and (omitted := omission_paths(query, self._omitted, _digest)):
             return omitted
         if self._interfaces and (default := default_request(query, self.catalog)):
