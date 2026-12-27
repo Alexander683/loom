@@ -126,8 +126,12 @@ partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
 
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
-A search suggestion needs a fresh, low-risk preview, a common revision and
-both lexical and vector support for each proposed file. The leading source
+A search suggestion needs a fresh, low-risk preview and a common revision.
+For an explicit question such as `Where is factory.readFrame implemented?`,
+a single exact symbol can supply the path. An implementation question also
+needs a matching nested function opening in the script. The caller still
+gets the preview. Ordinary topic searches rely on both lexical and vector
+support for each proposed file. The leading source
 file can match a word by its file name, plural or prefix. A competing
 file or directory name can rule that out. Several names in the question
 can point to distinct owners in the index. A question naming one declaration
@@ -244,6 +248,12 @@ endpoint, matching words at the other end and a link between the two.
 For example, a question can name `send_batch` and describe the packet
 encoder it calls. If several pairs match, use live search. The extra
 read and response bytes apply only when you ask for links.
+
+In a JavaScript or TypeScript listing, the same option can also locate a
+nested function by its enclosing name. For example, if `factory` declares
+`readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.
+The helper does not become a global definition of `readFrame`. A competing
+address or incomplete scope list leaves the choice to live search.
 
 Each local lookup uses the original snapshot and makes no request. A
 same-commit repair, erasure or change to access can make that snapshot
@@ -364,6 +374,14 @@ Use links as leads. A missing link does not rule out a dependency.
 Loom skips test files and uncertain owners. It can omit all links when
 the graph is unavailable, the reply would exceed its budget or the
 bounded read runs out of time. Declarations can still be available.
+
+A file can also carry `local_functions`. Its `total` counts nested functions
+across this reply. Its `spans` list belongs to this file. Each entry gives
+the zero-based enclosing declaration, the relative name and the inclusive
+first and last line, counted from one. For example, `[0, "open::readFrame", 8, 13]`
+names a helper in the `open` method under declaration 0. Only use a set whose
+totals agree and match the number of entries. These spans do not occupy
+declaration positions or identify call targets.
 
 ## Inspect Python methods in a checkout
 
