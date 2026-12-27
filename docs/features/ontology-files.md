@@ -293,6 +293,41 @@ On the list, a term's row says where a file or a starter last set the term (**Ap
 - **The base** of every plan is the file at the commit Loom last applied (`loom ontology applied --source <repository>:<path>`), never the branch's previous commit. A failed apply writes nothing, so Loom keeps the earlier commit and the next push plans the failed commit's changes again. The run that applies a commit reads the resolution lines of every commit since the one Loom holds, and a pull request's plan reads them too, before its body's, so it resolves what merging would apply.
 - **After a failed push**, **Run workflow** with `take_file` or `keep_loom` resolves the conflicts against the same base; the failed job's comment prints the `gh workflow run` command that names every conflict.
 
+## From a SKOS taxonomy
+
+Loom reads no SKOS or RDF. A team that keeps a taxonomy in SKOS maps the concepts its agents need into a `loom-ontology/1` file on its own machine and applies that file through the plan, so the review step stays. This script, with [rdflib](https://rdflib.readthedocs.io/) installed, prints one entity type per `skos:Concept`: the name from `skos:prefLabel` in snake case, `aliases` from `skos:altLabel`, `description` from `skos:definition`, and `parent_type` from `skos:broader` when the concept has exactly one broader concept in the file.
+
+```python
+import json, re, sys
+from rdflib import Graph
+from rdflib.namespace import RDF, SKOS
+
+g = Graph().parse(sys.argv[1])  # Turtle, RDF/XML or JSON-LD
+name = {c: re.sub(r"\W+", "_", str(label).lower()).strip("_")
+        for c in g.subjects(RDF.type, SKOS.Concept)
+        if (label := g.value(c, SKOS.prefLabel)) is not None}
+terms = []
+for concept, term_name in sorted(name.items(), key=lambda item: item[1]):
+    term = {"kind": "entity_type", "name": term_name}
+    parents = [name[p] for p in g.objects(concept, SKOS.broader) if p in name]
+    if len(parents) == 1:  # parent_type is one subclass parent
+        term["parent_type"] = parents[0]
+    if aliases := sorted({str(a) for a in g.objects(concept, SKOS.altLabel)}):
+        term["aliases"] = aliases
+    if definition := g.value(concept, SKOS.definition):
+        term["description"] = str(definition)
+    terms.append(term)
+json.dump({"format": "loom-ontology/1", "terms": terms}, sys.stdout, indent=2)
+```
+
+```bash
+python skos_to_loom.py taxonomy.ttl > ontology.json
+loom ontology apply ontology.json            # the plan; nothing is written
+loom ontology apply ontology.json --apply
+```
+
+Cut the file down to the types agents name before the plan: extraction offers 20 types per input, and a scheme often holds hundreds of concepts, many of them topics or instances rather than types. A concept with several broader concepts gets no parent type, since `skos:broader` may be partitive or multiple where `parent_type` is one subclass parent. The plan refuses, on its row, a type with more than three parent types above it; two concepts whose labels give one name make the file list that name twice, and the plan refuses the whole file.
+
 ## Where to use it
 
 - `namespace.export_ontology` ([reference](../reference/operations/namespace.md#namespaceexport_ontology)): in the dashboard, Settings → Structure → **More** → **Export vocabulary**; `loom ontology export`; the SDKs' generated `export_ontology` (Python) and `exportOntology` (TypeScript) methods; over MCP, through `loom_op`.
