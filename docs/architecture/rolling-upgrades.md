@@ -24179,7 +24179,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_namespace_validate.py` check N's side; the mixed-version gate does not
      check this rule.
 
-978. **Under the Postgres authority a record head stores the label its version was
+979. **Under the Postgres authority a record head stores the label its version was
      published with, and its close publishes that label** (Postgres migration
      `188_record_published_label.sql`: the nullable `jsonb` column `published_label` of
      `loom.records`, no default; [labels](labels.md#every-rewrite-carries-them)). N's
