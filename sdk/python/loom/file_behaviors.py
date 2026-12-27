@@ -43,6 +43,7 @@ class Behavior(NamedTuple):
     report: _Words
     ask: _Words
     snapshot: bool = False
+    snapshot_only: bool = False
 
 
 class _Branch(NamedTuple):
@@ -140,10 +141,17 @@ def behavior_request(
     if len(candidates) < 2 or not _available(catalog):
         return None
     words = request[0] | request[1]
-    needed = 1 if request[2] else 2
-    if not any(len(words.intersection(terms(name))) >= needed for name in catalog._owners):
-        return None
-    return Behavior(candidates, *request)
+    if any(len(words.intersection(terms(name))) >= 2 for name in catalog._owners):
+        return Behavior(candidates, *request)
+    # A nested reader and its collection need not have their own declarations.
+    # In that case only a verified snapshot can resolve this lookup.
+    if (
+        request[2]
+        and all(p.endswith(".ts") for p in paths)
+        and any(request[1].intersection(terms(name)) for name in catalog._owners)
+    ):
+        return Behavior(candidates, *request, snapshot_only=True)
+    return None
 
 
 def _available(catalog: FileCatalog) -> Parser | None:
@@ -319,6 +327,8 @@ def _supports(site: Branch, request: Behavior) -> bool:
             and bool((site.owner - site.collection) & request.ask)
             and bool((site.action - site.collection - site.owner) & request.ask)
         )
+    if request.snapshot_only:
+        return False
     report, ask = request.report, request.ask
     only_report, only_ask = report - ask, ask - report
     if site.words.isdisjoint(only_report) or site.words.isdisjoint(only_ask):

@@ -126,6 +126,13 @@ async def test_the_same_snapshot_is_copied_mutated_and_invoked(direct):
         ("function flush()", "function flush(activeHandlers)"),
         ("function separate()", "function separate(newHandlers)"),
         ("newHandlers.delete", "activeHandlers.delete"),
+        ("function cancel() {", "function cancel() { newHandlers.delete(id);"),
+        ("function cancel() {", "function cancel() { id += 1;"),
+        ("function cancel() {", "function cancel() { activeHandlers.clear();"),
+        (
+            "function register(id, handler) {",
+            "function register(id, handler) { newHandlers.clear();",
+        ),
         ("new Map()", "newMap()"),
         ("makeQueue()", "makeQueue(Map)"),
         ("newHandlers.delete(id)", "newHandlers.delete(another)"),
@@ -148,5 +155,17 @@ async def test_comments_unrelated_collections_and_shadowed_inputs_do_not_count(o
 
 
 async def test_a_different_requested_operation_is_not_a_snapshot():
-    for verb in ["persist", "encrypt"]:
+    for verb in [
+        "persist",
+        "encrypt",
+        "restore a snapshot of",
+        "log a snapshot of",
+        "serialize a snapshot of",
+    ]:
         assert not await _check(_SOURCE, _QUERY.replace("isolate", verb))
+
+
+async def test_ordinary_function_cannot_use_a_snapshot_request_to_skip_the_owner_check():
+    assert not await _check(
+        "export function flush(handlers) { if (handlers.activeHandlers && queue.enabled) return logRemovedCallback(handlers) }\n"
+    )

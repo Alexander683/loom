@@ -22,9 +22,11 @@ def snapshot_question(report: str, request: str) -> bool:
             r"\b(?:remov(?:e[sd]?|ing)|unsubscrib(?:e[sd]?|ing)|cancel(?:led|s)?)\b", report, re.I
         )
         and re.search(r"\b(?:still|yet|continues?|anyway)\b", report, re.I)
-        and re.search(r"\b(?:snapshot|isolate|separate|copy|freeze|protect)s?\b", request, re.I)
-        and not re.search(
-            r"\b(?:and|or|persist|encrypt|write|read|schedule|defer|async|retry|prevent)\b",
+        and re.fullmatch(
+            r"where (?:does|can|will) (?:the |an? )?[a-z]+ "
+            r"(?:snapshot|isolate|separate|copy|freeze|protect) "
+            r"(?:the |its )?[a-z]+ [a-z]+(?: (?:list|collection|set|map))?"
+            r"(?: from (?:changes|mutations|updates))? (?:during|on|at) (?:an? |the )?[a-z]+",
             request,
             re.I,
         )
@@ -93,6 +95,16 @@ def _invokes(steps: list[Node], src: str, dest: str) -> bool:
     return False
 
 
+def _untouched(steps: list[Node], names: set[str]) -> bool:
+    pending = steps.copy()
+    while pending:
+        node = pending.pop()
+        if node.type == "identifier" and _text(node) in names:
+            return False
+        pending.extend(node.named_children)
+    return True
+
+
 def _subscription(fn: Node, guard: str, src: str, dest: str) -> bool:
     steps = _steps(fn)
     params = fn.child_by_field_name("parameters")
@@ -121,6 +133,7 @@ def _subscription(fn: Node, guard: str, src: str, dest: str) -> bool:
     cancel = steps[-1].named_children[0]
     if (
         _expr(first) != guard + "()"
+        or not _untouched(steps[: steps.index(first)], {key, src, dest, guard})
         or cancel.type not in ("function_expression", "arrow_function")
         or _text(cancel.child_by_field_name("parameters")).strip() != "()"
         or _shadowed(cancel, {key})
@@ -132,6 +145,7 @@ def _subscription(fn: Node, guard: str, src: str, dest: str) -> bool:
     return (
         len(tail) >= 2
         and _expr(tail[-2]) == guard + "()"
+        and _untouched(tail[:-2], {key, src, dest, guard})
         and _expr(tail[-1]) == f"{dest}.delete({key})"
         and not any(s.type in ("return_statement", "throw_statement") for s in tail[:-2])
     )
