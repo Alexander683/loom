@@ -742,9 +742,10 @@ async def write_record(
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
     and both flags apply there alone. A Postgres head holds no label column: its reads
     judge a record by its writer's row (`pg_records`), so the write judges the head it
-    folds onto by that row too, and keeps no value of another writer's head that row
-    labels; `removals` is stored on ClickHouse alone, and leaves out the conflict rows in
-    both modes.
+    folds onto by that row too, keeps no value of another writer's head that row labels,
+    and publishes the head's closed version with that row's label; the record and its
+    field rows it publishes carry `removals`, which leaves out the conflict rows in both
+    modes.
     `retire_unless_live` retires the record in that transaction when its writer has no
     live row of the kind at the key, which the output's `_retired` says; the decision and
     kind record ops set it, since they write the record after their row. A send that fails
@@ -1007,7 +1008,8 @@ async def _write_in_postgres(
     fold, in Python, over the head only when the request is served it (`_served_head`)
     and keeping none of its values when it is another writer's whose row carries a label
     (`_foreign_label`), then the head replaced; a record with no key commits its rows
-    alone.
+    alone. The rows the commit owes ClickHouse carry their labels: the head's closed
+    version its writer's row's, the record and its field rows `removals`.
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -1061,7 +1063,9 @@ async def _write_in_postgres(
             now=now,
             source_class=fold.source_class,
         )
-        return pg_records.Written(row, rows, fold.conflict_rows, fold)
+        # The record and its field rows carry `removals`, as on ClickHouse.
+        label = {"reach_removed": list(removals)}
+        return pg_records.Written(row, rows, fold.conflict_rows, fold, label)
 
     retired = False
     with traced("records.commit"):
@@ -1107,7 +1111,8 @@ def _served_head(
     request's label `scope` leaves out, which the write supersedes unfolded."""
     if prior is None or scope is None:
         return None
-    held = prior.record
+    held, label = prior.record, prior.label or {}
+    # Of the label, the columns a read judges a row by: `derived_from_run` is none of them.
     head = ActiveRecord(
         held["record_id"],
         held["memory_id"],
@@ -1116,7 +1121,7 @@ def _served_head(
         namespace=held["namespace"],
         version=int(held["version"]),
         source_class=held["source_class"],
-        **(prior.label or {}),
+        **{c: v for c, v in label.items() if c in ActiveRecord._fields},
     )
     return head if label_scope.admits(head, scope) else None
 

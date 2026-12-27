@@ -59,6 +59,13 @@ _PAIRED_BY = ("incoming_record_id", "field_name")
 # the one it holds (an older build's restamp row), else ''.
 _CLASS = "source_class"
 _ENTRY_CLASSES = {"records": "record_classes", "conflicts": "conflict_classes"}
+# The label columns of a record's rows ride beside them too, one object for the entry
+# (`label`), and a decode gives every record row the four (`label_scope.HEAD_COLUMNS`) and
+# every field row the two (`DEPENDENT_COLUMNS`): those the row holds itself (a restamp's
+# row, copied whole from ClickHouse), else the entry's, else the defaults. A build that
+# predates the entry publishes the rows without them.
+_LABEL = "label"
+_ROW_LABELS = {"records": label_scope.HEAD_COLUMNS, "fields": label_scope.DEPENDENT_COLUMNS}
 
 
 class Head(NamedTuple):
@@ -102,12 +109,15 @@ def encode_payload(
     records: Iterable[Mapping[str, Any]],
     fields: Iterable[Mapping[str, Any]] = (),
     conflicts: Iterable[Mapping[str, Any]] = (),
+    labels: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """A `record.publish` job's payload: the `memory_records` rows a commit wrote (a
     superseded or retired version and the new record), the new record's field rows and
     its conflict rows, each value encoded for jsonb (text Postgres cannot store with
-    `pg.keep_text`, a float that is not finite and a time under their tags). A field or
-    conflict row naming a record that `records` does not hold is a ValueError."""
+    `pg.keep_text`, a float that is not finite and a time under their tags), and the label
+    columns of each record of `labels` (by record id) its rows and field rows carry, kept
+    only where it is not the defaults. A field or conflict row naming a record that
+    `records` does not hold, or a label of one, is a ValueError."""
     entries: dict[str, dict[str, Any]] = {}
     memories: dict[str, dict[str, dict[str, Any]]] = {}
     for row in records:
@@ -126,6 +136,9 @@ def encode_payload(
         held = _entry(entries, row["prior_record_id"], "conflict")
         _put_classed(incoming, "conflicts", rest)
         held.setdefault("priors", []).append(_encoded(prior))
+    for rid, label in (labels or {}).items():
+        if label and label_scope.is_labelled(label):
+            _entry(entries, rid, "label")[_LABEL] = _encoded(label_scope.carried(label))
     return {"memories": memories}
 
 
@@ -144,6 +157,16 @@ def _classed(entry: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
     for i, row in enumerate(rows):
         row[_CLASS] = classes[i] if i < len(classes) else str(row.get(_CLASS) or "")
     return rows
+
+
+def _labelled(
+    entry: Mapping[str, Any], key: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """`rows`, decoded from the entry's `key`, each with its label columns (`_ROW_LABELS`):
+    those it holds, else the entry's, else the defaults."""
+    label = _decoded(entry.get(_LABEL) or {})
+    columns = _ROW_LABELS[key]
+    return [r | label_scope.carried(label | r, columns) for r in rows]
 
 
 def _entry(entries: dict[str, dict[str, Any]], record_id: Any, kind: str) -> dict[str, Any]:
@@ -165,8 +188,8 @@ def decode_payload(
     for by_user in payload.get("memories", {}).values():
         for by_id in by_user.values():
             for entry in by_id.values():
-                records += _classed(entry, "records")
-                fields += [_decoded(r) for r in entry.get("fields", ())]
+                records += _labelled(entry, "records", _classed(entry, "records"))
+                fields += _labelled(entry, "fields", [_decoded(r) for r in entry.get("fields", ())])
                 halves += _classed(entry, "conflicts")
                 for prior in map(_decoded, entry.get("priors", ())):
                     priors[(str(prior["incoming_record_id"]), str(prior["field_name"]))] = prior
@@ -477,12 +500,14 @@ _LIVE_WRITER = (
     "$5::text AS user_id, $6::text AS session_id) r"
 )
 # The label fields of the memory head of head `r`'s writer at its key, as a record write
-# reads the head it replaces: a head holds no label column, so its record is read by that
-# row (`_served`).
+# reads the head it replaces and a retirement the heads it deletes: a head holds no label
+# column, so its record is read by that row (`_served`), and its closed version carries
+# that row's label.
 _WRITER_LABEL = (
     "LEFT JOIN LATERAL (SELECT m.row->'input_namespaces' AS input_namespaces, "
     "m.row->'reach_removed' AS reach_removed, "
-    "(m.row->>'label_set_id')::numeric AS label_set_id FROM loom.memory_current m "
+    "(m.row->>'label_set_id')::numeric AS label_set_id, "
+    "m.row->>'derived_from_run' AS derived_from_run FROM loom.memory_current m "
     "WHERE m.org = r.org AND m.namespace = r.namespace AND m.memory_key = r.memory_key "
     "AND m.agent = r.identity_agent AND m.user_id = r.user_id "
     "AND m.session_id = r.session_id) w ON true"
@@ -526,9 +551,9 @@ def _of_writer(schema_name: str, writer: Sequence[str]) -> tuple[str, list[str]]
 
 class Prior(NamedTuple):
     """The head a record write replaces, as it reads it under the key's lock: its row as
-    `memory_records` holds an active record, its field rows, and the label fields of its
-    writer's memory head at the key (`input_namespaces`, `label_set_id`, `reach_removed`),
-    which the head is read by (`_WRITER_LABEL`); None where the read takes none."""
+    `memory_records` holds an active record, its field rows, and the label columns of its
+    writer's memory head at the key (`label_scope.HEAD_COLUMNS`), which the head is read
+    by and its closed version carries (`_WRITER_LABEL`); None where the read takes none."""
 
     record: dict[str, Any]
     fields: list[dict[str, Any]]
@@ -537,13 +562,15 @@ class Prior(NamedTuple):
 
 class Written(NamedTuple):
     """What a record write builds: the new record's `memory_records` row, its
-    `memory_record_fields` rows and the conflict rows its fold found, and whatever else the
-    writer made, returned to it as it is."""
+    `memory_record_fields` rows and the conflict rows its fold found, whatever else the
+    writer made, returned to it as it is, and the label columns the record and its field
+    rows carry (None: the defaults)."""
 
     record: dict[str, Any]
     fields: list[dict[str, Any]]
     conflicts: list[dict[str, Any]]
     made: Any = None
+    label: Mapping[str, Any] | None = None
 
 
 def _record(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -556,12 +583,13 @@ def _record(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _writer_label(row: Mapping[str, Any]) -> dict[str, Any]:
-    """The label fields a head read with `_WRITER_LABEL` carries, the defaults for a writer
-    with no memory head at the key."""
+    """The label columns a head read with `_WRITER_LABEL` carries, the defaults for a
+    writer with no memory head at the key."""
     return {
         "input_namespaces": tuple(row["input_namespaces"] or ()),
         "label_set_id": int(row["label_set_id"] or 0),
         "reach_removed": tuple(row["reach_removed"] or ()),
+        "derived_from_run": str(row["derived_from_run"] or ""),
     }
 
 
@@ -836,10 +864,11 @@ async def write(
     the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
     with its field rows and its writer's label, call `build(prior, version)`, and replace
     the head. The rows owed to ClickHouse go in a `record.publish` job the writer holds and
-    sends. With `retire_unless_live`, a writer with no live row of the kind at the key gets
-    no head and the job carries the record retired too. Returns the job, what `build` made
-    and whether the record was retired; a lock wait past `pg_commit_lock_timeout_ms`
-    answers a retryable 503."""
+    sends: the head's superseded version with its writer's label, and the new record and
+    its field rows with the label `build` gave them. With `retire_unless_live`, a writer
+    with no live row of the kind at the key gets no head and the job carries the record
+    retired too. Returns the job, what `build` made and whether the record was retired; a
+    lock wait past `pg_commit_lock_timeout_ms` answers a retryable 503."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:
@@ -861,7 +890,9 @@ async def write(
                 prior = Prior(_record(head), [_field(f) for f in fields], _writer_label(head))
             written = build(prior, version)
             records = []
+            labels = {str(written.record["record_id"]): written.label}
             if prior is not None:
+                labels[str(prior.record["record_id"])] = prior.label
                 await conn.execute(_DELETE_HEAD, org, namespace, head["record_id"])
                 records.append(
                     close(
@@ -880,14 +911,15 @@ async def write(
                 await _put_head(conn, written.record, written.fields)
             else:
                 records.append(closed_now(written.record))
-            payload = encode_payload(records, written.fields, written.conflicts)
+            payload = encode_payload(records, written.fields, written.conflicts, labels)
             return await _held(conn, org, namespace, payload), written, not live
 
 
 async def write_anonymous(written: Written) -> jobs.Job:
     """A record written with no key: no head, lock or fold, only the held `record.publish`
     job of its rows, which nothing supersedes."""
-    payload = encode_payload([written.record], written.fields)
+    labels = {str(written.record["record_id"]): written.label}
+    payload = encode_payload([written.record], written.fields, labels=labels)
     async with pg.transaction() as conn:
         return await _held(conn, written.record["org"], written.record["namespace"], payload)
 
@@ -1139,14 +1171,15 @@ def _uuids(values: Iterable[str]) -> list[UUID]:
 
 def _delete_orphan_heads_sql(standing: bool) -> str:
     """The delete of each head of the keys $4 whose writer has no live row of kind $5 there
-    (with `standing`, no row that still stands: $6 its statuses), returning the head."""
+    (with `standing`, no row that still stands: $6 its statuses), returning the head with
+    its writer's label (`_WRITER_LABEL`)."""
     also = " AND coalesce(m.row->>'status', 'active') = ANY($6::text[])" if standing else ""
     live = _HEAD_WRITER_LIVE.format(kind="$5", also=also)
     returned = ", ".join(f"r.{c}::text AS {c}" if c in _IDS else f"r.{c}" for c in _HEAD)
     return (
-        "DELETE FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 "
+        "WITH gone AS (DELETE FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 "
         f"AND r.schema_name = $3 AND r.memory_key = ANY($4::text[]) AND NOT {live} "
-        f"RETURNING {returned}"
+        f"RETURNING {returned}) SELECT r.*, w.* FROM gone r {_WRITER_LABEL}"
     )
 
 
@@ -1163,9 +1196,9 @@ async def retire(
     """Retire the records of rows of `kind` at `keys` in one transaction: under the keys'
     record locks, delete each head whose writer has no live row of the kind at its key
     (with `status` `superseded`, no row that still stands), put the closed versions in a
-    held `record.publish` job, and run `then(conn)`. The test runs inside the delete, so a
-    writer whose row and record commit first keeps its record. Returns the job to send,
-    or None when no head went."""
+    held `record.publish` job, each with its writer's row's label, and run `then(conn)`.
+    The test runs inside the delete, so a writer whose row and record commit first keeps
+    its record. Returns the job to send, or None when no head went."""
     keys = sorted(set(_storable_only(keys)))  # Postgres holds no other key
     standing = status == "superseded"
     # A decision.record's supersede, or the publication of a deleted row.
@@ -1189,8 +1222,9 @@ async def retire(
                     *([list(LIVE_STATUSES)] if standing else []),
                 )
                 if gone:
-                    payload = encode_payload([closed_now(_record(g), status) for g in gone])
-                    job = await _held(conn, org, namespace, payload)
+                    closes = [closed_now(_record(g), status) for g in gone]
+                    labels = {g["record_id"]: _writer_label(g) for g in gone}
+                    job = await _held(conn, org, namespace, encode_payload(closes, labels=labels))
             if then is not None:
                 await then(conn)
     return job

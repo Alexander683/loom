@@ -766,7 +766,13 @@ row's and a conflict row's `source_class` sit beside the entry's rows (`record_c
 insert, which refuses rows of different columns, and a build that predates the column reads
 the rows alone and sends them without it, which reads as copied. Such a build's restamp
 copies ClickHouse's row whole, its class in it, which a decode keeps when no class sits
-beside the row.
+beside the row. A record's label columns sit beside its rows the same way, one object for
+the entry (`label`), stored only when it is not the defaults: the head a write supersedes
+or a retirement closes carries its writer's memory row's label, and the new record the
+write's removals. A decode gives every record row the four label columns and every field
+row the two, the row's own first (a restamp copies them with ClickHouse's row), then the
+entry's, then the defaults, so the rows of a batch share their columns whichever build
+enqueued each job; a build that predates the entry sends the rows without them.
 
 A record write commits under the key's record lock: it draws its version under the lock,
 reads the head it replaces (its writer's, for a requirement, hypothesis or experiment) with
@@ -774,10 +780,11 @@ its field rows, folds onto them and replaces the head, so concurrent writes of o
 leave one and close every other version in ClickHouse (`pg_records.write`). A head holds no
 label column, so the write reads it with the label of its writer's memory row at the key,
 as a read judges it: it folds onto a head the request is not served as onto none, records
-no conflict row over a head whose writer's row carries a label, and keeps no value of such
-a head in another writer's record, which reads judge by that writer's row. A value the
-record's columns cannot hold, a time outside 1970 to 2106 or a memory id that is no UUID, is
-refused at the wire in both modes, so no commit owes ClickHouse a row it would refuse. A
+no conflict row over a head whose writer's row carries a label, keeps no value of such a
+head in another writer's record, which reads judge by that writer's row, and publishes the
+head's closed version with that label. A value the record's columns cannot hold, a time
+outside 1970 to 2106 or a memory id that is no UUID, is refused at the wire in both modes,
+so no commit owes ClickHouse a row it would refuse. A
 user's or a namespace's erasure takes the record locks of each page of heads before it
 deletes them, so a write that read one of them commits first and the jobs step after it
 fences the write's job, which carries that head as the version it superseded. A write's job

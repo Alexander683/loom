@@ -22754,6 +22754,22 @@ in ClickHouse as before.
      `tests/unit/test_correction_plan.py` and `tests/unit/test_untrusted_fence.py` check
      N's side; the mixed-version gate does not check this rule.
 
+932. **Under the Postgres authority the record versions a write or a retirement publishes
+     carry their label columns** (no migration; a `record.publish` payload entry added).
+     N's record write publishes the closed version of the head it replaces with the label
+     of the head's writer's memory row at the key, and the new record and its field rows
+     with the write's removals; N's retirement publishes each closed version with its
+     writer's row's label. The label sits beside the rows of the record's entry (`label`),
+     not in them, so N-1 decodes the rows alone and sends them without it: a job N-1
+     publishes, its own or N's, lands with the defaults, as every version a Postgres
+     record write published before N, and `memory.record.history` and
+     `memory.record.query` serve such a version to a reader a removal of the writer's row
+     leaves out. N gives the rows of an N-1 job the defaults, or the label a restamped row
+     holds itself, so a batch's rows share their columns in either build. **Rollback**:
+     the versions N published keep their label columns, which N-1 reads; N-1's next write
+     of such a record publishes its versions without them. `tests/unit/test_pg_records.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

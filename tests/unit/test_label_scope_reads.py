@@ -976,8 +976,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a Postgres record write's read, under the key's record lock, of the head it replaces "
         "with its writer's label fields: it folds onto the head only when `admits` passes "
         "(`records._served_head`), restates over another writer's labelled head "
-        "(`records._foreign_label`), and quotes it in no conflict row when the row carries a "
-        "label"
+        "(`records._foreign_label`), quotes it in no conflict row when the row carries a "
+        "label, and publishes its closed version with them"
     ),
     "server.memory.store.records:key_heads": (
         "a finding's keyed head read: its record write decides on every row, and the links "

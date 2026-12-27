@@ -116,12 +116,18 @@ for `memory.set`, `memory.bulk_set` and a published revision alike
 (`rows.search_document_row`); documents (`STICKY_COLUMNS`); chunks from the document head
 they are cut from; set chunks from the memory row the write committed; record closes and
 restamps, with the restamped field rows; session briefs; report versions; and the
-working-memory blocks the first boot under the Postgres authority copies. A row with a new
-key takes the defaults, but a document written with `moved_from` takes the label of the
-document it replaces, which is in the same org and namespace. A build that knows the
-columns therefore keeps a label a later build wrote through its own appends, replacements
-and deletes. A working-memory write instead stores the label it computes, with its head's
-added when it keeps the head's text ([working memory](#working-memory)).
+working-memory blocks the first boot under the Postgres authority copies. Under the
+Postgres authority a record head holds no label column, so the closed version a record
+write publishes of the head it replaces, and the one a retirement publishes of each head
+it deletes, take the columns of the head's writer's memory row at the key, which every
+read of the head judges it by (`pg_records._WRITER_LABEL`). The closes the first boot's
+copy of the heads publishes, and the closes and heads `loom reconcile` sends, take the
+defaults. A row with a new key takes the defaults, but a document written with
+`moved_from` takes the label of the document it replaces, which is in the same org and
+namespace. A build that knows the columns therefore keeps a label a later build wrote
+through its own appends, replacements and deletes. A working-memory write instead stores
+the label it computes, with its head's added when it keeps the head's text
+([working memory](#working-memory)).
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -1278,8 +1284,10 @@ that names the function the leg enters at and how its rows are labelled:
   head it replaces by that row too. It folds onto the head only when the request is
   served the row, keeps none of the head's values when the row carries a label and
   belongs to another writer, since reads judge the new record by its own writer's row,
-  and quotes the head in no conflict row when the row carries a label. The record
-  history served from ClickHouse carries no removals. A decision the document still
+  and quotes the head in no conflict row when the row carries a label. The record and
+  its field rows it publishes to ClickHouse carry the removals, and the head's closed
+  version the label of the head's writer's row, so the record history and the record
+  query leave a version out as on ClickHouse. A decision the document still
   states is revised, the next time the document is mined, when its row lacks one of
   those removals. The source sync does not mine a document again for this alone: on a
   document unchanged since, `loom decisions extract` revises its decisions. A row the run
