@@ -1214,6 +1214,40 @@ async def test_a_write_whose_record_fails_is_served_once_and_its_run_marked(
     assert written == ["k1", "k2"] and said == [] and len(store.inserts) == 1
 
 
+@pytest.mark.usefixtures("transport")
+@pytest.mark.parametrize(
+    "name",
+    ["org.register_ontology", "namespace.set_inherited_ontology", "org.set_inherited_ontology"],
+)
+async def test_a_dry_run_of_a_write_whose_record_fails_is_refused_as_a_read(
+    store: _CH, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A dry run stores only its audit row and answers where the change reaches, so it is
+    a read: a writing bot whose record fails is refused, and so is a person whose marker
+    fails too, where the same call sent to write is served."""
+    said = _refusals(monkeypatch)
+
+    async def handler(input: Any) -> dict[str, Any]:
+        request_work.note_served("team")
+        return {"reach": {"namespaces": 1}}
+
+    op = dataclasses.replace(OPERATIONS_BY_NAME[name], handler=handler)
+    body = SimpleNamespace(org=ORG, namespace="team", dry_run=True)
+    store.fail_records = True
+    with pytest.raises(RunLabelUnavailableError):
+        await _handled(op, _bot(), body)
+    assert said == ["store_unavailable"] and store.inserts == []
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    store.fail_markers = True
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await _handled(op, _person(), body)
+    assert refused.value.extra["cause"] == "store"
+    body.dry_run = False
+    assert await _handled(op, _bot(), body) == {"reach": {"namespaces": 1}}
+    assert await _handled(op, _person(), body) == {"reach": {"namespaces": 1}}
+    assert said == ["store_unavailable", "store"] and store.inserts == []
+
+
 # The run instruments `_init_run_instruments` sets, restored after a test that makes its own.
 _RUN_INSTRUMENTS = (
     "_run_progress_parts",

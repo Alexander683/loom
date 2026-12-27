@@ -1300,7 +1300,8 @@ run read ([labelling a write from its run](#labelling-a-write-from-its-run)).
   counted by cause and by whether its run was marked
   ([`loom.run.reads_incomplete`](../operations/monitoring.md#watch), `outcome` `marked`
   or `unmarked`). Every other content call is a read here, an audited one
-  (`knowledge.synthesize`) and one above the viewer role (`erasure.export`) included.
+  (`knowledge.synthesize`), one above the viewer role (`erasure.export`) and a write's
+  dry run (`dry_run=true`, which makes none of the write's changes) included.
 - **Parent runs.** `run.begin` takes `parent_run`, the run this run continues: the reads
   its record holds count as this run's too. The parent must belong to the caller's run
   family (or be the run of a bot that names the caller as its companion writer), and it
