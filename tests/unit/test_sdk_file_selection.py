@@ -1648,6 +1648,8 @@ async def test_an_excluded_owner_is_not_a_second_target(clause: str) -> None:
         "After a timeout, find the writer code scheduling work and the loop draining the queue.",
         "Show me the writer and its retry logic which reopens the stream.",
         "Find the writer and the helper that closes it. This happens after a timeout.",
+        "Find the writer method that sends both headers and frames and the helper that releases the buffer.",
+        "Find the writer method that takes both data and a callback that checks it and the code that closes it.",
     ],
 )
 async def test_one_filename_cannot_locate_a_second_requested_operation(query: str) -> None:
@@ -1698,6 +1700,11 @@ async def test_finding_two_inputs_can_be_the_action_of_one_method(query: str) ->
         ("Two messages share a field. Find the helper that detects duplicate keys.", ()),
         ("Two messages share a field. Which module checks for duplicate keys?", ()),
         ("Given two messages, where are duplicate keys detected?", ()),
+        ("Given two messages, find the helper that detects duplicate keys.", ()),
+        (
+            "Two messages share a field. Find the helper that detects duplicate keys. This happens during import.",
+            (),
+        ),
         (
             "Two messages share a field. Where does the messages module check keys?",
             ("lib/messages.py",),
@@ -1719,6 +1726,24 @@ async def test_a_filename_can_name_the_reported_input_without_naming_the_owner(
     result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
     assert result.preview is page
     assert result.shortlist == chosen
+
+
+async def test_rejecting_a_context_match_does_not_promote_a_different_operation() -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(
+        ("lib/messages.py", "", "class Service:"),
+        (
+            "lib/schema.py",
+            "lib.schema::format_duplicate_headers",
+            "def format_duplicate_headers(headers):\n    return str(headers)",
+        ),
+    )
+    query = "Two messages share a field. Where are duplicate headers detected?"
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.preview is page
+    assert not result.shortlist
+    assert tool_files(query, "code-lib", page) == (None, ())
 
 
 async def test_a_context_sentence_can_precede_a_single_request() -> None:

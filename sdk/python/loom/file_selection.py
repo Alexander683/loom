@@ -239,38 +239,39 @@ _SECOND_ROLE = re.compile(
     re.I | re.ASCII,
 )
 _JOINED_INPUTS = re.compile(
-    r"\b(?:that|which|when|if|while|unless|taking|accepting|receiving)\b[^,]*\bboth\s+", re.I
+    r"\b(?:that|which|when|if|while|unless|taking|accepting|receiving)\b[^,]*\bboth "
+    r"(?:(?!and\b)[\w-]+ +)+$",
+    re.I,
 )
 
 
 def _partial_match(query: str, row: Mapping[str, Any]) -> bool:
-    """A report can name the input without identifying the requested operation."""
+    """One opening must cover the request, even when the report names a file."""
     parts = sentences(query)
-    for part in parts:
+    for index, part in enumerate(parts):
         action = part.action
-        # A method can take both a value and a callback. These are its inputs.
-        if (
-            (command := _LOCATE.search(action))
-            and (second := _SECOND_ROLE.search(action, command.end()))
-            and not _JOINED_INPUTS.search(action, command.end(), second.start())
-        ):
+        lead = ""
+        if command := _LOCATE.search(action):
+            # A method can take both a value and a callback. Only the first
+            # conjunction joins those inputs.
+            if any(
+                not _JOINED_INPUTS.search(action, command.end(), second.start())
+                for second in _SECOND_ROLE.finditer(action, command.end())
+            ):
+                return True
+            lead, action = action[: command.start()], action[command.start() :]
+        elif request := location_request(action):
+            lead, action = request
+        elif not (_QUESTION_START.match(action) or _COMMAND.match(action)):
+            continue
+        # A possessive can point back to the object named in the report.
+        if row["symbol"] or re.search(r"\b(?:its|their)\b", action, re.I):
+            continue
+        stem = PurePosixPath(row["path"]).stem.strip("_").lower()
+        report = " ".join([*(p.text for p in parts[:index]), lead])
+        if _mentions_stem(report, stem) and not _mentions_stem(action, stem):
             return True
-    if row["symbol"]:
-        return False
-    if len(parts) > 1 and (
-        _QUESTION_START.match(parts[-1].action) or _COMMAND.match(parts[-1].action)
-    ):
-        report = " ".join(p.text for p in parts[:-1])
-        action = parts[-1].action
-    elif (request := location_request(query)) and request.report:
-        report, action = request
-    else:
-        return False
-    # A possessive can point back to the object named in the report.
-    if re.search(r"\b(?:its|their)\b", action, re.I):
-        return False
-    stem = PurePosixPath(row["path"]).stem.strip("_").lower()
-    return _mentions_stem(report, stem) and not _mentions_stem(action, stem)
+    return False
 
 
 def _supports_question(query: str, rows: list[Any], path: str) -> bool:
@@ -669,7 +670,8 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
     if not chosen:
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
     if len(chosen) == 1 and not _supports_question(query, rows, chosen[0]):
-        return ()
+        # Rejecting an incomplete answer cannot corroborate a lower ranked file.
+        return None
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
     if not anchors and len(chosen) == 1 and len(files) > 1:
