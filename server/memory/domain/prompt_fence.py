@@ -315,7 +315,7 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # changed fields (`RevisionChange.current`, `.proposed`) are the decision's outcome,
 # reasoning, alternatives, owner, decision maker and due date as its active record holds them
 # and as the revision's record would, which a later statement mined from a meeting, chat,
-# email, issue or document wrote: neither record keeps a class, and the change keeps no basis
+# email, issue or document wrote: the change names the class of neither record, and no basis
 # of a person it names, so the text is fenced as a decision version's statement is and a
 # person in it as one served with no basis. Its quotes' words and speaker (`QuoteOut`) and its
 # source's title (`RevisionSource.title`) are that later document's, as a decision's own
