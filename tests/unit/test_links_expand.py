@@ -722,6 +722,28 @@ async def test_a_hit_its_own_document_places_reads_no_copy_of_its_address(
     assert [uris for _, uris in world.head_reads if COPY in uris] == []
 
 
+@pytest.mark.parametrize("unlisted", [OTHER, COPY])
+async def test_a_search_hit_expands_only_through_copies_search_and_listing_show(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, unlisted: str
+) -> None:
+    """An expansion draws copies its caller did not name: a hit stored at a mirrored copy
+    lists a linked copy only where search and listing show the reader both the copy at
+    the link's other end and the hit's own copy, which is checked again before its links
+    are read. With either left out the hit carries no `linked`; with both shown, the
+    link."""
+    _mirrored(world, admitted=True)
+    world.unlisted.add(("acl-1", unlisted))
+    hit = _hit("drive/notes", ns="team")
+    hit._stored_at = ("acl-1", COPY)
+
+    [left_out] = (await _knowledge(monkeypatch, [hit], expand=EXPAND))["results"]
+
+    assert "linked" not in left_out
+    world.unlisted.clear()
+    [shown] = (await _knowledge(monkeypatch, [hit], expand=EXPAND))["results"]
+    assert [item["edge"]["to"] for item in shown["linked"]] == ["drive/plan"]
+
+
 # --- label shadows ------------------------------------------------------------------------
 
 SHADOW = "pub~derived"

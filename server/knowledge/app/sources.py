@@ -206,6 +206,7 @@ from server.knowledge.app.source_reads_as import (
 )
 from server.knowledge.domain import (
     catalog_card,
+    contract_choice,
     failures,
     kinds,
     modes,
@@ -744,10 +745,12 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
     )
 
 
-def _mode_check(src: KnowledgeSource) -> KnowledgeSourceCheck:
+def _mode_check(src: KnowledgeSource, card: CardContract) -> KnowledgeSourceCheck:
     """The last line of a github check: the mode the source reads at as its kind's proven
-    words and its terms allow (`modes.mode`), before any choice of an admin's."""
-    standing = contract_view.standing(src, {}, CardContract())
+    words, its terms and its `card`'s contract allow (`modes.mode`): the terms an admin set
+    on the card and the rung an admin chose, as the card shows them; an add, whose card is
+    written after it answers, passes an empty one."""
+    standing = contract_view.standing(src, {}, card)
     rung = min((m.computed for _, _, m in standing.data_sets), key=modes.rung_key)
     if rung.name == "index":
         detail = "Index: every issue is copied and kept current"
@@ -804,7 +807,7 @@ def _require_attested(
         "readers are their intended audience: " + ", ".join(names),
         reason="private_not_attested",
         repositories=names,
-        checks=[c.model_dump() for c in (*reached, refused)] if checks else [],
+        checks=[c.model_dump() for c in (*reached, refused)],
     )
 
 
@@ -3357,7 +3360,8 @@ async def _add_shared(
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
     if kind == "github":
-        probe = probe.model_copy(update={"checks": [*probe.checks, _mode_check(src)]})
+        mode = _mode_check(src, CardContract())
+        probe = probe.model_copy(update={"checks": [*probe.checks, mode]})
     shown = {"notice": notice} | await slack_sources.add_answer(
         input, src, probe, initial, backfill, retention_days=_retention_days(controls)
     )
@@ -3926,6 +3930,10 @@ async def _check_by_mode(
     transcription, unread = await _transcription(src, credential, found)
     plus = "+" if found.more else ""
     answer = _sample_answer(found, checked, src.kind, src.items)
+    checks = answer.checks
+    if src.kind == "github":
+        card = contract_choice.card_contract(await catalog_admin.stored_card(src))
+        checks = [*checks, _mode_check(src, card)]
     if src.kind == "slack":
         from server.knowledge.app.slack_sources import check_summary
 
@@ -3959,7 +3967,7 @@ async def _check_by_mode(
         users=answer.users,
         users_estimated=answer.users_estimated,
         repositories=answer.repositories,
-        checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
+        checks=checks,
         transcription=transcription,
         transcription_unread=unread,
     )
