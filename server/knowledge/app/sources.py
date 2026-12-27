@@ -178,6 +178,7 @@ from server.knowledge.app import (
     item_links_write,
     legal_holds,
     link_checks,
+    mail_access,
     mail_guard,
     mode_advice,
     screening,
@@ -2162,7 +2163,9 @@ async def handle_knowledge_source_list(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
     await _count_held(input.org, input.namespace, found, entries)
-    await _fill_mailboxes(found, entries, states, viewer, op="knowledge.source.list")
+    await _fill_mailboxes(
+        found, entries, states, viewer, cards.contracts, op="knowledge.source.list"
+    )
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_tiers(found, entries, viewer)
@@ -2314,12 +2317,15 @@ async def _fill_mailboxes(
     entries: Sequence[KnowledgeSourceEntry | KnowledgeSourceInspectOutput],
     states: Mapping[str, Mapping[str, str]],
     viewer: _WorkerViewer,
+    contracts: Mapping[str, CardContract],
     *,
     op: str,
 ) -> None:
     """Each mail source's mailboxes, to a namespace admin: the card's mailboxes decided on
     the evidence and the facts of the last check, with the card's attestations as they are
-    now. One read of the sources' cards, none for a namespace with no assigned source."""
+    now, and its Terms line and outside senders' rule under its declared terms and the
+    card's (`contracts`, by name). One read of the sources' cards, none for a namespace
+    with no assigned source."""
     assigned = [s for s in found if domain.is_assigned(s)]
     if not assigned or not await viewer.admin(assigned[0]):
         return
@@ -2337,9 +2343,16 @@ async def _fill_mailboxes(
             continue  # a later build's fields: that build shows them
         if config is None:
             continue
-        stored = mail_guard.stored_entries(_state_detail(states.get(src.name)))
+        detail = _state_detail(states.get(src.name))
+        stored = mail_guard.stored_entries(detail)
         verdicts = mail_guard.decide_all(config, stored, mail_guard.last_facts(stored))
         entry.mailboxes = mail_guard.shown(config, stored, verdicts)
+        card = contracts.get(src.name)
+        terms = mail_access.terms_answer(
+            config, mail_access.declared_terms(src, detail), card.terms if card else None
+        )
+        entry.mail_terms_line = terms["mail_terms_line"]
+        entry.external_senders_effective = terms["external_senders_effective"]
 
 
 async def _fill_listed_profiles(
@@ -2774,7 +2787,9 @@ async def handle_knowledge_source_inspect(
             viewer,
             "knowledge.source.inspect",
         )
-        await _fill_mailboxes([src], [output], states, viewer, op="knowledge.source.inspect")
+        await _fill_mailboxes(
+            [src], [output], states, viewer, cards.contracts, op="knowledge.source.inspect"
+        )
         await _fill_access_counts(
             src.org,
             src.namespace,

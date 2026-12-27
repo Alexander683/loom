@@ -39,7 +39,10 @@ def kind_of(fmt: str) -> ObjectKind:
 # sent one is answered the six after `access_missing`; likewise an issue thread's record
 # only once it lists `issue_thread_put`, and only such a put, or an email thread's, is
 # answered `invalid_format`; an email thread's only once it lists `email_thread_put`, and
-# only such a put is answered the last.
+# only such a put is answered `mailbox_refused`; and only an email thread's put, once the
+# claim lists `mail_terms`, is answered the three after it. A worker that does not know
+# those sends no member list, so none of a mirrored mail source's threads could be
+# written from it anyway.
 PUT_STATUSES: Final = (
     "stored",
     "unchanged",
@@ -55,6 +58,9 @@ PUT_STATUSES: Final = (
     "extractor_unavailable",
     "invalid_format",
     "mailbox_refused",
+    "mailbox_members_unknown",
+    "access_mismatch",
+    "acl_too_large",
 )
 
 

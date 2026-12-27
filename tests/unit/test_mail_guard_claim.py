@@ -440,6 +440,7 @@ async def test_list_and_inspect_show_the_mailboxes_to_an_admin_alone(
         [entry],
         states,
         _Viewer(admin),
+        {},
         op="knowledge.source.list",  # type: ignore[list-item, arg-type]
     )
     if not admin:
@@ -502,6 +503,7 @@ def test_a_mailbox_refused_at_a_later_pass_stops_syncing_and_keeps_its_threads(
             [entry],
             states,
             _Viewer(True),
+            {},
             op="knowledge.source.list",  # type: ignore[list-item, arg-type]
         )
     )

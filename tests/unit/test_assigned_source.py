@@ -414,6 +414,12 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "mailboxes",
     "mailbox_attestations",
     "mailbox_credential_ack",
+    # A mail source's sender options: closed choices of a few words, and addresses or
+    # @domains each refused unless it is one, all stored on the card.
+    "external_senders",
+    "sender_exclusions",
+    "automated_senders",
+    "attachment_names",
 }
 # A bool may name the credential it acknowledges: it cannot carry one.
 _NAMED_BOOLS = {"mailbox_credential_ack"}

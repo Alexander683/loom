@@ -823,7 +823,8 @@ async def update_card(
     await _require_card_admin(input.org, input.namespace)
     await require_cards_fleet(sent)
     if mail:
-        await mail_guard.require_fleet()
+        await mail_guard.require_fleet(mail)
+    await mail_guard.require_terms_fleet(input.terms)
     advice = check_card(sent, origins=await origins_for(src, linked_hosts(sent)))
     async with sources_lease(input.org, input.namespace):
         with sequential_reads():

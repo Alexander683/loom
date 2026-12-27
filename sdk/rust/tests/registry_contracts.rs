@@ -7540,6 +7540,16 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:mailboxes"
     );
     assert_eq!(
+        encoded["mail_terms_line"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:mail_terms_line"
+    );
+    assert_eq!(
+        encoded["external_senders_effective"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:external_senders_effective"
+    );
+    assert_eq!(
         encoded["rate_budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:rate_budget"
@@ -8225,6 +8235,16 @@ fn knowledge_source_worker_assign() {
         "knowledge.source.worker_assign:mailboxes"
     );
     assert_eq!(
+        encoded["mail_terms_line"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign:mail_terms_line"
+    );
+    assert_eq!(
+        encoded["external_senders_effective"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign:external_senders_effective"
+    );
+    assert_eq!(
         encoded["switch"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker_assign:switch"
@@ -8287,6 +8307,16 @@ fn knowledge_source_worker_assign_preview() {
         encoded["mailboxes"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_assign_preview:mailboxes"
+    );
+    assert_eq!(
+        encoded["mail_terms_line"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign_preview:mail_terms_line"
+    );
+    assert_eq!(
+        encoded["external_senders_effective"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign_preview:external_senders_effective"
     );
     assert_eq!(
         encoded["preview_sha256"],

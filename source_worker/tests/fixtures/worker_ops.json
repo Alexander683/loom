@@ -517,12 +517,22 @@
               "minimum": 0,
               "type": "integer"
             },
+            "access_mismatch": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "access_missing": {
               "default": 0,
               "minimum": 0,
               "type": "integer"
             },
             "acl_stale": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "acl_too_large": {
               "default": 0,
               "minimum": 0,
               "type": "integer"
@@ -571,6 +581,11 @@
               "type": "object"
             },
             "listed": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mailbox_members_unknown": {
               "default": 0,
               "minimum": 0,
               "type": "integer"
@@ -774,6 +789,34 @@
                 "user",
                 ""
               ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
+          ],
+          "type": "object"
+        },
+        "KnowledgeSourceWorkerMailboxMembers": {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "maxLength": 254,
+              "type": "string"
+            },
+            "complete": {
+              "default": false,
+              "type": "boolean"
+            },
+            "members_n": {
+              "default": 0,
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "members_sha256": {
+              "default": "",
+              "pattern": "^([0-9a-f]{64})?$",
               "type": "string"
             }
           },
@@ -1099,6 +1142,21 @@
               "maxLength": 500,
               "type": "string"
             },
+            "outside_bodies": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "allow",
+                    "deny"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "storage": {
               "enum": [
                 "allowed",
@@ -1255,6 +1313,21 @@
             {
               "items": {
                 "$ref": "#/$defs/KnowledgeSourceWorkerMailboxEvidence"
+              },
+              "maxItems": 500,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mailbox_members": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/KnowledgeSourceWorkerMailboxMembers"
               },
               "maxItems": 500,
               "type": "array"

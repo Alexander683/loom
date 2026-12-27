@@ -9243,6 +9243,13 @@
       "string"
      ]
     },
+    "repository_sets[].contract.terms.outside_bodies": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "repository_sets[].contract.terms.storage": {
      "required": true,
      "type": [
@@ -11442,6 +11449,13 @@
     "sources[].contract.terms.note": {
      "required": false,
      "type": [
+      "string"
+     ]
+    },
+    "sources[].contract.terms.outside_bodies": {
+     "required": false,
+     "type": [
+      "null",
       "string"
      ]
     },
@@ -13952,6 +13966,16 @@
      "required": true,
      "type": [
       "integer"
+     ]
+    },
+    "discussion.turns[].turn_kind": {
+     "enum": [
+      "message",
+      "event"
+     ],
+     "required": false,
+     "type": [
+      "string"
      ]
     },
     "doc_id": {
@@ -17441,6 +17465,16 @@
      "required": true,
      "type": [
       "integer"
+     ]
+    },
+    "items[].discussion.turns[].turn_kind": {
+     "enum": [
+      "message",
+      "event"
+     ],
+     "required": false,
+     "type": [
+      "string"
      ]
     },
     "items[].doc_id": {
@@ -33663,6 +33697,16 @@
       "integer"
      ]
     },
+    "knowledge.results[].discussion.turns[].turn_kind": {
+     "enum": [
+      "message",
+      "event"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "knowledge.results[].discussion.turns_truncated": {
      "required": false,
      "type": [
@@ -34505,6 +34549,7 @@
       "stage_undecided",
       "document_replaced",
       "discussion_unconfirmed",
+      "people_unconfirmed",
       "check_flags_open",
       "source_removed",
       "source_archived"
@@ -35178,6 +35223,16 @@
      "required": true,
      "type": [
       "integer"
+     ]
+    },
+    "memory.results[].discussion.turns[].turn_kind": {
+     "enum": [
+      "message",
+      "event"
+     ],
+     "required": false,
+     "type": [
+      "string"
      ]
     },
     "memory.results[].discussion.turns_truncated": {
@@ -36022,6 +36077,7 @@
       "stage_undecided",
       "document_replaced",
       "discussion_unconfirmed",
+      "people_unconfirmed",
       "check_flags_open",
       "source_removed",
       "source_archived"

@@ -50,6 +50,7 @@ from server.knowledge.app import (
     extractors,
     ingest_jobs,
     item_links_write,
+    mail_access,
     media_sources,
     suppression,
     upload_routes,
@@ -239,6 +240,9 @@ def test_the_status_list_names_every_status_a_put_answers() -> None:
             else:
                 continue
             answered |= {v.value for v in sent if isinstance(v, ast.Constant)}
+    # The member check's statuses, which an email thread's put answers by name
+    # (`mail_guard.ThreadGate.access_status`, `worker_mail.over_cap`).
+    answered |= {mail_access.MEMBERS_UNKNOWN, mail_access.MISMATCH, mail_access.TOO_LARGE}
     assert answered == set(PUT_STATUSES)
 
 

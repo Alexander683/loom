@@ -37,6 +37,7 @@ from typing import Any, Final, Literal, NamedTuple
 
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain.modes import Rung
+from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.source_fields import TERMS_KEY
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 
@@ -210,13 +211,26 @@ def rolling_kind(kind: object) -> bool:
     return spec is not None and spec.ceiling.storage == "bounded"
 
 
-def rolling_of(src: KnowledgeSource) -> Rolling | None:
+def rolling_of(src: KnowledgeSource, terms: Terms | None = None) -> Rolling | None:
     """The window of a source the sync worker writes: every source of a rolling kind
     (`rolling_kind`), with `rolling_days` (default `DEFAULT_DAYS`) and `rolling_rederive`
-    (default on) from its `kind_options`. None for another kind, a source assigned to a
-    worker subject, and an attested source that sets no `rolling_days`, which keeps its
-    copies as any source."""
-    return None if is_worker_source(src) else window_of(src.kind, src.kind_options)
+    (default on) from its `kind_options`. None for another kind and an attested source
+    that sets no `rolling_days`, which keeps its copies as any source. A worker-fed
+    source's window comes from `terms`, the terms in force for it (its spec's tightened
+    by its admin's), which the caller read (`worker_window`); None without them."""
+    if is_worker_source(src):
+        return worker_window(terms)
+    return window_of(src.kind, src.kind_options)
+
+
+def worker_window(terms: Terms | None) -> Rolling | None:
+    """The window of a worker-fed source whose terms in force are `terms`: bounded terms,
+    whose ceiling is `rolling(bounded_days)`, keep each copy that many days. The worker
+    holds the content, so Loom derives no copy again itself: a copy past the window is
+    purged and the next put of it is written anew (`rederive` on). None for other terms."""
+    if terms is None or terms.storage != "bounded":
+        return None
+    return Rolling(max(1, terms.bounded_days), True)
 
 
 def rung_of(src: KnowledgeSource) -> Rung | None:
@@ -488,4 +502,5 @@ __all__ = [
     "stamp_at",
     "stored_ranges",
     "window_of",
+    "worker_window",
 ]

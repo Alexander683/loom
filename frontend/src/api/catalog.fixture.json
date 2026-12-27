@@ -125,7 +125,8 @@
           "terms": {
             "storage": "bounded",
             "bounded_days": 30,
-            "note": "Copies kept 30 days."
+            "note": "Copies kept 30 days.",
+            "outside_bodies": null
           },
           "credential_mode": "service",
           "data_sets": [
@@ -377,7 +378,8 @@
           "terms": {
             "storage": "bounded",
             "bounded_days": 30,
-            "note": "Copies kept 30 days."
+            "note": "Copies kept 30 days.",
+            "outside_bodies": null
           },
           "credential_mode": "service",
           "data_sets": [
@@ -604,7 +606,8 @@
           "terms": {
             "storage": "bounded",
             "bounded_days": 30,
-            "note": "Copies kept 30 days."
+            "note": "Copies kept 30 days.",
+            "outside_bodies": null
           },
           "credential_mode": "service",
           "data_sets": [
@@ -931,7 +934,8 @@
           "terms": {
             "storage": "bounded",
             "bounded_days": 30,
-            "note": "Copies kept 30 days."
+            "note": "Copies kept 30 days.",
+            "outside_bodies": null
           },
           "credential_mode": "service",
           "data_sets": [

@@ -573,6 +573,7 @@ def test_the_journal_files() -> None:
         "468_email_thread_shape_gate.sql",
         "469_terms_attestation_gate.sql",
         "470_rolling_mining_gate.sql",
+        "471_mail_terms_gate.sql",
     ]
 
 

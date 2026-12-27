@@ -74,6 +74,7 @@ import {
   mailboxRefusals,
   mailFields,
   MailSourceFields,
+  mailTermsLines,
   mailUnapplied,
   type MailDraft,
 } from "./MailSourceFields";
@@ -721,6 +722,9 @@ interface Reviewed {
   lines: string[];
   /** The answer makes a new source and states who reads its copies. */
   savable: boolean;
+  /** The `preview_sha256` of a new mail source every reader reads, which its save sends to
+   *  confirm it; "" otherwise. */
+  confirm: string;
   /** The deployment's limits on a mirrored source's bound, in seconds; null when the
    *  answer carries none. */
   bounds: { min: number; max: number; fallback: number } | null;
@@ -893,7 +897,8 @@ export function AssignedSourceCreate({
           ...(owner && draft.ownerWebhook ? { owner_webhook: draft.ownerWebhook } : {}),
           ...(owner && draft.derived ? { derived: true } : {}),
           ...mailed,
-          // Left out for everyone in the namespace: a new source reads `namespace` then.
+          // Left out for everyone in the namespace: a new source reads `namespace` then. A
+          // mail source reads `mirrored` when left out, so its `namespace` is sent.
           ...(mirrored
             ? {
                 access: "mirrored" as const,
@@ -901,7 +906,9 @@ export function AssignedSourceCreate({
                   ? { permission_lag_bound_s: trust * (draft.trustUnit === "hours" ? 3600 : 60) }
                   : {}),
               }
-            : {}),
+            : mail.on
+              ? { access: "namespace" as const }
+              : {}),
         };
   // A review and a refusal stand only for the request the fields now hold.
   const request = body ? JSON.stringify([namespace, body]) : null;
@@ -963,10 +970,13 @@ export function AssignedSourceCreate({
                 ...copyLines(out),
                 ASSIGN_WORDS.named(out.item_count, listed),
                 ...mailboxLines(out.mailboxes),
+                ...(out.created && out.preview_sha256 ? [MAIL_WORDS.wide(out.readers ?? 0, noun)] : []),
+                ...mailTermsLines(out),
                 ...(refusedMailbox ? [MAIL_WORDS.refused] : []),
                 ...(unapplied ? [MAIL_WORDS.unapplied] : []),
               ],
         savable,
+        confirm: out.created ? (out.preview_sha256 ?? "") : "",
         bounds: boundsOf(out),
       });
     } catch (e) {
@@ -1006,7 +1016,10 @@ export function AssignedSourceCreate({
         destination.adding.current = namespace;
       }
       // The reviewed request, never one built again from the fields.
-      const out = await assignSource({ org, namespace }, sent);
+      const out = await assignSource(
+        { org, namespace },
+        reviewed.confirm ? { ...sent, preview_sha256: reviewed.confirm } : sent,
+      );
       if (!mounted.current) return;
       const saved = out.name || sent.name;
       // A server a release behind took the mail fields as unknown: the source it made reads
@@ -1170,7 +1183,15 @@ export function AssignedSourceCreate({
         )}
         <Note id={`${id}-items-note`}>{listed ? ASSIGN_WORDS.containerNote : IDS_NOTE}</Note>
       </div>
-      <MailSourceFields draft={mail} onDraft={setMail} disabled={busy} />
+      <MailSourceFields
+        draft={mail}
+        onDraft={(next) => {
+          // A mail source reads per thread by default: its mailbox's delegates or members.
+          if (next.on && !mail.on && listsReady) change({ access: "mirrored" });
+          setMail(next);
+        }}
+        disabled={busy}
+      />
       <ChoiceGroup
         label={ASSIGN_WORDS.whoReads}
         value={mirrored ? "mirrored" : "namespace"}
