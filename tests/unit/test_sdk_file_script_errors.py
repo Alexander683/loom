@@ -32,6 +32,21 @@ const factory = {
 }
 export default factory
 """
+_ROUTE = (
+    _SCAN
+    + """export function routeParcels(scanners: Scanner[]) {
+  try {
+    scanParcel(scanners)
+  } catch (error) {
+    report(error)
+  }
+}
+"""
+)
+_RECEIPT = (
+    "Using routeParcels, every scanner gets a fresh ticket key. "
+    "Which helper creates these keys and where is the scanner's response validated?"
+)
 _READ = """import { classify as label } from './lib/token'
 export function readParcel(parcel: unknown) {
   if (typeof parcel !== 'object' || parcel === null) {
@@ -56,13 +71,16 @@ def _catalog(sources: dict[str, str], *, linked: bool = True, offset: int = 0) -
         scan = "function scanParcel" in text
         if n % 2 == 0:
             name = "scanParcel" if scan else "readParcel"
-            start, end = 2, text.count("\n")
-        elif "createTicket:" in text:
-            name = "factory::createTicket"
+            start, end = 2, text.partition("export function routeParcels")[0].count("\n")
+        elif "const factory =" in text:
+            name = "factory::" + text.splitlines()[2].partition(":")[0].strip()
             start = end = 3
         else:
             name = "classify"
             start, end = 2, text.count("\n")
+        declarations = [(name, start, end)]
+        if "export function routeParcels" in text:
+            declarations.append(("routeParcels", end + 1, text.count("\n")))
         files.append(
             dict(
                 path=path,
@@ -78,6 +96,7 @@ def _catalog(sources: dict[str, str], *, linked: bool = True, offset: int = 0) -
                         start_line=start + offset,
                         end_line=end + offset,
                     )
+                    for name, start, end in declarations
                 ],
                 links=[[0, n + 1, 0, "calls"]] if linked and n % 2 == 0 else [],
             )
@@ -124,6 +143,101 @@ def _check(
 
 def test_generator_is_an_argument_to_the_call_whose_result_is_checked():
     _check((_SCAN, _TOKEN), _GENERATE, _PATHS[::-1])
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (_RECEIPT, _PATHS[::-1]),
+        (
+            "With routeParcels each parcel scanner receives a random ticket key at setup. "
+            "What checks its return value and where are the ticket keys generated?",
+            _PATHS,
+        ),
+        (
+            "When we call routeParcels, a scanner sees a different ticket key. "
+            "Where does that key come from, and what verifies the scanner’s result for this call?",
+            _PATHS[::-1],
+        ),
+        (
+            "Each scanner receives a new ticket key when I use routeParcels. "
+            "Which function validates what the scanner returns and what builds each key?",
+            _PATHS,
+        ),
+    ],
+)
+def test_the_report_can_supply_the_generated_field_and_the_checked_receiver(query, expected):
+    _check((_ROUTE, _TOKEN), query, expected)
+
+
+def test_the_named_entry_can_check_the_result_directly_or_return_the_check():
+    exported = _SCAN.replace("function scanParcel", "export function scanParcel")
+    _check((exported, _TOKEN), _RECEIPT.replace("routeParcels", "scanParcel"), _PATHS[::-1])
+    delegated = _ROUTE.replace("    scanParcel(", "    return scanParcel(")
+    _check((delegated, _TOKEN), _RECEIPT, _PATHS[::-1])
+
+
+def test_an_unfamiliar_input_needs_evidence_from_the_factory():
+    query = _RECEIPT.replace("fresh ticket", "different unfamiliar ticket")
+    _check((_ROUTE, _TOKEN), query)
+    caller, target = (s.replace("createTicket", "createUnknownTicket") for s in (_ROUTE, _TOKEN))
+    _check((caller, target), query, _PATHS[::-1])
+    _check((caller, target), query.replace("different unfamiliar", "unknown"), _PATHS[::-1])
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("routeParcels", "routeLetters"),
+        ("routeParcels", "RouteParcels"),
+        ("scanner gets", "printer gets"),
+        ("scanner's", "printer's"),
+        ("scanner's", "method's"),
+        ("fresh", "fixed"),
+        ("ticket key", "key ticket"),
+        ("ticket key", "label key"),
+        ("these keys", "these labels"),
+        ("these keys", "the key ticket"),
+        ("these keys", "these keys and gets them"),
+        ("these keys", "these keys and those methods"),
+        ("these keys", "the ticket keys and the tickets"),
+        ("creates", "never creates"),
+        ("validated", "not validated"),
+        ("validated", "cached"),
+        ("response", "input"),
+        ("validated?", "validated and logged?"),
+        ("validated?", "validated? Where is it logged?"),
+    ],
+)
+def test_the_entry_field_receiver_and_two_requested_actions_must_agree(before, after):
+    _check((_ROUTE, _TOKEN), _RECEIPT.replace(before, after))
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "other(scanners)",
+        "// scanParcel(scanners)",
+        "function later() { scanParcel(scanners) }",
+        "const scanParcel = other; scanParcel(scanners)",
+        "scanParcel()",
+        "scanParcel([])",
+        "scanParcel(unbound)",
+        "return; scanParcel(scanners)",
+    ],
+)
+def test_the_named_entry_must_invoke_the_guard(replacement):
+    caller = _ROUTE.replace("    scanParcel(scanners)", "    " + replacement)
+    _check((caller, _TOKEN), _RECEIPT)
+
+
+def test_the_named_request_needs_the_same_verified_generator_and_guard():
+    _check((_ROUTE, _TOKEN), _RECEIPT, linked=False)
+    _check((_ROUTE, _TOKEN), _RECEIPT, duplicate=True)
+    _check((_ROUTE, _TOKEN), _RECEIPT, offset=1)
+    _check((_ROUTE.replace("=== 'undefined'", "!== 'undefined'"), _TOKEN), _RECEIPT)
+    _check((_ROUTE, _TOKEN.replace("Math.random()", "1")), _RECEIPT)
+    _check((_ROUTE.replace("typeof scanner(", "typeof printer("), _TOKEN), _RECEIPT)
 
 
 def test_formatter_gets_the_rejected_value_and_returns_the_mode_dependent_type():
