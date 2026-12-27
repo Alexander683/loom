@@ -17556,6 +17556,7 @@ class ConnectionEntry(TypedDict, total=False):
     account_email: NotRequired[Optional[str]]
     scopes: NotRequired[list[str]]
     connect_url: Required[str]
+    covered: NotRequired[Optional[int]]
 
 
 class ConsolidationsListInput(TypedDict, total=False):
@@ -28954,6 +28955,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
+    duplicate_reason: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -29420,6 +29422,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
+    duplicate_reason: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -29448,6 +29451,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
     transcription_unread: NotRequired[bool]
     tier_check: NotRequired[Optional["TierCheckView"]]
+    warnings: NotRequired[list["KnowledgeSourceWarning"]]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -29580,6 +29584,22 @@ class TierOverrideView(TypedDict, total=False):
     by: Required[str]
     at: Required[str]  # date-time as ISO-8601 text
     reason: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWarning(TypedDict, total=False):
+    "Something the add stored the source despite."
+
+    code: Required[Literal["already_registered"]]
+    message: Required[str]
+    registrations: NotRequired[list["KnowledgeSourceRegistration"]]
+    hidden: NotRequired[int]
+
+
+class KnowledgeSourceRegistration(TypedDict, total=False):
+    "Another active registration of a source's upstream tenant, in a namespace the"
+
+    namespace: Required[str]
+    name: Required[str]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -29854,6 +29874,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     sync: NotRequired["KnowledgeSourceSync"]
     documents: NotRequired[list["KnowledgeSourceDocument"]]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    covered: NotRequired[Optional[int]]
+    overlaps: NotRequired[Optional[list["KnowledgeSourceOverlap"]]]
+    duplicate_reason: NotRequired[str]
     permission_evidence: NotRequired[str]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
@@ -30189,6 +30212,14 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     item_time: NotRequired[str]
     time_precision: NotRequired[str]
+
+
+class KnowledgeSourceOverlap(TypedDict, total=False):
+    "The items a source and another registration of its upstream tenant both hold, as"
+
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    items: NotRequired[int]
 
 
 class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
@@ -31332,6 +31363,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
+    duplicate_reason: NotRequired[Optional[str]]
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
@@ -31445,6 +31477,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
+    duplicate_reason: NotRequired[Optional[str]]
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]

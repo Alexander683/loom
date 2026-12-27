@@ -1,6 +1,7 @@
 """Checked source metadata, discovery and exact-identity read statements, the item
 link reads, a writer's read-back of its own rows at an end and a source's board state,
-the reads of field-class masking, and the one-column card reads."""
+the reads of field-class masking, the one-column card reads, and the count of the items
+two sources' copies share."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
     catalog,
+    documents,
     field_classes,
     group_members,
     item_links,
@@ -242,8 +244,19 @@ async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
 
 
+async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A mirrored source's copies, addressed past the item, against a namespace source's.
+    await documents.shared_items(
+        ORG,
+        documents.CopySet(_MIRROR, "source-id:" + _SOURCE, "#" + _SOURCE),
+        documents.CopySet(NS, "source:handbook", ""),
+        ch=ch,
+    )
+
+
 def cases() -> list[Case]:
     return [
+        Case("source_overlap_count", documents.__name__, _overlap, {}),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case(
             "item_link_reads",
