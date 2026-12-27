@@ -344,6 +344,78 @@ def test_a_saved_selector_can_be_packed_with_a_second_field():
     _check(public=public, internal=internal.replace("initial := field", 'initial := "fixed"'))
 
 
+_EXAMPLE = (
+    'Our board calls Scores("level", "9"). With ?level=%4&level=9&level=3, '
+    "where does the comparer decide which entry to select if the first field has an invalid encoding?"
+)
+_PAIRS = _PUBLIC.replace(
+    "Scores(field string) error {\n    return b.install(field, scoreMode)",
+    """Scores(fields ...string) error {
+    n := len(fields)
+    if n%2 != 0 { return nil }
+    for i := 0; i < n; i += 2 {
+        if err := b.install(fields[i]+"="+fields[i+1], scoreMode); err != nil { return err }
+    }
+    return nil""",
+)
+_PACKED = _INTERNAL.replace(
+    "found, ok := read(req.URL.RawQuery, r.field)",
+    'key := strings.SplitN(r.field, "=", 2)[0]; found, ok := read(req.URL.RawQuery, key)',
+)
+_OTHER = """package stats
+type Chart struct {}
+func (c *Chart) Scores(fields ...string) error { return nil }
+"""
+
+
+def test_concrete_call_must_agree_with_the_parameter_and_registered_mode():
+    _check(_EXAMPLE, public=_PAIRS, internal=_PACKED, extra=_OTHER, answer=("reading.go",))
+    _check(
+        'I use Scores("id") with ?id=%qx&id=3. Which file skips invalid parameters?',
+        answer=("reading.go",),
+    )
+    _check(_EXAMPLE)
+    _check(_EXAMPLE.replace(', "9"', ""), public=_PAIRS, internal=_PACKED)
+    _check(_EXAMPLE, public=_PAIRS.replace("...string", "[]string"), internal=_PACKED)
+    _check(_EXAMPLE, public=_PAIRS.replace("fields[i+1]", "fields[i]"), internal=_PACKED)
+    _check(_EXAMPLE, public=_PAIRS.replace("scoreMode", "nameMode"), internal=_PACKED)
+    _check(_EXAMPLE.replace("comparer", "sorter"), public=_PAIRS, internal=_PACKED)
+    _check(
+        _EXAMPLE.replace("Our board calls", "I call"),
+        public=_PAIRS,
+        internal=_PACKED,
+        extra=_OTHER,
+        read=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ('"level"', '"size"'),
+        ('"level"', '"Level"'),
+        ('"9"', '"3"'),
+        ('"9"', '"missing"'),
+        ("?level", "?size"),
+        ("%4&", "%41&"),
+        ("board", "chart"),
+        ("calls", "never calls"),
+        ("calls", "skips"),
+        ("calls", "ignores"),
+        ("calls", 'calls Names("level") and'),
+        ("calls", "does not call"),
+        ("Scores", "Unknown"),
+        ("which entry", "which test"),
+        ("select", "log"),
+        ("first", "second"),
+        ("invalid encoding", "invalid checksum"),
+        ("invalid encoding?", "invalid encoding and why?"),
+    ],
+)
+def test_conflicting_examples_and_other_questions_do_not_load_source(change):
+    _check(_EXAMPLE.replace(*change), public=_PAIRS, internal=_PACKED, read=False)
+
+
 def test_decoding_the_key_must_not_replace_the_remaining_value():
     source = _INTERNAL.replace("name, e :=", "right, e :=").replace("if name !=", "if right !=")
     _check(internal=source)
