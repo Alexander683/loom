@@ -56,7 +56,7 @@ from server.knowledge.api.models_decision_strata import (
     SampledItemOut,
     SampleRuleIn,
 )
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, source_windows
 from server.knowledge.app.document_reads import known_documents
 from server.knowledge.domain import addresses, rolling
 from server.knowledge.domain import sources as source_rules
@@ -156,10 +156,11 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
             )
         sources = await list_sources(org, namespace)
         rule = resolve_rule(input.rule or SampleRuleIn(), [s.name for s in sources])
+        windows = await source_windows.windows(sources)
         mining = [
             s.name
             for s in sources
-            if drawn_from(s) and (not rule.sources or s.name in rule.sources)
+            if drawn_from(s, windows[s.source_id]) and (not rule.sources or s.name in rule.sources)
         ]
         mirrors = await mirrors_of(org, [namespace], live_only=True)
         rows = await _drawn_rows(org, namespace, rule, mining, mirrors)
@@ -167,12 +168,12 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     return await get(input, rows[0])
 
 
-def drawn_from(src: KnowledgeSource) -> bool:
-    """A source whose items a stratum draws, as `rule_text` states it: one that is not
-    rolling (`rolling.rolling_of`), and either the miner mines it (`sources.mines`) or it
-    is mirrored, so the per-item documents a mirror holds are measured too. A rolling
-    copy's expiry would take its labels with it."""
-    return rolling.rolling_of(src) is None and (
+def drawn_from(src: KnowledgeSource, window: rolling.Rolling | None) -> bool:
+    """A source whose items a stratum draws, as `rule_text` states it: one under no window
+    (`window`, its own as `source_windows.window` reads it), and either the miner mines it
+    (`sources.mines`) or it is mirrored, so the per-item documents a mirror holds are
+    measured too. A rolling copy's expiry would take its labels with it."""
+    return window is None and (
         source_rules.mines(src) or src.access == source_rules.MIRRORED_ACCESS
     )
 

@@ -30,6 +30,7 @@ from server.knowledge.api.models_decision_strata import DecisionSampleInput, Sam
 from server.knowledge.app import decision_strata as app
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain import decision_strata as ds
+from server.knowledge.domain import rolling
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
@@ -220,25 +221,30 @@ def _source(name: str, kind: str = "notion", **fields: Any) -> KnowledgeSource:
     )
 
 
+def _drawn(src: KnowledgeSource) -> bool:
+    return app.drawn_from(src, rolling.rolling_of(src))
+
+
 def test_a_draw_takes_the_mined_and_the_mirrored_sources_that_are_not_rolling() -> None:
     """Fails when a draw takes a source the miner skips that is not mirrored, or a rolling
     one, or leaves out a mined or a mirrored source that keeps its copies."""
     mirrored = {"access": "mirrored"}
     assigned = {"credential_mode": "worker", "worker_subject": "sa:scout"}
-    assert app.drawn_from(_source("wiki"))
-    assert app.drawn_from(_source("pages", credential_mode="connected", **mirrored))
-    assert app.drawn_from(_source("notes", "mcp", **assigned, **mirrored))
-    assert not app.drawn_from(_source("wiki", mine_decisions=False))
-    assert not app.drawn_from(_source("notes", "mcp", **assigned))  # written by a worker
+    assert _drawn(_source("wiki"))
+    assert _drawn(_source("pages", credential_mode="connected", **mirrored))
+    assert _drawn(_source("notes", "mcp", **assigned, **mirrored))
+    assert not _drawn(_source("wiki", mine_decisions=False))
+    assert not _drawn(_source("notes", "mcp", **assigned))  # written by a worker
     # Its kind's terms keep a copy for a window, the mirrored one's too.
-    assert not app.drawn_from(_source("drive", "gdrive"))
-    assert not app.drawn_from(_source("drive", "gdrive", **mirrored))
+    assert not _drawn(_source("drive", "gdrive"))
+    assert not _drawn(_source("drive", "gdrive", **mirrored))
+    # A worker-fed source whose terms in force bound its copies.
+    fed = _source("notes", "mcp", **assigned, **mirrored)
+    assert not app.drawn_from(fed, rolling.Rolling(7, True))
     # Attested and setting no window, it keeps its copies as any source, and is mined.
     attested = {"terms_attestation": {"at": "2027-01-01T00:00:00+00:00", "sha256": "0" * 64}}
-    assert app.drawn_from(_source("drive", "gdrive", kind_options=attested))
-    assert not app.drawn_from(
-        _source("drive", "gdrive", kind_options={**attested, "rolling_days": 30})
-    )
+    assert _drawn(_source("drive", "gdrive", kind_options=attested))
+    assert not _drawn(_source("drive", "gdrive", kind_options={**attested, "rolling_days": 30}))
 
 
 # --- the fleet gate -------------------------------------------------------------------------
