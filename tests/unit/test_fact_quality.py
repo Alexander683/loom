@@ -885,6 +885,7 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
         final_hits=[fact] if parked else [first],
         page_tail=[first] if parked else [],
         chronological_intent=None,
+        type_scope=None,
         llm_free=False,
         search_budget=budget,
         namespaces=["n"],
