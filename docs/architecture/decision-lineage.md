@@ -1579,10 +1579,11 @@ to the version left while a lock refuses its change of value, nothing is written
 privacy removal sends the decision whole to the delete, which no lock holds back, and
 any other removal waits until the lock lapses without keeping the namespace behind: the
 key's live edge at the gone document brings it back at the namespace's next sweep. When
-the plan makes another version active while an own edge names no version (one written
-before versions were tagged, which supports whichever version is active), that edge is
-first pinned to the active version, as a placement pins it, and the key is planned again
-at the next pass: a replay after the settle would read it as a source of the new one.
+the plan makes another version active while an own edge names no version (one no
+placement pinned, written with no version named, which supports whichever version is
+active), that edge is first pinned to the active version, as a placement pins it, and
+the key is planned again at the next pass: a replay after the settle would read it as a
+source of the new one.
 Then:
 
 1. The records of the versions that stay and change are restamped
@@ -1698,10 +1699,11 @@ the decision's next lineage event, which sends the whole set again.
   (`decision_lineage_links.unlinked`: one keyed read of the decisions' held versions and
   one links read per source, before the run's writes): a decision mined before its links
   were kept, once its document is mined again, or one whose scope link was not sent. A
-  run that cannot read which decisions those are sends the set of none it leaves so, as
-  that would clear the mark of one still to compare, and, when it has link scopes, is
-  refused, so a mining of the same revision reads them again. The sets go eight at a
-  time.
+  run that has link scopes and cannot read which decisions those are sends the set of
+  none of the document's decisions it leaves standing, as that would clear the mark of
+  one still to compare, and is refused, so a mining of the same revision reads them
+  again. A run with no link scopes has nothing to compare and still sends the set of
+  each decision whose lineage it changed. The sets go eight at a time.
 - **The cascade** sends the set after it retires, keeps, revives, releases or drops a
   decision, or applies a plan over its versions
   ([a removal, version by version](#a-removal-version-by-version)). When a privacy
@@ -1720,8 +1722,9 @@ the decision's next lineage event, which sends the whole set again.
   holder's set that is not sent is logged, and its link names a key no read resolves.
 - **`decision.outcome` and a reviewer's correction or accept** send the set of a mined
   decision once they wrote its new version, after the review lease the review held is
-  released, so the version's `supersedes` link is in place. A set not sent is logged and
-  waits for the decision's next lineage event.
+  released, so the version's `supersedes` link is in place. The answer waits for no other
+  holder of the lease: a set not sent, the lease busy included, is logged and waits for
+  the decision's next lineage event.
 
 Links are written once every live server sends and deletes them
 (`decision_gates.links_ready`: the versions marks and migration 462) and runs the link

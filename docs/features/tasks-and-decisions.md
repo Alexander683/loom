@@ -1066,8 +1066,9 @@ keeps the speaker, the time and the link. Its proposed revision names the change
 included, with reason `sensitive`; the decision's read by id, which is audited, serves its text, its hash and those
 reviews. A row is served, judged and kept by `origin`, `has_check_flags` and `participant_mine` as the source that
 speaks for its decision, which may be a later one than the item that lists it: its origin, its quote, its check flags
-and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. A read
-that could not decide the actions, the read of that source among them, offers none and names
+and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. An item
+that only proposes a change to the decision lists it only when no other source of the decision is live. A read that
+could not decide the actions, the read of that source among them, offers none and names
 `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Decisions** tab reads this list, with its count

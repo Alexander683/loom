@@ -173,7 +173,7 @@ from server.memory.domain.lineage import (
     quote_sha256,
 )
 from server.memory.domain.provenance import DeclaredSourceClass
-from server.memory.domain.quote_turns import locate_quotes, said_time, speaker_keys
+from server.memory.domain.quote_turns import locate_quotes, said_time, speaker_person_keys
 from server.memory.domain.review_state import standing_reject
 from server.memory.domain.trust import confirmed, row_content_sha256, verification_state
 from server.memory.store import (
@@ -978,10 +978,11 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
     this document states whose set was never sent, which run no `decided_in` from it yet
     (`decision_lineage_links.unlinked`), and, for a run that places its candidates, its
     link scopes (`placing.link_scopes`; None when unread). Decisions that cannot be read
-    leave `state.unlinked` unread: none of this document's decisions the run leaves
-    standing sends its set (`_sends`), as that would clear the mark of one still to
-    compare, none is compared with the link scopes again, and a run that has link scopes
-    is refused, so a mining of the same revision compares them."""
+    leave `state.unlinked` unread, and none is compared with the link scopes again. A run
+    that has link scopes then sends the set of none of this document's decisions it leaves
+    standing (`_sends`), as that would clear the mark of one still to compare, and is
+    refused, so a mining of the same revision compares them; a run with none has nothing
+    to compare and still sends the set of each decision whose lineage it changed."""
     from server.memory.app import decision_lineage_links
 
     if not await decision_lineage_links.ready():
@@ -1047,9 +1048,10 @@ def _sends(state: _Kept, r: RecordReport) -> bool:
     """Whether the run sends the set of the decision of `r`: its lineage changed
     (`_LINKED_ACTIONS`), or it stands as stored with no set holding this document's link
     sent yet (`_unlinked`). Never one of this document's decisions the run leaves
-    standing while it could not read which are linked: its set would clear the mark a
-    later mining compares it by."""
-    if state.unlinked is None and r.action in _STANDING and r.memory_key in state.edges:
+    standing while it could not read which are linked and has link scopes: its set would
+    clear the mark a later mining compares it by."""
+    unread = state.unlinked is None and state.link_scopes != ()
+    if unread and r.action in _STANDING and r.memory_key in state.edges:
         return False
     return r.action in _LINKED_ACTIONS or (
         r.action in _AS_STORED and _unlinked(state, r.memory_key)
@@ -1239,7 +1241,7 @@ async def _wanted_edges(
                 fresh,
                 said_at=said_time(quotes, loc.item_time if loc else None),
                 speaker=quotes[0].speaker if quotes else "",
-                speaker_keys=speaker_keys(quotes, loc.turn_map if loc else None),
+                speaker_keys=speaker_person_keys(quotes, loc.turn_map if loc else None),
                 stance="states",
             )
         if flags.whole or stored is None:
