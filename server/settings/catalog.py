@@ -4415,9 +4415,6 @@ class KnowledgeSettings(BaseModel):
     knowledge_extractor_matches_per_item_max: Annotated[int, LIVE] = Field(
         default=500, ge=10, le=10_000
     )
-    # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
-    # rest are dropped and counted under their rule (`cap`).
-    knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
     # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
     # 100 past the first 100 costs one more GraphQL query, and the rest count as
     # `commits_omitted`. A change derives no stored pull request again: each takes the new
@@ -4427,6 +4424,9 @@ class KnowledgeSettings(BaseModel):
     # an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the
     # room selection leaves are counted, not listed.
     knowledge_boards_per_source_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
+    # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+    # rest are dropped and counted under their rule (`cap`).
+    knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
     # The facet rules one source profile declares, 1 to 2,048; a profile past it is
     # refused with 422 `facet_rules_max`.
     knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(

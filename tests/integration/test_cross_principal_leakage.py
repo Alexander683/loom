@@ -2345,33 +2345,16 @@ def test_a_link_namespace_a_asserts_reaches_no_reader_of_namespace_b(
     A. A reader of both namespaces is shown the link, so the empty graph is no empty
     table. The rows go in as the link writer stores them: the link, and the lookup alias
     of each document's own address."""
-    base, nonce, tag = control_plane_url, _canary(), uuid.uuid4().hex[:6]
-    a_doc, b_doc = f"kb://leak-a-{tag}.md", f"kb://leak-b-{tag}.md"
-    for token, ns, uri, title in (
-        (tokens["a_writer"], seed.ns_a, a_doc, f"Runbook {nonce}"),
-        (tokens["b_writer"], seed.ns_b, b_doc, "Notes"),
-    ):
-        body = {"org": seed.org, "namespace": ns, "source_uri": uri, "title": title}
-        r = _past_own_pace(base, token, "knowledge.add", {**body, "content": f"{title}."})
-        assert r.status_code == 200, r.text[:300]
+    base, nonce = control_plane_url, _canary()
+    a_doc, b_doc = _two_documents(base, seed, tokens, f"Runbook {nonce}")
     _store_links(
         ch_client,
         seed.org,
         links=[(seed.ns_a, a_doc, a_doc, b_doc)],
         items=[(seed.ns_a, a_doc, a_doc, 1), (seed.ns_b, b_doc, b_doc, 1)],
     )
+    _no_link_reaches_namespace_a(base, seed, tokens, b_doc, nonce, a_doc)
     asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc}
-    for who in ("b_viewer", "b_writer", "b_admin", "b_scoped"):
-        for authority in ("strong", "all"):
-            body = {**asked, "links": {"authority": authority, "limit": 1}}
-            r = _past_own_pace(base, tokens[who], "knowledge.get", body)
-            assert r.status_code == 200, f"{who}: {r.status_code} {r.text[:300]}"
-            graph = r.json()["graph"]
-            assert graph["edges"] == [], (who, graph)
-            (node,) = graph["nodes"]
-            assert node["address"] == b_doc and node["degree"] == 0, (who, node)
-            assert "cut" not in node and "cut" not in graph, (who, graph)
-            assert nonce not in r.text and a_doc not in r.text, who
     both = mint_test_token(
         org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["viewer"], subject="erin"
     )
@@ -2401,8 +2384,8 @@ def _no_link_reaches_namespace_a(
     base: str, seed: _Seed, tokens: dict[str, str], b_doc: str, *hidden: str
 ) -> None:
     """`knowledge.get` of B's document with `links` shows every reader of B, and a token
-    scoped to B whose subject holds a grant on A, no edge, no other node and a degree of
-    0, for any authority, and none of `hidden`."""
+    scoped to B whose subject holds a grant on A, no edge, no other node, a degree of 0
+    and no cut, for any authority, and none of `hidden`."""
     asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc}
     for who in ("b_viewer", "b_writer", "b_admin", "b_scoped"):
         for authority in ("strong", "all"):
@@ -2413,6 +2396,7 @@ def _no_link_reaches_namespace_a(
             assert graph["edges"] == [], (who, graph)
             (node,) = graph["nodes"]
             assert node["address"] == b_doc and node["degree"] == 0, (who, node)
+            assert "cut" not in node and "cut" not in graph, (who, graph)
             assert not [h for h in hidden if h in r.text], who
 
 

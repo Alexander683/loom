@@ -5801,6 +5801,22 @@ async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
             )
 
 
+async def _retract_board_links(src: KnowledgeSource) -> None:
+    """Once the registry row is retired: the links of a github source's board listings
+    that a sync turn still running wrote after the first retraction, tombstoned
+    (`app.github_boards.retract_removed`). A board listing keeps no derivation record, so
+    the late retraction, which reads the records, does not reach them. A failure is
+    logged: the source is removed."""
+    from server.knowledge.app import github_boards as board_step  # it imports this module
+
+    try:
+        await board_step.retract_removed(src)
+    except Exception as e:  # noqa: BLE001 — the source is retired; the links a racing board listing wrote stay until their items are deleted
+        log.warning(
+            "board links of a removed source in %s not retracted: %s", src.org, type(e).__name__
+        )
+
+
 # The share of what is left of the sources lease's block the removal's late retraction
 # takes: it is the block's last step, so only the block's exit needs the rest.
 LATE_RETRACT_SHARE = 0.9  # not a setting: a bound inside one write
@@ -5809,7 +5825,8 @@ LATE_RETRACT_SHARE = 0.9  # not a setting: a bound inside one write
 async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
     """Once the registry row is retired: the removal's mark in the source's sync state
     (`domain.REMOVAL_MARK`, its id and `at`), the only cause the governance pass's link
-    repair reads, and a github source's board state emptied (`source_boards.forget`).
+    repair reads, and a github source's board state emptied (`source_boards.forget`)
+    once the links of each board it names are retracted (`_retract_board_links`).
     Under the sources lease, as every sync-state write: a turn writes no state for a
     source no longer registered, and an add of the name starts a new one. A failure is
     logged: the source is removed, the repair leaves it alone, and a source added again
@@ -5818,6 +5835,7 @@ async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
     try:
         await _update_state(src, await _read_state(src), {domain.REMOVAL_MARK: mark})
         if src.kind == "github":
+            await _retract_board_links(src)
             await source_boards.forget(src.org, src.namespace, src.name)
     except Exception as e:  # noqa: BLE001 — the source is retired; unmarked, the repair leaves what a late wave wrote
         log.warning("a removed source in %s not marked: %s", src.org, type(e).__name__)

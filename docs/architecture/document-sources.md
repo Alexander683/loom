@@ -5720,17 +5720,17 @@ deployment's operator creates and installs:
   nothing: no later rule is tried, and the stored `field:backports` link is kept as
   stored, as an extractor's links are when this build does not run it. A read of the
   pull request's own links takes at most 64 of the addresses it is aliased by
-  (`store.item_links.ALIASES_READ_MAX`),
-  its own lookup alias among them, in key order, so with the commit bound raised past
-  63 a link toward one of its commits, the merge and head commits included, may show
-  on the linking item alone. While the fleet the kind's gate reads cannot be read
-  (`source_profile.kind_gate`), a derive of a github item writes nothing and its record
-  reads `pending`, since a derive under either answer would retract the links and
-  aliases the other asserts. An issue's facts, and so the links of its own, are read
-  again only when its listing names it again, once its `updated_at` moves, as its
-  closing does; a mark taken back that does not move it leaves its link until the
-  issue's next change. A revalidation of an open pull request reads its commits past
-  the detail's own page only when its text changed and it is written again.
+  (`store.item_links.ALIASES_READ_MAX`), its own lookup alias among them, in key order,
+  so with the commit bound raised past 63 a link toward one of its commits, the merge
+  and head commits included, may show on the linking item alone. While the fleet the
+  kind's gate reads cannot be read (`source_profile.kind_gate`), a derive of a github
+  item writes nothing and its record reads `pending`, since a derive under either answer
+  would retract the links and aliases the other asserts. An issue's facts, and so the
+  links of its own, are read again only when its listing names it again, once its
+  `updated_at` moves, as its closing does; a mark taken back that does not move it
+  leaves its link until the issue's next change. A revalidation of an open pull request
+  reads its commits past the detail's own page only when its text changed and it is
+  written again.
 - **Turning pull requests on and off.** The first turn that reads a repository's pull
   requests, after `pulls` is set or the installation gains the permission, lists the
   repository whole from its first issue (`phase: list`), since its listing of changes
