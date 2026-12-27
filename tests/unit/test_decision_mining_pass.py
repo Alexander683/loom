@@ -198,9 +198,9 @@ class _World:
         self.leased: list[str] = []
         self.holding: set[str] = set()
         self.state_writes: list[str] = []
-        # Source id -> its registration as `current_native_source` reads it now (None once
-        # removed), else the one the pass read; whether the namespace's sources lease is
-        # busy, and how many times it was taken.
+        # Source id -> its registration as `current_native_source` and `get_source` read it
+        # now (None once removed), else the one the pass read; whether the namespace's
+        # sources lease is busy, and how many times it was taken.
         self.fresh: dict[str, KnowledgeSource | None] = {}
         self.sources_busy = False
         self.sources_leases = 0
@@ -300,7 +300,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return list(w.sources)
 
     async def get_source(org: str, ns: str, name: str) -> KnowledgeSource | None:
-        return next((s for s in w.sources if (s.org, s.namespace, s.name) == (org, ns, name)), None)
+        src = next((s for s in w.sources if (s.org, s.namespace, s.name) == (org, ns, name)), None)
+        return None if src is None else w.fresh.get(src.source_id, src)
 
     async def controls_across(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
         return {k: dict(w.controls[k]) for k in keys if k in w.controls}
@@ -715,11 +716,14 @@ def test_a_rolling_copy_whose_decisions_would_come_due_at_once_waits_to_be_deriv
     """Fails when a copy whose decisions the sweep would stamp at once is mined (one
     derived 26 days ago, and one with no derivation time, counted from the clock's start),
     is settled for good, so that its copy derived again at the same revision is never
-    mined, records a range, or takes the namespace's sources lease with no range to add."""
+    mined, records a range, takes the namespace's sources lease with no range to add, or
+    is left for the cap, which it pays a read for, rather than for its window."""
     _rolling(world)
     _known(world)
     world.write("old", derived_at=(NOW - timedelta(days=26)).isoformat())
     world.write("legacy")
+    # Settled before the cap is read: never left for the cap, nor queued for a budget.
+    world.over_cap = {(ORG, NS)}
     result = world.run()
     assert world.mined == [] and result.waiting == 2 and _mined_ranges(world) == {}
     assert world.sources_leases == 0 and world.state_writes == []
@@ -727,6 +731,7 @@ def test_a_rolling_copy_whose_decisions_would_come_due_at_once_waits_to_be_deriv
         row = world.table.of(uri)
         assert (row.state, row.reason, row.tries) == ("waiting", mining.ROLLING_WINDOW, 0)
     # Derived again at the same revision: mined once its wait is over.
+    world.over_cap = set()
     world.write("old", derived_at=NOW.isoformat())
     row = world.table.of("old")
     world.table.rows[(ORG, DECKS, NS, "old")] = dataclasses.replace(row, ripe_at=NOW)
@@ -740,12 +745,13 @@ def test_a_rolling_copy_whose_decisions_come_due_before_the_pass_s_writes_end_wa
     """Fails when a copy whose range would come due while the pass may still write its
     decisions, after the turn lease is let go, is mined or recorded: a sweep in between
     would read every edge before they are written and drop the range, and the decisions
-    would outlive the window. A copy due once the pass's writes have ended (its deadline
-    and the write margin past it) is mined."""
+    would outlive the window. A copy due once the pass's writes have ended (its deadline,
+    the write margin past it and the slack a slowed write is given) is mined."""
     _rolling(world)
     _known(world)
-    world.write("soon", derived_at=_due_in(world, 300))
-    world.write("later", derived_at=_due_in(world, 720))
+    ends = 600.0 + dm._MINE_MARGIN_S + dm._LATE_WRITE_S
+    world.write("soon", derived_at=_due_in(world, ends - 120))
+    world.write("later", derived_at=_due_in(world, ends + 120))
     result = world.run(deadline_s=600.0)
     assert world.uris_mined() == ["later"] and result.waiting == 1
     row = world.table.of("soon")
@@ -822,19 +828,63 @@ def test_a_rolling_copy_purged_after_the_pass_chose_it_is_forgotten_with_no_try(
     assert (ORG, DECKS, NS, "u1") not in world.table.rows
 
 
-def test_a_source_that_is_not_rolling_takes_no_turn_lease_and_records_no_range(
-    world: _World,
-) -> None:
-    """Fails when a source with a terms attestation, not rolling, takes the turn lease,
+def test_a_source_that_is_not_rolling_records_no_range(world: _World) -> None:
+    """Fails when a source with a terms attestation, not rolling, takes the sources lease,
     records a range, or has its copy stamped while the source was rolling refused by the
     extractor, which judges by the copy: the worker alone records ranges, and judges by
-    the source whether one is needed."""
+    the source as it reads under the turn lease whether one is needed."""
     _known(world)
     world.write("u1", derived_at=NOW.isoformat(), source_terms="rolling")
     world.leased.clear()
     world.run()
     assert world.uris_mined() == ["u1"] and world.rolling_ok == [True]
-    assert TURN_LEASE not in world.leased and "decks" not in world.states
+    assert TURN_LEASE in world.leased and world.sources_leases == 0
+    assert "decks" not in world.states
+
+
+def test_a_source_whose_attestation_is_withdrawn_during_the_pass_records_ranges_first(
+    world: _World,
+) -> None:
+    """Fails when the copies of a source attested as the pass read it, whose attestation is
+    withdrawn with mining turned on in the same update, are mined with no range: before
+    the source's turn, by the registration the pass read, or during its mining, by the
+    one its copies were judged by. The sweep would not stamp their decisions."""
+    _known(world)
+    for uri in ("u1", "u2"):
+        world.write(uri, derived_at=NOW.replace(microsecond=0).isoformat())
+    withdrawn = _drive(kind_options={}, mining_enabled_at=NOW.isoformat())
+
+    def answer(uri: str) -> ExtractReport:
+        world.fresh[DECKS] = withdrawn
+        return ExtractReport(uri, False)
+
+    world.answer = answer
+    world.run()
+    [first] = world.uris_mined()
+    [other] = {"u1", "u2"} - {first}
+    assert world.table.of(other).state == "pending" and world.state_writes == []
+    world.run()
+    assert world.uris_mined() == [first, other] and list(_mined_ranges(world)) == [other]
+
+
+def test_an_overloaded_read_under_the_turn_lease_is_counted_as_the_source_s_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a busy server answering a read under the turn lease leaves a rolling
+    source's rows unmined with no error or tally, as a busy sources lease does."""
+    from server.knowledge.app import sources as source_ops
+
+    _rolling(world)
+    _known(world)
+    world.write("u1", derived_at=NOW.isoformat())
+
+    async def busy(src: KnowledgeSource) -> KnowledgeSource | None:
+        raise OverloadedError("every pooled connection was busy")
+
+    monkeypatch.setattr(source_ops, "current_native_source", busy)
+    result = world.run()
+    assert world.mined == [] and world.table.of("u1").state == "pending"
+    assert result.errors == [f"{NS}/decks: mining OverloadedError"]
 
 
 def test_a_document_not_searchable_yet_waits_with_no_try_and_backs_off(world: _World) -> None:

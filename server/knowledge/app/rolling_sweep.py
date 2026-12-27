@@ -657,12 +657,12 @@ async def _stamp_due(
     a due edge carries another removal's mark, which the cascade may keep for that cause
     and only a later read turns live; else nothing. The decision mining worker records
     each copy's range under the turn lease this sweep holds, then lets the lease go and
-    mines only the copies whose range comes due after its pass's writes end
-    (`decision_mining._rolling_ready`): every edge is written before the range it was
-    mined under comes due, so the read of every edge at that time finds it, and an edge
-    citing a revision no range holds, of a copy a turn derived again after its range was
-    recorded, is stamped no later than that range's due time. Under the terms no stamped
-    edge is kept and released again.
+    mines only the copies whose range comes due after its pass's writes end, with an
+    hour's slack for a slowed write (`decision_mining._rolling_ready`): an edge written
+    within it is written before the range it was mined under comes due, so the read of
+    every edge at that time finds it, and an edge citing a revision no range holds, of a
+    copy a turn derived again after its range was recorded, is stamped no later than that
+    range's due time. Under the terms no stamped edge is kept and released again.
     An older build reads only `rolling.DECISIONS_DONE_KEY`, set with the time a read of
     every edge began, so it stamps none of the decisions of a window stamped by revision,
     as this build's own step beside an older process does not.

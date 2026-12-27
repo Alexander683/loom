@@ -5411,9 +5411,8 @@ with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model` or `held`, and
 a document that waits shows `not_searchable`, `pending_notice` or `no_entry` for a
 Slack channel that waits for its notice, or `window` for a rolling Drive source's copy
-whose decisions could be purged before the pass that would mine it ends, which waits to
-be derived again
-([rolling Drive sources](#rolling-drive-sources)).
+whose decisions would be stamped for deletion before the pass's writes end, which waits
+to be derived again ([rolling Drive sources](#rolling-drive-sources)).
 
 Each decision's writes run whole with their audit row: a pass cancelled mid-write
 finishes the write it is in, and shutdown waits for it. Before each write the run checks
@@ -5596,14 +5595,17 @@ are then purged with the window: each decision before its copy is a day short of
 window's end, and one mined before mining was turned on early in the window. A person's
 confirmation keeps none of them. Before the decision mining worker mines a rolling
 source's copies, it records each one's revision and when it was derived, in one write
-under the source's sync turn lease; a copy whose decisions could be purged before the
-worker's pass ends (one derived nearly the window less 54 hours ago or earlier) waits,
-with `extract_error` `window`, until a turn derives it again or the governance pass
-removes it. `loom decisions extract` refuses a copy of one: only the decision mining
-worker mines it. From the command line it is `loom knowledge source update --mining`,
-which first reads the source
+under the source's sync turn lease, judging the source as it reads then. A copy whose
+decisions would be stamped for deletion before the pass's writes end, with an hour's
+slack for a slowed write (one derived about the window less 55 hours ago, or earlier),
+waits, with `extract_error` `window`, until a turn derives it again or the governance
+pass removes it. A source whose window changes during the pass, a withdrawn attestation
+included, mines no more of its copies in that pass. `loom decisions extract` refuses a
+copy of one: only the decision mining worker mines it. From the command line it is
+`loom knowledge source update --mining`, which first reads the source
 (`knowledge.source.inspect`'s `mining.rolling` and `mining.mine_decisions`) and, for a
-rolling source not mined yet, prints "Decisions from this source are deleted when its
+source rolling before the update and not mined yet, an update that also attests the
+terms included, prints "Decisions from this source are deleted when its
 window ends, confirmed or not, unless an org admin attests the terms." before it sends;
 at a terminal it then asks "Turn on decision mining? [y/N]" and sends nothing on any
 answer but yes, and off a terminal it sends. The source card's switch asks the same
