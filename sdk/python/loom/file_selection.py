@@ -12,7 +12,14 @@ from textwrap import dedent
 from typing import Any
 
 from loom.file_annotations import names_annotation
-from loom.file_intent import _COMMAND, command_text, inline_names, pair_text, sentences
+from loom.file_intent import (
+    _COMMAND,
+    command_text,
+    inline_names,
+    location_request,
+    pair_text,
+    sentences,
+)
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
@@ -222,14 +229,40 @@ def _needs_context(query: str) -> bool:
     return _separate_request(query) or bool(_CONDITION.search(query))
 
 
+_LOCATE = re.compile(r"(?<![.\w:])(?:find|locate|identify|show|list|point to)\s+", re.I)
+_SECOND_ROLE = re.compile(
+    r"\band\s+(?:the|an?|its)\s+(?:[a-z_-]+\s+){0,3}"
+    r"(?:helper|method|function|class|constructor|manager|handler|caller|callback|definition"
+    r"|implementation|check|guard|logic|code|loop|branch)\s+(?:that|which|[a-z]+ing)\b",
+    re.I | re.ASCII,
+)
+
+
+def _partial_match(query: str, row: Mapping[str, Any]) -> bool:
+    """A report can name the input without identifying the requested operation."""
+    parts = sentences(query)
+    if parts:
+        action = parts[-1].action
+        # "Find the reader and the helper that closes it" needs evidence for both.
+        if (command := _LOCATE.search(action)) and _SECOND_ROLE.search(action, command.end()):
+            return True
+    if row["symbol"] or not (request := location_request(query)) or not request.report:
+        return False
+    stem = PurePosixPath(row["path"]).stem.strip("_").lower()
+    return _mentions_stem(request.report, stem) and not _mentions_stem(request.action, stem)
+
+
 def _supports_question(query: str, rows: list[Any], path: str) -> bool:
     """A verified opening can corroborate both sides of one condition."""
+    row = next(row for row in rows if row["path"] == path)
+    if _partial_match(query, row):
+        return False
     if not _needs_context(query):
         return True
     parts = _CONDITION.split(query)
     if len(parts) != 2 or _separate_request(query):
         return False
-    opening = next(row["body"] for row in rows if row["path"] == path)
+    opening = row["body"]
     words = {word.lower() for word in re.findall("[a-zA-Z]{4,}", opening)} - _COMMON_WORDS
     left, right = (words & set(re.findall("[a-z]{4,}", part.lower())) for part in parts)
     return bool(left and right - left)

@@ -1641,6 +1641,51 @@ async def test_an_excluded_owner_is_not_a_second_target(clause: str) -> None:
     assert tool_files(query, "code-lib", page) == (None, ())
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Locate the writer method that submits jobs and the helper that releases the buffer.",
+        "After a timeout, find the writer code scheduling work and the loop draining the queue.",
+        "Show me the writer and its retry logic which reopens the stream.",
+    ],
+)
+async def test_one_filename_cannot_locate_a_second_requested_operation(query: str) -> None:
+    page = _python_preview(
+        ("lib/writer.py", "lib.writer::submit", "def submit(job):"),
+        ("lib/jobs.py", "lib.jobs::run", "def run(job):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.preview is page
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    ("query", "chosen"),
+    [
+        ("Two messages share a field. Where are duplicate keys detected?", ()),
+        (
+            "Two messages share a field. Where does the messages module check keys?",
+            ("lib/messages.py",),
+        ),
+        (
+            "Find the messages handler that validates keys and the data that arrives.",
+            ("lib/messages.py",),
+        ),
+        (
+            "I cannot find the sender and the helper that checks keys. Find the messages handler.",
+            ("lib/messages.py",),
+        ),
+    ],
+)
+async def test_a_filename_can_name_the_reported_input_without_naming_the_owner(
+    query: str, chosen: tuple[str, ...]
+) -> None:
+    page = _preview(("lib/messages.py", ""), ("lib/schema.py", "lib.schema::build"))
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.preview is page
+    assert result.shortlist == chosen
+
+
 async def test_a_context_sentence_can_precede_a_single_request() -> None:
     page = _python_preview(("lib/writer.py", "lib.writer::submit", "def submit(writer):"))
     result = await CodeClient(_agent(page)).file_selection(
