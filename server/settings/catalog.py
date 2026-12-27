@@ -4303,10 +4303,8 @@ class KnowledgeSettings(BaseModel):
     # LoomDecisionMiningBudgetSpent fires: the worker compares each source's oldest queued
     # document with it and publishes the count, so the alert rule reads no setting.
     knowledge_mining_queue_alert_days: Annotated[int, LIVE] = Field(default=3, ge=1, le=30)
-    # The origins (meeting, chat, email, issue, document; comma-separated) whose new sources
-    # mine decisions when the add, or a worker source's first assignment, sends no switch:
-    # the origins whose decision quality check passed. "" mines no new source by default. A
-    # stored source keeps its switch.
+    # Origins (meeting, chat, email, issue, document; comma-separated) whose new sources mine
+    # decisions when their add or first assignment sends no switch; "" mines none by default.
     knowledge_mine_decisions_default_origins: str = ",".join(RELEASED_DEFAULT_ORIGINS)
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
