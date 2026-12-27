@@ -1247,9 +1247,9 @@ item it serves. A stored answer replayed for an `Idempotency-Key` is recorded th
 way, under the resend's run and token, before it is served: the namespaces its first
 call's handler noted, which the stored answer keeps, each one that call was admitted on,
 and the one the call addressed, else those its items name. A call that served an item
-whose namespace could not be read stores no answer unless it is a content write, so its
-resend runs again and marks its run incomplete again; a content write's answer is stored
-all the same, since running its resend would write a second time. The record is one waited
+whose namespace could not be read stores no answer unless it writes (a write's dry run
+does not), so its resend runs again and marks its run incomplete again; a content write's
+answer is stored all the same, since running its resend would write a second time. The record is one waited
 insert that every ClickHouse replica can read (`loom.run_reads`, or its Postgres twin
 under the Postgres authority). It is kept so a run's writes are labelled with what the
 run read ([labelling a write from its run](#labelling-a-write-from-its-run)).
