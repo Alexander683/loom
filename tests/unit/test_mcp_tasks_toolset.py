@@ -82,7 +82,7 @@ def test_task_guidance_routes_notes_separately_from_lease_renewal() -> None:
     assert "task.progress (via loom_op)" in heartbeat["description"]
     assert "task.progress (via loom_op)" in tools["loom_task_complete"]["description"]
     assert "max_attempts" not in tools["loom_task_fail"]["description"]
-    assert "lower trust" not in tools["loom_task_wont_do"]["description"]
+    assert "trust" not in tools["loom_task_wont_do"]["description"]
 
 
 def test_catalogue_facet_names_the_toolset_and_readonly_is_unchanged() -> None:
