@@ -23,9 +23,43 @@ class _Site(NamedTuple):
     check: _Declaration
 
 
+def _package(path: str) -> str:
+    return path.rpartition("/")[0] + "/__init__.py"
+
+
+def _candidate_calls(catalog: FileCatalog) -> list[Link]:
+    """Find possible endpoints for a source check. Never publish them as catalog links."""
+    files = set(catalog.source_paths)
+    if not files or any(not p.endswith(".py") for p in files):
+        return []
+    checks = {d.qualified for d in catalog._owners.get("__call__", ())}
+    pairs = []
+    for init in catalog._owners.get("__init__", ()):
+        parts = init.qualified.split("::")
+        if len(parts) != 3 or init.kind not in ("function", "method"):
+            continue
+        owners = catalog._owners.get(parts[1], ())
+        if len(owners) != 2:
+            continue
+        for target in owners:
+            if (
+                target.path != init.path
+                and target.qualified + "::__call__" in checks
+                and _package(target.path) in files
+                and target.path[:-3] + "/__init__.py" not in files
+                and not target.path.endswith("/__init__.py")
+            ):
+                pairs.append(Link(init, target, "calls"))
+                if len(pairs) > 8:
+                    return []
+    return pairs
+
+
 def _sites(catalog: FileCatalog) -> list[_Site]:
-    """Two distinct top-level classes and one observed constructor call."""
+    """Require two distinct top-level classes with the indicated roles."""
     calls = [e for e in catalog._links if e.kind == "calls" and e.caller.name == "__init__"]
+    if catalog._links_omitted:
+        calls = _candidate_calls(catalog)
     count = Counter(e.caller for e in calls)
     candidates = [
         e
@@ -290,7 +324,7 @@ def validation_paths(
 ) -> tuple[str, ...]:
     """Require a known constructor and both the precedence and exception roles."""
     if (
-        not catalog._links
+        (not catalog._links and not catalog._links_omitted)
         or len(query) > 256
         or not _PATTERN.search(query)
         or any(not m.path.endswith(".py") for m in catalog._modules)
@@ -683,6 +717,48 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
     )
 
 
+def _sibling_import(site: _Site, trees: Mapping[str, ast.Module]) -> bool:
+    """A package export or a different import root can mask the sibling module."""
+    path = site.link.target.path
+    package, _, name = path[:-3].rpartition("/")
+    if not name.isidentifier() or not package:
+        return False
+    # Without a recorded edge, do not infer which object a dynamic write targets.
+    for module in (trees[site.owner.path], trees[path]):
+        if any(
+            (isinstance(n, ast.Name) and n.id in {"setattr", "delattr", "vars"})
+            or (
+                isinstance(n, ast.Attribute)
+                and n.attr in {"__dict__", "__setattr__", "__delattr__"}
+            )
+            for n in ast.walk(module)
+        ):
+            return False
+    root = trees[_package(path)]
+    if _bindings(root).keys() & {name, "*", "__getattr__"}:
+        return False
+    for stmt in root.body:
+        match stmt:
+            case ast.Import() | ast.ImportFrom() | ast.Expr(value=ast.Constant(value=str())):
+                continue
+            case ast.Assign(targets=[ast.Name("__all__")], value=ast.List(elts=values)) if all(
+                isinstance(n, ast.Constant) and isinstance(n.value, str) for n in values
+            ):
+                continue
+            case _:
+                return False
+    # The constructor proof checks the actual receiver alias and its binding.
+    # Here require the import to resolve within this exact package as well.
+    for stmt in trees[site.owner.path].body:
+        if isinstance(stmt, ast.ImportFrom) and any(a.name == name for a in stmt.names):
+            if stmt.level:
+                if stmt.level != 1 or stmt.module is not None:
+                    return False
+            elif stmt.module != package.removeprefix("src/").replace("/", "."):
+                return False
+    return True
+
+
 def validator_checks(
     catalog: FileCatalog, sources: Mapping[str, str]
 ) -> tuple[dict[Link, Validation], dict[str, ast.Module]]:
@@ -691,6 +767,8 @@ def validator_checks(
         return {}, {}
     sites = _sites(catalog)
     paths = {d.path for site in sites for d in (site.owner, site.check)}
+    if catalog._links_omitted:
+        paths.update(_package(site.check.path) for site in sites)
     if not sites or not paths <= sources.keys() or sum(len(sources[p]) for p in paths) > 256 * 1024:
         return {}, {}
     try:
@@ -700,6 +778,7 @@ def validator_checks(
     evidence = {
         site.link: proof
         for site in sites
-        if (proof := _proof(site, trees[site.owner.path], trees[site.check.path]))
+        if (not catalog._links_omitted or _sibling_import(site, trees))
+        and (proof := _proof(site, trees[site.owner.path], trees[site.check.path]))
     }
     return evidence, trees
