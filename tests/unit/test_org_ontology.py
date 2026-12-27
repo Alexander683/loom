@@ -146,7 +146,7 @@ _ORG_INPUTS: dict[str, tuple[frozenset[str], frozenset[str], bool]] = {
     "org.list_ontology": (frozenset({"origin", "counts"}), frozenset({"with_reach"}), True),
     "org.set_inherited_ontology": (
         frozenset({"if_match_inherited_sha256"}),
-        frozenset({"action", "dry_run"}),
+        frozenset({"action"}),
         False,
     ),
     "org.export_ontology": (frozenset(), frozenset(), True),
@@ -155,7 +155,10 @@ _ORG_INPUTS: dict[str, tuple[frozenset[str], frozenset[str], bool]] = {
 }
 
 # the fields an org input gives its own meaning (`_org_input`'s `described`)
-_ORG_WORDED = {"org.register_ontology": frozenset({"code_refs", "entity", "if_match_sha256"})}
+_ORG_WORDED = {
+    "org.register_ontology": frozenset({"code_refs", "entity", "if_match_sha256"}),
+    "org.set_inherited_ontology": frozenset({"dry_run"}),
+}
 
 
 def _field_shape(f: FieldInfo, described: bool = True) -> tuple[Any, ...]:
@@ -187,7 +190,7 @@ def test_each_org_input_field_is_its_namespace_twins_field(name: str) -> None:
     kept = {n: f for n, f in twin.items() if n not in unsent}
     assert set(org) == set(kept) | extra
     # a field the org words itself keeps all but its description
-    # (test_an_org_register_field_it_words_itself_keeps_its_twin_s_bounds)
+    # (test_an_org_field_it_words_itself_keeps_its_twin_s_bounds)
     worded = _ORG_WORDED.get(name, frozenset())
     differ = [
         n
@@ -547,13 +550,25 @@ def test_an_org_input_field_has_its_namespace_twin_s_http_schema(name: str) -> N
     assert all(mine[k]["description"] for k in own)
 
 
-@pytest.mark.parametrize("field", ["if_match_sha256", "code_refs", "entity"])
-def test_an_org_register_field_it_words_itself_keeps_its_twin_s_bounds(field: str) -> None:
-    """Fails when a field the org register gives its own meaning (`described`) accepts
-    another value or default than its namespace twin's."""
-    mine = models.OrgRegisterOntologyInput.model_json_schema()["properties"][field]
-    theirs = NamespaceRegisterOntologyInput.model_json_schema()["properties"][field]
-    assert {k: v for k, v in mine.items() if k != "description"} == theirs
+@pytest.mark.parametrize(
+    ("org", "twin", "field"),
+    [
+        (models.OrgRegisterOntologyInput, NamespaceRegisterOntologyInput, "if_match_sha256"),
+        (models.OrgRegisterOntologyInput, NamespaceRegisterOntologyInput, "code_refs"),
+        (models.OrgRegisterOntologyInput, NamespaceRegisterOntologyInput, "entity"),
+        (models.OrgSetInheritedOntologyInput, NamespaceSetInheritedOntologyInput, "dry_run"),
+    ],
+)
+def test_an_org_field_it_words_itself_keeps_its_twin_s_bounds(
+    org: type[BaseModel], twin: type[BaseModel], field: str
+) -> None:
+    """Fails when a field an org input gives its own meaning (`described`) accepts another
+    value or default than its namespace twin's."""
+    mine = org.model_json_schema()["properties"][field]
+    theirs = twin.model_json_schema()["properties"][field]
+    assert {k: v for k, v in mine.items() if k != "description"} == {
+        k: v for k, v in theirs.items() if k != "description"
+    }
 
 
 @pytest.mark.parametrize(

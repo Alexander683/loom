@@ -153,20 +153,16 @@ OrgSetInheritedOntologyInput = _org_input(
     facts use it by default; a namespace that chose its own keeps it. Org admins only;
     dry_run previews and answers where the change reaches.""",
     drop=("if_match_inherited_sha256",),
+    described={
+        "dry_run": "Answer what the change would do and where it reaches (reach), and refuse "
+        "as the change would, without saving it.",
+    },
     action=(
         OrgInheritedAction,
         Field(
             # one line: the TypeScript SDK's JSDoc of the field is its first 160 characters
             description="follow drops the org's copy; hide and show turn the relation off and "
             "on across the org; the memory-facts actions set its use where a namespace chose none.",
-        ),
-    ),
-    dry_run=(
-        bool,
-        Field(
-            default=False,
-            description="Answer what the change would do and where it reaches (reach), and "
-            "refuse as the change would, without saving it.",
         ),
     ),
 )
@@ -273,8 +269,7 @@ class OrgRegisterOntologyOutput(_OrgLayerEcho, NamespaceRegisterOntologyOutput):
     # keeps a copy of them; null on the org's own terms.
     layer_effect: Literal["follows", "copies"] | None = None
     # True when the save was only previewed (echoes the request): entry, sha256 and
-    # layer_effect then answer what the save would store; written says whether anything
-    # was stored.
+    # layer_effect then answer what the save would store, and written is false.
     dry_run: bool = False
     # With dry_run, where the change reaches; null otherwise.
     reach: Reach | None = None

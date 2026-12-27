@@ -515,7 +515,7 @@ Register an org term every namespace of the org inherits, or change one (status 
 | `sha256` | `str` | Digest of the entry now stored, as org.list_ontology serves it. |
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
 | `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the org's own terms. |
-| `dry_run` | `bool` | True when the save was only previewed (echoes the request): entry, sha256 and layer_effect then answer what the save would store; written says whether anything was stored. |
+| `dry_run` | `bool` | True when the save was only previewed (echoes the request): entry, sha256 and layer_effect then answer what the save would store, and written is false. |
 | `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |
 
 ## `org.retention`
