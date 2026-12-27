@@ -2501,7 +2501,7 @@ class CHClient:
         # Every row of a table under namespace retention leaves with its target's stamps.
         send_by = await retention_stamps.stamp_rows(self, table, rows)
         token = retention_stamps.send_by(send_by)
-        refused: set[str] = set()
+        refused: dict[str, str] = {}
         try:
             if not rmt_carry.carries(table):
                 refused |= await self._insert_by_org(table, rows, settings, required)
@@ -2519,7 +2519,7 @@ class CHClient:
         landed = [r for r in rows if _row_org(r) not in refused] if refused else rows
         await unconfirmed.mark_direct(table, landed)
         if refused:
-            raise OrgRowsRefused(table, sorted(refused))
+            raise OrgRowsRefused(table, refused)
 
     async def _insert_by_org(
         self,
@@ -2527,27 +2527,29 @@ class CHClient:
         rows: list[dict[str, Any]],
         settings: dict[str, Any] | None,
         required_columns: frozenset[str],
-    ) -> set[str]:
-        """`_insert_batch`, returning the orgs whose rows a move's constraint refused: once
-        it refuses a batch holding rows of more than one org, each org's rows are sent again
-        apart, so the other orgs' rows land."""
-        by_org = _rows_by_org(rows)
+    ) -> dict[str, str]:
+        """`_insert_batch`, returning the orgs whose rows a move's constraint refused, each
+        with the state it stands for (`_move_refusal`): once it refuses a batch holding rows
+        of more than one org, each org's rows are sent again apart, so the other orgs' rows
+        land."""
         try:
             await self._insert_batch(table, rows, settings, required_columns)
-            return set()
+            return {}
         except Exception as e:
-            if not _move_refusal(e):
+            state = _move_refusal(e)
+            if not state:
                 raise
-            if len(by_org) == 1:
-                return set(by_org)
-        refused = set()
+        by_org = _rows_by_org(rows)
+        if len(by_org) == 1:
+            return dict.fromkeys(by_org, state)
+        refused = {}
         for org, some in by_org.items():
             try:
                 await self._insert_batch(table, some, _org_token(settings, org), required_columns)
             except Exception as e:
-                if not _move_refusal(e):
+                if not (state := _move_refusal(e)):
                     raise
-                refused.add(org)
+                refused[org] = state
         return refused
 
     async def _insert_batch(
@@ -3148,17 +3150,25 @@ def get_client() -> CHClient:
 class OrgRowsRefused(OrgMovingError):
     """A move's constraint refused the rows of `orgs` in an insert into `table`; every other
     org's rows landed, and were marked as a direct write's are. A caller that buffers rows
-    drops the named orgs' rows, never sends the insert again whole."""
+    drops the named orgs' rows, never sends the insert again whole. The answer names the
+    first org and the state its refusal stands for (`_move_refusal`)."""
 
-    def __init__(self, table: str, orgs: list[str]) -> None:
-        super().__init__(orgs[0], "moving")
+    def __init__(self, table: str, refused: dict[str, str]) -> None:
+        orgs = sorted(refused)
+        super().__init__(orgs[0], refused[orgs[0]])
         self.table, self.orgs = table, orgs
 
 
-def _move_refusal(e: BaseException) -> bool:
-    """Whether `e` is a move's fence refusing an insert: a constraint named for the move."""
+def _move_refusal(e: BaseException) -> str:
+    """The state a move's constraint that refused an insert stands for, '' for any other
+    error: `incoming` for the target's `loom_in_*`, `moving` for the source's `loom_out_*`,
+    which holds from `moving` until removal."""
+    if error_code(e) != VIOLATED_CONSTRAINT_CODE:
+        return ""
     text = str(e)
-    return error_code(e) == VIOLATED_CONSTRAINT_CODE and ("loom_out_" in text or "loom_in_" in text)
+    if "loom_in_" in text:
+        return "incoming"
+    return "moving" if "loom_out_" in text else ""
 
 
 def _row_org(row: dict[str, Any]) -> str:
@@ -3222,21 +3232,11 @@ async def mutate_org(
 ) -> int:
     """Send a mutation (`ALTER TABLE ... UPDATE|DELETE`, `DELETE FROM`, `UPDATE ... SET`) of
     the rows of `orgs` (None: any org) through `client` (else the serving client), as
-    `execute` (`form_params` as there). Off a cell (LOOM_CELL unset, or no Postgres
-    authority) it is exactly `execute`.
-
-    On a cell each attempt is checked just before it is sent: refused (503 `ORG_MOVING`)
-    unless this process's last read lists every org `held` or `draining` (for any org: none
-    `moving`, `sealed` or `incoming`) and the cell gate is open
-    (`org_registry.check_mutation`). An attempt that passed counts in flight for its orgs
-    (`org_move.counted`), so this process's acknowledgement of a change that fenced one of
-    them waits for it. Every attempt runs under `write_limit_s()`, the bound a move's window
-    counts, as its client deadline, `max_execution_time` and `lock_acquire_timeout`, and
-    asks ClickHouse for no wait (`mutations_sync` and `lightweight_deletes_sync` 0), so it
-    ends once the mutation is registered. A mutation that asked to be waited for, as
-    ClickHouse reads `mutations_sync` and `lightweight_deletes_sync` (`_waited_table`), is
-    then waited for outside the count, until every replica lists it done, under its
-    statement class's bound (`_wait_until_done`)."""
+    `execute`. Off a cell it is exactly `execute`. On a cell each attempt is checked against
+    the move listing (`org_registry.check_mutation`), counted in flight (`org_move.counted`)
+    and sent under `write_limit_s()` with no wait; a mutation that asked to be waited for
+    is waited for after the count (`_wait_until_done`). Why each step: cells.md, "Moving an
+    org"."""
     from server.core import org_move, org_registry
 
     ch: _Executes = client or get_client()
@@ -3248,8 +3248,8 @@ async def mutate_org(
     if not mutations_bounded():
         return await ch.execute(sql, **given, **options)
     named = frozenset(orgs) if orgs is not None else frozenset({org_move.ANY_ORG})
-    held = org_registry.holds()
-    if not held:
+    holds_map = org_registry.holds()
+    if not holds_map:
         await org_registry.check_mutation_read(named)
     waited = _waited_table(sql, settings)
     wait_s = class_timeout_s(statement_class(sql))  # the caller's bound, read before the scope
@@ -3269,7 +3269,7 @@ async def mutate_org(
     with org_move.counted(named, limit) as count:
 
         def check() -> None:
-            if held:
+            if holds_map:
                 org_registry.check_mutation(named)
             count()
 

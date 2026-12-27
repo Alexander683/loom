@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import election_fence, pg
+from server.core import election_fence, org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -576,13 +576,14 @@ async def _rows(where: str, *args: Any) -> list[dict[str, Any]]:
 async def sweep(limit: int) -> int:
     """Delete up to `limit` rows requested more than LOOM_ERASURE_LEDGER_DAYS ago, an
     unfinished one (running or abandoned) only once ClickHouse's ledger TTL would drop it:
-    ClickHouse's fences hold on such a row until then. Leader-only: fenced by the workers
-    election's term."""
+    ClickHouse's fences hold on such a row until then. The rows of an org a move fences stay
+    until it ends. Leader-only: fenced by the workers election's term."""
     n = await pg.fetchval(
         "WITH gone AS (DELETE FROM loom.erasure_ledger WHERE ctid IN ("
         "  SELECT ctid FROM loom.erasure_ledger "
         "  WHERE requested_at < now() - make_interval(days => $1) "
         "  AND (completed_at IS NOT NULL OR requested_at < now() - make_interval(days => $3)) "
+        f"  AND {org_registry.pg_unfenced_sql('erasure_ledger.org')} "
         f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY requested_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
         "SELECT count(*) FROM gone",

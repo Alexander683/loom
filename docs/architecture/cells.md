@@ -6,11 +6,11 @@ deployment as this documentation describes it: its replicas and workers, one Pos
 unit (a primary with its standbys), one ClickHouse service, one document bucket prefix,
 its own public host, and its own signing keys, grants, workers and erasure. A **router**
 on the deployment's shared host sends a request to the cell that holds what it
-addresses. An org lives in exactly one cell, the one that placed it, and never leaves
-it. An org is placed at attach (the orgs the cell held, and its configured orgs), by
-`loom cell update` (a changed configured org) or `loom cell place`, or at the first
-verified request of a principal scoped to it. A deployment with one cell and no router
-works as a single deployment does.
+addresses. An org lives in exactly one cell at a time, the one that placed it, until a
+move takes it to another ([Moving an org](#moving-an-org)). An org is placed at attach
+(the orgs the cell held, and its configured orgs), by `loom cell update` (a changed
+configured org) or `loom cell place`, or at the first verified request of a principal
+scoped to it. A deployment with one cell and no router works as a single deployment does.
 
 Cells need the Postgres authority (`LOOM_STORAGE_AUTHORITY=postgres`) and authentication
 that every transport enforces (`auth_actually_required()`, and `LOOM_MCP_AUTH_MODE` not
@@ -1824,13 +1824,14 @@ below are what a cell answers once a move writes them.
   the delta applies both tables' changes in one order. A row back to `held` leaves the
   listing. The tenancy check (`server/auth/tenancy.py`) answers a listed org by its state
   before any cache and before the registry; a state that serves is then judged by the
-  registry as a held org is. The class of a call is set by the transport before its check,
-  so a check its handler makes for another org judges the same call. Each read evicts every
-  org whose listing changed from the process's caches, and an org placed on another cell is
-  cached for `LOOM_TENANCY_MODE_CACHE_S`, since a move changes its placement. A process that
-  holds no registry (a CLI) counts only a `held` row as held; the store's fence and the
-  mutation check refuse what it would write of a fenced org. A request row may name a listed
-  org while the cell serves it (`draining`, `moving`).
+  registry as a held org is. The class of a call is set before any check, by the
+  middleware from every request's path and by the op gate from its op, so a check a route
+  or handler makes of any org judges the same call. Each read evicts every org whose
+  listing changed from the process's caches, and an org placed on another cell is cached
+  for `LOOM_TENANCY_MODE_CACHE_S`, since a move changes its placement. A process that holds
+  no registry (a CLI) counts only a `held` row as held; the store's fence and the mutation
+  check refuse what it would write of a fenced org. A request row may name a listed org
+  while the cell serves it (`draining`, `moving`).
 - **Revocations.** In `moving` the calls that only take access away are served: grant,
   delegation, service-account and token revokes, a bot disable, an SSO unlink, the revoke of
   the org's SCIM token, `org.set_model_calls`, and the SCIM calls that remove or change a
@@ -1874,16 +1875,17 @@ below are what a cell answers once a move writes them.
   answer is left out and every active replica is enough, as for a synchronous one. A
   lightweight `UPDATE ... SET` writes its patch parts within its attempt, so the write limit
   bounds all of it: the retention restamp worker splits a statement that times out by
-  namespace on a cell (by halves elsewhere), so each part fits the limit. A test reads the
-  statement each module passes to `execute` (a literal, a module or class constant, a local
-  or loop variable, or a tuple one of the module's functions returns) and lists every
-  module that sends a mutation that way, each with why.
+  namespace on a cell (by halves elsewhere), so each part fits the limit. A test lists,
+  each with why, every module that holds a ClickHouse mutation and calls `execute`.
 - **Reader rows.** Each `loom.cell_readers` row carries `window_s`, its writer's own
   `org_registry.fence_window()` plus `ch.write_limit_s()`, so a move judges a row that has
   not acknowledged by the settings of the process that wrote it.
 - **Workers.** `org_registry.work_refused` lists, beside the orgs that are not active, every
   org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
-  `takes_work` refuses their items.
+  `takes_work` refuses their items. The cell-wide retention sweeps leave the same orgs' rows
+  in their statements (`org_registry.pg_unfenced_sql`), since the fence would fail a
+  multi-org delete whole on one of them, and a walk over namespaces passes them by
+  (`org_registry.fenced`).
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after
@@ -3046,9 +3048,8 @@ expiry cannot prove that every process is stopped.
   orgs, its identity provider OIDC client and SCIM token, and its router credential
   (`LOOM_CELL_ROUTER_URL`, `LOOM_CELL_ROUTER_TOKEN`, which its pods hold, and
   `LOOM_CELL_ROUTER_TIMEOUT_S`).
-- **An org stays in its cell.** Moving an org between cells is a design of its own: it
-  needs the org's writes fenced in every process of the cell, a copy of every store that
-  counts nothing twice, and a verified removal.
+- **An org stays in its cell until a move.** A cell's processes and stores answer a move's
+  states, but no move starts yet ([Moving an org](#moving-an-org)).
 - **A cell's data stays in its stores.** Moving it to other stores (another deployment
   id, bucket name or prefix), or adding a bucket to a cell prepared without one, is a
   design of its own: old and new processes would write to different stores during any

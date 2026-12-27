@@ -29,8 +29,11 @@ READER_MIGRATION = 471
 MUTATIONS_MIGRATION: int | None = None
 
 HELD = "held"
-STATES = (HELD, "draining", "moving", "sealed", "moved", "incoming")
-# The states whose org this cell's worker passes leave out.
+# The states in which this cell still serves the org (`server.auth.tenancy`).
+SERVED = frozenset({"draining", "moving"})
+# The states whose calls are answered 409 `WRONG_CELL` naming the peer cell.
+ELSEWHERE = frozenset({"moved", "incoming"})
+# The states whose org this cell's worker passes and sweeps leave out.
 REFUSES_WORK = frozenset({"moving", "sealed", "moved", "incoming"})
 # The states in which a process may still send a ClickHouse mutation of the org.
 MUTABLE = frozenset({HELD, "draining"})
@@ -40,6 +43,11 @@ ANY_ORG = "*"
 # left here are residue no reader is served and removal deletes, so a statement over every
 # org's rows may touch them.
 FENCES_ANY = frozenset({"moving", "sealed", "incoming"})
+
+
+def sql_list(states: Collection[str]) -> str:
+    """`states` as the items of a SQL `IN (...)`."""
+    return ", ".join(f"'{state}'" for state in sorted(states))
 
 
 @dataclasses.dataclass(frozen=True)

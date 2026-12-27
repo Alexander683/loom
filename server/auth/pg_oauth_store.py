@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import mode_steps, pg
+from server.core import mode_steps, org_registry, pg
 from server.core.errors import ValidationError
 
 log = logging.getLogger(__name__)
@@ -257,10 +257,12 @@ async def sealed_grants(after: tuple[int, str], limit: int) -> list[dict[str, An
 
 # -- the retention sweeps (`server.auth.pg_retention_sweep`) -------------------------------
 
-# Rows past their expiry: refresh grants, owed revocations and clients no sign-in used.
+# Rows past their expiry: refresh grants, owed revocations and clients no sign-in used,
+# of no org a move fences, whose fence would refuse the sweep.
 _EXPIRED = (
     f"expires_at <> 0 AND expires_at < {NOW_S} "
-    "AND expires_at >= coalesce(extract(epoch FROM $1::timestamptz)::bigint, 0)"
+    "AND expires_at >= coalesce(extract(epoch FROM $1::timestamptz)::bigint, 0) "
+    f"AND {org_registry.pg_unfenced_sql('oauth_state.org')}"
 )
 # Clients a sign-in used, 90 days after their registration.
 _OLD_CLIENTS = (

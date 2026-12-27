@@ -113,7 +113,8 @@ class _Orgs:
 
     async def fetch(self, sql: str, after: Any, limit: int = 0) -> list[dict[str, Any]]:
         if sql == org_registry._CHANGED:
-            return [{"org": o} for o, r in sorted(self.rows.items()) if r["change_seq"] > after]
+            rows = [*self.rows.values(), *self.tenancy.values()]
+            return [{"org": o} for o in sorted({r["org"] for r in rows if r["change_seq"] > after})]
         if sql == org_registry._LOAD:
             live = sorted(o for o, r in self.rows.items() if r["state"] != "deleted" and o > after)
             page = [dict(self.rows[o]) for o in live[:limit]]
@@ -259,6 +260,25 @@ async def test_a_pass_judges_orgs_at_its_maps_seq_and_reads_the_rows_changed_pas
     # A process that holds no map judges by no seq: every row is past it.
     monkeypatch.setattr(org_registry, "_holds", False)
     assert org_registry.work_seq() == 0
+
+
+@pytest.mark.asyncio
+async def test_an_org_a_move_listed_is_changed_once_it_is_held_again(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the change of an org's tenancy row is not read past the pass's seq: an
+    # org a pass left out while it moved, then held again (an aborted move), would not
+    # be visited for the window it was left out.
+    monkeypatch.setattr(pg, "fetch", orgs.fetch)
+    orgs.write("acme", "active")
+    orgs.move("acme", "moving", "eu-2")
+    assert await cell.refresh()
+    seq = org_registry.work_seq()
+    assert org_registry.listing("acme") is not None
+    orgs.move("acme", "held")
+    assert await org_registry.changed_since(seq, datetime(2031, 5, 1)) == ["acme"]
+    assert await cell.refresh()
+    assert org_registry.listing("acme") is None
 
 
 @pytest.mark.asyncio

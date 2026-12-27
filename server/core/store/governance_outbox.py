@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 
-from server.core import election_fence, pg
+from server.core import election_fence, org_registry, pg
 from server.core.ch import CHClient, decision_reads, decision_settings, get_client
 from server.core.datetimes import as_aware_utc
 
@@ -116,7 +116,10 @@ OLDEST_DAY_CH: Final = (
     "SELECT min(partition_id) AS day FROM system.parts "
     "WHERE database = currentDatabase() AND table = 'governance_outbox' AND active"
 )
-OLDEST_DAY_PG: Final = f"SELECT min(committed_at) AS day FROM {TABLE}"
+# The rows of an org a move fences stay until it ends, so the days the Postgres drop reads
+# leave them out: the fence would refuse the day's delete.
+_UNFENCED: Final = org_registry.pg_unfenced_sql("governance_outbox.org")
+OLDEST_DAY_PG: Final = f"SELECT min(committed_at) AS day FROM {TABLE} WHERE {_UNFENCED}"
 DAY_IDS_CH: Final = (
     f"SELECT record_id, committed_at FROM {TABLE} "
     "WHERE committed_at >= {a:DateTime64(6)} AND committed_at < {b:DateTime64(6)} "
@@ -125,7 +128,7 @@ DAY_IDS_CH: Final = (
 DAY_IDS_PG: Final = (
     f"SELECT record_id, committed_at FROM {TABLE} "
     "WHERE committed_at >= $1 AND committed_at < $2 AND record_id > $3::uuid "
-    "ORDER BY record_id LIMIT $4"
+    f"AND {_UNFENCED} ORDER BY record_id LIMIT $4"
 )
 ROWS_BY_ID_CH: Final = f"""
 SELECT {_READ}
@@ -162,7 +165,7 @@ REPLICA_DELAY_CH: Final = (
 # The rows of one verified day, under the workers term: a deposed term deletes nothing.
 _DELETE_DAY_PG: Final = (
     f"DELETE FROM {TABLE} WHERE committed_at >= $1 AND committed_at < $2 "
-    f"AND {election_fence.fence(3, 4)}"
+    f"AND {_UNFENCED} AND {election_fence.fence(3, 4)}"
 )
 # The zero UUID, which sorts before every record id: a page that starts at a time.
 FIRST_ID: Final = "00000000-0000-0000-0000-000000000000"

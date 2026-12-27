@@ -30,7 +30,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import election_fence, pg, pg_lease, rmt_carry
+from server.core import election_fence, org_registry, pg, pg_lease, rmt_carry
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.shielded import finish_cleanup
@@ -65,10 +65,12 @@ _STILL_THERE = (
     "SELECT namespace, token FROM loom.content_deliveries WHERE (org, namespace, token) IN "
     "(SELECT $1::text, n, t FROM unnest($2::text[], $3::uuid[]) AS r(n, t))"
 )
-# Past the insert bound ($1) after its lease, from the sweep's cursor ($2).
+# Past the insert bound ($1) after its lease, from the sweep's cursor ($2), of no org a
+# move fences, whose fence would refuse the sweep.
 _EXPIRED = (
     "lease_until < now() - make_interval(secs => $1::float8) "
-    "AND lease_until >= coalesce($2::timestamptz, '-infinity')"
+    "AND lease_until >= coalesce($2::timestamptz, '-infinity') "
+    f"AND {org_registry.pg_unfenced_sql('content_deliveries.org')}"
 )
 
 

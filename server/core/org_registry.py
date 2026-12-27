@@ -86,8 +86,8 @@ _ENROLL = (
 # names.
 _UNMUTABLE = (
     "SELECT org, state FROM loom.tenancy WHERE (org = ANY($1::text[]) "
-    "AND state NOT IN ('held', 'draining')) OR ($2 AND state IN ('moving', 'sealed', "
-    "'incoming')) ORDER BY org LIMIT 1"
+    f"AND state NOT IN ({org_move.sql_list(org_move.MUTABLE)})) "
+    f"OR ($2 AND state IN ({org_move.sql_list(org_move.FENCES_ANY)})) ORDER BY org LIMIT 1"
 )
 _ROW = (
     "SELECT EXISTS (SELECT 1 FROM loom.org_registry_state) AS required, "
@@ -95,10 +95,15 @@ _ROW = (
 )
 _REFUSED = (
     "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND state <> 'active' "
-    "UNION SELECT org FROM loom.tenancy WHERE state IN ('moving', 'sealed', 'moved', 'incoming') "
-    "ORDER BY org"
+    "UNION SELECT org FROM loom.tenancy "
+    f"WHERE state IN ({org_move.sql_list(org_move.REFUSES_WORK)}) ORDER BY org"
 )
-_CHANGED = "SELECT org FROM loom.orgs WHERE change_seq > $1"
+# A move's state change is a seq too: an org a pass left out while a move listed it is
+# visited again once it is back to `held`.
+_CHANGED = (
+    "SELECT org FROM loom.orgs WHERE change_seq > $1 "
+    "UNION SELECT org FROM loom.tenancy WHERE change_seq > $1"
+)
 _LOCAL_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
 _LOCAL_CHANGED = (
     "SELECT DISTINCT org FROM loom.org_directory WHERE updated_at >= {at:DateTime64(3)}"
@@ -347,10 +352,9 @@ def listing(org: str) -> org_move.Listing | None:
 
 
 def check_mutation(orgs: Collection[str]) -> None:
-    """Refuse a ClickHouse mutation of `orgs` unless this process's last read lists each
-    `held` or `draining`, and, for `org_move.ANY_ORG`, no org in a state of `FENCES_ANY`,
-    and its cell gate is open: 503 `ORG_MOVING`, or 503 while the gate is shut. Reads
-    nothing; a process that holds no registry reads the rows itself
+    """`ch.mutate_org`'s check of an attempt, from this process's last read: 503 while the
+    cell gate is shut, 503 `ORG_MOVING` for an org not `MUTABLE` (for `ANY_ORG`, while any
+    org is in `FENCES_ANY`). A process that holds no registry reads the rows instead
     (`check_mutation_read`)."""
     from server.core import cell
     from server.core.errors import OrgMovingError
@@ -530,8 +534,7 @@ def takes_work(org: str, refused: Collection[str] | None) -> bool:
         return org not in refused
     if gate_shut():
         return False
-    found = _listed.get(org)
-    if found is not None and found.state in org_move.REFUSES_WORK:
+    if fenced(org):
         return False
     answer = RegistryAnswer(_orgs.get(org), _required)
     if answer.missing:
@@ -614,6 +617,27 @@ def pg_refused_sql(column: str, param: int) -> str:
     return (
         f"{column} <> ALL(${param}::text[]) AND NOT EXISTS (SELECT 1 FROM loom.orgs o "
         f"WHERE o.org = {column} AND o.state = 'deleted')"
+    )
+
+
+def fenced(org: str) -> bool:
+    """Whether this process's last read lists `org` in a state that refuses work
+    (`org_move.REFUSES_WORK`): a sweep that walks orgs one at a time passes it by."""
+    found = _listed.get(org)
+    return found is not None and found.state in org_move.REFUSES_WORK
+
+
+def pg_unfenced_sql(column: str) -> str:
+    """A cell-wide sweep's term that leaves out the orgs a move lists in a state that refuses
+    work (`org_move.REFUSES_WORK`): there the store's fence would fail the sweep's whole
+    statement on one of their rows. `column` is qualified by its table or alias, so the
+    term cannot read it as the tenancy row's own `org`."""
+    if "." not in column:
+        raise ValueError(f"a qualified column, not {column!r}")
+    states = org_move.sql_list(org_move.REFUSES_WORK)
+    return (
+        f"NOT EXISTS (SELECT 1 FROM loom.tenancy moved_t WHERE moved_t.state IN ({states}) "
+        f'AND moved_t.org = {column} COLLATE "C")'
     )
 
 

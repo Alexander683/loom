@@ -247,3 +247,39 @@ async def test_a_mark_racing_a_claim_loses_no_key() -> None:
             await claimer.close()
         assert [r["scope"] for r in claimed] == ["k1"]
         assert [tuple(r) for r in await admin.fetch(_MARKS)] == [("k2", 1)]
+
+
+_EXPIRED_KEY = (
+    "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, state, "
+    "expires_at) VALUES ($1, $2, 's', 'memory.set', 'd', 'done', now() - interval '1 hour')"
+)
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_deletes_the_other_orgs_rows_and_leaves_a_fenced_orgs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cell-wide sweep deletes many orgs' rows in one statement, which the fence would
+    refuse whole on one row of an org it fences: the sweep leaves that org's rows."""
+    from server.core import idempotency
+
+    async with _cell() as (dsn, admin):
+        await admin.execute(
+            cell_triggers.create_statement("idempotency", cell_triggers.FENCE_TRIGGER)
+        )
+        sweeper = await _session(dsn)
+        monkeypatch.setattr(pg, "fetchrow", sweeper.fetchrow)
+        monkeypatch.setattr(pg, "execute", sweeper.execute)
+        try:
+            await admin.execute(_EXPIRED_KEY, "x", "kx")
+            for state in ("moving", "sealed", "moved", "incoming"):
+                await admin.execute(_STATE, "x", state)
+                await admin.execute(_EXPIRED_KEY, "y", f"ky-{state}")
+                assert (await idempotency.sweep_expired(10))[0] == 1, state
+                left = await admin.fetch("SELECT org FROM loom.idempotency ORDER BY org")
+                assert [r["org"] for r in left] == ["x"], state
+            # Held again, its expired key goes with the next sweep.
+            await admin.execute(_STATE, "x", "held")
+            assert (await idempotency.sweep_expired(10))[0] == 1
+        finally:
+            await sweeper.close()

@@ -118,8 +118,6 @@ _placing: dict[str, asyncio.Task[tuple[str, str]]] = {}
 _placement_reads: dict[str, asyncio.Task[str | None]] = {}
 
 _HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1 AND state = 'held'"
-# The states in which this cell serves an org a move lists.
-_SERVED = frozenset({"draining", "moving"})
 # The request paths that only take access away, served while an org's writes are fenced.
 # The store's fence passes their writes there (schemas/pg_migrations/183_org_move.sql),
 # and refuses the widening a call of them may also ask for (a model-call switch-on).
@@ -230,7 +228,7 @@ def attributable(org: str) -> bool:
     if not settings.cell:
         return True
     if (listed := org_registry.listing(org)) is not None:
-        return listed.state in _SERVED
+        return listed.state in org_move.SERVED
     return org in _held
 
 
@@ -243,7 +241,7 @@ async def is_held(org: str, *, unread_raises: bool = False) -> bool:
     if not settings.cell or org in ORG_FREE:
         return True
     if (listed := org_registry.listing(org)) is not None:
-        return listed.state in _SERVED
+        return listed.state in org_move.SERVED
     if org in _held:
         return True
     if org in _elsewhere:
@@ -424,10 +422,10 @@ async def _answer_listed(org: str, listed: org_move.Listing, call: str) -> None:
     peer once `moved` or while `incoming`; 503 `ORG_MOVING` while `sealed`, for a `batch`
     call while `draining`, and for any call but a read or a revocation while `moving`;
     otherwise the org is served, judged by the registry as a held org is."""
-    if listed.state in ("moved", "incoming"):
+    if listed.state in org_move.ELSEWHERE:
         raise WrongCellError(org, cell=listed.peer_cell, host=listed.peer_host, reason=listed.state)
     if (
-        listed.state not in _SERVED
+        listed.state not in org_move.SERVED
         or (listed.state == "draining" and call == "batch")
         or (listed.state == "moving" and call not in ("read", "narrows"))
     ):
