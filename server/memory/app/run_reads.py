@@ -444,7 +444,7 @@ class Recording:
     none), whose begin row goes with the first read recorded under it, the writer identity
     key its item reads go under ('' while items are not recorded, `writer_key`), the
     person they are read as (`person_read_as`), and whether the call writes
-    (`content_writes.writes`; False, a read, unless decided so)."""
+    (`content_writes.writes`)."""
 
     org: str
     principal: Principal

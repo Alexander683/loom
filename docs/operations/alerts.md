@@ -2696,8 +2696,9 @@ a call served could not be stored, so nothing the call found was sent
 ([run reads](../features/runs.md#run-reads-and-parent-runs)).
 
 - A bot that can write is refused before its call runs, or once a read answered, an
-  audited read (`knowledge.synthesize`) or one above the viewer role (`erasure.export`)
-  included. A call that writes is refused only before it writes; one whose record fails
+  audited read (`knowledge.synthesize`), one above the viewer role (`erasure.export`) and a
+  write's dry run (`dry_run=true`) included. A call that writes is refused only before it
+  writes; one whose record fails
   after it wrote is served, its run marked incomplete, or, when no marker lands either,
   left unmarked: `loom.run.reads_incomplete` counts those with `outcome` `unmarked`.
 - A person's call is served, its run marked incomplete. It is refused when the run the
