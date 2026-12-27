@@ -3827,11 +3827,13 @@ A mirrored copy shared with a whole domain or with anyone who holds its link is 
 every reader its list admits, and found in search and listing only by a reader the list
 names: its owner, a verified email it lists or a member of a group it lists. A copy
 shared so anyone may find it is found by every reader the list admits. `knowledge.get`
-of the copy's address serves it either way, so a shared link keeps working. A source
-worker states how each document is shared in the upload's `access.discoverability`
-(`owner`, `named`, `group`, `org`, `link` or `public`); a list without it is classed by
-its widest entry, `anyone` reading as `link` on a source a worker uploads and as
-`public` on one Loom reads itself
+of the copy's address serves it either way, so a shared link keeps working. The links
+of another item, and a search's `expand.links`, list such a copy to the readers who
+find it in search; `knowledge.get` of the copy's own address with `links` reads its
+links for every reader its list admits. A source worker states how each document is
+shared in the upload's `access.discoverability` (`owner`, `named`, `group`, `org`,
+`link` or `public`); a list without it is classed by its widest entry, `anyone` reading
+as `link` on a source a worker uploads and as `public` on one Loom reads itself
 ([who discovers a copy](../architecture/access-lists.md#who-discovers-a-copy)).
 
 A namespace admin shows a source's org-wide and link-shared copies in search and
@@ -4843,7 +4845,15 @@ document written by a turn that failed or was stopped is mined on a later pass, 
 one synced while no extraction ran. The rows go to the source's namespace, each citing
 its document in `source_resource_id`, written through `decision.record` as agent
 `loom-decisions` with the actor `worker:knowledge-source-sync` and the audit row the
-transport would write.
+transport would write. A decision carries the removals its document's label passes on,
+and a document whose label names a namespace is not mined
+([labels](tasks-and-decisions.md#extract-decisions-from-a-document)): it waits as a
+document whose extraction fails. One whose label cannot be stored yet (a live build that
+does not keep a decision's removals) or read is tried again on a later pass, with no
+failed try counted. When the document carries no label of its own, every document of the
+namespace waits with it, so the source's turn stops there; otherwise the turn goes on.
+A document written again while the run read it waits the same way, alone: a later pass
+mines the new revision under its own label.
 
 A source added with a shared credential is mined unless its `mine_decisions` is off.
 `mine_decisions: false` on `knowledge.source.add` (`--no-mining` on
@@ -5029,7 +5039,11 @@ asks to wait, for an embedding too (left for the time the gateway names), and ev
 while the switch cannot be read are left the same way, with no try counted. A deployment
 with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`,
-`held:<code>` or `pass_bound` (the pass had no time or document left for it).
+`held:<code>`, `pass_bound` (the pass had no time or document left for it) or
+`label:<reason>`, a document whose decisions cannot be labelled yet:
+`label:rollout_incomplete` waits until every live build stores the label and keeps a
+decision's removals on its record, `label:derivation_pending` until the label state can be
+read, and `label:document_revised` marks a document written again while the run read it.
 
 Each decision's writes run whole with their audit row: a pass cancelled mid-write
 finishes the write it is in, and shutdown waits for it. Before each write the run checks
@@ -5093,7 +5107,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `extracted`                        | Documents that turn mined, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `flagged_pinned`                   | Decision rows it tagged `source-changed` rather than rewriting them: frozen (pinned, attested, edited, restored) or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `unextracted`                      | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `extract_error`                    | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `extract_error`                    | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`, `label:<reason>`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on

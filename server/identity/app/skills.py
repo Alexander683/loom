@@ -910,7 +910,7 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         if revision.state == DRAFT
         else Publishing()
     )
-    if writer and input.history and input.include_reviews:
+    if writer and input.include_reviews:
         # The skill is served either way; this picks its approval flags.
         reviews = await reviews_for(
             input.org, input.namespace, input.name, revision, hides_answer=False
