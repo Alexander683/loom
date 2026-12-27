@@ -15,13 +15,13 @@ if TYPE_CHECKING:
 _REMOVE = re.compile(
     r"\b(?:(?:strip|drop|remove|trim)s? (?:the |an? )?([a-z]+)"
     r"|([a-z]+) (?:(?P<aux>is|gets|get) )?(?:stripped|dropped|removed|trimmed))"
-    r"(?: from (?:the |an? )?(?P<source>[a-z]+))?$"
+    r"(?: from (?:the |an? )?(?:(?P<carrier>[a-z]+) )?(?P<source>[a-z]+))?$"
 )
 _MATCH = re.compile(
     r"(?:matching|testing|checking|comparing|it (?:matches|checks|compares)) (?:the |an? )?([a-z]+)"
     r"|(?:the |an? )?([a-z]+) (?:is|gets) (?:matched|tested|checked)"
 )
-_FIND = r"(?:find|show|locate|identify)"
+_FIND = r"(?:find|show(?: me| us)?|locate|identify|point out)"
 _OMISSION = r"(?:omits|lacks|has no|(?:does not|doesn't) (?:include|contain|have))"
 _REFERENCE = r"(?:pattern|template|reference|regexp?|expression)"
 _TARGET = rf"(?:my|our|the|an?) ([a-z]+) ({_REFERENCE})"
@@ -40,6 +40,7 @@ class _Removal(NamedTuple):
     value: str
     part: str
     subject: str
+    carrier: str | None
     cuts_input_first: bool
 
 
@@ -67,7 +68,9 @@ def _operands(action: str) -> _Removal | None:
         return None
     if not value or part in (value, "prefix", "it"):
         return None
-    relation = _Removal(value, part, subject, order == "before" and cut["source"] in (None, value))
+    relation = _Removal(
+        value, part, subject, cut["carrier"], order == "before" and cut["source"] in (None, value)
+    )
     if location:
         expected = "get" if location[2] == "does" else None
         if not cut[2] or location[1] != value or cut["aux"] != expected:
@@ -123,8 +126,9 @@ def conflicting_slice(query: str) -> str | None:
     return cut.value + "." + cut.part
 
 
-def _context(report: str, value: str, part: str, subject: str) -> str | None:
+def _context(report: str, cut: _Removal) -> str | None:
     """A missing part belongs to the reference. The incoming value must carry it."""
+    value, part, subject, carrier, _ = cut
     question = re.match(r"(?:how|why) (?:does|can) ", report)
     observed = " out of " in report
     if observed:
@@ -152,6 +156,7 @@ def _context(report: str, value: str, part: str, subject: str) -> str | None:
             or (observed and (present[2] != part or missing[3] != part))
             or (missing[3] != part and not (missing[3] == "one" and present[2] == part))
             or present[1] not in (value, "input", "request", "string", "text", "value")
+            or (carrier and carrier != present[1])
             or present[1] in (missing[2], part)
             or (present[2] and present[2] != part)
             or "it" in subject.split()
@@ -159,8 +164,8 @@ def _context(report: str, value: str, part: str, subject: str) -> str | None:
             return None
         # Keep both explicit roles, even when a pronoun refers to one of them.
         return " ".join((value, missing[2], part, present[1], "match"))
-    # A comparison named only by its matcher needs an explicit match in the report.
-    if subject.startswith("where in "):
+    # A qualified input or an implicit comparison needs an explicit match in the report.
+    if carrier or subject.startswith("where in "):
         return None
     # A missing operand may occur only in the contrast, where matching a
     # single contextual word such as "pattern" cannot establish its identity.
@@ -194,12 +199,11 @@ def slice_request(query: str) -> tuple[str, str, str] | None:
         return None
     if not (cut := _operands(parts[-1].action.lower())) or not cut.cuts_input_first:
         return None
-    value, part, subject, _ = cut
-    report = _context(parts[0].lower if len(parts) == 2 else "", value, part, subject)
+    report = _context(parts[0].lower if len(parts) == 2 else "", cut)
     if report is None:
         return None
     # The action is already checked. Keep its named subject as source evidence.
-    return value, part, " ".join((report, subject.partition("the ")[2])).strip()
+    return cut.value, cut.part, " ".join((report, cut.subject.partition("the ")[2])).strip()
 
 
 _HEADER = re.compile(r"func \((\w+) \*?(\w+)\) (\w+)\(([^()]*)\) bool \{")

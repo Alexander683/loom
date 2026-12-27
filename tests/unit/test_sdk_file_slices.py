@@ -786,3 +786,38 @@ def test_a_later_branch_can_match_before_removal(operation, question):
     ):
         assert view and view.shortlist(question, expected_commit=_HEAD) == (_PATH,)
         assert view.shortlist(_ASK, expected_commit=_HEAD) == (_PATH,)
+
+
+_INCOMING = (
+    "Our path pattern lacks an extension, but a request with one matches. "
+    "Could you point out where the matcher trims the extension from the request path "
+    "before testing it?"
+)
+
+
+@pytest.mark.parametrize(
+    "old,new,ok",
+    [
+        ("point out", "show me", True),
+        ("testing it", "checking it", True),
+        ("testing it", "comparing the path", True),
+        ("trims the extension", "trims the fragment", False),
+        ("request path", "input path", False),
+        ("request path", "pattern path", False),
+        ("request path", "request label", False),
+        ("request path", "path request", False),
+        ("request with", "input with", False),
+        ("trims", "never trims", False),
+        ("before", "after", False),
+        ("testing it", "testing the request", False),
+    ],
+)
+def test_a_qualified_value_must_come_from_the_reported_input(old, new, ok):
+    catalog, sources = _files(_DISPATCH)
+    query = _INCOMING.replace(old, new)
+    assert old in _INCOMING
+    for local in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert local and local.shortlist(query, expected_commit=_HEAD) == ((_PATH,) if ok else ())
