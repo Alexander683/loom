@@ -282,7 +282,7 @@ One task by `task_id`: its state, lease, poster, result and history.
 
 ## `task.heartbeat`
 
-WHAT: Renew a lease with the fence from task.pull and an optional progress note.
+WHAT: Renew a lease with the fence from task.pull.
 
 `POST /v1/task.heartbeat` · MCP `loom_task_heartbeat` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
 

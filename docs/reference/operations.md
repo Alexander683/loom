@@ -1334,7 +1334,7 @@ Fields for every `task` op: [operations/task.md](operations/task.md).
 | [`task.defer`](operations/task.md#taskdefer) | WHAT: Defer a claim with a reason until resume_at or task.resume, up to max_defers. | writer | write | no |  |
 | [`task.fail`](operations/task.md#taskfail) | WHAT: Mark a claimed task failed with a reason. | writer | write | no |  |
 | [`task.get`](operations/task.md#taskget) | One task by `task_id`: its state, lease, poster, result and history. | viewer | read | no |  |
-| [`task.heartbeat`](operations/task.md#taskheartbeat) | WHAT: Renew a lease with the fence from task.pull and an optional progress note. | writer | idempotent | no |  |
+| [`task.heartbeat`](operations/task.md#taskheartbeat) | WHAT: Renew a lease with the fence from task.pull. | writer | idempotent | no |  |
 | [`task.history`](operations/task.md#taskhistory) | Return a task's event history (posted, accepted, claimed, progress, finished, ...). | viewer | read | no |  |
 | [`task.list`](operations/task.md#tasklist) | Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks the caller posted anywhere in the org. | viewer | read | no |  |
 | [`task.progress`](operations/task.md#taskprogress) | Record a progress note on a claimed task without extending its lease. | writer | write | no |  |

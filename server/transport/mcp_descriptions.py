@@ -2548,7 +2548,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHAT: Finish claimed work with the fence from task.pull and an outcome. A stale "
         "fence returns 409.\n"
         "WHEN: The work is done.\n"
-        "WHEN NOT: Use task.heartbeat for progress, task.fail for failure and "
+        "WHEN NOT: Use task.progress for notes, task.fail for failure and "
         "task.wont_do to decline."
     ),
     "task.updates": (
@@ -2564,20 +2564,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: Use task.pull to claim or task.get for one ID."
     ),
     "task.heartbeat": (
-        "WHAT: Renew a lease with the fence from task.pull and an optional progress note. "
+        "WHAT: Renew a lease with the fence from task.pull. "
         "A stale fence is refused.\n"
         "WHEN: Before lease_until, while work continues. Expired tasks can be reclaimed.\n"
-        "WHEN NOT: Finish with task.complete."
+        "WHEN NOT: Send notes with task.progress. Finish with task.complete."
     ),
     "task.fail": (
-        "WHAT: Mark a claimed task failed with a reason. The owner can reopen it. At "
-        "max_attempts the task waits for a person.\n"
+        "WHAT: Mark a claimed task failed with a reason. The owner can reopen it.\n"
         "WHEN: An error or missing input stopped the work.\n"
         "WHEN NOT: Decline with task.wont_do."
     ),
     "task.wont_do": (
-        "WHAT: Decline a task with a reason. Repeated declines lower trust in the poster for "
-        "that kind.\n"
+        "WHAT: Decline a task with a reason.\n"
         "WHEN: The request is wrong, a duplicate or out of scope.\n"
         "WHEN NOT: Use task.fail if a retry may help."
     ),
