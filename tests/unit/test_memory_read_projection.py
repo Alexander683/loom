@@ -28,9 +28,14 @@ from server.memory.api.models_crud import (
     MemoryListOutput,
     _MemoryListEntry,
 )
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.api.models_trust import DECISION_ROW_EXTRAS, DECISION_TRUST_FIELDS
+from server.memory.api.models_trust import (
+    DECISION_ROW_EXTRAS,
+    DECISION_TRUST_FIELDS,
+    PEOPLE_SERVED,
+)
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store.rows import MemoryRow
@@ -59,6 +64,8 @@ _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"
 _REVIEW_FIELDS = {
     "reviews",
     "review_actions",
+    "review_kinds",
+    "proposed_revision",
     "review_refusals",
     "review_refusal_text",
     "caller_participant",
@@ -79,18 +86,22 @@ _NOT_ON_A_PLAIN_READ = {
     "upstream_changes_more",
     "names_replaced",  # only when the memory names something a replaced decision was about
     "names_replaced_more",
+    "entity_types",  # only with `with_entity_types`
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *DependenciesOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
+    *PEOPLE_SERVED,  # only on a decision
+    "lineage_folded",  # only on a decision with a source folded past the lineage limit
     *_REVIEW_FIELDS,
     "use_guidance",
     "kind_state",
     "shared",  # only on a read with include_shared
     "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
+    "label",  # only on a labelled row
     "files",  # only when the memory names one
     "audience",  # only on an answer to a request that named an audience
     "protected",  # only on a memory the namespace's protection covers
@@ -103,16 +114,20 @@ _NOT_ON_A_PLAIN_READ = {
 # memory has none; the scope fields while it applies everywhere; the code state while it is
 # linked to no code; the decision trust fields on a row that is no decision; `kind_state`
 # on a row of no kind; `protected` on a memory the namespace's protection does not cover;
-# `expired` on a memory not past its expiry, and the private note's fields on any other row.
+# `expired` on a memory not past its expiry; `restore_refused` on a row a restore would not
+# refuse or that was not checked; `label` on a row with no label, and the private note's
+# fields on any other row.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
     "source_class",
     "valid_to",
+    "label",
     "instruction_refs",
     "kind_state",
     "protected",
     "expired",
+    "restore_refused",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
@@ -148,6 +163,24 @@ def test_get_events_ride_only_when_the_memory_names_one() -> None:
     assert "events" not in _get_out().model_dump(mode="json")
     ref = EventRef(ref="#1", kind="pr", state="merged", marks=True)
     assert _get_out(events=[ref]).model_dump(mode="json")["events"] == [ref.model_dump(mode="json")]
+
+
+def test_a_label_rides_only_on_a_labelled_row() -> None:
+    """A row with no label answers with no `label` key, so none reads as labelled; a
+    labelled row's get and list entry name the namespaces a reader must read."""
+    served = {"namespaces": ["hr"], "person_only": False, "lapsed": []}
+    assert "label" not in _get_out().model_dump(mode="json")
+    labelled = _get_out(label=LabelView(namespaces=["hr"]))
+    assert labelled.model_dump(mode="json")["label"] == served
+    entry = _MemoryListEntry(
+        memory_key="lesson_1",
+        memory_type="semantic",
+        confidence=1.0,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        label=LabelView(namespaces=["hr"]),
+    )
+    assert entry.model_dump(mode="json")["label"] == served
 
 
 def test_get_files_ride_only_when_the_memory_names_one() -> None:
@@ -533,6 +566,19 @@ async def test_handle_memory_bulk_get_projects_every_entry(monkeypatch) -> None:
         "a": {"found": True, "unchanged": False, "source_class": "asserted", "value": {"v": "a"}},
         "b": {"found": True, "unchanged": False, "source_class": "asserted", "value": {"v": "b"}},
     }
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_read_refuses_a_whitelist_naming_a_people_field() -> None:
+    """Fails when memory.bulk_get takes a decision's people field in `fields`: it serves
+    none, so the name would answer nothing where an unknown name answers a 422."""
+    from server.memory.app import query as Q
+
+    sent = MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["a"], fields=[])
+    for name in PEOPLE_SERVED:
+        with pytest.raises(ValidationError) as ei:
+            await Q.handle_memory_bulk_get(sent.model_copy(update={"fields": ["value", name]}))
+        assert ei.value.extra["unknown_fields"] == [name]
 
 
 class _CH:

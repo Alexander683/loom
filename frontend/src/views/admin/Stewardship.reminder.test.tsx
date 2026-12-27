@@ -11,6 +11,8 @@ import type { Inbox } from "../../api/tasks";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
+import { phoneLayout } from "../../test/phone";
+import { NamespaceReminderInbox } from "../../flows/NamespaceReminderInbox";
 import { StewardshipPanel } from "./Stewardship";
 
 // The register below the line: an empty namespace, read once.
@@ -241,6 +243,36 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("keeps focus on the reminder control across layout changes", async () => {
+    const resize = phoneLayout(false);
+    await open({ reminder_inbox: "ops" });
+    turnOff()?.focus();
+    expect(turnOff()).toHaveFocus();
+    for (const phone of [true, false]) {
+      await resize(phone);
+      expect(turnOff()).toBeVisible();
+      expect(turnOff()).toHaveFocus();
+    }
+  });
+
+  it("keeps the reminder status in view and opens setup on request on a phone", async () => {
+    phoneLayout();
+    try {
+      await open({ reminder_inbox: "" }, []);
+      const reminder = screen.getByText("Weekly reminder: Off");
+      expect(reminder).toBeVisible();
+      const setup = reminder.closest("details");
+      expect(setup).toBeInTheDocument();
+      expect(setup).not.toHaveAttribute("open");
+      expect(screen.getByText("This namespace owns no inbox.")).not.toBeVisible();
+      await userEvent.click(reminder);
+      expect(setup).toHaveAttribute("open");
+      expect(screen.getByRole("button", { name: "Register an inbox on the Tasks page" })).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Fails when a namespace without an inbox offers an empty selector, or no way to register one.
   it("a namespace with no inbox says so and links to the Tasks page", async () => {
     await open({}, []);
@@ -373,6 +405,19 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(selector()).toHaveTextContent("ops");
   });
 
+  it("keeps a refused reminder save focused on a phone", async () => {
+    phoneLayout();
+    await open();
+    await userEvent.click(screen.getByText("Weekly reminder: Off"));
+    await pick("ops");
+    register = () => answer({ detail: "reminder_inbox: ops is not an inbox of team" }, 422);
+    const button = save();
+    await userEvent.click(button);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(button).toHaveFocus();
+    expect(button).toBeEnabled();
+  });
+
   // Fails when a refused save shows the picked inbox as stored, hides the server's words,
   // leaves Save dead, or lets a second press send a second register.
   it("a failed save keeps the stored inbox on screen", async () => {
@@ -413,5 +458,38 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(registered()).toHaveLength(3);
     expect(screen.getByText("Weekly reminder: ops")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails if the line reads list_mine's raw `token_role`: a role the gate answered as none
+  // would read as one the server decides. The tab reads no register for that role and draws
+  // no line, so the line is rendered alone.
+  it("the line tells a token the gate answered with no role there that it holds none", async () => {
+    stored = { ...base, reminder_inbox: "ops" };
+    owned = [inbox("ops")];
+    const noRole: MyNamespaceEntry = {
+      namespace: "team",
+      role: "admin",
+      status: "active",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      token_role: null,
+    };
+    act(() => {
+      useStore.setState({
+        identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+        whoami: { ...person, roles: [], ns_roles: { team: "viewer" } },
+        myNamespaces: Object.assign([noRole], { token_roles_read: true }),
+      });
+    });
+    render(<NamespaceReminderInbox org="acme" namespace="team" phone={false} />);
+    await screen.findByText("Weekly reminder: ops", undefined, WAIT);
+    await settle();
+    const line =
+      "Needs admin on team. This token holds no role there: its own role, and any grant it acts within there, limit it.";
+    expect(selector()).toBeDisabled();
+    expect(selector()).toHaveAccessibleDescription(line);
+    expect(save()).toHaveAccessibleDescription(line);
   });
 });

@@ -112,11 +112,7 @@ def principal_of(auth: AuthInfo | None) -> str:
         org=auth.org,
         subject=auth.subject,
         acting_party=_tagged(
-            creator=auth.creator,
-            impersonated_by=auth.impersonated_by,
-            agent_principal=auth.agent_principal,
-            act=auth.act,
-            delegation_id=auth.delegation_id,
+            creator=auth.creator, delegation_id=auth.delegation_id, **acting_parties(auth)
         ),
         audience=bound.audience.wire() if bound is not None else "",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
@@ -154,6 +150,26 @@ def _tagged(**claims: str | bool) -> str:
     return json.dumps(held, sort_keys=True, separators=(",", ":")) if held else ""
 
 
+def acting_parties(auth: AuthInfo | None) -> dict[str, str]:
+    """The parties a call runs through, by claim, each only when set: the caller acting for
+    the subject (`impersonated_by`: a trusted caller, or an end user's issuer), the bot a
+    delegation token acts as (`act`) and the agent an end user's token names
+    (`agent_principal`). Empty for a principal acting as itself, and with no token.
+
+    A stored answer's key holds each party under its claim (`idempotency.scoped_key`),
+    where a ledger row names one party for the call (`ledger.acting_party`). `creator` and
+    `delegation_id` are no party of a call: who made the token, and the consent it reads
+    under."""
+    if auth is None:
+        return {}
+    claims = {
+        "impersonated_by": auth.impersonated_by,
+        "act": auth.act,
+        "agent_principal": auth.agent_principal,
+    }
+    return {claim: party for claim, party in claims.items() if party}
+
+
 def org_quota_key(org: str) -> str:
     """The ClickHouse quota key of a read the org's callers share, `<org>:`: it carries no
     subject, so the read is charged to the org rather than to the caller who started it."""
@@ -170,6 +186,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     namespace_labels.reach_memo.set(None if auth is None else {})
     namespace_labels.reads_memo.set(None if auth is None else (auth, {}))
     namespace_labels.reader_memo.set({})
+    namespace_labels.items_memo.set(None if auth is None else (auth, namespace_labels.ItemMemo()))
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
 
@@ -241,8 +258,9 @@ async def resolve_my_namespaces(
 
     gate: CachedGate | None = None
     if auth is not None:
-        # One gate for the request: its checks reuse the maps the resolver reads through it.
-        gate = CachedGate(auth, org)
+        # One gate for the request: its checks reuse the maps the resolver reads through it,
+        # and leave a refusal unmarked, as `_gate_readable`'s.
+        gate = CachedGate(auth, org, hides_answer=False)
         # Delegated token: its claim, cut down to the creator's live grants, and the
         # working namespaces of the bot whose run it is, which the gate admits at the
         # bot's own role without the audience step; the label step still applies.
@@ -310,7 +328,10 @@ async def _gate_readable(
     from server.auth.authz import CachedGate
     from server.operations.base import Role
 
-    gate = gate or CachedGate(auth, org)
+    # A listing the caller did not scope, made on every MCP call: one left out unverified
+    # does not mark the request (the label step's own mark still applies), and a
+    # `noting_failures` caller still hears the failed read.
+    gate = gate or CachedGate(auth, org, hides_answer=False)
     return [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
 
 
@@ -704,7 +725,10 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     except ClassificationUnavailable:
         note_answered_unverified()
         return ["*"]
-    gate = CachedGate(auth, org)  # a repository's answer is the token's without its reach
+    # A repository's answer is the token's without its reach. An org-wide listing the
+    # caller did not scope: a repository left out unverified does not mark the request,
+    # as in `restricted_hidden`.
+    gate = CachedGate(auth, org, hides_answer=False)
     return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
 
 
@@ -732,28 +756,39 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     restricted gate admits a viewer, a namespace with a default label only where the
     request holds every namespace the label names, a repository only where the token
     without its own reach is admitted or it `_reads_repository_unasked`. None when a grant,
-    a label namespace's reach included, or the restricted set could not be read. Raises
+    a label namespace's reach included, or the restricted set could not be read, and when
+    a repository's check could not be verified because a read it needed failed (a bot's
+    inheriting creator, a directory read; `CachedGate.verdict_without_reach`). Inside
+    any handler that calls it, a status read too, a labelled name it shows keeps its
+    viewer checks for the call's stored answer (`namespace_labels.admits`). Raises
     `ClassificationUnavailable` when the repository registry cannot be read and
     `BackendUnavailableError` when a grant map or the label state cannot."""
+    from server.auth import sharing
     from server.auth.authz import restricted_verdict
     from server.operations.base import Role
 
     org = gate.org
     try:
-        if await directory().is_restricted(org, ns):
+        restricted = await directory().is_restricted(org, ns)
+        if restricted:
             verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns)
             if not verdict:
                 return verdict
     except ClassificationUnavailable:
         return None
-    held = await namespace_labels.admits(gate.auth, org, ns)
+    # A collection is erased though not read: a viewer check of its own name refuses. A
+    # restricted name is kept itself, so a repeat asks its grant and claim as this read did.
+    keep: namespace_labels.LabelKeep = "labels"
+    if not sharing.is_collection(ns):
+        keep = "namespace" if restricted else "labels_or_namespace"
+    held = await namespace_labels.admits(gate.auth, org, ns, keep=keep)
     if not held:
         return held
     if _reads_repository_unasked(gate.auth, org, ns):
         return True
     if not await directory().is_repository(org, ns, self_service_off_too=True):
         return True
-    return await gate.admits_without_reach(ns, Role.VIEWER)
+    return await gate.verdict_without_reach(ns, Role.VIEWER)
 
 
 async def every_namespace_scope(
@@ -898,12 +933,24 @@ async def resolve_org_scope(
             params={"ns_list": ns_list},
             names=tuple(ns_list),
         )
-    label = await label_scope.scope(org, ns_list)
+    return await labelled_scope(org, ns_list, column=column)
+
+
+async def labelled_scope(
+    org: str, namespaces: Sequence[str], *, column: str = "namespace"
+) -> OrgScopeFilter:
+    """The labelled filter of a read bounded to `namespaces`, each one the caller was
+    admitted on: the label scope's condition over them (`label_scope.namespaces_sql`) in
+    place of a namespace term, and ``key`` the filter over their names alone. An empty
+    list is an inaccessible scope, never an unbounded one."""
+    if not namespaces:
+        return OrgScopeFilter(accessible=False, where="", params={})
+    label = await label_scope.scope(org, namespaces)
     params: dict[str, Any] = {}
     where = " AND " + label_scope.namespaces_sql(label, params, column=column)
     key = " AND " + label_scope.key_sql(label, params, column=column)
     return OrgScopeFilter(
-        accessible=True, where=where, params=params, names=tuple(ns_list), label=label, key=key
+        accessible=True, where=where, params=params, names=tuple(namespaces), label=label, key=key
     )
 
 
@@ -959,6 +1006,7 @@ __all__ = [
     "delegated_candidates",
     "every_namespace_scope",
     "flat_star_claim",
+    "labelled_scope",
     "listing_hidden_from",
     "named_claims",
     "org_wide_read_hidden",

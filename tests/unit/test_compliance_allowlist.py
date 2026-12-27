@@ -276,10 +276,10 @@ async def test_a_person_receipt_is_the_same_whatever_the_person_holds_out_of_vie
     from server.operations.base import Role
     from tests.unit import speaker_world as sw
 
-    async def no_waits(org: str, erasure_ids: list[str]) -> list[Any]:
+    async def no_waits(org: str, erasure_ids: list[str], **kw: Any) -> list[Any]:
         return []
 
-    monkeypatch.setattr(speaker_derived.waits_store, "derived_waits", no_waits)
+    monkeypatch.setattr(speaker_derived.waits_store, "derived_wait_counts", no_waits)
     exporter = AuthInfo(
         subject="dana@acme.com",
         org=sw.ORG,
@@ -348,7 +348,8 @@ async def test_the_key_history_holds_public_keys_only(monkeypatch) -> None:
 def test_the_access_allowlists_follow_the_reads_they_copy() -> None:
     """Every name an access section keeps is one its read answers, or one the reader adds
     (each row's namespace, the person's last activity, the upstream host and who holds a
-    source's endpoint), or `tier` and `tier_check`, kept as the source listing serves them."""
+    source's endpoint), and every name of a source's tier check is one its view answers."""
+    from server.core.environment_tier import TierCheckView, TierOverrideView
     from server.identity.api.models_credentials import (
         CredentialEntry,
         CredentialHolder,
@@ -378,8 +379,10 @@ def test_the_access_allowlists_follow_the_reads_they_copy() -> None:
     assert allow["credentials.feed"] <= fields(FeedReference)
     assert allow["credentials.uses"] <= fields(CredentialUse)
     sources = fields(KnowledgeSourceEntry, LiveSourceRow, Hold)
-    added = {"namespace", "upstream_host", "held_by", "tier", "tier_check"}
+    added = {"namespace", "upstream_host", "held_by"}
     assert allow["governance"] <= sources | added
+    assert allow["governance.tier_check"] <= fields(TierCheckView)
+    assert allow["governance.tier_check.override"] <= fields(TierOverrideView)
     assert allow["governance.effective_retention"] <= fields(EffectiveRetention)
     assert allow["governance.pending_changes"] <= fields(PendingChange)
     assert allow["governance.rules"] <= fields(RuleOut) - {"value", "note"}
@@ -410,6 +413,8 @@ _REGISTRY_BOT_KEYS = (
     "label",
     "audience_groups",
     "redirect_uris",
+    "public_client",
+    "client_id_url",
     "quota",
     "updated_by",
 )
@@ -422,6 +427,7 @@ _FLAG_KEYS = (
     "require_audience",
     "companion_writer",
     "declares_derivation",
+    "isolates_contexts",
     "unknown",
     "delegation",
 )

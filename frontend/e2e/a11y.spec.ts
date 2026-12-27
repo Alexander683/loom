@@ -1,9 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
+import { installCoordination, questionTask } from "./coordination";
 import {
   ARCHIVE_SOURCE,
   boxOf,
   catalogPages,
+  CODE_REPO,
   codeReposFixture,
   COMPOSITE_FILE,
   DERIVED_LINKS,
@@ -14,6 +16,7 @@ import {
   liveSourceRow,
   MIN_TARGET_PX,
   NAMESPACE,
+  pickOption,
   queuePage,
   queueRow,
   repoGroupsFixture,
@@ -92,7 +95,7 @@ for (const width of [1400, 375]) {
 
 // The dimmed turns around a quote and its flagged words are where contrast can fail.
 for (const width of [1400, 375]) {
-  test(`the review queue's Meetings and chat tab at ${width} px`, async ({ page }) => {
+  test(`the review queue's Decisions tab at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await installApi(page);
     await page.route("**/v1/decision.review_queue", (r) =>
@@ -107,6 +110,76 @@ for (const width of [1400, 375]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
+
+// The Decisions tab's dialogs: Edit and confirm… with the people fields and their helper
+// text, a proposed revision's Accept dialog with its changes table, and the Decline question.
+test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page);
+  const revision = {
+    proposed_revision_id: "pr-1",
+    base_record_id: "rec-1",
+    said_at: "2026-12-11T10:00:00Z",
+    source: { title: "Pricing sync", origin: "meeting", link: "" },
+    quotes: [],
+    changes: [{ field: "outcome", current: "Roll out at 18%", proposed: "Roll out at 20%" }],
+  };
+  await page.route("**/v1/decision.review_queue", (r) =>
+    r.fulfill({
+      json: queuePage([
+        queueRow("decision-rollout", {
+          kind: "proposed_revision",
+          kinds: ["proposed_revision"],
+          owner: "Ben",
+          owner_basis: "asserted",
+          review_actions: ["confirm", "correct", "accept", "decline"],
+          proposed_revision: revision,
+        }),
+      ]),
+    }),
+  );
+  await page.route("**/v1/memory.chain", (r) =>
+    r.fulfill({
+      json: {
+        seed_decision: {
+          memory_key: "decision-rollout",
+          scenario: "payments",
+          outcome: "Roll out payments in Rusk at 18%",
+          reasoning: "The market is ready",
+          alternatives: [],
+          decision_maker: "Ana",
+          owner: "Ben",
+          due: "2026-12-31",
+          made_at: "2026-12-10T14:20:00Z",
+        },
+        nodes: [],
+        edges: [],
+      },
+    }),
+  );
+  await page.goto("/admin/review_queue?tab=meetings_chat");
+  const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
+  await expect(item.getByText("Proposed revision from Pricing sync, said Dec 11, 2026")).toBeVisible();
+  await page.waitForTimeout(300); // the rows' entry animation
+  expect(await violations(page)).toEqual([]);
+
+  await item.getByRole("button", { name: "Edit and confirm…" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit and confirm" });
+  await expect(edit.getByLabel("Owner")).toHaveValue("Ben");
+  await expect(edit.getByRole("button", { name: "Clear Owner" })).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+  await page.keyboard.press("Escape");
+
+  await item.getByRole("button", { name: "Accept…" }).click();
+  const accept = page.getByRole("dialog", { name: "Accept the proposed revision" });
+  await expect(accept.getByRole("cell", { name: "Roll out at 20%" })).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+  await page.keyboard.press("Escape");
+
+  await item.getByRole("button", { name: "Decline…" }).click();
+  await expect(page.getByRole("dialog", { name: "Decline the proposed revision" })).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+});
 
 // A pair of duplicate memories with its texts open: the key is the row's disclosure, and the
 // row keeps Keep both and its menu in the window. At 375 px the screen is a touch screen, so
@@ -206,7 +279,7 @@ for (const width of [1400, 375]) {
                 serving: "lead",
                 labels: 12,
                 lower_bound: 0.7575,
-                labels_to_pass: 61,
+                labels_to_promote: 61,
               },
             ],
           },
@@ -229,7 +302,7 @@ for (const width of [1400, 375]) {
             upper_bound: 1,
             floor: 0.95,
             min_labels: 50,
-            labels_to_pass: 61,
+            labels_to_promote: 61,
             samples: [
               {
                 sample_id: "00000000000000a1",
@@ -299,6 +372,46 @@ test.describe("a health warning on a 375 px touch screen", () => {
     expect(await violations(page)).toEqual([]);
   });
 });
+
+// The answer dialog with the notice that the answer would be kept in the person's own
+// scope, which its dry run at open answers.
+const KEPT_ANSWER = {
+  reason: "derived_from_mirror",
+  message: "Some readers of factory may not read what this answer draws on, so it is kept in your own scope.",
+  kept_in: { namespace: "factory", user_id: "maya@example.com" },
+  ways_forward: [],
+  items: null,
+};
+for (const [width, height] of [
+  [1400, 900],
+  [375, 812],
+]) {
+  test(`the answer dialog with its kept notice at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const member = (namespace: string) => ({
+      namespace,
+      role: "admin",
+      status: "active",
+      visibility: "private",
+      kind: "memory",
+      description: "",
+      joined_at: "2026-01-01T00:00:00Z",
+      is_new: false,
+    });
+    await installApi(page, { mine: [member(NAMESPACE), member("factory")] });
+    const question = questionTask("q-kept", "questions-factory", "2026-09-20T00:00:00");
+    const calls = await installCoordination(page, {
+      questions: [{ namespace: "factory", task: question }],
+      answerWithheld: KEPT_ANSWER,
+    });
+    await page.goto("/tasks?namespace=factory&inbox=questions-factory&task=q-kept");
+    await page.locator(".tq-panel").getByRole("button", { name: "Answer" }).click();
+    const dialog = page.getByRole("dialog", { name: "Answer a question" });
+    await expect(dialog.getByText("Kept in your own scope.")).toBeVisible();
+    expect(calls["question.answer:dry_run"]).toHaveLength(1);
+    expect(await violations(page)).toEqual([]);
+  });
+}
 
 test("the New menu has no WCAG A/AA violations", async ({ page }) => {
   await open(page, "/memories");
@@ -928,6 +1041,38 @@ test.describe("open overlays", () => {
     expect(await violations(page)).toEqual([]);
   });
 
+  test("the source form with the tier alert and the override reason field open", async ({ page }) => {
+    // The caller administers the trunk's docs namespace, so it records an override itself.
+    const repos = codeReposFixture().map((r) => ({
+      ...r,
+      my_status: "member" as const,
+      my_role: "admin" as const,
+      docs_namespace: "code-clickhouse",
+    }));
+    await installApi(page, { codeRepos: repos, knowledgeSources: knowledgeSourcesFixture() });
+    const refused = { reason: "tier_mismatch", tier: "staging", deployment_tier: "production" };
+    await page.route("**/v1/knowledge.source.add", (route) =>
+      route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+    );
+    await page.goto("/repositories");
+    const card = page.getByRole("region", { name: CODE_REPO, exact: true });
+    await card.getByRole("button", { name: CODE_REPO, exact: true }).click();
+    await card.getByRole("group", { name: "Sources" }).getByRole("button", { name: "Add a source" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
+    await dialog.getByLabel(/^Name/).fill("design-notes");
+    await dialog.getByRole("radio", { name: "Enter IDs", exact: true }).click();
+    await dialog.getByLabel(/^Folders/).fill("1AbCdEfGhIjKlMnOp");
+    await dialog.getByLabel(/^Service account key/).fill('{"type": "service_account", "private_key": "k"}');
+    await pickOption(dialog, "Environment tier", "staging");
+    await dialog.getByRole("button", { name: "Check", exact: true }).click();
+    await expect(
+      dialog.getByText(/^This source's tier is staging and this deployment's tier is production\./),
+    ).toBeVisible();
+    await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
   test("the task sheet at 1000 px", async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 900 });
     await open(page, "/tasks");
@@ -1194,6 +1339,32 @@ for (const width of [1400, 375]) {
       }
     });
 
+    test("the live source form with the tier alert and the override reason field open", async ({ page }) => {
+      const held = liveSourceRow({
+        serving: "ready",
+        tier: "production",
+        tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+      });
+      await installApi(page, { knowledgeRows: 4, liveSources: [held] });
+      const refused = { reason: "tier_mismatch", tier: "development", deployment_tier: "staging" };
+      await page.route("**/v1/live.source.add", (route) =>
+        route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+      );
+      await page.goto("/library?sources=open&sources_tab=live");
+      const table = page.getByRole("table", { name: "Live sources" });
+      await expect(table.getByText(/^Not serving: tier production does not match/)).toBeVisible();
+      await table.getByRole("button", { name: "events", exact: true }).click();
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit live source" });
+      await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
+      await pickOption(dialog, "Environment tier", "development");
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(
+        dialog.getByText(/^This source's tier is development and this deployment's tier is staging\./),
+      ).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a Catalogue card's mode advice with its confirm step open", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
       await page.goto("/library?sources=open&sources_tab=catalogue");
@@ -1293,6 +1464,31 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
     });
 
+    test("a source's Unfurl links dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+      const stored = { hosts: ["docs.example.com"], per_item: 2, timeout_s: null, max_chars: null, key_patterns: [] };
+      const unfurl = { ...stored, per_item: 2, timeout_s: 10, max_chars: 10000, key_pattern_count: 0 };
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({
+          json: {
+            ...sources[0],
+            documents: [],
+            unfurl: { ...unfurl, limits, readable: true, active: true, stored },
+          },
+        }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "design-docs" })
+        .getByRole("button", { name: "Edit unfurl links" })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Unfurl links · design-docs" });
+      await expect(dialog.getByLabel("Unfurl hosts, one per line")).toHaveValue("docs.example.com");
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a source's Access section with an Explain access answer", async ({ page }) => {
       await installApi(page, {
         knowledgeRows: 4,
@@ -1310,6 +1506,95 @@ for (const width of [1400, 375]) {
       await explain.getByRole("button", { name: "Explain", exact: true }).click();
       await expect(page.getByRole("list", { name: "Reasons" }).getByRole("listitem")).toHaveCount(2);
       expect(await violations(page)).toEqual([]);
+    });
+
+    // An indexed match, a document a person erasure keeps out, and an entry that names nothing.
+    const locate = {
+      entries: [
+        {
+          entry: "https://docs.google.com/document/d/abc123/edit",
+          matches: [
+            {
+              source: "design-docs",
+              kind: "gdrive",
+              state: "indexed",
+              address: "https://docs.google.com/document/d/abc123/edit",
+              reason: "",
+              rule_id: "",
+              holders: [],
+              listing_state: "",
+              seen_at: "",
+            },
+          ],
+          more: false,
+          unrecognised: null,
+        },
+        {
+          entry: "gdrive:file:1",
+          matches: [
+            {
+              source: "design-docs",
+              kind: "gdrive",
+              state: "excluded",
+              address: "gdrive:file:1",
+              reason: "person",
+              rule_id: "",
+              holders: [{ entry_id: "sx_1", created_at: "2026-03-04T00:00:00+00:00", whole: true }],
+              listing_state: "",
+              seen_at: "",
+            },
+          ],
+          more: false,
+          unrecognised: null,
+        },
+        {
+          entry: "https://acme.example.com/page",
+          matches: [],
+          more: false,
+          unrecognised: {
+            state: "unrecognised",
+            message: "link not recognised: no link form or link pattern here reads it",
+            kinds_not_reading: [],
+            sources_without_pattern: ["pages"],
+          },
+        },
+      ],
+    };
+    const openDetail = async (page: Page) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, locate });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      return page.getByRole("dialog", { name: "design-docs" });
+    };
+
+    test("a source's Check a link dialog with an answer", async ({ page }) => {
+      const detail = await openDetail(page);
+      await detail.getByRole("button", { name: "Check a link" }).click();
+      const check = page.getByRole("dialog", { name: "Check a link" });
+      await check.getByLabel("Links or addresses, one a line").fill(locate.entries.map((e) => e.entry).join("\n"));
+      await check.getByRole("button", { name: "Check", exact: true }).click();
+      await expect(check.getByRole("list", { name: "Answers" }).getByRole("listitem")).not.toHaveCount(0);
+      await expect(check.getByText("link not recognised: no link form or link pattern here reads it")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("Check a link opens and closes from the keyboard", async ({ page }) => {
+      const detail = await openDetail(page);
+      const button = detail.getByRole("button", { name: "Check a link" });
+      await expect(button).toBeVisible();
+      const focused = () => button.evaluate((el) => el === document.activeElement);
+      for (let i = 0; i < 80 && !(await focused()); i++) await page.keyboard.press("Tab");
+      await expect(button).toBeFocused();
+      await page.keyboard.press("Enter");
+      const check = page.getByRole("dialog", { name: "Check a link" });
+      await expect(check).toBeVisible();
+      await expect.poll(() => check.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(check).toBeHidden();
+      await expect(button).toBeFocused();
     });
 
     test("a namespace's settings on each tab", async ({ page }) => {

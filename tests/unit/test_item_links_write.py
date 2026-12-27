@@ -731,6 +731,54 @@ async def test_alias_address_loses_signature_parameters(links: Store) -> None:
     assert counts[owner].reasons == {"signature_stripped": 1}
 
 
+async def test_a_retraction_tombstones_each_owners_aliases_up_to_its_cut(links: Store) -> None:
+    """An expired entity record's aliases go before its rows. Fails when an alias its owner
+    asserted after the cut (a record written again) is tombstoned, one asserted at or
+    before it stays live, a tombstone loses the row's keys or names another actor than
+    the remover, or an owner without a cut is touched."""
+    owners = [f"entity:service/{name}" for name in ("api", "web", "db")]
+    for owner in owners:
+        await assert_aliases(
+            ORG,
+            NS,
+            {owner: [AliasAssertion(f"{owner}-old", owner, AliasReason.EXTERNAL_KEY)]},
+            writer=PERSON,
+            reasons=frozenset({AliasReason.EXTERNAL_KEY}),
+            source_name="catalog:inventory/services",
+        )
+    before = {r["owner_uri"]: r for r in links.newest_aliases().values()}
+    gone, again, other = owners
+    cuts = {gone: before[gone]["version"], again: before[again]["version"] - 1}
+    mark = links.mark()
+    remover = "process:entity-catalog"
+    assert await item_links_write.retract_aliases(ORG, NS, cuts, actor=remover) == 1
+    assert links.since(mark) == ["aliases"]
+    after = {r["owner_uri"]: r for r in links.newest_aliases().values()}
+    assert (after[gone]["removed"], after[gone]["actor"]) == (1, remover)
+    assert after[gone]["version"] > before[gone]["version"]
+    kept = ("alias_key", "alias_address", "canonical_address", "user_id", "source_name")
+    assert {c: after[gone][c] for c in kept} == {c: before[gone][c] for c in kept}
+    assert after[again] == before[again] and after[other] == before[other]
+    # A second retraction finds nothing live up to the cuts, and writes nothing.
+    mark = links.mark()
+    assert await item_links_write.retract_aliases(ORG, NS, cuts, actor=remover) == 0
+    assert links.since(mark) == []
+
+
+async def test_a_retraction_before_the_link_gate_opens_writes_nothing(
+    links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def closed() -> bool:
+        return False
+
+    monkeypatch.setattr(item_links_write, "links_open", closed)
+    with pytest.raises(OverloadedError):
+        await item_links_write.retract_aliases(ORG, NS, {"entity:service/api": 7}, actor="x")
+    assert links.calls == []
+    # No owner to retract reads nothing, gate or not.
+    assert await item_links_write.retract_aliases(ORG, NS, {}, actor="x") == 0
+
+
 async def test_cap_keeps_room_for_the_other_classes(
     links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -811,13 +859,13 @@ async def test_the_served_text_gate_is_its_marker(monkeypatch: pytest.MonkeyPatc
 
 
 async def test_gate_read_error_counts_as_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.auth import machines
+    from server.core import instances
 
     async def unread(ch: Any, migration: int) -> None:
         return None  # what `fleet_state` answers when the heartbeats cannot be read
 
-    machines._fleet.clear()
-    monkeypatch.setattr(machines, "fleet_state", unread)
+    instances._fleet.clear()
+    monkeypatch.setattr(instances, "fleet_state", unread)
     assert await gate_of_the_build() is False
 
 
@@ -1034,15 +1082,16 @@ def label_of(row: dict[str, Any]) -> tuple[int, tuple[str, ...]]:
 
 @pytest.fixture
 def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Whether every live build copies an owner's label columns (open by default), how
-    often a derive read it, and the owners each held-back count named."""
+    """Whether every live build copies an owner's label columns (open by default; None
+    for a fleet that cannot be read), how often a derive read it, and the owners each
+    held-back count named."""
     state: dict[str, Any] = {"open": True, "reads": 0, "skipped": []}
 
-    async def gated() -> bool:
+    async def gate() -> bool | None:
         state["reads"] += 1
-        return bool(state["open"])
+        return state["open"]  # type: ignore[no-any-return]
 
-    monkeypatch.setattr(item_links_write.labels, "derivation_gated", gated)
+    monkeypatch.setattr(item_links_write.labels, "derivation_fleet_state", gate)
     monkeypatch.setattr(
         item_links_write,
         "count_labels_derivation_skipped",
@@ -1116,6 +1165,73 @@ async def test_before_the_gate_a_labelled_owner_derives_nothing_and_waits(
     assert links.record(held.source_uri, held.namespace)["state"] == "pending"
     assert gate["skipped"] == [("item_links", 1)]
     assert list(links.live(plain.source_uri)) == [("field:refs", "references", "kb://docs/b.md")]
+
+
+async def test_an_owner_retracted_with_no_row_keeps_its_records_label(
+    links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """Fails when an owner whose rows are gone, retracted with no stored row before it,
+    takes the empty label of the bare owner: every tombstone of its links would be sent
+    again under no label, still naming the addresses its labelled links named."""
+    uri = "kb://docs/d.md"
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/b.md"]), 0, REMOVAL))])
+    bare = item_links_write._entry_of(ORG, NS, uri, None, SYNC_WORKER_ACTOR)
+    await item_links_write._retract(ORG, NS, [bare], EVERY_ASSERTER)
+    assert links.live(uri) == {}
+    assert {label_of(r) for r in links.links if r["owner_uri"] == uri} == {(0, (REMOVAL,))}
+    record = links.record(uri)
+    assert record is not None and record["state"] == "retracted"
+    assert label_of(record) == (0, (REMOVAL,))
+
+
+async def test_a_headless_owner_of_a_failed_wave_keeps_its_records_label(
+    links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """Fails when a wave that fails over an owner with no row, stored or before it, marks
+    its record pending under the bare owner's empty label: the retraction that follows
+    takes that label from the record, and writes the owner's record without its label."""
+    uri = "kb://docs/d.md"
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/b.md"]), 0, REMOVAL))])
+    gone = WriteContext(ORG, NS, uri, "test", "ops@example.com", None, None)
+    links.fail["links"] = 1
+    await on_wave([gone])
+    assert (links.record(uri) or {}).get("state") == "pending"
+    await on_wave([gone])
+    assert links.live(uri) == {}
+    owned = [r for r in links.links if r["owner_uri"] == uri]
+    records = [r for r in links.records if r["source_uri"] == uri]
+    assert {label_of(r) for r in [*owned, *records]} == {(0, (REMOVAL,))}
+    assert (links.record(uri) or {}).get("state") == "retracted"
+
+
+async def test_a_headless_owner_with_no_record_keeps_each_links_label(
+    links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """Fails when an owner with neither a row nor a record to take label columns from, as
+    a removal at a closing owner reads none, tombstones its links under the bare owner's
+    empty label: each tombstone keeps the label of the link it retires."""
+    uri = "kb://docs/d.md"
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/b.md"]), 0, REMOVAL))])
+    links.records.clear()
+    bare = item_links_write._entry_of(ORG, NS, uri, None, SYNC_WORKER_ACTOR)
+    await item_links_write._retract(ORG, NS, [bare], EVERY_ASSERTER)
+    gone = [r for r in links.links if r["owner_uri"] == uri and r["removed"]]
+    assert [label_of(r) for r in gone] == [(0, (REMOVAL,))]
+
+
+async def test_an_unread_gate_withdraws_nothing_a_labelled_owner_holds(
+    links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """Fails when a fleet that cannot be read counts as one behind: the links a build that
+    copies label columns wrote for a labelled owner would be tombstoned. The wave is
+    refused instead, and the owner's record reads pending for the catch-up."""
+    uri = "kb://docs/d.md"
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/b.md"]), 0, REMOVAL))])
+    gate["open"] = None
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/c.md"], revision=2), 0, REMOVAL))])
+    assert list(links.live(uri)) == [("field:refs", "references", "kb://docs/b.md")]
+    assert (links.record(uri) or {}).get("state") == "pending"
+    assert gate["skipped"] == []
 
 
 def test_a_facet_tombstone_carries_its_owner_heads_label() -> None:
@@ -1220,9 +1336,9 @@ async def test_pushed_documents_are_not_derived(
 
 
 async def test_a_worker_copy_derives_no_link_of_its_text(links: Store) -> None:
-    """A worker source takes no profile and its items are its worker's: its copy's text
-    states no link, where a synced item's does under the defaults, and the copy still
-    takes its current record."""
+    """A worker source's items are its worker's: while its source has no profile stored,
+    its copy's text states no link, where a synced item's does under the defaults, and
+    the copy still takes its current record."""
     text = "The guide is at https://docs.example.com/guide."
     synced = doc("kb://docs/n.md", content=text)
     copy = doc(assigned_uri(SID, "doc-1"), content=text, tags=("source:helper",))
@@ -1509,6 +1625,26 @@ async def test_retract_source_keeps_explicit_links(links: Store, contributing: N
     await retract_source(_source())
     assert [asserter for asserter, _, _ in links.live(owner)] == ["person:ada"]
     assert links.live_alias_reasons(owner) == {}
+
+
+async def test_retract_source_retracts_its_own_board_listings_rows_alone(
+    links: Store, contributing: None
+) -> None:
+    """A removal retracts the rows the source's board listings wrote on its items, never
+    the rows another source's listing of the board wrote there, whose name starts alike."""
+    owner = await _synced_and_declared(links, contributing)
+    item = ItemRef(ORG, NS, owner, 1, "docs")
+    for asserter in ("board:docs/acme/7", "board:docs-archive/acme/7"):
+        to = "kb://boards/acme/7.md"
+        await declare(
+            item, assertion(to, from_address=owner, asserter=asserter), asserters=asserter
+        )
+    await on_wave([stored(doc(owner, refs=["kb://docs/b.md"]))])
+    await retract_source(_source())
+    assert sorted(asserter for asserter, _, _ in links.live(owner)) == [
+        "board:docs-archive/acme/7",
+        "person:ada",
+    ]
 
 
 async def test_a_wave_racing_a_source_removal_leaves_no_live_row(

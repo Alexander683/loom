@@ -1175,11 +1175,46 @@ async def test_the_batchs_audit_row_names_each_entrys_declaration(
     assert subject["labels"] == {
         import_key("Dog is Biscuit."): {
             "label_checked": True,
-            "label_unchecked_reason": "",
             "declaration": "external",
             "derived_from_run": "",
         }
     }
+
+
+@pytest.mark.asyncio
+async def test_an_entry_its_label_refuses_is_answered_refused_with_the_reason(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry whose `labels` declare an access mirror, or whose per-item reads
+    pass what one row carries, is answered as a key that holds its text already
+    (`skipped`, `unchanged`): its write was refused and nothing was stored."""
+    from server.core.errors import DerivedFromMirrorError, PerItemLabelOverLimitError
+    from server.memory.domain.labels import LabelSet
+
+    harness(_StoreCH())
+    mirror = "acl-0123456789abcdef01234567"
+
+    async def entry_label(ctx: Any, declared: labels.Declared, **_: Any) -> Any:
+        if declared.labels == (mirror,):
+            return DerivedFromMirrorError(f"names {mirror}", namespaces=[mirror])
+        if declared.labels == ("wide",):
+            return PerItemLabelOverLimitError(cause="kept_limit")
+        return LabelSet((), (), "bot", "service_account")
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "labels": [mirror]},
+            {"value": "Cat is Miso.", "labels": ["wide"]},
+            {"value": "Fish is Bubbles."},
+        )
+    )
+    assert _outcomes(out) == [
+        ("refused", "derived_from_mirror"),
+        ("refused", "per_item_label_over_limit"),
+        ("written", ""),
+    ]
+    assert out.results[0].message == f"names {mirror}"
 
 
 @pytest.mark.asyncio
@@ -1621,6 +1656,47 @@ async def test_a_key_is_read_under_the_namespace_alone_when_no_shadow_set_is_ser
     got = await _import_mod._key_heads(body, ["k"], None)
     assert read == ["c"]
     assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c", 3)]
+
+
+async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import leaves out a derived shadow whose label sets the loader capped,
+    or judges a version there without its `input_namespaces`: a read admits that version,
+    so a re-run would not find the entry an earlier run stored there and would write it
+    again."""
+    from server.core import label_scope
+
+    entries = ["r1#0"]
+    read: list[str] = []
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        read.append(ns)
+        if ns != "c~derived":
+            return []
+        head = {"memory_key": "k", "deleted": False, "head_version": 5}
+        return [
+            {
+                **head,
+                "head_label_set_id": label_scope.label_identity(entries, 0),
+                "head_input_namespaces": entries,
+            }
+        ]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=("c",),
+            capped=frozenset({"c~derived"}),
+            org="acme",
+            admit=label_scope.AdmitContext(allowed=frozenset(entries)),
+        )
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["k"], None)
+    assert read == ["c", "c~derived"]
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c~derived", 5)]
 
 
 def test_a_refused_entry_says_why_as_its_write_does() -> None:

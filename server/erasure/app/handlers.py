@@ -12,7 +12,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -61,6 +61,7 @@ from server.erasure.api.erasure import (
     ErasureStatusOutput,
     HeldDerived,
     MemoriesWrittenLeft,
+    OwnerNotice,
     SourceWithoutReader,
     SpeakerReceiptId,
     SpeakerReceiptMirror,
@@ -85,6 +86,8 @@ from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import SagaScope, saga_view
 from server.erasure.domain import export_pages
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
+from server.erasure.domain.owner_notices import NoticeRecord, cut_of, notices_of
+from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.receipts import (
     COPIES_REACHED,
@@ -127,6 +130,7 @@ from server.erasure.domain.scopes import (
     read_speaker_scope,
     scope_namespaces,
     shown_scope,
+    speaker_fence_of,
     speaker_summary_of,
     summary_of_scope,
 )
@@ -183,10 +187,11 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     is left that its requester cannot read; a session saga's status still asks admin of
     the namespace of anyone but the session's owner. Only the names sent are read, and a
     name refused for sure is refused whatever else could not be read. Otherwise a
-    restricted namespace's direct grant, the restricted set or the grant behind a
-    namespace a default label names that could not be read answers a retryable 403 that
-    names no classification, as the gate's own refusal does,
-    and the repository registry or a repository's cached grant map that could not be read
+    restricted namespace's direct grant, the restricted set, the grant behind a
+    namespace a default label names or a read a repository's check needed that could not
+    be read answers a retryable 403 that names no classification, as the gate's own
+    refusal does, and marks the request the server's once every name is read; the
+    repository registry or a repository's cached grant map that could not be read answers
     the gate's 503. A user erasure reaches every namespace, and a collection is erased
     though not read."""
     names = scope_namespaces(input.scope_type, input.scope_value)
@@ -234,21 +239,39 @@ async def require_session_rollout() -> None:
         )
 
 
-async def require_derived_rollout(input: ErasureRequestInput) -> None:
-    """A confirmation of a preview whose record holds a derived document, memory or
-    shadow row, other than a decision, in any state (a kept row's earlier versions are
-    scrubbed too), is accepted only once every live replica runs the step that judges
-    them (`PERSON_DERIVED_MIGRATION`): a build before it would resume the saga without
-    `speaker.derived` and pass its census with the rows left. Until then a retryable 503
-    `rollout_incomplete`, nothing erased; the preview is served meanwhile. The record is
-    read only while the fleet is behind."""
-    if await machines.fleet_at(ch.get_client(), PERSON_DERIVED_MIGRATION):
+async def _require_preview_rollout(
+    input: ErasureRequestInput,
+    migration: int,
+    holds: Callable[[str, SpeakerScope], Awaitable[bool]],
+) -> None:
+    """A confirmation whose preview record holds a row `holds` finds, in any state, is
+    accepted only once every live replica runs `migration`; until then a retryable 503
+    `rollout_incomplete`, nothing erased, while the preview is served. The record is read
+    only while the fleet is behind."""
+    if await machines.fleet_at(ch.get_client(), migration):
         return
     scope = parse_speaker_scope(input.scope_value)
-    if scope.preview_id and await speaker_derived.holds_derived(
-        input.org, scope.preview_id, scope.namespaces
-    ):
+    if scope.preview_id and await holds(input.org, scope):
         raise machines.rollout_refusal()
+
+
+async def require_derived_rollout(input: ErasureRequestInput) -> None:
+    """A preview record holding a derived document, memory or shadow row, other than a
+    decision (a kept row's earlier versions are scrubbed too), waits for the step that
+    judges them (`PERSON_DERIVED_MIGRATION`): a build before it would resume the saga
+    without `speaker.derived` and pass its census with the rows left."""
+    await _require_preview_rollout(input, PERSON_DERIVED_MIGRATION, speaker_derived.holds_derived)
+
+
+async def require_per_item_rollout(input: ErasureRequestInput) -> None:
+    """A preview record holding a per-item derived row (one stored in a mirror, whose label
+    carries items, or built from a copy behind a mirror line), or one of the person's
+    copies behind a mirror line the request includes (a `mirror` row), waits until every
+    replica tells such rows apart and erases those copies as sources
+    (`PERSON_PER_ITEM_MIGRATION`): a build before it would count the row in the receipt's
+    derived figures, record it outside its reach for any admin to list, and keep a row
+    built from a copy its request includes."""
+    await _require_preview_rollout(input, PERSON_PER_ITEM_MIGRATION, speaker_derived.holds_per_item)
 
 
 async def require_reference_rollout() -> None:
@@ -381,6 +404,7 @@ async def _request_speaker(
     reach = await speaker_saga.authorize(input, auth)
     detail = speaker_saga.registered_detail(auth, reach)
     await require_derived_rollout(input)
+    await require_per_item_rollout(input)
     # Before the request's read: a failed registration hands back what that read found.
     started_s = int(time.time())
     report = None
@@ -757,8 +781,9 @@ async def _as_the_caller_reads(
     labelled row only when the caller's label scope admits its label
     (`audit_label.served`), an erasure failure an older build wrote with the driver's text
     is cut, a copy's source is named only to a caller who reads it, with one check per
-    source of both sections, and a repository group edit's members, or a trunk access
-    change's branches, only to one `code.repos` lists them to."""
+    source of both sections, the namespaces of a changed default label only to one who
+    reads them, and a repository group edit's members, or a trunk access change's
+    branches, only to one `code.repos` lists them to."""
     shown = await audit_label.served(org, [str(r.get("subject")) for r in aud_rows])
     aud_rows = [r for r, kept in zip(aud_rows, shown, strict=True) if kept]
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
@@ -973,6 +998,34 @@ def _next_call(
     )
 
 
+def _export_sections(
+    input: ErasureExportInput,
+    auth: AuthInfo | None,
+    person: person_export.Person | None,
+    per_user: bool,
+    cursor: export_pages.Cursor | None,
+) -> tuple[str, ...]:
+    """The sections a page answers: every one the export holds on its first page, else
+    the cursor's alone. A cursor of a section the export no longer holds is refused: 403
+    for a per-user section of a person's export whose requester lost the org-wide role
+    since it was issued, else as never issued."""
+    sections = export_pages.sections_of(input.scope_type, per_user=per_user)
+    if cursor is None:
+        return sections
+    if person is not None and not person.org_wide and cursor.section in export_pages.USER_SECTIONS:
+        raise AuthInsufficientError(
+            authz.unwielded_note(
+                f"erasure.export section {cursor.section!r} of a person needs an org admin "
+                f"of org {quoted_name(input.org)} signed in itself, or a platform admin",
+                authz.wielding_admits(auth),
+                auth,
+            )
+        )
+    if cursor.section not in sections:
+        raise not_issued()
+    return (cursor.section,)
+
+
 async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:
     now = naive_utc_now()
     if names_reserved(input.scope_type, input.scope_value):
@@ -1019,11 +1072,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         subjects = tuple(("user_id", u) for u in person.user_ids)
         if subjects:
             shown = await _export_shown(input, auth, users=person.user_ids)
-    sections = export_pages.sections_of(input.scope_type, per_user=bool(subjects))
-    if cursor is not None:
-        if cursor.section not in sections:
-            raise not_issued()
-        sections = (cursor.section,)
+    sections = _export_sections(input, auth, person, bool(subjects), cursor)
     as_of = to_naive_utc(cursor.as_of) if cursor is not None else now
     export = _Export(input, shown, as_of, subjects, person)
     issued = int(time.time())
@@ -1111,10 +1160,13 @@ async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) ->
     return bool(shown)
 
 
-async def _authorize_status_read(row: RequestStatusRow) -> bool | OrgWideView:
+async def _authorize_status_read(
+    row: RequestStatusRow, detail: Mapping[str, Any]
+) -> bool | OrgWideView:
     """Whether the current principal may read this saga's status: for a speaker saga read
     by a principal, the caller's view of the org it was decided on (`_status_view`), which
-    names the namespaces past its scope the receipt shows, or False.
+    names the namespaces past its scope the receipt shows, or False. `detail`: the saga's,
+    decoded (`_detail_of`).
 
     The op is addressed by erasure_id alone — no org in the body for the transport authz to
     scope — so the saga row itself is the authority. Namespace-scoped sagas require the
@@ -1169,7 +1221,8 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool | OrgWideView:
     if auth is None:
         return True
     if scope_type == "speaker":
-        return await _status_view(auth, row, _detail_reached(_detail_of(row))) or False
+        view = await _status_view(auth, row, _detail_reached(detail))
+        return False if view is None else view
     if scope_type == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
@@ -1182,8 +1235,9 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool | OrgWideView:
         named = parse_namespace_list(str(row["scope_value"]))
     except ValueError:  # a value no ledger row holds: `begin_erasure` stores the parsed list
         return False
-    # Every name is read, as the request reads them: one refused for sure refuses unmarked,
-    # and otherwise one that could not be decided marks the refusal the server's.
+    # Every name is read, as the request reads them, through verdicts the gate leaves
+    # unmarked (the label step's own mark still applies): one refused for sure refuses, and
+    # otherwise one that could not be decided marks the refusal the server's, once.
     gate = authz.CachedGate(auth, row_org)
     member = not (authz.org_wide_admin(auth, row_org) or auth_context.flat_star_claim(auth))
     unverified = False
@@ -1191,7 +1245,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool | OrgWideView:
         try:
             shown = await auth_context.org_wide_read_shows(gate, ns)
             if shown and member:
-                shown = await gate.admits(ns, Role.VIEWER)
+                shown = await gate.verdict(ns, Role.VIEWER)
         except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # the registry, a grant map
             shown = None
         if shown is False:
@@ -1232,17 +1286,17 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     row = await erasure_ledger.fetch_request_status(input.erasure_id)
     if row is None:
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
-    allowed = await _authorize_status_read(row)
+    # Each read once for the whole answer: a speaker scope can name many addresses.
+    detail = _detail_of(row)
+    allowed = await _authorize_status_read(row, detail)
+    # A speaker saga read by a principal is admitted with the view its read was decided
+    # on, which names the namespaces past its scope its receipt shows.
+    view = allowed if isinstance(allowed, OrgWideView) else None
     if not allowed:
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
-    # A speaker saga read by a principal names the namespaces past its scope its receipt
-    # shows by the view its read was decided on.
-    view = allowed if isinstance(allowed, OrgWideView) else None
     await gate_row("erasure.status")
     auth = auth_context.current_auth()
     scope_type, scope_value = str(row["scope_type"]), str(row["scope_value"])
-    # Each read once for the whole answer: a speaker scope can name many addresses.
-    detail = _detail_of(row)
     speaker = read_speaker_scope(scope_value) if scope_type == "speaker" else None
     out = ErasureStatusOutput(
         found=True,
@@ -1272,12 +1326,20 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     out.copies_reached = _detail_copies(out.erasure_id, detail, row.get("completed_at"))
     if pg.enabled() and out.status == "completed":
         out.keys_retired = await _keys_retired(str(row["org"]), out.erasure_id)
+    notices, cut = _detail_notices(detail)
     counts = _detail_counts(detail) if scope_type == "speaker" else {}
     if scope_type == "speaker":
         _set_speaker_counts(out, counts)
         _set_speaker_receipt(out, speaker, detail, auth)
         _set_outside_fields(out, auth, speaker, detail, view)
         out.user_erasure_sentence = USER_ERASURE_SENTENCE
+        # A source past the scope is named, or counted, only to a reader who sees its
+        # namespace.
+        named, shown = set(out.reached_namespaces or ()), _shown_by(auth, view)
+        notices = [n for n in notices if n.namespace in named or shown(n.namespace)]
+        cut = {ns: n for ns, n in cut.items() if ns in named or shown(ns)}
+    out.owner_notices = [_notice_view(n) for n in notices]
+    out.owner_notices_cut = sum(cut.values())
     if scope_type == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
@@ -1407,6 +1469,7 @@ _SPEAKER_COUNTS = (
     "titles_kept",
     "decisions_purged",
     "decisions_outside_scope",
+    "decisions_person_removed",
     "found_after_preview",
     "name_only_not_erased",
     "deleted_documents_purged",
@@ -1431,6 +1494,24 @@ def _detail_counts(detail: Mapping[str, Any]) -> dict[str, int]:
     """The counts a speaker saga's `detail` holds; {} for none."""
     counts = detail.get("counts")
     return {str(k): int(v) for k, v in counts.items()} if isinstance(counts, dict) else {}
+
+
+def _notice_view(n: NoticeRecord) -> OwnerNotice:
+    """A recorded notice as the receipt lists it: no ids, no event."""
+    return OwnerNotice(
+        source=n.source,
+        namespace=n.namespace,
+        channel=n.channel,
+        state=n.state,
+        reason=n.reason,
+        documents=n.documents,
+    )
+
+
+def _detail_notices(detail: Mapping[str, Any]) -> tuple[list[NoticeRecord], dict[str, int]]:
+    """The owner notices a saga's `detail` holds, and the sources past their bound by
+    namespace; none of either for none."""
+    return notices_of(detail) or [], cut_of(detail)
 
 
 def _detail_reached(detail: Mapping[str, Any]) -> list[str]:
@@ -1527,15 +1608,16 @@ def _set_speaker_counts(
 
 
 async def _derived_fields(
-    op: str, org: str, counts: Mapping[str, Mapping[str, int]]
+    op: str, org: str, counts: Mapping[str, Mapping[str, int]], *, named: bool = False
 ) -> dict[str, speaker_derived.DerivedFields]:
     """The derived rows of each person erasure (erasure id -> its saga's counts) for the
-    caller; when their held documents cannot be read, the saga's counts alone, noted in
-    `degraded`: an answer never fails on holds."""
+    caller, with `named` the held documents still waiting named too; when their held
+    documents cannot be read, the saga's counts alone, noted in `degraded`: an answer
+    never fails on holds."""
     if not counts:
         return {}
     try:
-        return await speaker_derived.status_fields(org, counts)
+        return await speaker_derived.status_fields(org, counts, named=named)
     except Exception as e:  # noqa: BLE001 — an answer never fails on holds
         log.warning("%s: held derived documents unread: %s", op, type(e).__name__)
         degradations.partial(op, "held_derived_unread", e)
@@ -1543,11 +1625,38 @@ async def _derived_fields(
 
 
 def _set_derived_counts(
-    out: ErasureStatusOutput | ErasureListRow, fields: speaker_derived.DerivedFields
+    out: ErasureStatusOutput | ErasureListRow,
+    fields: speaker_derived.DerivedFields,
+    included: Collection[str] = (),
 ) -> None:
+    """A person receipt's derived counts, and for a platform admin alone the per-item rows
+    each mirror line counts (`derived`): no other reader learns such a row exists. Each
+    line `out` answers carries the figure, and a mirror whose line counts a row and that
+    `out` answers no line for gets one, `include` when `included` names it, else `leave`,
+    as a line the request does not name is left."""
     out.derived_erased = fields.erased
     out.derived_scrubbed = fields.scrubbed
     out.derived_outside_scope = fields.outside
+    auth = auth_context.current_auth()
+    if auth is not None and not authz.is_platform_admin(auth):
+        return
+    lines = {m.code: m for m in out.mirror_lines or ()}
+    for code in fields.lines.keys() - lines.keys():
+        lines[code] = SpeakerReceiptMirror(
+            code=code, choice="include" if code in included else "leave"
+        )
+    for m in lines.values():
+        m.derived = fields.lines.get(m.code, 0)
+    out.mirror_lines = [lines[code] for code in sorted(lines)]
+
+
+def _included_mirrors(scope_value: str) -> tuple[str, ...]:
+    """The mirrors a speaker saga's stored or fence scope includes; none for one the
+    parser refuses."""
+    try:
+        return speaker_fence_of(scope_value).mirrors
+    except ValueError:
+        return ()
 
 
 async def _set_derived_fields(
@@ -1557,10 +1666,11 @@ async def _set_derived_fields(
     fixed lines: only once its saga ran `speaker.derived`."""
     out.held_sentence = HELD_SENTENCE
     out.derived_line = DERIVED_LINE
-    found = await _derived_fields("erasure.status", org, {out.erasure_id: counts})
+    found = await _derived_fields("erasure.status", org, {out.erasure_id: counts}, named=True)
     fields = found[out.erasure_id]
     _set_derived_counts(out, fields)
     out.held_derived = [HeldDerived(namespace=ns, source_uri=uri) for ns, uri in fields.held]
+    out.held_derived_total = fields.held_total
 
 
 async def _set_added_fields(
@@ -1633,7 +1743,7 @@ async def _speaker_view(
     held: str,
     shares: list[str] | None = None,
 ) -> str:
-    """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
+    """The set form of `speaker_authz.saga_view`'s view test: no speaker saga naming a
     namespace `hidden` from the caller, or a collection it may not read, and none whose
     namespaces cannot be read unless the view hides nothing. No speaker saga
     (`_NO_SPEAKER_SAGA`) while a read the view needs failed: `cut`, marking the answer the
@@ -1692,7 +1802,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     Outside the org-wide view a caller sees only its own session sagas
     (`session_owner`), in namespaces it may see. Only a platform admin sees a saga
     whose scope names mirrors and code stores only. A speaker saga is listed exactly when
-    `speaker_authz.saga_visible` serves it: to an org-wide admin, or an admin of one of its
+    `speaker_authz.saga_view` serves it: to an org-wide admin, or an admin of one of its
     namespaces or of one past them where it erased or scrubbed a decision or derived row
     (`detail.reached`), whose view reaches every namespace of its scope. One whose stored
     scope the parser refuses for the parts the list reads (its shape, version, keys,
@@ -1788,7 +1898,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     if hidden != ["*"]:
         params["admin_ns"] = admin_ns = await _admin_namespaces(org, ns_list)
         if admin_ns:
-            # A speaker saga is listed as `saga_visible` serves it: to an admin of one of
+            # A speaker saga is listed as `saga_view` serves it: to an admin of one of
             # its namespaces or of one it reached past them, through the caller's view,
             # which also leaves out the repositories the gate does not admit it to.
             repositories, repositories_cut = await noting_failures(
@@ -1967,11 +2077,12 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
             if row_out.erasure_id in counts and speaker_derived.ran(r.get("steps_completed") or ())
         },
     )
-    for row_out in out.rows:
+    for row_out, r in zip(out.rows, rows, strict=True):
         if row_out.erasure_id in counts:
             _set_speaker_counts(row_out, counts[row_out.erasure_id])
-        if row_out.erasure_id in derived:
-            _set_derived_counts(row_out, derived[row_out.erasure_id])
+        if (found := derived.get(row_out.erasure_id)) is not None:
+            included = _included_mirrors(str(r["scope_value"])) if found.lines else ()
+            _set_derived_counts(row_out, found, included)
         if (f := fields.get(row_out.erasure_id)) is not None:
             _set_hold_fields(row_out, f)
     return out

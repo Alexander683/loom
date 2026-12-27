@@ -27,8 +27,8 @@ from server.erasure.domain.person_hash import hash_prefix
 from server.erasure.domain.scopes import ERASED, SESSION_NAMESPACE_COLUMNS
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import removal_markers
-from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
+    count_deadline,
     count_then_mutate,
     delete_scoped,
     namespaces_of,
@@ -41,7 +41,11 @@ from server.erasure.store.predicates import (
     CORRECTION_IDS,
     CORRECTION_PEOPLE,
     DECISION_REVOKER,
+    ERASED_ANSWER,
     ERASED_SAVED_EMBEDDINGS,
+    FEEDBACK_NS_EQ,
+    FEEDBACK_PERSON,
+    KEPT_LINE,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -50,6 +54,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    QUESTION_KEPT_FOR,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
@@ -61,7 +66,10 @@ from server.erasure.store.predicates import (
     RUN_READ_READER,
     SPEAKER_RECEIPT_SQL,
     STEWARD_OR_ACTOR,
+    STRATA_NS_EQ,
+    STRATA_PERSON,
     SUPPORTED_LEARNINGS,
+    TASK_EVENT_PEOPLE,
     UID,
     label_actors,
     session_pred,
@@ -393,13 +401,13 @@ async def _require_carried(ids: list[str], ch: _CHClient) -> None:
 
 async def _end_ledger_transfers(ids: list[str], ch: _CHClient) -> None:
     """Leave each transfer of `ids` deleted in the ledger, at the version no later write
-    replaces, with no map, result, error or older version."""
+    replaces, with no map, result, error, credentials or older version."""
     params = {"ids": ids, "deleted": DELETED_VERSION}
     await ch.execute(
         "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
         "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
-        "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
-        "WHERE id IN {ids:Array(String)})",
+        "'' AS result, '' AS error, '' AS sealed) "
+        "FROM (SELECT * FROM loom.instance_transfers FINAL WHERE id IN {ids:Array(String)})",
         params=params,
     )
     # The org rows are the only way back to a transfer: keep them until every
@@ -557,6 +565,75 @@ async def delete_read_receipts_by_user(
         return await _delete_receipts(org, where, params, ch)
 
 
+# An assistant answer's record and its labels (`server.assistant.store.feedback.TABLE`).
+ANSWER_FEEDBACK_TABLE = "loom.answer_feedback"
+
+
+async def delete_answer_feedback_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of an answer asked in or reading the namespace: erasing a namespace the
+    answer only read removes the answer's record and labels from its home namespace too,
+    since the record names the namespace and the items it cited there."""
+    with sequential_reads():
+        return await delete_scoped(
+            ANSWER_FEEDBACK_TABLE,
+            org=org,
+            scope_where=FEEDBACK_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
+async def delete_answer_feedback_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row naming the user under any of `spellings`, whenever it was written: their
+    labels and notes, the answers they asked, and answers for them alone."""
+    with sequential_reads():
+        return await delete_scoped(
+            ANSWER_FEEDBACK_TABLE,
+            org=org,
+            scope_where=FEEDBACK_PERSON,
+            params={"spellings": list(spellings)},
+            ch=ch,
+        )
+
+
+# A namespace's deployment decision strata (`server.knowledge.store.decision_strata.TABLE`).
+DECISION_STRATA_TABLE = "loom.decision_strata"
+
+
+async def delete_decision_strata_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of the namespace's tasks, and every row of an item stored in it: erasing a
+    mirror removes its items from the collection's task, with their labels."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_STRATA_TABLE,
+            org=org,
+            scope_where=STRATA_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
+async def delete_decision_strata_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row naming the user under any of `spellings`, whenever it was written: their
+    claims, labels and adjudications, the tasks they drew and the reports they computed."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_STRATA_TABLE,
+            org=org,
+            scope_where=STRATA_PERSON,
+            params={"spellings": list(spellings)},
+            ch=ch,
+        )
+
+
 # A run's record of the namespaces it read (`server.memory.store.run_reads.TABLE`). A
 # namespace's, a user's or a session's rows sit in every monthly part, so each step is a
 # lightweight delete (`LIGHTWEIGHT_PURGE_TABLES`), as the receipt steps are.
@@ -621,7 +698,7 @@ async def count_late_read_receipts(
     else:
         where, params = _reader_receipts(spellings, up_to_recorded=True)
     total = 0
-    with _count_deadline(scope_type):
+    with count_deadline(scope_type):
         for table in RECEIPT_TABLES:
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {where}",
@@ -1157,6 +1234,20 @@ async def delete_catalog_index_by_namespace(
     )
 
 
+async def delete_source_passes_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """What each pass of a source did; a mirrored source's counts are under the mirror,
+    which a scope holding it erases."""
+    return await delete_scoped(
+        "loom.knowledge_source_passes",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_query_history_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1267,18 +1358,22 @@ async def delete_index_state_by_namespace(
 
 async def delete_index_build_row(
     org: str,
-    namespace: str,
+    namespace: str | Sequence[str],
     *,
     table: str = "loom.chunk_vector_state",
+    slot: str = "build",
     ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `build` row alone in `table` (a status word, counters and a
-    cursor that is a copy of a source key). The slot is in the predicate, so a `method`
-    or a `reset` row written while the delete runs stays."""
+    """The `build` row alone of the namespace, or of each namespace of a list, in
+    `table` (a status word, counters, and a cursor and recall sample that are copies of
+    source keys), of the slot an index's build row takes (`IndexSpec.slot`). The slot is
+    in the predicate, so a `method` or a `reset` row written while the delete runs stays,
+    and so does another index's `build` row of the same table."""
+    one = isinstance(namespace, str)
     await erasure_mutations.run_lightweight_delete(
         table,
-        where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
-        params={"org": org, "ns": namespace},
+        where=f"org = {{org:String}} AND {NS_EQ if one else NS_IN} AND slot = {{slot:String}}",
+        params={"org": org, "ns": namespace if one else namespaces_of(namespace), "slot": slot},
         ch=ch,
     )
 
@@ -1676,11 +1771,59 @@ async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[N
         yield
 
 
-async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
-    async with _tasks_writer_lease(org, ch):
-        return await delete_scoped(
-            "loom.task_events", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+# The texts of a task or run line kept for a user (`KEPT_LINE`), by table of
+# `label_scope.LINE_TABLES`, each with the column's default: a user erasure sets them and
+# clears the line, and the row stays.
+_KEPT_LINE_TEXTS: dict[str, dict[str, str]] = {
+    "loom.tasks": {"reason": "''", "outcome": "'{}'"},
+    "loom.task_events": {"reason": "''", "note": "''", "patch": "'{}'"},
+    "loom.agent_runs": {"final_response": "''", "summary": "''"},
+    "loom.run_state": {"doing": "''", "last_action": "''"},
+    "loom.run_checks": {"command": "''", "summary": "''"},
+    "loom.run_intents": {"summary": "''"},
+}
+
+
+async def scrub_kept_lines(
+    tables: Sequence[str], org: str, spellings: Sequence[str], ch: _CHClient | None
+) -> int:
+    """Blank each line of `tables` kept for the user under any of their spellings
+    (`KEPT_LINE`): the texts it covers and its holder, so no reader is served them again.
+    The row stays, with its state and every other text."""
+    where = f"org = {{org:String}} AND {KEPT_LINE}"
+    # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+    params = {"org": org, "spellings": sorted(set(spellings))}
+    total = 0
+    for table in tables:
+        blanks = ", ".join(f"{c} = {v}" for c, v in _KEPT_LINE_TEXTS[table].items())
+        total += await erasure_mutations.count_then_mutate(
+            table,
+            count_where=where,
+            mutation=f"UPDATE {blanks}, item_set_id = 0, kept_person = ''",
+            mutation_where=where,
+            params=params,
+            final=False,
+            ch=ch,
         )
+    return total
+
+
+async def delete_task_events_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The events the user's calls logged, and every event of a question kept for them
+    under any of their spellings (`TASK_EVENT_PEOPLE`): such an event names them in its
+    `readers`, whoever logged it; then the lines kept for the user on the other events are
+    blanked (`scrub_kept_lines`)."""
+    async with _tasks_writer_lease(org, ch):
+        n = await delete_scoped(
+            "loom.task_events",
+            org=org,
+            scope_where=TASK_EVENT_PEOPLE,
+            params={"uid": user_id, "spellings": sorted(set(spellings))},
+            ch=ch,
+        )
+        return n + await scrub_kept_lines(("loom.task_events",), org, spellings, ch)
 
 
 async def delete_tasks_by_namespace(
@@ -1695,24 +1838,43 @@ async def delete_tasks_by_namespace(
 async def delete_person_tasks_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every row version of every task that names the user under any of their spellings
-    (`PERSON_TASKS`), in every namespace of the org: a reminder whose brief names them, a
-    question addressed to them or posted by their token. One mutation by predicate, under
-    the lease `delete_tasks_by_namespace` holds. The tasks' events stay: they hold no
-    brief and no question text."""
+    """Every row version of every task that names the user under any of their spellings,
+    in every namespace of the org, under the lease `delete_tasks_by_namespace` holds: a
+    reminder whose brief names them, and a question addressed to them, posted by their
+    token or kept for them (`PERSON_TASKS`), in one mutation by predicate. Then the
+    answers kept for the user on the other questions (`blank_kept_answers`) and the lines
+    kept for them on the other tasks (`scrub_kept_lines`) are blanked. The tasks' events
+    hold no brief and no question text; those of a question kept for the user name them in
+    `readers`, and `delete_task_events_by_user` deletes them."""
+    # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+    named = sorted(set(spellings))
     async with _tasks_writer_lease(org, ch):
-        return await delete_scoped(
+        n = await delete_scoped(
             "loom.tasks",
             org=org,
             scope_where=PERSON_TASKS,
-            # Sorted, as the label scrub's: a rerun's tag then matches its own pending
-            # mutation.
-            params={
-                "spellings": sorted(set(spellings)),
-                "label_actors": label_actors(spellings),
-            },
+            params={"spellings": named, "label_actors": label_actors(spellings)},
             ch=ch,
         )
+        n += await blank_kept_answers(org, named, ch)
+        return n + await scrub_kept_lines(("loom.tasks",), org, spellings, ch)
+
+
+async def blank_kept_answers(org: str, spellings: Sequence[str], ch: _CHClient | None) -> int:
+    """Blank each answer kept for the user under any of their sorted `spellings` on a
+    question of another's (`QUESTION_KEPT_FOR`), in place: the answered version's outcome
+    becomes `ERASED_ANSWER`, so the question stays answered, and its asker and every
+    other reader keep it, as `scrub_kept_lines` keeps a task whose line it blanks."""
+    where = f"org = {{org:String}} AND {QUESTION_KEPT_FOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.tasks",
+        count_where=where,
+        mutation="UPDATE outcome = {erased_answer:String}",
+        mutation_where=where,
+        params={"org": org, "spellings": spellings, "erased_answer": ERASED_ANSWER},
+        final=False,
+        ch=ch,
+    )
 
 
 _LEARNINGS_TABLES = ("loom.learnings_supporters", "loom.learnings_queue")
@@ -1853,6 +2015,8 @@ _RUN_LEDGER_TABLES = (
     "loom.run_intents",
     "loom.code_run_links",
 )
+# Those whose rows carry a line.
+_RUN_LINE_TABLES = ("loom.run_state", "loom.run_checks", "loom.run_intents")
 
 
 async def delete_run_ledger_by_namespace(
@@ -1865,9 +2029,11 @@ async def delete_run_ledger_by_user(
     org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """The rows of the user's runs: those filed under the user id and those whose person
-    is one of the user's spellings (`CODE_CALLER`)."""
+    is one of the user's spellings (`CODE_CALLER`); then the lines kept for the user on
+    other runs' rows are blanked (`scrub_kept_lines`)."""
     params = {"uid": user_id, "label_actors": label_actors(spellings)}
-    return await _delete_many(_RUN_LEDGER_TABLES, org, CODE_CALLER, params, ch)
+    n = await _delete_many(_RUN_LEDGER_TABLES, org, CODE_CALLER, params, ch)
+    return n + await scrub_kept_lines(_RUN_LINE_TABLES, org, spellings, ch)
 
 
 async def delete_run_ledger_by_session(
@@ -1894,11 +2060,16 @@ async def delete_agent_runs_by_namespace(
     )
 
 
-async def delete_agent_runs_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+async def delete_agent_runs_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The runs filed under the user id, with their claims, and the lines kept for the user
+    under any of their spellings on other runs, which are blanked (`scrub_kept_lines`)."""
     await _delete_run_claims(org, UID, {"uid": user_id}, ch)
-    return await delete_scoped(
+    n = await delete_scoped(
         "loom.agent_runs", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
     )
+    return n + await scrub_kept_lines(("loom.agent_runs",), org, spellings, ch)
 
 
 # Curation tables name the namespace's memory keys (and, for operator edges,

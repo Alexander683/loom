@@ -570,6 +570,7 @@ class EdgesMixin(CodeRepoBase):
         min_confidence: float = 0.0,
         per_match: int | None = None,
         with_revision: bool = False,
+        with_sites: bool = False,
         tests_only: bool = False,
         production_only: bool = False,
         caller_revision: str = "",
@@ -577,6 +578,7 @@ class EdgesMixin(CodeRepoBase):
         first_paths: Sequence[str] = (),
         own_first: bool = False,
         outside: tuple[str, str] | None = None,
+        ordered: bool = True,
     ) -> list[dict[str, Any]]:
         """One hop of live edges. Both tiers returned with tier marked; the
         service layer prefers scip edges per (from,to) pair.
@@ -596,6 +598,9 @@ class EdgesMixin(CodeRepoBase):
         typically 10). Ordering is applied before the cap, so the compiler
         tier and the higher confidences survive it. None keeps the flat LIMIT.
 
+        `ordered=False` skips sorting when the caller discards a result that
+        reaches `limit`. A ranked subset always needs the order.
+
         The two qualified names close the ORDER BY: (tier, confidence, path,
         line) ties whenever one call site has several callees (`a(b())`),
         and a tied sort under LIMIT is decided by merge order, so two
@@ -613,6 +618,9 @@ class EdgesMixin(CodeRepoBase):
         On the ClickHouse repository about 12% of parser call edges sit at
         0.6, and those are where `parse`/`check`-style name collisions live;
         graph expansion that ignores edge confidence ranks worse.
+
+        `with_sites` returns up to 32 invocation ranges for a flow witness.
+        A 33rd entry distinguishes overflow from an older row without evidence.
 
         `tests_only` filters call-site paths before LIMIT so production callers
         cannot crowd out test examples. `caller_revision` reads live incoming
@@ -644,6 +652,8 @@ class EdgesMixin(CodeRepoBase):
             raise ValueError("tests_only and production_only exclude each other")
         if own_first and direction != "callees":
             raise ValueError("own_first reads callees")
+        if not ordered and (per_match or caller_revision or first_paths or own_first):
+            raise ValueError("ranked edges require ordering")
         if outside and not outside[1]:
             raise ValueError("outside takes a prefix: nothing is outside the root")
         if caller_revision and (direction != "callers" or per_match or not with_revision):
@@ -658,6 +668,9 @@ class EdgesMixin(CodeRepoBase):
         revision_sql = (
             ", toString(argMax(indexed_commit, version)) AS indexed_commit" if with_revision else ""
         )
+        sites_sql = (
+            ", argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges" if with_sites else ""
+        )
         tests_sql = "AND match(path, {test_path_pattern:String})" if tests_only else ""
         if production_only:
             tests_sql = "AND NOT match(path, {test_path_pattern:String})"
@@ -671,6 +684,12 @@ class EdgesMixin(CodeRepoBase):
         first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
         own_sql = f", {_OWN_TARGET_SQL} AS own" if own_first else ""
         own_order_sql = "own DESC," if own_first else ""
+        order = (
+            f"""ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
+                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id"""
+            if ordered
+            else ""
+        )
         rows = await self._ch.query_all(
             f"""
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
@@ -678,6 +697,7 @@ class EdgesMixin(CodeRepoBase):
                    argMax(to_qualified_name, version) AS to_qualified_name,
                    argMax(confidence, version) AS confidence,
                    argMax(tombstoned_at IS NULL, version) AS is_live{revision_sql}{own_sql}
+                   {sites_sql}
             FROM loom.code_edges
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {match_col} IN {{ids:Array(String)}}
@@ -686,8 +706,7 @@ class EdgesMixin(CodeRepoBase):
             GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
             HAVING is_live = 1 AND confidence >= {{minc:Float32}}
               {current_sql}
-            ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
-                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id
+            {order}
             {per_match_sql}
             LIMIT {{limit:UInt32}}
             """,

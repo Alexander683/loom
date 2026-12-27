@@ -437,7 +437,7 @@ _REVIEWED: dict[str, tuple[str, str]] = {
     "out_coverage": (_MAP, "knowledge.get knowledge.ingest_status"),
     "out_decision": (_WORD, "memory.dedup_resolve knowledge.dedup_resolve"),
     "out_deep_reason": (_WORD, "memory.ask"),
-    "out_format": (_WORD, "knowledge.get knowledge.ingest_status"),
+    "out_format": (_WORD, "knowledge.get knowledge.ingest_status knowledge.source.worker.put"),
     "out_grounding": (_WORD, "memory.brief"),
     "out_mode": (_WORD, "context.pack policy.list policy.check curator.status"),
     "out_observation_date_source": (_WORD, "memory.set_from_messages"),
@@ -459,6 +459,7 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "knowledge.source.worker_register knowledge.query_history.add live.source.add "
         "live.source.rotate live.source.check live.source.approve",
     ),
+    "out_state_counts": (_MAP, "knowledge.citations.check"),
     "out_status": (
         _WORD,
         "memory.get memory.set memory.pin memory.get_by_id memory_schema.register "
@@ -466,8 +467,8 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "knowledge.source.worker.commit knowledge.source.worker.put "
         "knowledge.source.worker.put_identities knowledge.source.push_configure "
         "knowledge.source.push_status knowledge.source.push_confirm decision.review "
-        "namespace.join namespace.register_ontology code.scip_status code.paths_status "
-        "memory.user_corrections.accept",
+        "namespace.join namespace.register_ontology org.register_ontology code.scip_status "
+        "code.paths_status memory.user_corrections.accept",
     ),
     "out_verdict_counts": (_MAP, "knowledge.citations.check"),
     "rerank": (

@@ -4,7 +4,10 @@ namespaces the audience cut, counted for the answer's coverage and served nowher
 `launch` sends the main vector search of each such namespace (`_SearchRun.audience_cut`)
 beside the home legs, its fact leg alone, with the request's query and filters, under the
 request's query tag with a step of its own (`query_step_tag`) and without the counters of
-the search, so the work the answer reports is the home search's. The leg is scored in the
+the search, so the work the answer reports is the home search's. Its fact statement
+records nothing in the request's vector report (`SearchQuery.reports_vector_leg`), so the
+answer's coverage names the vector method only of the namespaces the audience reads, and
+no note of how a cut namespace was ranked fails the count. The leg is scored in the
 home search's mode, so its scores and the pool's are on one scale: the planes that decide
 the mode stay in its mask (`_side_planes`). A mode that fuses no lexical rank into the
 fact statement sends the lexical recall statement beside it too. `count` joins those
@@ -46,7 +49,7 @@ from server.core.background import create_deferred_task, gather_or_cancel
 from server.core.ch import pool_has_room, query_step_tag, stops_when_cut
 from server.knowledge.app import coverage_tally
 from server.memory.app import retrieval
-from server.memory.app.search import vector_legs
+from server.memory.app.search import type_check, vector_legs
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.domain.temporal_sql import served_statuses
@@ -83,7 +86,7 @@ def launch(
     beside the home legs over `searched`; `ctx.audience_count` keeps them for `count`.
     None when nothing is sent: the request has no audience or no open tally, the search
     reads no fan-out (`cut` None), the pass is not its first, or the pool has no room for
-    them."""
+    them; nor under `entity_type`, which leaves the cut namespaces uncounted."""
     input = ctx.input
     if (
         cut is None
@@ -95,6 +98,10 @@ def launch(
         return None
     if cut.uncounted:
         coverage_tally.note_audience_uncounted()
+    if type_check.asked(input):
+        # The cut namespaces' types are not resolved: an unfiltered count would overstate.
+        _uncounted("entity_type")
+        return None
     planes = _side_planes(ctx.search_plan.planes)
     if not pool_has_room(1 + _statements(planes, input.search_mode) * len(cut.names)):
         _uncounted("no free ClickHouse pool slots")
@@ -161,7 +168,10 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
 
 
 async def _read(nested: SearchContext, ns: str) -> tuple[str, list[Any]]:
-    return ns, await retrieval.vector_search(vector_legs._search_query_for(nested, ns))
+    """The cut namespace `ns` and the hits of its main vector search, which records in no
+    report (`SearchQuery.reports_vector_leg`)."""
+    query = replace(vector_legs._search_query_for(nested, ns), reports_vector_leg=False)
+    return ns, await retrieval.vector_search(query)
 
 
 def _side_planes(planes: list[str]) -> list[str]:

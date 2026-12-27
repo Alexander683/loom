@@ -13,24 +13,37 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from server.core.pg_registry import folded
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
 from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, PERSON_COLUMNS
 from server.knowledge.domain.addresses import key, person_address
 from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
-from server.memory.domain.delete_marks import MOVE_MARK
+from server.memory.domain.delete_marks import MOVE_MARK, PROVEN_TRACE
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
-from server.tasks.domain.questions import QUESTION_KIND
+from server.memory.domain.memory_types import PROVEN_QUERY
+from server.memory.domain.trust import (
+    ACTOR_SUBJECT,
+    HUMAN_PREFIX,
+    PRINCIPAL_KINDS,
+    PROCESS_PREFIX,
+    fold_principal,
+)
+from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
+# A label's item of a mirror namespace (`loom.label_item_sets`): the namespace is the
+# item's mirror. A namespace list rewrites it to `IN` as NS_EQ (`ns_list_predicate`).
+MIRROR_NS_EQ = "mirror = {ns:String}"
+MIRROR_NS_IN = "mirror IN {ns:Array(String)}"
 
 
 def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
@@ -41,6 +54,14 @@ def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
     match = named if len(columns) == 1 else f"({named})"
     return f"{namespace_column} = {{ns:String}} AND {match}"
 
+
+# One session's turns in a conversation graph table or its staging table: an index row of
+# a turn holds no session column, and its key leads with the turn's thread id, the
+# session's, as the upper-case hex of its bytes (`classes.item_key`).
+SESSION_TURN_COPIES = (
+    f"{NS_EQ} AND base = 'conversation_embeddings' "
+    "AND startsWith(item_key, concat(hex({sid:String}), '.'))"
+)
 
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
 # Every row a user wrote in the org, whatever the namespace (the knowledge plane).
@@ -344,11 +365,14 @@ CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 # scope's rewrite (`ns_list_predicate`) applies to it too.
 CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_roles))"
 
-
-# The kinds of principal that stand for a user, as `label_actors` lists them: a person,
-# an end user (`human:user:<id>`) and a service account; a pattern ClickHouse and
-# Postgres both read.
-PRINCIPAL_KINDS = f"^({HUMAN_PREFIX}({USER})?|{PROCESS_PREFIX})"
+# A version of a shared proven-query record (`server.live.domain.proven`) the live plane
+# wrote for the user, under one of their spellings: its reserved trace, which no caller's
+# write carries and a revision drops. `IN`, the form the bloom index serves.
+PROVEN_QUERY_ACTOR = (
+    f"(memory_type = '{PROVEN_QUERY}' AND agent = '-' AND user_id = '-' AND session_id = '-'"
+    f" AND startsWith(source_trace, '{PROVEN_TRACE}')"
+    f" AND {ACTOR_SUBJECT} IN {{spellings:Array(String)}})"
+)
 
 
 def names_user(column: str) -> str:
@@ -417,8 +441,22 @@ def memory_act(column: str, *, before: bool = False) -> str:
 
 def pg_names_user(principal: str, param: str) -> str:
     """In Postgres, the principal `principal` (SQL text, `kind:subject`) naming the user under
-    one of their spellings (`param`, lower-cased), as `names_user`."""
-    return f"lower(regexp_replace({principal}, '{PRINCIPAL_KINDS}', '')) = ANY({param}::text[])"
+    one of their spellings (`param`, as `pg_spellings` widens them), as `names_user`: folded
+    under "C", whatever the database's locale."""
+    subject = f"regexp_replace({principal}, '{PRINCIPAL_KINDS}', '')"
+    return f"{folded(subject)} = ANY({param}::text[])"
+
+
+def pg_proven_query_actor(row: str, actor: str, param: str) -> str:
+    """In Postgres, `PROVEN_QUERY_ACTOR` over a table holding the identity columns, whose
+    memory row is `row` (SQL text, JSON) and its writer `actor`, the user's spellings
+    bound as `param`."""
+    return (
+        f"(agent = '-' AND user_id = '-' AND session_id = '-'"
+        f" AND {row}->>'memory_type' = '{PROVEN_QUERY}'"
+        f" AND starts_with({row}->>'source_trace', '{PROVEN_TRACE}')"
+        f" AND {pg_names_user(actor, param)})"
+    )
 
 
 # A character ClickHouse's and Postgres's regular expressions both read as itself once a
@@ -560,6 +598,42 @@ SPEAKER_EVENT_SQL = " AND ".join(
 # counts as later, as for an orphan row link: keeping one receipt is safer than deleting
 # a reused namespace's.
 RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
+# An answer-feedback row that names the user: their label (`labeler` or `user_id`), the
+# answer they asked (`user_id` or `actor`), or an answer whose audience is the user alone.
+# Compared as MISS_ASKER compares them. `labeler` holds a person's folded key, which
+# `names_user` leaves as it is, or the principal of automation, whose kind it strips.
+# Every term compares a derived value, so no skip index serves it.
+FEEDBACK_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('labeler')} OR {names_user('actor')}"
+    f" OR has({_USER_AUDIENCES}, lowerUTF8(audience)))"
+)
+# What a census counts of them: the rows stamped up to the second the erasure was recorded
+# in, as for `RECEIPT_READER_UP_TO`; `ts` holds milliseconds, so it is cut to its second.
+FEEDBACK_PERSON_UP_TO = f"({FEEDBACK_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+# The namespaces an answer read (`namespaces_read`, home first). A namespace list rewrites
+# `has` of one to `hasAny` of the list (`ns_list_predicate`).
+READ_NS_HAS = "has(namespaces_read, {ns:String})"
+READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
+# An answer-feedback row belongs to an erased namespace when its answer was asked there or
+# read it: the answer row's `namespaces_read` and `citations` name that namespace and its
+# items, and every label row copies `namespaces_read`.
+FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
+# A decision stratum row that names the user: their claim, label or adjudication
+# (`labeller`, the folded person), a row written under their user (`user_id`), or one they
+# wrote (`actor`). Compared as FEEDBACK_PERSON compares them.
+STRATA_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(labeller))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('actor')})"
+)
+# What a census counts of them: the rows stamped up to the second the erasure was recorded
+# in, as for `FEEDBACK_PERSON_UP_TO`: a person who is still labelling keeps adding rows.
+STRATA_PERSON_UP_TO = f"({STRATA_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+# A decision stratum row belongs to an erased namespace when its task is the namespace's
+# or its item is stored there (a mirror's item of a collection's task). A namespace list
+# rewrites both columns (`ns_list_predicate`).
+STRATA_NS_EQ = f"({NS_EQ} OR item_{NS_EQ})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
@@ -591,15 +665,25 @@ CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
 # The pages of the live results the user's calls cut, up to the second the erasure was
 # recorded in, as for `CODE_CALLER_UP_TO`: a user who keeps calling stores more behind it.
 HANDLE_CALLER_UP_TO = f"({CODE_CALLER} AND created_at <= {{recorded_at:DateTime}})"
-# A run's live state the user's runs wrote, up to the second the erasure was recorded in,
-# as for `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
-RUN_STATE_CALLER_UP_TO = f"({CODE_CALLER} AND updated_at <= {{recorded_at:DateTime}})"
-# The rows the user's runs recorded beside their live state (their checks), by when the
+# A task or run line kept for the user: its holder (`kept_person`, a person stored
+# lower-cased) is one of their spellings. Its holder alone reads its text, so the line goes
+# with the holder's user erasure, as a memory kept for them does: the step that owns the
+# table blanks the line's texts and its holder (`steps_ledgers.scrub_kept_lines`), and the
+# row stays, with its state and every other text.
+KEPT_LINE = "has({spellings:Array(String)}, kept_person)"
+# A run row the user's runs wrote, or one that holds a line kept for them.
+_RUN_PERSON = f"({CODE_CALLER} OR {KEPT_LINE})"
+# A run's live state of that kind, up to the second the erasure was recorded in, as for
+# `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
+RUN_STATE_CALLER_UP_TO = f"({_RUN_PERSON} AND updated_at <= {{recorded_at:DateTime}})"
+# The rows the user's runs recorded beside their live state (their links), by when the
 # server stored each one, up to the second the erasure was recorded in.
 RUN_ROW_CALLER_UP_TO = f"({CODE_CALLER} AND recorded_at <= {{recorded_at:DateTime}})"
-# The same for the intents of the user's runs, by when each key was first reported: a row
-# written after the step is a new key or a key the step deleted, written again.
-RUN_INTENT_CALLER_UP_TO = f"({CODE_CALLER} AND first_seen <= {{recorded_at:DateTime}})"
+# The same for a run's checks, which may also hold a line kept for the user.
+RUN_CHECK_CALLER_UP_TO = f"({_RUN_PERSON} AND recorded_at <= {{recorded_at:DateTime}})"
+# The same for a run's intents, by when each key was first reported: a row written after
+# the step is a new key or a key the step deleted, written again.
+RUN_INTENT_CALLER_UP_TO = f"({_RUN_PERSON} AND first_seen <= {{recorded_at:DateTime}})"
 # The same for a code hook's events, by when the server stored each one: an event's `ts` is
 # the hook's clock, and a hook posts events it judged before the erasure after it.
 HOOK_CALLER_UP_TO = f"({CODE_CALLER} AND ingested_at <= {{recorded_at:DateTime}})"
@@ -617,15 +701,53 @@ REMINDER_ACCOUNTS = (
 )
 # A question task that names the user: addressed to one of their principals
 # (`q_addressed_to`, computed from the brief, stamped case-folded as `label_actor` stamps
-# it) or posted by their token (`from_subject`, under any case). The kind is reserved and
-# its brief and poster are never edited (server.tasks.domain.questions), so every row
-# version of a question matches alike.
+# it), posted by their token (`from_subject`, under any case), or kept for them
+# (`readers`, which names a kept question's person lower-cased, as `spellings` are
+# bound, even when their personal agent's token asked it). The kind is reserved and its
+# brief, poster and readers are never edited (server.tasks.domain.questions), so every
+# row version of a question matches alike.
 QUESTION_PEOPLE = (
     f"(kind = '{QUESTION_KIND}' AND (has({{label_actors:Array(String)}}, q_addressed_to)"
-    " OR has({spellings:Array(String)}, lowerUTF8(from_subject))))"
+    " OR has({spellings:Array(String)}, lowerUTF8(from_subject))"
+    " OR hasAny(readers, {spellings:Array(String)})))"
 )
 # The tasks a user erasure deletes: the reminders and the questions that name the user.
 PERSON_TASKS = f"({REMINDER_ACCOUNTS} OR {QUESTION_PEOPLE})"
+# A line kept for the user on a task row version, a task event or a run's row, up to the
+# second the erasure was recorded in, as for `RUN_STATE_CALLER_UP_TO`: a person who keeps
+# closing tasks and runs stores more behind it. A run's row is timed by its close, or by
+# its start while it is open: a later version that carries its line on keeps both.
+TASK_KEPT_LINE_UP_TO = f"({KEPT_LINE} AND updated_at <= {{recorded_at:DateTime}})"
+EVENT_KEPT_LINE_UP_TO = f"({KEPT_LINE} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+RUN_KEPT_LINE_UP_TO = (
+    f"({KEPT_LINE} AND toStartOfSecond(ifNull(completed_at, started_at))"
+    " <= {recorded_at:DateTime})"
+)
+# A question whose answer is kept for the user: its answered version names them in the
+# outcome's `kept_for`, lower-cased as `spellings` are bound, beside their answer. The
+# step blanks that answer in place (`ERASED_ANSWER`), and the question, another's, stays
+# answered. Its census counts them up to the second the erasure was recorded in, as kept
+# lines.
+QUESTION_KEPT_FOR = (
+    f"(kind = '{QUESTION_KIND}' AND has({{spellings:Array(String)}},"
+    f" lowerUTF8(JSONExtractString(outcome, '{KEPT_FOR}'))))"
+)
+# The outcome an answer kept for an erased user is blanked to: answered privately, with no
+# choice, text, note, time or identity, as every reader but its answerer read it before.
+ERASED_ANSWER = json.dumps(dict(PRIVATE_ANSWER))
+QUESTION_KEPT_FOR_UP_TO = f"({QUESTION_KEPT_FOR} AND updated_at <= {{recorded_at:DateTime}})"
+# What a user census counts of `loom.tasks`: those tasks, and the row versions that hold
+# an answer or a line kept for the user, which the same step blanks.
+PERSON_TASK_ROWS = f"({PERSON_TASKS} OR {QUESTION_KEPT_FOR_UP_TO} OR {TASK_KEPT_LINE_UP_TO})"
+# The task events a user erasure deletes: those the user's calls logged (`user_id`), and
+# every event of a question kept for them, each of which carries the question's `readers`.
+TASK_EVENT_PEOPLE = f"({UID} OR hasAny(readers, {{spellings:Array(String)}}))"
+# What a user census counts of `loom.task_events`: those events, and those that hold a
+# line kept for the user, which the same step blanks.
+PERSON_EVENT_ROWS = f"({TASK_EVENT_PEOPLE} OR {EVENT_KEPT_LINE_UP_TO})"
+# The same of `loom.agent_runs`: the rows filed under the user id, which the step deletes,
+# and those that hold a line kept for the user, which it blanks.
+UID_OR_KEPT_RUN_LINE = f"({UID} OR {RUN_KEPT_LINE_UP_TO})"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:

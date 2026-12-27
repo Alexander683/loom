@@ -28,9 +28,15 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.environment_tier import TIERS
 from server.core.field_classes import FIELD_CLASSES_MIGRATION
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
-from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION
+from server.core.label_scope import (
+    LABEL_MIGRATION,
+    LABEL_READER_MIGRATION,
+    PER_ITEM_MIGRATION,
+)
+from server.core.per_item_scope import LIMIT_NAMES, LIMIT_ORDER, LIMITS_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -74,6 +80,10 @@ class FieldRule:
     redo: str = ""  # the op or route that makes a widening change again
     no_redo: str = ""  # a rule that can widen with no `redo`: why no op makes it again
     order: tuple[str, ...] = ()  # rank: least access first; another value, or none, below
+    # rank: values another rule resolves (a collection's limit left to the deployment
+    # default), which may sit on either side of a ranked one, so a change to or from one
+    # records both.
+    resolved: tuple[str, ...] = ()
     # per_value: each value's effect: None records nothing, and "both" is a value another
     # rule resolves (a namespace's `inherit` follows its org), so a change to it records
     # both. A committed value it does not list is a classification error (`classify`). A
@@ -162,6 +172,8 @@ _SOURCE_PAUSE_SINCE: Final = 365
 _LABELS = "loom.namespace_label_settings"
 # schemas/migrations/416_grant_expiry.sql, which adds a grant's expiry.
 _GRANT_EXPIRY_SINCE: Final = 416
+# schemas/migrations/424_knowledge_source_tier.sql, which adds a source's tier columns.
+_SOURCE_TIER_SINCE: Final = 424
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -273,6 +285,20 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "flag_off_restrictive", "namespace", _NS_REDO, default=False
     ),
     ("loom.namespaces", "released_aliases"): FieldRule("set_diff", "namespace", _NS_REDO),
+    # A collection's limits on the per-item content a clamped read serves: '' takes the
+    # deployment default, which may be either side of a set limit.
+    **{
+        ("loom.namespaces", name): FieldRule(
+            "rank",
+            "namespace",
+            "collection.settings_set",
+            order=LIMIT_ORDER,
+            resolved=("",),
+            default="",
+            since=LIMITS_MIGRATION,
+        )
+        for name in LIMIT_NAMES
+    },
     # `people` keeps agents from changing what a person pinned or verified.
     ("loom.namespaces", "memory_protection"): FieldRule(
         "per_value",
@@ -366,6 +392,26 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         json_path=("options_json", "paused"),
         default=False,
         since=_SOURCE_PAUSE_SINCE,
+    ),
+    # A source's environment tier. Whether it syncs follows the deployment's tier, a
+    # setting, so a change may hold the source or let its upstream's content in again.
+    ("loom.knowledge_sources", "tier"): FieldRule(
+        "per_value",
+        "namespace",
+        "knowledge.source.update",
+        values=dict.fromkeys(("", *TIERS), "both"),
+        default="",
+        since=_SOURCE_TIER_SINCE,
+    ),
+    # A namespace admin's override, which lets a source of another tier than the
+    # deployment's sync (`server.core.environment_tier`). Its reason is never recorded.
+    ("loom.knowledge_sources", "tier_override"): FieldRule(
+        "presence",
+        "namespace",
+        "knowledge.source.update",
+        set_restricts=False,
+        default="",
+        since=_SOURCE_TIER_SINCE,
     ),
     # On, search and listing show the source's org-wide and link-shared copies to every
     # reader their list admits (`sources.discovers_org_wide`).
@@ -549,6 +595,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.machine_identities", "declares_derivation"): _bot_flag(
         "flag_off_restrictive", default=False, since=LABEL_MIGRATION
     ),
+    # A bot that keeps contexts apart has fewer of its writes attributed to per-item reads,
+    # so more readers read them: setting the flag widens, clearing it restricts.
+    ("loom.machine_identities", "isolates_contexts"): _bot_flag(
+        "flag_off_restrictive", default=False, since=PER_ITEM_MIGRATION
+    ),
     **{
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
@@ -623,10 +674,6 @@ ROW_KINDS: Final[Mapping[tuple[str, str, str], Mapping[str, FieldRule]]] = {
     },
 }
 
-# The per-item read defaults, least access first: items checked per reader are served to
-# nobody, to people only, or to any reader.
-_PER_ITEM_ORDER: Final = ("off", "people", "any")
-
 # Runtime settings whose override widens or restricts, each with the setting's default, which
 # a cleared override falls back to; any other setting is ordinary.
 GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
@@ -669,23 +716,17 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
     # stored, so a lower one refuses more writes.
     "kept_label_max_items": FieldRule("limit", "deployment", _SETTINGS_REDO, default=4_096),
     "knowledge_recall_per_item_default": FieldRule(
-        "rank", "deployment", _SETTINGS_REDO, order=_PER_ITEM_ORDER, default="any"
+        "rank", "deployment", _SETTINGS_REDO, order=LIMIT_ORDER, default="any"
     ),
     "knowledge_bulk_per_item_default": FieldRule(
-        "rank", "deployment", _SETTINGS_REDO, order=_PER_ITEM_ORDER, default="any"
+        "rank", "deployment", _SETTINGS_REDO, order=LIMIT_ORDER, default="any"
     ),
 }
 
 # The `GOVERNED_SETTINGS` keys the settings catalog does not define yet, each with what
 # adds the setting. The change that defines one takes its key out, and the rule applies
 # from then on (tests/unit/test_governance_fields.py).
-PENDING_SETTINGS: Final[Mapping[str, str]] = {
-    "labels_token_run_window_s": "per-item write attribution",
-    "write_label_max_items": "per-item write labels",
-    "kept_label_max_items": "per-item write labels",
-    "knowledge_recall_per_item_default": "per-item read defaults",
-    "knowledge_bulk_per_item_default": "per-item read defaults",
-}
+PENDING_SETTINGS: Final[Mapping[str, str]] = {}
 
 # Override kinds whose value is a limit: the keys of the value that hold its numbers (none:
 # the value itself; `budget.*` values are milliseconds or "<n>x" of the class budget) and
@@ -789,6 +830,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "archived_on",
         "preferred_namespaces",
         "archived_down_rank_factor",
+        "decision_categories",
     ),
     **_ordinary(
         "loom.namespaces",
@@ -799,6 +841,12 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "loom.namespaces",
         "whether a read may group by a person facet; who reads which item is unchanged",
         "facet_person_grouping",
+    ),
+    **_ordinary(
+        "loom.namespaces",
+        "the namespaces an answer reads when its request names none, each within the "
+        "asker's reach; no access",
+        "assistant_default_namespaces",
     ),
     **_ordinary(
         "loom.namespaces",
@@ -1161,7 +1209,9 @@ class Redo:
     audit event names it to the people who read it."""
 
     label: str  # the change in plain words, which the dashboard prints for it
-    control: str  # the dashboard page, then its tab, that makes it; NO_CONTROL where none does
+    # The dashboard page, then its tab, that makes it; NO_CONTROL where no page of the
+    # sidebar does.
+    control: str
     how: str  # who makes it again, and how
     self_service: bool = False  # the person the change served makes it again
 
@@ -1194,7 +1244,17 @@ REDO: Final[Mapping[str, Redo]] = {
     "namespaces": Redo(
         "namespace opened, or a limit of it raised",
         NO_CONTROL,
-        "a namespace admin sets it again in the namespace's settings (`namespace.register`)",
+        "a namespace admin sets it again in the namespace's settings (`namespace.register`), "
+        "a collection admin a per-item limit in the collection's settings "
+        "(`collection.settings_set`)",
+    ),
+    "namespace_label_settings": Redo(
+        "label settings widened",
+        NO_CONTROL,
+        "a namespace admin sets them again on the Governance tab of the namespace's settings "
+        "(`namespace.register`), a collection admin on the Governance tab of the collection's "
+        "settings (`collection.settings_set`); a change of `default_label` or `working_for` "
+        "takes an org admin and answers a dry run first",
     ),
     "collections": Redo(
         "collection restored, or attached under a parent that widens its reach",
@@ -1497,8 +1557,11 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         def rank(v: Any) -> int:
             return rule.order.index(v) if v in rule.order else _RANK_ABSENT
 
-        up, down = rank(new) > rank(old), rank(new) < rank(old)
-        effects = {"widening"} if up else ({"restrictive"} if down else set())
+        if old != new and (old in rule.resolved or new in rule.resolved):
+            effects = {"restrictive", "widening"}
+        else:
+            up, down = rank(new) > rank(old), rank(new) < rank(old)
+            effects = {"widening"} if up else ({"restrictive"} if down else set())
         return effects, {"old": canon(old), "new": canon(new)}
     if kind == "set_diff":
         before, after = members(rule, old), members(rule, new)

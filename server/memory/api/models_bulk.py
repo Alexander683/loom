@@ -30,8 +30,21 @@ from server.memory.api.models_common import (
     MemoryType,
     _Identity,
 )
-from server.memory.api.models_crud import MemoryGetOutput, OntologyNote, ontology_notes_field
-from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
+from server.memory.api.models_crud import (
+    EntityTypes,
+    MemoryGetOutput,
+    OntologyNote,
+    entity_types_field,
+    ontology_notes_field,
+)
+from server.memory.api.models_labels import (
+    DerivedFrom,
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fact_scope import OnlyFor
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
@@ -105,6 +118,8 @@ class _BulkSetEntry(LabelFields):
     # Typed (subject, relation, object) triples → loom.entity_triples; boost
     # memories whose stored triples match query-extracted triples.
     relations: list[tuple[str, str, str]] = Field(default_factory=list, fail_fast=True)
+    # The types of the entities the entry names, as MemorySetInput.entity_types.
+    entity_types: EntityTypes | None = entity_types_field()
     # Per-occurrence operands (count/sum/date-diff) for multi-hop derived answers
     # → loom.derived_facts. Each: {predicate, object, category, numeric_value, unit, occurred_at}.
     derived: list[dict[str, Any]] = Field(default_factory=list, fail_fast=True)
@@ -153,6 +168,10 @@ class _BulkSetEntry(LabelFields):
     _notes: tuple[Note, ...] | None = PrivateAttr(default=None)
     # Not on the wire: as MemorySetInput's.
     _branch_unknown: str = PrivateAttr(default="")
+    # Not on the wire: the types the entry's row is given, by canonical entity: those of
+    # `entity_types` that name an accepted type (`bulk_set._entry_notes`), or those an
+    # extraction gave its fact (`memory.set_from_messages`); None for no type row.
+    _types: dict[str, str] | None = PrivateAttr(default=None)
     # Not on the wire: the label a labelled bulk write computed for the entry, which the
     # call's audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
@@ -174,7 +193,7 @@ class _BulkSetEntry(LabelFields):
         return v
 
 
-class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
+class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Insert many memory entries in one batched CH insert.
 
     All entries share the caller's (org, namespace, agent, user_id,
@@ -547,7 +566,8 @@ PINNED = "pinned"
 PROTECTED = REASON
 # The verdict of an entry skipped on a read_only key (memory.set answers 423 LOCKED).
 LOCKED = "locked"
-# The verdict of an entry close to a pinned peer (memory.set answers 409 PINNED_CONFLICT).
+# The verdict of an entry close to a pinned peer (memory.set answers 409 PINNED_CONFLICT, or
+# flags a row it answered `pending` conflicted with the peer).
 REJECTED = "rejected"
 # The verdict of an extracted fact whose value, or text in it, its writer deleted: the
 # extraction skips it before the write (memory.set and memory.bulk_set answer 422
@@ -588,7 +608,7 @@ REFUSED = frozenset(
 )
 
 
-class _BulkSetResult(LabelReply):
+class _BulkSetResult(LabelReply, PerItemRow):
     memory_key: str
     version: int
     # The id of the row this entry wrote; empty when nothing was inserted.
@@ -609,13 +629,13 @@ class _BulkSetResult(LabelReply):
     # writer's review whose text that writer dropped in review before, version 0), or
     # the reason a write of the entry alone would be refused for its label
     # (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
-    # `label_too_wide`, `label_shadow`, `label_person`, `label_alias`,
-    # `declares_derivation_required`, `person_entry_user`; version 0, `next` says why), or
-    # `labelled_entries_over_limit` (an entry to be written alone for its label past the
-    # first 200 of the call, and every later entry of its key; version 0, written when sent
-    # again in another call), or `write_refused` (an entry written alone for its label
-    # whose write refused it with another code; version 0, `next` names the code and why).
-    # Empty when the entry was not checked (non-searchable, past the cap).
+    # `per_item_label_over_limit`, `label_too_wide`, `label_shadow`, `label_person`,
+    # `label_alias`, `declares_derivation_required`, `person_entry_user`; version 0, `next`
+    # says why), or `labelled_entries_over_limit` (an entry to be written alone for its
+    # label past the first 200 of the call, and every later entry of its key; version 0,
+    # written when sent again in another call), or `write_refused` (an entry written alone
+    # for its label whose write refused it with another code; version 0, `next` names the
+    # code and why). Empty when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # The op to reach for, as memory.set's `next`. For an entry a later one of this call
@@ -631,11 +651,12 @@ class _BulkSetResult(LabelReply):
     # Notes on terms this entry used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, for an entry whose row states no fact: refused, locked,
-    # pinned, unchanged, merged, 'high', or a dry run. Content: in
-    # `memory.set_from_messages` extraction chose the terms.
+    # pinned, unchanged (but for one that sent `entity_types`, which types the row it
+    # restates and answers the notes on its types), merged, 'high', or a dry run.
+    # Content: in `memory.set_from_messages` extraction chose the terms.
     ontology_notes: Annotated[list[OntologyNote], CONTENT] = ontology_notes_field()
-    # Not on the wire: the entry wrote a row the graph projections state its facts for
-    # (`bulk_set._projected`); its `ontology_notes` are answered only then.
+    # Not on the wire: the entry's row states its facts (`bulk_set._mark_stated_facts`);
+    # its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
 
 
@@ -648,7 +669,7 @@ def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
     ]
 
 
-class MemoryBulkSetOutput(AudienceEcho):
+class MemoryBulkSetOutput(AudienceEcho, PerItemApplied):
     # One result per entry, in order: key, version (0 when not inserted) and verdict. A
     # replay of a commit whose answer was lost (`idempotent_replay: committed`) names only
     # the rows the batch committed, in their commit order.
@@ -714,6 +735,12 @@ class MemoryBulkSetOutput(AudienceEcho):
     # them; 0 on memory.append_batch, whose entries take none. A server that does not take
     # per-entry labels answers none.
     labels_applied: int = 0
+    # Pairs of the entries' entity_types that resolved to an accepted type on a row that
+    # states its facts: the pairs the write stores as type rows, counted before it stores
+    # them, so a failed store (`entity_types_dropped` in the degradations) leaves the
+    # count. A pair of such a row that did not resolve has a note on its entry. 0 on a dry
+    # run, which resolves, stores and notes none. Left out when no entry sent entity_types.
+    types_resolved: int | None = Field(default=None, exclude_if=lambda n: n is None)
     # Wall time per phase of the write (existing_lookup, prepare, embed,
     # verdicts, insert, value_updates, projections, total) —
     # Diagnostic; readers tolerate unknown keys.
@@ -732,7 +759,8 @@ class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_keys: list[str] = Field(..., min_length=1, max_length=1000)
     # Whitelist of output field names applied to every entry in `results`, each of which
     # also keeps what a memory.get answer keeps under `fields`. Empty = every field. See
-    # MemoryGetInput.fields.
+    # MemoryGetInput.fields, except that a decision's people fields (`owner`,
+    # `decision_maker` and the rest) are a 422: only a read of one row serves them.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Record time and world time, as on memory.get: every key is answered from its
     # version history, each entry with its verdict, under one coverage block.

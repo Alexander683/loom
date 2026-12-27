@@ -450,7 +450,9 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     other token only what ada's own grants reach."""
     seen = {"unreadable": False}
 
-    async def admits(self: authz.CachedGate, auth: AuthInfo, ns: str, role: Role) -> bool:
+    async def admits(
+        self: authz.CachedGate, auth: AuthInfo, ns: str, role: Role, **_: bool
+    ) -> bool:
         if seen["unreadable"]:
             fail_closed.note_unreadable()
             return False
@@ -459,7 +461,7 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
         held = _OWN.get(ns)
         return held is not None and Role[held.upper()] >= role
 
-    monkeypatch.setattr(authz.CachedGate, "_admits", admits)
+    monkeypatch.setattr(authz.CachedGate, "_verdict", admits)
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
     return seen
 

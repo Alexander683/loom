@@ -262,6 +262,15 @@ async def test_successor_statement_scopes_both_reads() -> None:
     assert sql.count("user_id = {scope_uid:String}") == 2
     assert sql.count("session_id = {scope_sid:String}") == 2
     assert params["scope_uid"] == "u" and params["scope_sid"] == "s"
+    # the successors' FINAL read takes the keys that hold a named id, found without FINAL
+    successors = sql.split("LEFT JOIN", 1)[1]
+    keys, judged = successors.split("PREWHERE", 1)[1].split("tombstoned_at IS NULL", 1)
+    assert "FINAL" not in keys and "memory_id IN (SELECT toUUIDOrZero(superseded_by)" in keys
+    assert "superseded_by != ''" in keys  # a version that names nothing adds no id to look for
+    assert "{scope_uid:String}" not in keys and "{scope_uid:String}" in judged
+    # one snapshot for the key set and the read, whose granules no cached condition skips
+    assert "enable_shared_storage_snapshot_in_query = 1" in sql
+    assert "use_query_condition_cache = 0" in sql
 
 
 @pytest.mark.asyncio
@@ -422,13 +431,16 @@ async def test_list_score_path_hides_superseded_by_default_and_serves_with_statu
     monkeypatch.setattr(mq, "get_client", lambda: ch)
     monkeypatch.setattr(mq, "_record_read_exposure", lambda *a, **k: None)
     await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score")
+        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score"), None
     )
     sql, _ = ch.calls[0]
     assert "status != 'superseded'" in sql and "status != 'duplicate'" in sql
     ch.calls.clear()
     out = await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score", include_superseded=True)
+        MemoryListInput(
+            org="o", namespace="n", agent="a", sort_by="score", include_superseded=True
+        ),
+        None,
     )
     sql, _ = ch.calls[0]
     assert "status != 'superseded'" not in sql and "status != 'duplicate'" in sql
@@ -460,13 +472,13 @@ async def test_list_recency_path_passes_the_flag_to_the_repository(
 
     monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
     monkeypatch.setattr(mq, "_record_read_exposure", lambda *a, **k: None)
-    await mq._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"))
+    await mq._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"), None)
     assert (
         seen["list"]["include_superseded"] is False and seen["list"]["include_duplicates"] is False
     )
     assert all(c["include_superseded"] is False for c in seen["counts"])
     await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", include_superseded=True)
+        MemoryListInput(org="o", namespace="n", agent="a", include_superseded=True), None
     )
     assert seen["list"]["include_superseded"] is True
 

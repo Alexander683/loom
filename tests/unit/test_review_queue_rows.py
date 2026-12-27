@@ -7,11 +7,12 @@ refused in words that name another's email, when a sensitive decision offers a r
 its row has no hash for or serves the words of its quotes or check flags, when a
 marked-wrong row is kept after its mark is withdrawn or its head reopened, or offers no
 reopen to its marker or a namespace admin, when a recorded decision is given an item,
-when another meeting's title or link reaches a caller who cannot read it, or when a
-decision past the record limit takes its page with it."""
+when another meeting's title, link or source name reaches a caller who cannot read it,
+or when a decision past the record limit takes its page with it."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -21,6 +22,7 @@ from server.core.hashing import served_content_sha256
 from server.core.paths import REPO_ROOT
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.memory.app import review_queue as rq
+from server.memory.domain.decision_people import People, PeopleAddresses
 from server.memory.domain.lineage import CheckFlag, Quote
 from server.memory.domain.review_copy import OPEN_TO_REVIEW
 from server.memory.domain.review_state import SENSITIVE
@@ -222,12 +224,39 @@ async def test_a_confirm_at_an_earlier_text_leaves_the_row_waiting_with_its_revi
     assert served.review_actions == ["confirm", "withdraw"]
 
 
-async def test_the_statement_parts_come_from_the_writers_decision_record(queue: _Queue) -> None:
+async def test_the_statement_parts_come_from_the_writers_decision_record(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row's statement or people fields are not its writer's record's, its
+    persons' addresses are not the page's one lookup, or a high decision's row serves its
+    outcome, scenario, hash, people or their addresses."""
+    pages: list[list[People]] = []
+
+    async def served_addresses(
+        org: str, people: list[People], *, timeout_s: float | None
+    ) -> list[PeopleAddresses]:
+        assert timeout_s is not None and timeout_s <= rq.GUIDANCE_TIMEOUT_S
+        pages.append(list(people))
+        return [PeopleAddresses(owner="entity:person/ben") for _ in people]
+
+    monkeypatch.setattr(rq, "served_addresses", served_addresses)
     row = queue.add(1)
+    record = {
+        "outcome": "ship Friday",
+        "category": "release",
+        "scenario": "export",
+        "decision_maker": "Ana Ruiz",
+        "decision_maker_basis": "asserted",
+        "owner": "Ben Ode",
+        "owner_basis": "stated",
+        "owner_ref": json.dumps({"name": "Ben Ode", "keys": ["kb"], "group": ""}),
+        "due": "2031-04-02",
+        "due_basis": "asserted",
+    }
     queue.decisions.append(
         DecisionRecord(
             memory_key=row.memory_key,
-            record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+            record_json=json.dumps(record),
             created_at=NOW,
             proposed=False,
             record_id="rec-1",
@@ -240,11 +269,22 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(queue: 
         "release",
         "export",
     )
+    people = ("decision_maker", "decision_maker_basis", "owner", "owner_basis", "due", "due_basis")
+    assert served.model_dump(include=set(people), mode="json") == {
+        name: record[name] for name in people
+    }
+    assert (served.owner_address, served.decision_maker_address) == ("entity:person/ben", None)
+    (page,) = pages
+    assert [p.owner.keys for p in page if p.owner is not None] == [("kb",)]
     high = row.model_copy(update={"sensitivity": "high"})
     queue.heads[str(row.memory_id)] = high
     (served,) = (await _list()).rows
     assert (served.outcome, served.scenario, served.content_sha256) == ("", "", "")
     assert (served.category, served.sensitivity) == ("release", "high")
+    dumped = served.model_dump(mode="json")
+    assert dumped["decision_maker"] == "" and not set(people[1:]) & dumped.keys()
+    assert "owner_address" not in dumped and pages[-1] == []
+    assert not [w for w in ("Ana Ruiz", "Ben Ode", "2031-04-02") if w in served.model_dump_json()]
 
 
 async def test_a_mined_decision_s_quote_and_meeting_are_fenced_whatever_its_class(
@@ -283,6 +323,36 @@ async def test_a_mined_decision_s_quote_and_meeting_are_fenced_whatever_its_clas
     queue.heads[str(row.memory_id)] = row.model_copy(update={"source_class": "external"})
     (served,) = (await _list()).rows
     assert served.source_class == "external"
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    for field in ("outcome", "scenario"):
+        assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>")
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_decision_whose_row_names_no_class_is_served_as_copied(
+    queue: _Queue, stored: str
+) -> None:
+    """A queued decision whose row stores no class, or one Loom does not know, names
+    `imported`, as every other read of such a row does (`provenance.fenced_class`), so the
+    MCP fence wraps its outcome and scenario. Fails when the row names no class and its
+    text is served as written."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    nonce = "0123abcd"
+    row = queue.add(1).model_copy(update={"source_class": stored})
+    queue.heads[str(row.memory_id)] = row
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    (served,) = (await _list()).rows
+    assert served.source_class == "imported"
     fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
     for field in ("outcome", "scenario"):
         assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>")
@@ -406,6 +476,8 @@ async def test_another_namespaces_meeting_serves_its_facts_only_to_its_readers(
     assert "facts x" in queue.calls  # the emails decide the participant, never served
     assert row.caller_participant is True and row.review_actions == ["confirm"]
     assert not [c for c in queue.calls if c.startswith(("turn_maps x", "turn_texts x"))]
+    # Nor does a refusal's sentence name the source the item withholds.
+    assert row.review_refusal_text["reject"].startswith("You attended this meeting, but")
 
     queue.readable.add("x")
     queue.calls.clear()
@@ -413,6 +485,7 @@ async def test_another_namespaces_meeting_serves_its_facts_only_to_its_readers(
     assert (row.item.title, row.item.link) == ("Weekly planning", "https://zoom.us/rec/share/x")
     assert row.quote is not None and row.quote.turn_after == ANA_LINE
     assert "turn_maps x" in queue.calls and "turn_texts x" in queue.calls
+    assert row.review_refusal_text["reject"].startswith("You attended this meeting in zoom")
 
 
 async def test_a_decision_past_the_record_limit_is_dropped_alone(queue: _Queue) -> None:

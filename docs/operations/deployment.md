@@ -355,7 +355,13 @@ back.
   replica seals under it. The check also fails while a value opens under neither root,
   naming it: a previous root that is not the one replaced opens none of the values under
   that one. Keep the previous root until each named value is entered again, or until the
-  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`.
+  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`. The reseal
+  does not reach a `namespace.snapshot` file: the seals of one taken under the replaced
+  root verify only while that root is `LOOM_SEALING_SECRET_PREVIOUS`. Once it is removed,
+  a memory of such a snapshot that no stored version matches restores as the restoring
+  caller's content: without its documents, labelled by what that caller read, and not at
+  all when only another person reads it. Take fresh snapshots before removing the
+  previous root.
 - **Before removing a previous root,** the operator who runs the tracker feed syncs it:
   the reseal and its check do not reach a feed's token, which is kept in the team's own
   record database, and `--check`, `--dry-run`, `--check-open` and `loom doctor` each say
@@ -659,7 +665,7 @@ then drop the copy by hand. To keep the change only the copy holds, run
    rebuild --table entity_vectors --columns entity_embedding --chain LZ4
    rebuild --table session_summaries --columns summary_embedding
    rebuild --table conversation_embeddings --columns embedding
-   rebuild --table chunks --columns embedding
+   rebuild --table chunks --columns embedding --plain
    rebuild --table entity_summaries --columns summary_embedding
    rebuild --table code_answers --columns question_embedding
    rebuild --table categories --columns embedding
@@ -669,14 +675,20 @@ then drop the copy by hand. To keep the change only the copy holds, run
    ```
 
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
-   names every coded table and its vector columns, before you run it. The
+   names every coded table and its vector columns, before you run it. The `chunks` line
+   moves the other way, off the codec: `chunks.embedding` holds the vectors of access
+   mirrors and derived shadows alone, every other one being in `chunk_ivf`
+   ([moving `chunks` off the codec](./maintenance.md#moving-chunks-off-the-codec)); on a
+   plain `chunks` it does nothing. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
-   deployment sets one (its environment, `.env`, the settings file, or a live override for
-   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`), pass that value on its line:
-   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` on `memory_embeddings`,
-   `LOOM_CODE_SEARCH_CARDS_FETCH_MULTIPLIER` on `code_summaries`,
-   `LOOM_TRACKER_EMBED_FETCH_MULTIPLIER` on `qa_item_embeddings`, and
-   `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` on the rest. Where
+   deployment sets one (its environment, `.env`, the settings file, or a live override),
+   pass that value on its line: `LOOM_CODE_SEARCH_CARDS_FETCH_MULTIPLIER` on
+   `code_summaries`, `LOOM_TRACKER_EMBED_FETCH_MULTIPLIER` on `qa_item_embeddings`, and on
+   every other line the `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_<CLASS>` of the column's vector
+   class (`server/core/vectors/index/classes.py`): `MEMORY` for `memory_embeddings` and
+   `memory_chunks`, `CODE` for `code_chunks` and `code_answers`, `CONVERSATIONS` for
+   `session_summaries` and `conversation_embeddings`, `ENTITIES` for `entity_vectors` and
+   `entity_summaries`, `DOCUMENTS` for `chunks` and `OTHER` for `categories`. Where
    `allow_suspicious_codecs` cannot be on, the tool refuses `--chain`. Skip the
    `entity_vectors` line and it stays as it is, plain or coded without the chain; or,
    where it is plain, rebuild it without `--chain` and keep quantization without the
@@ -685,7 +697,7 @@ then drop the copy by hand. To keep the change only the copy holds, run
    An empty table is rebuilt too. A table with rows but no real vectors (only the zero
    placeholders of rows without an embedding) fails the recall gate (exit 5) and keeps its
    layout. This query, with the line's first column and the dry run's `dimension <n>`,
-   counts the real vectors the gate can probe (leave out `FINAL` for `chunks`):
+   counts the real vectors the gate can probe:
    `SELECT countIf(length(<column>) = <n> AND arrayExists(x -> x != 0, <column>)) FROM loom.<table> FINAL`.
    Skip this table's line while the query returns 0 on a table with rows. Placeholders
    beside real vectors do not affect the gate. The tool refuses (exit 3), `--dry-run`
@@ -797,8 +809,9 @@ of ClickHouse (`config.xml`), not of Loom:
 
 `knowledge.vector_search_status` answers the bytes one namespace's graphs take loaded
 (the documents scope's `memory_bytes`, `observed` or from the block model), and a dry
-run of `knowledge.vector_search_set` the bytes before it is built. The memory is the ClickHouse server's: size its memory limit for the cache
-beside what queries use. Read both with:
+run of `knowledge.vector_search_set` the bytes before it is built. The memory is the
+ClickHouse server's: size its memory limit for the cache beside what queries use. Read
+both with:
 
 ```sql
 SELECT name, value FROM system.server_settings
@@ -813,10 +826,27 @@ reads an index and the index builds drop every index's storage.
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`
 (1) the builds running at once ([the memory
 budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
-its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
-and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
-the oldest release Loom runs on.
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size from which a graph pays
+off. A documents namespace that follows the documents default, `hnsw`, gets its graph
+with no admin step: the index worker queues its build within an hour of the namespace
+passing that size, once each of its sources has completed its first full listing
+([automatic graph builds](../features/document-vector-search.md#automatic-graph-builds),
+[graphs of the class default](../architecture/vector-index-methods.md#graphs-of-the-class-default)).
+A graph that would not fit the memory budget or the org's share of it, beside the
+graphs loaded and the org's graphs still to load, is not queued, and the namespace
+stays on its scan with the status reason `over_budget`, so size
+`vector_similarity_index_cache_size` (or the budget) for the graphs of every namespace
+past the minimum. The index needs the `knowledge_vector_index` worker, and `hnsw` is
+refused while a replica runs a ClickHouse release older than 26.8.66.20, the oldest
+release Loom runs on.
+
+A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
+loaded them, and the build and the search read that list through `clusterAllReplicas`
+([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). A ClickHouse
+of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds
+`loom.chunk_vectors`, or document graphs do not serve on every replica: under a name the
+server does not know, the check covers only the server each read reaches, and a cluster
+with a replica that does not answer leaves every graph cold.
 
 ### Check the vector indexes at cell scale
 
@@ -1692,16 +1722,17 @@ serves HTTPS only, which encrypts the hop from the proxy to Loom
 
 Carry the choices in `deploy/proxy/nginx.conf` over to your own front end:
 
-| Setting                                    | Why                                                                                           |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `client_max_body_size 64m`                 | Above `LOOM_MAX_REQUEST_BYTES` (32 MiB), so Loom's own JSON 413 answers an oversized request. |
-| `proxy_read_timeout 600s`                  | A strong-tier `memory.ask` can run for minutes.                                               |
-| `proxy_request_buffering` on (the default) | A body reaches Loom whole, so a client that stalls mid-body holds none of Loom's body pools.  |
-| `proxy_buffering off`                      | Streams responses as Loom writes them.                                                        |
-| `proxy_next_upstream off`                  | Never replays a POST on another upstream.                                                     |
-| `X-Forwarded-For $remote_addr`             | Replaces any client-sent chain, which this hop cannot tell from a forged one.                 |
-| `X-Forwarded-Proto` from the terminator    | Keeps the client-facing scheme, so Loom hands clients `https://` URLs.                        |
-| `access_log off`                           | The request ledger (`loom.agent_events`) is the access log.                                   |
+| Setting                                             | Why                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `client_max_body_size 64m`                          | Above `LOOM_MAX_REQUEST_BYTES` (32 MiB), so Loom's own JSON 413 answers an oversized request.                                                                                                                                                                                                                                                                                                                                         |
+| `client_max_body_size 2g` on `/v1/knowledge.upload` | Loom bounds an upload itself (`LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES`, a source worker's original `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`, at most 2 GiB) and answers its own 413. The proxy spools each body to its temp path before Loom, and so its auth, sees the request: give that disk room for the uploads in flight at this size, or lower it to your largest upload cap, or bound each client's uploads (`limit_conn`). |
+| `proxy_read_timeout 600s`                           | A strong-tier `memory.ask` can run for minutes.                                                                                                                                                                                                                                                                                                                                                                                       |
+| `proxy_request_buffering` on (the default)          | A body reaches Loom whole, so a client that stalls mid-body holds none of Loom's body pools.                                                                                                                                                                                                                                                                                                                                          |
+| `proxy_buffering off`                               | Streams responses as Loom writes them.                                                                                                                                                                                                                                                                                                                                                                                                |
+| `proxy_next_upstream off`                           | Never replays a POST on another upstream.                                                                                                                                                                                                                                                                                                                                                                                             |
+| `X-Forwarded-For $remote_addr`                      | Replaces any client-sent chain, which this hop cannot tell from a forged one.                                                                                                                                                                                                                                                                                                                                                         |
+| `X-Forwarded-Proto` from the terminator             | Keeps the client-facing scheme, so Loom hands clients `https://` URLs.                                                                                                                                                                                                                                                                                                                                                                |
+| `access_log off`                                    | The request ledger (`loom.agent_events`) is the access log.                                                                                                                                                                                                                                                                                                                                                                           |
 
 ### TLS on the Loom port
 
@@ -1769,18 +1800,20 @@ holding its event loop for tens of milliseconds once the heap is a few GB.
 `build_commit`.
 
 The web processes share small files (rate-limit table, runtime overrides, graph marks) in
-`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. With a
-plain `docker run`, mount it the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`:
-a bare `--tmpfs /run/loom` is root's and open to everyone, so the server passes it over
-for `/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the
-files stay in the writable layer, and a restarted container
-does not remove an earlier one's; remove the container (`docker run --rm`) rather than
-restarting it. With a read-only root filesystem and no tmpfs, several web processes have
-nowhere to share: with `LOOM_WEB_WORKERS` unset `scripts/serve.sh` starts one and says
-so, and with it set above 1, or with `LOOM_RUNTIME_DIR` pinned to a directory it cannot
-use, it stops and says why. Mount the tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable
-directory only the server's user can enter (mode 0700: a looser one is refused, not
-changed).
+`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. Keep the
+rate-limit table on a tmpfs (a memory-backed filesystem), including a path set with
+`LOOM_RATELIMIT_SHARED_PATH`: every request writes it, and on a disk filesystem such a write
+can wait on the journal and stall the process's event loop. With a plain `docker run`, mount
+`/run/loom` the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`: a bare
+`--tmpfs /run/loom` is root's and open to everyone, so the server passes it over for
+`/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the files
+stay in the writable layer, and a restarted container does not remove an earlier one's;
+remove the container (`docker run --rm`) rather than restarting it. With a read-only root
+filesystem and no tmpfs, several web processes have nowhere to share: with
+`LOOM_WEB_WORKERS` unset `scripts/serve.sh` starts one and says so, and with it set above 1,
+or with `LOOM_RUNTIME_DIR` pinned to a directory it cannot use, it stops and says why. Mount
+the tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable directory only the server's user can
+enter (mode 0700: a looser one is refused, not changed).
 
 Every release publishes a multi-arch image (linux/amd64 and linux/arm64) to
 `ghcr.io/clickhouse/loom`, tagged `X.Y.Z`, `X.Y` and, for a stable release, `latest`.
@@ -1974,7 +2007,7 @@ flowchart LR
   P -.->|idle or stopped| G["loom-green :7782 + loom-green-workers"]
   B --> CH[(ClickHouse)]
   G --> CH
-  B --- V["shared: .env, code mirrors, loom-shared"]
+  B --- V["shared: .env, code mirrors, loom-ratelimit"]
   G --- V
 ```
 
@@ -1982,8 +2015,8 @@ flowchart LR
   (`LOOM_COLOUR=blue|green`, `LOOM_COLOUR_PORT=7781|7782`), gives each colour a web
   container (`loom-<colour>`, workers `off`) and a workers container
   (`loom-<colour>-workers`, workers `auto`, no published port). The colours share `.env`,
-  the code mirrors and a `loom-shared` volume with the rate-limit table. The supervisor
-  lease is in the deployment's stores.
+  the code mirrors and a `loom-ratelimit` tmpfs volume for the rate-limit table. The
+  supervisor lease is in the deployment's stores.
 - `dev/docker-compose.proxy.yml` runs nginx (`loom-proxy`) on host `:7777` with
   `deploy/proxy/nginx.conf`. It forwards to the colour named in
   `var/proxy/upstream.conf` (template: `deploy/proxy/upstream.conf.example`). A swap is

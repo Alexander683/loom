@@ -8,7 +8,9 @@ suite closes the pool a test left on the shared loop at its teardown (conftest),
 `drain` under the Postgres authority.
 
 `served` is the server itself in this process, inside `stores`: the real operations,
-gates, handlers and request tail over HTTP and MCP. `listening` is that server on a port,
+gates, handlers and request tail over HTTP and MCP. `application` is that server's app, for
+a client that reaches it through a transport of its own, such as an answer's tools
+(`server.assistant.app.tools.set_app`). `listening` is that server on a port,
 for a client that is another process; such a test starts the client with
 `asyncio.create_subprocess_exec`, since a call that blocks the loop blocks the server.
 """
@@ -25,24 +27,28 @@ from typing import Any
 import httpx
 import pytest
 import uvicorn
-from fastapi import FastAPI
 
+from server.core import instances
+from server.transport.request_scope import HTTPApplication
 from tests.integration._stores import drain, stores
 
-__all__ = ["drain", "listening", "run", "served", "stores"]
+__all__ = ["BASE_URL", "application", "drain", "listening", "run", "served", "stores"]
+
+# The base URL of the client `served` yields.
+BASE_URL = "http://test"
 
 
 @contextlib.asynccontextmanager
-async def _app(
+async def application(
     monkeypatch: pytest.MonkeyPatch, *, live_hosts: str = "", without: Collection[str] = ()
-) -> AsyncIterator[FastAPI]:
+) -> AsyncIterator[HTTPApplication]:
     """The real operations, gates, handlers and request tail, over HTTP and MCP, on a
     server that requires a token, in this process, beside this process's ClickHouse
     client; every replica runs this build's migrations. `live_hosts` lists the hosts a
     live source may name, and the ops in `without` have no HTTP route, as on a server that
     predates them."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
@@ -59,10 +65,10 @@ async def _app(
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     async with stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         yield app
@@ -73,18 +79,18 @@ async def _app(
 async def served(
     monkeypatch: pytest.MonkeyPatch, *, live_hosts: str = "", without: Collection[str] = ()
 ) -> AsyncIterator[httpx.AsyncClient]:
-    """A client of `_app`, which takes the same arguments."""
-    async with _app(monkeypatch, live_hosts=live_hosts, without=without) as app:
+    """A client of `application`, which takes the same arguments."""
+    async with application(monkeypatch, live_hosts=live_hosts, without=without) as app:
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
             yield client
 
 
 @contextlib.asynccontextmanager
 async def listening(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> AsyncIterator[str]:
-    """The base URL of `_app`, which takes the same arguments, on a loopback port the
-    kernel picks, for a client that is another process."""
-    async with _app(monkeypatch, **kw) as app:
+    """The base URL of `application`, which takes the same arguments, on a loopback port
+    the kernel picks, for a client that is another process."""
+    async with application(monkeypatch, **kw) as app:
         server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="warning"))
         with socket.create_server(("127.0.0.1", 0)) as bound:
             serving = asyncio.create_task(server.serve(sockets=[bound]))

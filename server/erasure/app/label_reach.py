@@ -43,7 +43,7 @@ from contextvars import ContextVar
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import label_scope, pg
+from server.core import instances, label_scope, pg
 from server.core.ch import decision_reads
 from server.core.naming import is_reserved_name
 from server.core.vectors.index import state as index_state
@@ -57,7 +57,7 @@ from server.knowledge.app import legal_holds, vector_ivf_maintenance
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import labels
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_SPECS
 
 STEP: Final = "label_reached.erase"
 PLAN_KEY: Final = "label_reach"
@@ -107,7 +107,7 @@ async def plan_detail(org: str, names: Sequence[str]) -> str:
         return ""
     with decision_reads():
         reached = await labels.label_reached_rows(org, named, before=time.time_ns())
-        if reached and not await machines.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION):
+        if reached and not await instances.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION):
             raise machines.rollout_refusal()
         return json.dumps(await labels.reach_plan(org, reached))
 
@@ -133,6 +133,7 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
     if row is None or plan is None or not names:
         return 0
     erasure_id = current_saga()[0]
+    reference = str(row.get("reference") or "")
     erased = left = 0
     with decision_reads():
         reached = await labels.label_reached_rows(
@@ -142,7 +143,7 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
             admitted: list[int] | None = None if plan == "org" else plan.get(n) or []
             waiting: Mapping[str, Sequence[int]] = {}
             if admitted is None or admitted:
-                taken, waiting = await _erase(org, erasure_id, n, r, admitted)
+                taken, waiting = await _erase(org, erasure_id, n, r, admitted, reference=reference)
                 erased += taken
             # After the erase: a key it took whole leaves no version to count, and a held
             # document's versions its release takes are not counted.
@@ -155,13 +156,20 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
 
 
 async def _erase(
-    org: str, erasure_id: str, n: str, r: labels.Reached, admitted: Sequence[int] | None
+    org: str,
+    erasure_id: str,
+    n: str,
+    r: labels.Reached,
+    admitted: Sequence[int] | None,
+    *,
+    reference: str,
 ) -> tuple[int, dict[str, tuple[int, ...]]]:
     """The rows of `n` `r` reaches that `admitted` admits (None: every one), and the
     documents with an admitted version. The Postgres heads go first: their delete waits
     out every publisher that may still land a copy, which the ClickHouse deletes after it
-    then find. The rows, documents and document versions erased, a held document not one
-    of them, and the versions each held document's wait row names."""
+    then find. A held document's wait row carries `reference`. The rows, documents and
+    document versions erased, a held document not one of them, and the versions each held
+    document's wait row names."""
     rows = 0
     if pg.enabled():
         reach = pg_steps.LabelReach(
@@ -170,10 +178,12 @@ async def _erase(
         rows += await pg_steps.delete_pg_reached(org, n, reach)
     rows += await steps_labels.erase_reached(org, n, r.label_set_ids, r.entries, admitted)
     if rows:
-        # The memory index still holds vector copies of the rows: built again at its audit.
-        await index_state.request_purge(MEMORY_INDEX, org, n, actor=ERASURE_ACTOR)
+        # The memory index and the memory chunk index still hold vector copies of the rows
+        # (a memory's family takes its chunks): each built again at its audit.
+        for spec in MEMORY_SPECS:
+            await index_state.request_purge(spec, org, n, actor=ERASURE_ACTOR)
     docs = await steps_labels.reached_documents(org, n, r.label_set_ids, r.entries, admitted)
-    taken, waiting = await _erase_documents(org, erasure_id, n, docs)
+    taken, waiting = await _erase_documents(org, erasure_id, n, docs, reference=reference)
     return rows + taken, waiting
 
 
@@ -196,12 +206,18 @@ async def _index_rebuilt(org: str, n: str) -> AsyncIterator[None]:
 
 
 async def _erase_documents(
-    org: str, erasure_id: str, n: str, docs: Sequence[steps_labels.ReachedDocument]
+    org: str,
+    erasure_id: str,
+    n: str,
+    docs: Sequence[steps_labels.ReachedDocument],
+    *,
+    reference: str,
 ) -> tuple[int, dict[str, tuple[int, ...]]]:
     """`docs`: each taken whole by the document steps, or by the versions read of it alone:
     one whose latest version stays, and one its page finds written again, whose newer
     version the step never judged. A held one stays with a `WAIT_SCOPE` wait row naming
-    those versions; ReleaseLeft when a step left one no hold covers, so the step runs
+    those versions and carrying `reference`, the reference of the erasure's ledger row,
+    empty for none; ReleaseLeft when a step left one no hold covers, so the step runs
     again. The documents and versions erased, and the versions each held one's row
     names."""
     read = {d.uri: d.versions for d in docs}
@@ -220,7 +236,7 @@ async def _erase_documents(
             erasure_id,
             WAIT_SCOPE,
             held,
-            reference="",
+            reference=reference,
             decision_keys={uri: version_keys(read[uri]) for uri in held},
         )
         free = {uri: read[uri] for uri in older if uri not in held}
@@ -299,12 +315,12 @@ async def _erase_copies(
     sleep: Callable[[float], Awaitable[None]],
 ) -> None:
     """The vector copies (`loom.chunk_ivf`) of the documents' `versions`, as the document
-    step `chunk_ivf.recentre` takes a document's under a filter: once no batch of the copy
-    back-fill and no fill of the document index that read their chunks before their
-    delete can still write one (the waits of `saga_steps.wait_out_copy_fill` and
-    `wait_out_fill`, with `sleep`), each cluster of `n` moves to the mean of its rows left
-    under the namespace's clusters lease, and the rows go
-    (`vector_ivf_maintenance.recentre_and_delete`). Every cluster moves: the copy's
+    step `chunk_ivf.recentre` takes a document's under a filter: once no batch of an
+    earlier build's copy back-fill and no fill of the document index that read their
+    chunks before their delete can still write one (the waits of
+    `saga_steps.wait_out_copy_fill` and `wait_out_fill`, with `sleep`), each cluster of
+    `n` moves to the mean of its rows left under the namespace's clusters lease, and the
+    rows go (`vector_ivf_maintenance.recentre_and_delete`). Every cluster moves: the copy's
     retention may have taken a row of a taken version that a centroid was computed from.
     A derived shadow has no copy (`vector_copy.holds`), so only a row found there moves
     one."""

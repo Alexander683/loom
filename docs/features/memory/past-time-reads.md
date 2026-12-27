@@ -1098,7 +1098,14 @@ while True:
 
 `loom history list --namespace <ns> --known-as-of <time>` prints a page with its
 coverage, `--all` follows the cursor to the end, and `--fail-incomplete` exits 3 when
-the answer has a gap.
+the answer has a gap. `--include-per-item` sends `include_per_item: true`, which asks for
+every key drawn from documents read through their own access lists that you may read,
+within each collection's `bulk_per_item` limit ([which reads serve per-item
+content](../../architecture/access-lists.md#which-reads-serve-per-item-content)). When
+an answer counts keys it left out for want of it, a line before the coverage sentence
+gives the count: each page counts those of its own window, and `--all` adds the pages'
+counts up. When an answer names a collection limit that withheld such keys, a line names
+that limit.
 
 `search` and `ask` take `known_as_of`, `as_of` and `stated_dates_only`. The search
 result carries `coverage`, and each hit `matched_on`, `recorded_at` and `since`:
@@ -1141,15 +1148,17 @@ no `clock`, the field a read of another time always sets:
 `PastTimeNotAnswered` in Python and TypeScript, `Loom::PastTimeNotAnswered` in Ruby,
 `Error::PastTimeNotAnswered` in Rust, and an error with code `PAST_TIME_NOT_ANSWERED` in
 Go, Java and .NET. A block without `clock` covers today: `search.query` answers one on
-every request. A server that does not read the time fields, such as an older build
-during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
-check keeps that row from being read as the answer for the time asked. The error is
-retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no
-`coverage` block, are not checked, and neither is `tracker.duplicate_check`, whose `as_of`
-is a string that is empty for now. The Java and .NET clients take the two time fields on their
-typed `get` and reach every other op through their generic call. The Python client
-applies the same check to `run.reliance` sent with `include_content`, `keys` or
-`request_id`, and to `run.list` sent with `served_key`.
+every request, and `memory.get`, `memory.get_by_id`, `memory.list`, `memory.history`,
+`memory.record.query` and `memory.record.history` on every read of the present. A server
+that does not read the time fields, such as an older build during a rolling upgrade,
+serves today's row and names the field in `ignored_args`; the check keeps that row from
+being read as the answer for the time asked. The error is retryable. `namespace.rollback`
+and `memory.search_trace`, whose answers have no `coverage` block, are not checked, and
+neither is `tracker.duplicate_check`, whose `as_of` is a string that is empty for now. The
+Java and .NET clients take the two time fields on their typed `get` and reach every other
+op through their generic call. The Python client applies the same check to `run.reliance`
+sent with `include_content`, `keys` or `request_id`, and to `run.list` sent with
+`served_key`.
 
 Search over another time is described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of

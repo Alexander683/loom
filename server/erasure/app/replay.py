@@ -61,30 +61,43 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   the row's `detail`, which Postgres's ledger row keeps as its saga registered it.
   A step that fails is reported, and the reconcile is run again; the next run selects the
   erasure again from the other store.
-- An erasure with no terminal state is left to the recovery worker (`requeue`): after a
-  ClickHouse restore its checkpoint is written again with every step to run but the
-  Postgres ones the ledger records as committed (when the restored row shows it ended,
-  completed or abandoned, the ledger row is marked so instead); after a Postgres
-  restore its ledger row, and its checkpoint with the Postgres steps the restore undid
-  and both refusal captures reopened.
+- An open erasure is left to the recovery worker (`requeue`): after a ClickHouse
+  restore its checkpoint is written again with every step to run but the Postgres ones
+  the ledger records as committed (when the restored row shows it ended, completed or
+  abandoned, the ledger row is marked so instead); after a Postgres restore its ledger
+  row, and its checkpoint with the Postgres steps the restore undid and both refusal
+  captures reopened. After a Postgres restore the open erasures are those ClickHouse
+  records with no terminal state. After a ClickHouse restore they are those the
+  Postgres ledger records with no terminal state, or as abandoned since the point, that
+  were requested within the days the recovery worker resumes (`pg_ledger.still_open`);
+  one of either kind requested before those days is named by the reconcile for a new
+  request (`left_to_the_operator`), and nothing is written for it. The ledger row of a
+  requeued erasure reads open: `requeue` clears an abandonment of it after the
+  checkpoint. The reconcile requeues no open erasure of an org whose legal hold its
+  journal replay did not make again, and writes nothing for it.
 - After a Postgres restore, before either runs, the refusal rows the captures of each
   erasure the other store lists recorded, or of one it records as abandoned since the
   point or left pending by a replay, are copied back from ClickHouse's
   `loom.memory_refusals`, where each capture page also writes them (`copy_refusals`): a
   capture run again reads only what ClickHouse still holds, and a replay runs none.
-- An abandoned erasure (out of attempts) is not run: the operator's `loom
-  erasure-re-verify` owns it. After a Postgres restore the reconcile lists those
-  abandoned since the point (`abandoned_since`), and a run again reads the steps the
-  ledger row records and runs the Postgres steps it does not (`saga._run_steps`).
+- An abandoned erasure (out of attempts) is not run by a replay: the operator's
+  `loom erasure-re-verify` owns it, but for one abandoned since the point of a
+  ClickHouse restore: one requested within the days the recovery worker resumes is
+  requeued with the open ones, and an older one is named by the reconcile for a new
+  request (`left_to_the_operator`), since a day later neither the worker nor that
+  command reads a request that old. After a Postgres restore the reconcile lists those
+  abandoned since the point (`left_to_the_operator`), and a run again reads the steps
+  the ledger row records and runs the Postgres steps it does not (`saga._run_steps`).
 - On a deployment with no Postgres authority the governance journal is the other store
   (`entry_from_journal`): an erasure whose completion record (`erasure.receipt`) the
   journal holds runs again under the receipt's requester and times, and one with none is
-  left to the recovery worker, under the requester and urgency its request record names.
-  A speaker erasure run again finds its decisions again (`discover`) rather than purging
-  the ones its saga recorded, since the restore took the saga's record of them back with
-  ClickHouse. It finds them from the preview record the saga erases by, so one whose
-  preview record is gone or too old to copy, as after a restore that took it back too, is
-  listed for re-issue (`speaker_saga.preview_lost`).
+  left to the recovery worker, under the requester and urgency its request record names,
+  when it was requested within the hours of `ledger_sql.resumed`, and listed for re-issue
+  otherwise. A speaker erasure run again finds its decisions again (`discover`) rather
+  than purging the ones its saga recorded, since the restore took the saga's record of
+  them back with ClickHouse. It finds them from the preview record the saga erases by, so
+  one whose preview record is gone or too old to copy, as after a restore that took it
+  back too, is listed for re-issue (`speaker_saga.preview_lost`).
 
 A replay keeps the documents a legal hold covers, as the saga does: every step of
 `DOCUMENT_STEPS` but `chunk_vectors.drop` runs beside the holds of the erasure's scope
@@ -193,13 +206,13 @@ from server.erasure.app.saga_steps import (
     erased_scope,
     folded_spellings,
     held_by_address,
-    pin_detail,
     pinning_in,
     record_held_waits,
     scrub_pg_document_people_beside_holds,
     steps_for,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.domain.receipts import pin_detail
 from server.erasure.domain.scopes import (
     census_scope_type,
     parse_namespace_list,
@@ -228,20 +241,28 @@ async def completed_since(restored: Restored, point: datetime) -> list[dict[str,
     return await erasure_ledger.completed_since(point)
 
 
-async def still_open(restored: Restored) -> list[dict[str, Any]]:
-    """The erasures the other store records with no terminal state."""
+async def still_open(restored: Restored, point: datetime) -> list[dict[str, Any]]:
+    """The erasures the reconcile leaves to the recovery worker. After a Postgres
+    restore, those ClickHouse records with no terminal state. After a ClickHouse
+    restore, those the Postgres ledger records with no terminal state, or as abandoned
+    since `point`, that were requested within the days the recovery worker resumes."""
     if restored == "clickhouse":
-        return await pg_ledger.still_open()
+        return await pg_ledger.still_open(point)
     return await erasure_ledger.still_open()
 
 
-async def abandoned_since(restored: Restored, point: datetime) -> list[dict[str, Any]]:
-    """The erasures ClickHouse records as abandoned (out of attempts) since `point`,
-    oldest first, which the reconcile lists after a Postgres restore and its erasure
-    steps do not run; the replay of a governance journal makes again the record of one
-    it selects. None after a ClickHouse restore, which reads no such list."""
+async def left_to_the_operator(restored: Restored, point: datetime) -> list[dict[str, Any]]:
+    """The erasures the reconcile lists for the operator and runs no step of, oldest
+    first. After a Postgres restore, those ClickHouse records as abandoned (out of
+    attempts) since `point`, which the operator runs again; the replay of a governance
+    journal makes again the record of one it selects that was requested within the hours
+    of `ledger_sql.resumed`, and lists an older one's for re-issue. After a ClickHouse
+    restore, those the Postgres ledger records with no terminal state, or as abandoned
+    since `point`, that the open list leaves out (`still_open`): requested before the
+    days the recovery worker resumes, which the operator requests again, and the replay
+    of a governance journal skips the record of one."""
     if restored == "clickhouse":
-        return []
+        return await pg_ledger.past_recovery(point)
     return await erasure_ledger.abandoned_since(point)
 
 
@@ -275,8 +296,9 @@ def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs whole on the restored store, in saga order (the
     external backends and the census are never among them). Of a session saga's steps, a
     Postgres restore replays the deletion of its extraction jobs, its thread head, its
-    message heads and its run reads alone. After a Postgres restore `replay` adds the
-    Postgres side of a user erasure's name rewrite (`_scrub_restored_names`)."""
+    message heads, its run reads and their item entries alone. After a Postgres restore
+    `replay` adds the Postgres side of a user erasure's name rewrite
+    (`_scrub_restored_names`)."""
     steps = steps_for(scope_type)
     if scope_type == "speaker":  # none is an authority's own: a ClickHouse restore runs all
         return [(n, step) for n, step in steps if restored == "clickhouse" or n in PG_STEPS]
@@ -616,6 +638,7 @@ async def replay(
                     input.scope_type,
                     scope,
                     erasure_id=erasure_id,
+                    reference=row["reference"],
                     before=names_before,
                     in_force_from=in_force_from,
                 ),
@@ -760,7 +783,8 @@ async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime)
     """Leave an open erasure `entry` to the recovery worker on the store restored to
     `point`. The erasure's record is written first (`record_erasure_again`), also for an
     entry the restored row shows ended; one that cannot be written ends the entry before
-    any other write."""
+    any other write. Under the Postgres authority an abandonment of its ledger row is
+    cleared after the checkpoint."""
     # The saga the recovery worker resumes keeps this actor on every row it writes: not
     # REPLAY_ACTOR, whose rows a later reconcile trusts whatever their time.
     input, row = _request(entry, actor=RECOVERY_WORKER_ACTOR)
@@ -804,3 +828,7 @@ async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime)
         steps_completed=steps,
         current_step=len(steps),
     )
+    if pg.enabled():
+        # After the checkpoint, as `saga._checkpoint_running` orders them: the ledger
+        # row of an erasure left to the recovery worker reads open before its first step.
+        await pg_ledger.reopen(input.org, str(entry["id"]))

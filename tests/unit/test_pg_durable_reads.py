@@ -107,6 +107,9 @@ _CALLERS = {
     "server/knowledge/app/restore_reconcile.py": "the reconcile's heads, held sources and "
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "
     "through a claim",
+    "server/knowledge/app/pg_delivery.py": "reads a claimed delivery's key again to open "
+    "the row its claim locked, which is all it sends: the rotation that sealed that row "
+    "committed before the claim did",
     "server/knowledge/app/pg_serving.py": "filters what a knowledge search serves; sends nothing",
     "server/knowledge/app/texts_boot.py": "the upgrade's copy step pages the heads by key; "
     "each page's copy and strip run in their own transaction; sends nothing",
@@ -138,7 +141,8 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
-    "its key unconfirmed for a later pass",
+    "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "
+    "read, and a head written since answers a contention",
     "server/memory/app/derived_erasure.py": "the heads a person erasure judges decide its "
     "tombstones and redactions, which commit; its residue check counts what a key still "
     "holds and sends nothing",
@@ -172,13 +176,15 @@ _CALLERS = {
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
     "server/memory/app/retrieval/chunks.py": "drops the chunks of a parent a search would "
-    "not serve, and dates the rest; sends nothing",
+    "not serve, and dates and classes the rest for the hit; sends nothing",
     "server/memory/app/retrieval/pool.py": "the values a search matches its set chunks "
     "against; sends nothing",
     "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
     "server/memory/app/search/overlay.py": "documents a search scores in a ClickHouse read; "
     "stores nothing",
-    "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
+    "server/memory/app/search/pg_validation.py": "filters what a search serves; "
+    "`admit_review_rows` only holds memory.proposals and memory.dedup_list until ClickHouse "
+    "has the queue's rows and refuses them while a delivery is parked; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
@@ -199,6 +205,8 @@ _CALLERS = {
     "copy's head check reads durably before it tombstones the copy",
     "server/memory/store/history.py": "history to the caller; sends nothing",
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
+    "server/memory/store/lookups.py": "the classes of a chunk's parent rows: the class a "
+    "served chunk names, and whether memory.ask holds it out of its answer; sends nothing",
     "server/memory/store/past_time.py": "the heads decide whether a read at another time "
     "serves a key's history; sends nothing",
     "server/memory/store/pg_publish.py": "the policy generations a commit holds, which it "

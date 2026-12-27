@@ -9,7 +9,8 @@ Ops:
 Scopes (`ScopeType`): `user_id` (one user across the org's namespaces),
 `namespace` (one namespace), `namespace_list` (several, one saga), `session` (one
 session's raw turns in one namespace) and `speaker` (one person's words in the meetings
-and chats of some namespaces, from a speaker preview).
+and chats of some namespaces, and the decisions and derived rows that quote them, from a
+speaker preview).
 """
 
 from __future__ import annotations
@@ -108,7 +109,8 @@ class ErasureRequestInput(BaseModel):
     reference: str = Field(
         default="",
         max_length=100,
-        description="The request's ticket id, shown in erasure.list; never a name or an email.",
+        description="The request's ticket id, never a name or an email: erasure.list shows it, and "
+        "a legal hold that keeps a document of the erasure shows it to its admins.",
     )
     report_id: str = Field(
         default="",
@@ -217,8 +219,9 @@ class WaitingOnHold(BaseModel):
 
 
 class HeldDerived(BaseModel):
-    # A document built from the person's items that the erasure erases whole once the
-    # legal hold that keeps it is released.
+    # A document built from the person's items that the erasure erases once the legal hold
+    # that keeps it is released: whole while its head is the revision judged, else only
+    # the revisions up to that one.
     namespace: str
     source_uri: str
 
@@ -384,6 +387,33 @@ class SpeakerReceiptMirror(BaseModel):
     # The person's documents erased there, each rewritten, removed, or purged of every
     # version that named them below a head that no longer does: for a platform admin only.
     count: int | None = None
+    # The rows derived from the person's items behind this mirror that the erasure erased,
+    # scrubbed of the person's words or left outside its reach: rows stored in a mirror,
+    # or whose label carries items, and the decisions stored in the mirror it purged or
+    # kept with the person removed, which no other figure of the receipt counts. For a
+    # platform admin only.
+    derived: int | None = None
+
+
+class OwnerNotice(BaseModel):
+    # A table or push source whose copies the erasure reached, by its name in its own
+    # namespace.
+    source: str
+    namespace: str
+    # How its owner is told: the owner webhook its card names, an email to the account that
+    # assigned it, or `none` when neither reaches anyone.
+    channel: Literal["webhook", "mail", "none"]
+    # `pending` until the saga sends it, `enqueued` while a webhook delivery is under way,
+    # `delivered` once the receiver or the mail server took it, else `failed`.
+    state: Literal["pending", "enqueued", "delivered", "failed"]
+    # Why it failed, '' otherwise: `no_channel`, `webhook_missing` (removed, or it no longer
+    # takes the notice), `webhook_dead` (the delivery was given up), `webhook_unknown` (no
+    # outcome before the delivery records expired), `mail_off` or `mail_refused`.
+    reason: str = ""
+    # The source's copies the erasure reached; None on a receipt whose counts are withheld.
+    documents: int | None = None
+    # The owner keeps the raw records the source copied: Loom erases only its copies.
+    raw_copy: Literal["owner_managed"] = "owner_managed"
 
 
 class ErasureStatusOutput(BaseModel):
@@ -488,6 +518,9 @@ class ErasureStatusOutput(BaseModel):
     titles_kept: int | None = None
     decisions_purged: int | None = None
     decisions_outside_scope: int | None = None
+    # kept decisions this erasure removed the person from (an earlier version scrubbed, a
+    # proposal deleted or the person's keys cleared), each counted once
+    decisions_person_removed: int | None = None
     found_after_preview: int | None = None
     name_only_not_erased: int | None = None
     deleted_documents_purged: int | None = None
@@ -503,7 +536,8 @@ class ErasureStatusOutput(BaseModel):
     code_rows_stripped: int | None = None
     # The upstream ids the preview matched, each as its hash, never in clear.
     matched_ids: list[SpeakerReceiptId] | None = None
-    # One line per mirror the request named, included or left.
+    # One line per mirror the request named, included or left; for a platform admin, also
+    # one `leave` line for each mirror it did not name whose line counts a derived row.
     mirror_lines: list[SpeakerReceiptMirror] | None = None
     # The kinds of the sources the erasure covered, whose upstream system keeps its own
     # original of what Loom erased.
@@ -533,8 +567,12 @@ class ErasureStatusOutput(BaseModel):
     # None for other scopes.
     derived_outside_scope: int | None = None
     # The derived documents a legal hold keeps from this erasure, in namespaces you
-    # administer, until the hold is released.
+    # administer, until the hold is released: the first 500, in (namespace, source_uri)
+    # order, with no cursor.
     held_derived: list[HeldDerived] | None = None
+    # Every such document, listed or not: the CLI and the dashboard print how many
+    # held_derived does not list.
+    held_derived_total: int | None = None
     # A `speaker` erasure's rows its requester added from the identifier search (None
     # for other scopes): the first 500 it kept that you read, in (namespace, key) order,
     # with no cursor.
@@ -572,6 +610,14 @@ class ErasureStatusOutput(BaseModel):
     # A `speaker` erasure's words for what a user erasure erases, which no person erasure
     # does: the same bytes on every person receipt and export, and on `erasure.list`.
     user_erasure_sentence: str | None = None
+    # The owners of the table and push sources whose copies a `namespace`,
+    # `namespace_list` or `speaker` erasure reached, one entry a source, each told the
+    # raw records it keeps are its own to erase; [] when it reached none. A person
+    # receipt lists the sources of the namespaces in your view.
+    owner_notices: list[OwnerNotice] = Field(default_factory=list)
+    # The sources it reached past the 1000 an erasure tells, whose owners were not told;
+    # 0 for none. A person receipt counts those of the namespaces in your view.
+    owner_notices_cut: int = 0
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -800,6 +846,9 @@ class ErasureListRow(BaseModel):
     documents_rewritten: int | None = None
     turns_removed: int | None = None
     decisions_purged: int | None = None
+    # kept decisions this erasure removed the person from (an earlier version scrubbed, a
+    # proposal deleted or the person's keys cleared), each counted once
+    decisions_person_removed: int | None = None
     # Its documents, memories and shadow rows built from the person's items erased with
     # every version, by kind; a held document counts once its hold is released, in a
     # namespace you administer.
@@ -809,6 +858,9 @@ class ErasureListRow(BaseModel):
     derived_scrubbed: dict[str, int] | None = None
     # Its derived rows that quote or name the person outside its reach, left in place.
     derived_outside_scope: int | None = None
+    # Its mirror lines that count a derived row behind a mirror, each with the request's
+    # choice and `derived` alone: for a platform admin only.
+    mirror_lines: list[SpeakerReceiptMirror] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

@@ -44,6 +44,10 @@ export const WILDCARD_NAMESPACE = "*";
  *  letters, digits and hyphens, starting with a letter or digit. */
 export const NAMESPACE_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
 
+/** What a create says of a name that already existed: the call wrote that namespace's
+ *  settings, as the Audit log words it. */
+export const existedLine = (namespace: string): string => `${namespace} already exists: its settings were changed`;
+
 /** A role as a repository names it: viewer is reader, admin is maintainer. */
 export const repoRoleWord = (role: string) => (role === "viewer" ? "reader" : role === "admin" ? "maintainer" : role);
 
@@ -158,7 +162,7 @@ export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamesp
 
 /** `copy`, made from list_mine's `rows`, with what list_mine put beside them on the array
  *  (`MineRows`): every copy of stored rows goes through it, since a copy that dropped
- *  `token_roles_read` would read a scoped token's unread roles as none (`tokenRolesUnread`). */
+ *  `token_roles_read` would read a role the server answered as none as unknown (`rowRole`). */
 export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceEntry[]): MineRows {
   const { completes_registration, token_roles_read } = rows as MineRows;
   return Object.assign(copy, { completes_registration, token_roles_read });

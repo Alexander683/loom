@@ -866,6 +866,69 @@ def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+def _doctor_org_layer_name_check(settings: Any) -> tuple[str, str, str]:
+    """The `org_layer_name` doctor line. `_org` is the reserved namespace whose vocabulary
+    rows every namespace of their org inherits (`ontology_layers.ORG_LAYER`). WARN for a
+    directory row of that name, a namespace no token reaches since the name is reserved;
+    and, while this build's org migration is not applied, for vocabulary rows under it: a
+    build before the org layer stored them for a namespace of that name, and once the
+    migration applies every namespace of their org reads them as org terms
+    (docs/architecture/rolling-upgrades.md)."""
+    from server.core import pg, pg_registry
+    from server.identity.domain.ontology_layers import ONTOLOGY_ORG_MIGRATION, ORG_LAYER
+
+    try:
+        if pg.enabled():
+            # under the Postgres authority the directory's head; the column store holds
+            # its mirror
+            held_by = _doctor_pg_read(
+                functools.partial(pg_registry.orgs_holding, namespace=ORG_LAYER, limit=20)
+            )
+            named = [{"org": org} for org in held_by]
+        else:
+            named = _doctor_ch_query(
+                settings,
+                "SELECT DISTINCT org FROM loom.namespaces FINAL WHERE namespace = {ns:String} "
+                "ORDER BY org LIMIT 20 FORMAT JSONEachRow",
+                {"ns": ORG_LAYER},
+            )
+        applied = _doctor_ch_query(
+            settings,
+            "SELECT filename FROM loom._migrations FINAL WHERE startsWith(filename, {n:String}) "
+            "FORMAT JSONEachRow",
+            {"n": f"{ONTOLOGY_ORG_MIGRATION}_"},
+        )
+        # once the migration applied, rows under the name are the org layer's: no scan
+        held: list[dict[str, Any]] = []
+        if not applied:
+            held = _doctor_ch_query(
+                settings,
+                "SELECT org, count() AS terms FROM loom.namespace_ontology FINAL WHERE "
+                "namespace = {ns:String} GROUP BY org ORDER BY org LIMIT 20 FORMAT JSONEachRow",
+                {"ns": ORG_LAYER},
+            )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("org_layer_name", WARN, f"could not read the namespaces named {ORG_LAYER}: {e}")
+    problems = []
+    if named:
+        orgs = ", ".join(str(r["org"]) for r in named)
+        problems.append(
+            f"a namespace named {ORG_LAYER} is registered in org {orgs}; the name is reserved "
+            "for the org's vocabulary and no request reaches it: export what it holds and "
+            "delete it"
+        )
+    if held:
+        orgs = ", ".join(f"{r['org']} ({r['terms']} terms)" for r in held)
+        problems.append(
+            f"vocabulary rows under {ORG_LAYER} in org {orgs} become org terms, which every "
+            "namespace of the org inherits, once this build's migrations apply: move them to "
+            "an ordinary namespace and retire them first"
+        )
+    if problems:
+        return ("org_layer_name", WARN, "; ".join(problems))
+    return ("org_layer_name", PASS, f"no namespace named {ORG_LAYER} holds rows of its own")
+
+
 def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
     """The `repo_audience_config` doctor line, graded on every stored row of the operator
     entries that set `audience_grants` as the configuration step grades it
@@ -1163,26 +1226,28 @@ _VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not
 
 
 def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
-    """The `vector_copy` doctor line: how many document namespaces' coded copies are
-    complete, so their searches rescore from the copy, and how many are backfilling,
-    queued for a build slot or waiting for every replica to run the upgrade. A WARN
-    while any is not ready, never a FAIL: the build worker fills them, and their
-    searches read the chunks meanwhile. The copies counted are those of the embedder
-    that serves (`_doctor_models_served`): the environment's, or the saved
-    configuration's where that serves. A WARN marked not checked where the doctor
-    cannot read which serves, or where the saved configuration serves and does not
-    open: the copies of no model it can name are the ones searches read."""
+    """The `vector_copy` doctor line: once the ledger records the migration from which a
+    document chunk's vector is stored in its coded copy alone, every copy is complete
+    (PASS). Before it, how many document namespaces' copies the previous build has
+    completed, a PASS either way: the migration's runner copies what the others lack
+    before it applies the migration. The copies counted are those of the embedder that
+    serves (`_doctor_models_served`): the environment's, or the saved configuration's
+    where that serves. A WARN marked not checked where the doctor cannot read which
+    serves, or where the saved configuration serves and does not open: the copies of no
+    model it can name are the ones searches read."""
     import asyncio
 
     from server.core.ch import stops_when_cut
     from server.core.secrets_at_rest import root_names
     from server.embedding.embedder import served_model_label
-    from server.knowledge.app import vector_copy_backfill
+    from server.knowledge.app import vector_copy_state
 
-    async def read(client: Any, model: str) -> dict[str, int]:
+    async def read(client: Any, model: str) -> tuple[int, int] | None:
         # A read the bound below cuts stops in ClickHouse too, not at its own limit.
         with stops_when_cut():
-            return await vector_copy_backfill.census(model, ch=client)
+            if await vector_copy_state.copies_whole(ch=client):
+                return None
+            return await vector_copy_state.census(model, ch=client)
 
     try:
         served = _doctor_models_served()  # outside the read: it runs its own event loop
@@ -1204,7 +1269,7 @@ def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
         # A saved configuration's model is its stored label: it names no fake, prefix or
         # alias model, and a local one as `local` or `local:<alias>`.
         model = saved.model if saved else served_model_label(str(settings.embedding_model))
-        counts = asyncio.run(
+        counted = asyncio.run(
             asyncio.wait_for(
                 _doctor_client_read(
                     "loom doctor counts vector copies",
@@ -1216,17 +1281,15 @@ def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
         )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return _not_checked("vector_copy", e, _VECTOR_COPY_READ_S)
-    if not sum(counts.values()):
+    if counted is None:
+        return ("vector_copy", PASS, "complete: every chunk write stores its vector there")
+    ready, total = counted
+    if not total:
         return ("vector_copy", PASS, "no namespace holds document vectors")
-    done, line = vector_copy_backfill.summary(counts)
-    if done:
+    line = f"{ready:,} of {total:,} namespaces ready"
+    if ready == total:
         return ("vector_copy", PASS, line)
-    return (
-        "vector_copy",
-        WARN,
-        f"{line}. Searches of a namespace whose copy is not ready rescore from loom.chunks; "
-        "the vector index worker fills each copy, the most searched first.",
-    )
+    return ("vector_copy", PASS, f"{line}: the upgrade's migration copies the others first")
 
 
 def _doctor_run_reads_durability_check(settings: Any) -> tuple[str, str, str]:
@@ -1279,6 +1342,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "run_reads_durability",
                     "block_number_columns",
                     "restore_backlog",
+                    "org_layer_name",
                     "repo_audience_config",
                     "session_search",
                     "sources_capped",
@@ -1304,6 +1368,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
         _doctor_restore_backlog_check(settings),
+        _doctor_org_layer_name_check(settings),
         _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
@@ -2271,8 +2336,9 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         metavar="SCHEMA_VERSION",
-        help="Check a rollback to the build at this schema version (its `loom doctor "
-        "--json` prints schema_version): refused while labelled state or bot writers exist.",
+        help="Check a rollback to the build at this schema version (the number of its last "
+        "migration, the highest-numbered file in its schemas/migrations/): refused while "
+        "labelled state or bot writers exist.",
     )
     p_doc.add_argument(
         "--quiet-s",

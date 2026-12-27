@@ -121,7 +121,10 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     held = whole_scope(before)
     assert (held["configured"], held["source"]) == ("hnsw", "default"), before
     assert held["serving"] in ("exact", "codes_first") and held["refused"] == {}, before
-    assert held["rows"] == chunks and held["reason"] == "default_not_built", before
+    # No discovery has run: the namespace that follows the class default reads below the
+    # graph minimum until the build's hourly discovery finds it past it.
+    assert held["rows"] == chunks and held["reason"] == "below_min_size", before
+    assert held["phase"] == "below_minimum", before
     (documents,) = [c for c in before["classes"] if c["vector_class"] == "documents"]
     assert documents["embedding_model"] == added["embedding_model"]
     scan = held["serving"]
@@ -197,13 +200,11 @@ async def test_a_dry_run_below_the_minimum_warns_and_a_refusal_writes_nothing(
 
     # A scope the class does not have, and a method the class does not serve.
     for body, reason in (
-        ({"vector_class": "memory", "scope": "nowhere"}, "invalid_scope"),
-        ({"vector_class": "memory"}, "method_unavailable"),
+        ({"method": "hnsw", "vector_class": "memory", "scope": "nowhere"}, "invalid_scope"),
+        ({"method": "ivf", "vector_class": "memory"}, "method_unavailable"),
     ):
         for dry_run in (True, False):
-            refused = await ns.post(
-                "knowledge.vector_search_set", method="hnsw", dry_run=dry_run, **body
-            )
+            refused = await ns.post("knowledge.vector_search_set", dry_run=dry_run, **body)
             assert refused.status_code == 422, refused.text[:300]
             assert refused.json()["detail"]["reason"] == reason, refused.text[:300]
     unknown = await ns.post("knowledge.vector_search_set", method="graph9")

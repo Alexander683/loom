@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from server.assistant.store import feedback as answer_feedback
 from server.auth import (
     namespace_labels,
     pg_machines,
@@ -37,6 +38,7 @@ from server.core.naming import SHADOW_SUFFIX, shadow_of
 from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.store import outside_rows
+from server.identity.domain.deployment_shapes import shape_of
 from server.identity.domain.instance_map import org_refusal, quoted
 from server.identity.domain.skill_state import fold
 from server.knowledge.domain import org_identity, turn_liveness
@@ -55,6 +57,7 @@ from server.memory.domain.set_chunk_session import SESSION_PREFIX
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
 from server.memory.store import change_requests, pg_record_schemas, stewardship
+from server.settings import settings
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
 _SCIM = SCIM_PREFIX.replace("\x00", "\\0")
@@ -121,6 +124,18 @@ async def _deployment_id(ch: Any) -> str:
     if not row or not row.get("deployment_id"):
         raise TransferRefused("this ClickHouse records no deployment id: start a server on it once")
     return str(row["deployment_id"])
+
+
+async def _migrations(ch: Any) -> dict[str, list[str]]:
+    """The migration files each store of this deployment applied."""
+    from server.core import pg
+
+    rows = await ch.query_all("SELECT filename FROM loom._migrations FINAL")
+    out = {"clickhouse": sorted(str(r["filename"]).rstrip("\x00") for r in rows)}
+    if pg.enabled():
+        held = await pg.fetch("SELECT filename FROM loom.pg_migrations")
+        out["postgres"] = sorted(str(r["filename"]) for r in held)
+    return out
 
 
 async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
@@ -679,12 +694,15 @@ async def _holds_refusal(ch: Any, org: str, namespace: str) -> bool:
 
 async def _memories(
     w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
-) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]], list[dict[str, Any]]]:
     """Every live head of each namespace and of its derived shadow, as the snapshot
     payload's rows (a labelled row with its entries, which place it on import) plus their
     org and namespace, then the namespaces their entries name (`_labels`); returns each
-    (org, user id) of an end user they name, and each (org, subject) of a verifier or
-    locker."""
+    (org, user id) of an end user they name, each (org, subject) of a verifier or locker,
+    and the left-behind rows of the shadow rows it left out. A shadow row stays behind
+    unless its label set is one the export read, before the rows, as carrying no per-item
+    entries: the bundle carries a label as its entries alone, and the target would serve a
+    row whose label carries items by them."""
     from server.core.naming import is_anonymous_user
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
@@ -693,10 +711,16 @@ async def _memories(
     users: set[tuple[str, str]] = set()
     actors: set[tuple[str, str]] = set()
     named: dict[str, dict[str, set[str]]] = {}  # org → named namespace → exported ones
+    left_out: list[dict[str, Any]] = []
     with w.section("memories") as sink:
         for org, names in selected.items():
             for ns, stored in ((n, s) for n in names for s in (n, shadow_of(n))):
+                plain = await _plain_label_sets(ch, org, stored) if stored != ns else None
+                behind = 0
                 async for r in memory_heads(ch, org, stored):
+                    if plain is not None and int(r.get("label_set_id") or 0) not in plain:
+                        behind += 1
+                        continue
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):
@@ -706,8 +730,39 @@ async def _memories(
                             actors.add((org, who))
                     for name in _named(r):
                         named.setdefault(org, {}).setdefault(name, set()).add(ns)
+                if behind:
+                    left_out.append(
+                        {"kind": "memories_with_items", "org": org, "namespace": ns, "n": behind}
+                    )
     await _labels(w, named)
-    return users, actors
+    return users, actors, left_out
+
+
+async def _plain_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
+    """The ids of the label sets of `shadow` that carry no items, read where the label sets
+    live, as a decision with sequential consistency. A label set is stored before any row
+    that carries it, so a row whose set is not among them carries items, or a set stored
+    since."""
+    from server.core.set_ids import u64
+
+    if pg.enabled():
+        if pg.unstorable((org, shadow)):
+            return frozenset()
+        rows = await pg.fetch(
+            "SELECT label_set_id FROM loom.label_sets "
+            "WHERE org = $1 AND namespace = $2 AND item_set_id = 0",
+            org,
+            shadow,
+        )
+        return frozenset(u64(int(r["label_set_id"])) for r in rows)
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT label_set_id FROM loom.label_sets FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND item_set_id = 0",
+            params={"org": org, "ns": shadow},
+            settings=decision_settings(),
+        )
+    return frozenset(int(r["label_set_id"]) for r in rows)
 
 
 def _named(row: Mapping[str, Any]) -> set[str]:
@@ -846,9 +901,9 @@ def _owed_refusal(
             "An erasure or a removal a legal hold kept back still owes documents of "
             f"{_some(len(owed), total)}, and the target would keep what it deletes or "
             f"rewrites: export {_each(owed)} once those have run after its hold's release "
-            "(`loom holds list --namespace <ns> --include-released` names the holds, and "
-            "`loom holds show <hold> --namespace <ns> --waiting` lists what each keeps "
-            "waiting)."
+            "(`loom holds list --org <org> --namespace <ns> --include-released` names the "
+            "holds, and `loom holds show <hold> --org <org> --namespace <ns> --waiting` "
+            "lists what each keeps waiting)."
         )
     if unjudged:
         said.append(
@@ -1051,8 +1106,9 @@ _LEFT_BEHIND = (
     # Each regression suite, its drafts and results with it; skills are counted apart
     # (`_SKILL_ACTS`).
     ("suites", _SUITES, "true"),
-    # A model gave them, so nothing rebuilds them; those of live values.
-    ("entity_types", "loom.entity_type_rows FINAL", _TYPED_LIVE_VALUE),
+    # A writer or a model gave them, so nothing rebuilds them; those of live values. A clear
+    # row (type '') gives no type.
+    ("entity_types", "loom.entity_type_rows FINAL", f"entity_type != '' AND {_TYPED_LIVE_VALUE}"),
     # The entity summaries search reads, which no module writes: the only copy.
     ("entity_summaries", "loom.entity_summaries FINAL", "tombstoned_at IS NULL"),
     # The relations a write stated beside its value or its extraction gave, each by its
@@ -1111,10 +1167,27 @@ _LEFT_BEHIND = (
         "loom.item_links FINAL",
         "removed = 0 AND (startsWith(asserter, 'person:') OR startsWith(asserter, 'agent:'))",
     ),
+    # The labels a person or automation gave an assistant answer, each the latest of its
+    # labeler, not retracted, within the rows every read keeps (`retention` binds the live
+    # setting): each names a run the source answered, which no import writes. An answer's
+    # record and the online judge's rows are the source's own log. A label row is told by
+    # its labeler's kind: the count's `kind` alias would stand for the column of that name.
+    (
+        "answer_labels",
+        f"{answer_feedback.TABLE} FINAL",
+        "labeler_kind IN ('person', 'automation') AND label != 'retracted' "
+        f"AND {answer_feedback.LIVE_ROWS_SQL}",
+    ),
     # Settings, for the owners to set up again
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),
-    ("namespace_ontology", "loom.namespace_ontology FINAL", "true"),
+    # The org layer's terms (namespace '_org') are the org's own settings (namespace '').
+    (
+        "namespace_ontology",
+        "(SELECT org, if(namespace = '_org', '', namespace) AS namespace FROM "
+        "loom.namespace_ontology FINAL WHERE org IN {orgs:Array(String)})",
+        "true",
+    ),
     ("ontology_code_refs", "loom.ontology_code_refs FINAL", "tombstoned_at IS NULL"),
     ("profile_schemas", "loom.profile_schemas FINAL", "tombstoned_at IS NULL"),
     ("memory_webhooks", "loom.memory_webhooks FINAL", "is_deleted = 0"),
@@ -1148,6 +1221,14 @@ _LEFT_BEHIND = (
         "WHERE org IN {orgs:Array(String)})",
         "retention_days > 0",
     ),
+    # The org's outbound screen terms and detector actions, which its admins set again:
+    # counted together, as what its outbound screen leaves behind.
+    (
+        "outbound_screen",
+        "(SELECT org, '' AS namespace, removed FROM loom.content_screen_terms FINAL "
+        "WHERE org IN {orgs:Array(String)})",
+        "removed = 0",
+    ),
     # The addresses a user erasure keeps out of the org's directory, hashed under the org's
     # name; the identity source's turns load its other rows again.
     (
@@ -1155,6 +1236,14 @@ _LEFT_BEHIND = (
         "(SELECT org, '' AS namespace, state FROM loom.org_identity_people FINAL "
         "WHERE org IN {orgs:Array(String)})",
         f"state = '{org_identity.ERASED}'",
+    ),
+    # The addresses that were the org's people's, which a mail source's guard refuses,
+    # hashed under the org's name: the target's guard reads none of them.
+    (
+        "address_history",
+        "(SELECT DISTINCT org, '' AS namespace, address_sha256 "
+        "FROM loom.person_address_history WHERE org IN {orgs:Array(String)})",
+        "true",
     ),
     (
         "task_inboxes",  # an inbox is the org's, kept under its owner's namespace
@@ -1253,7 +1342,11 @@ async def _left_behind(
     # Only the Postgres authority's join takes settings; ClickHouse-only sends none.
     joined = {"settings": turn_liveness.GONE_JOIN_SETTINGS} if heads else {}
     shadows = [(o, shadow_of(n)) for o, names in (only or {}).items() for n in names]
-    rows = await ch.query_all(legs, params={**p, "shadows": shadows}, **joined)
+    # `retention`: the answer labels' live bound, as every read of them binds it.
+    retention = settings.answer_feedback_retention_days
+    rows = await ch.query_all(
+        legs, params={**p, "shadows": shadows, "retention": retention}, **joined
+    )
     rows += await _skills(ch, scope, p)
     for kind, table in moved.items():
         counted = await _pg_counts(table, orgs, None if only is None else keys)
@@ -1391,7 +1484,7 @@ async def _export(
         _write(w, "grants", grants)
         writers = await _identity_sections(w, ch, orgs, selected, content)
         counts: Counts = {}
-        users, actors = await _memories(w, ch, content, counts)
+        users, actors, with_items = await _memories(w, ch, content, counts)
         await _documents(w, ch, content, counts)
         await _deletion_refusals(w, ch, content)
         # No grant of a subject the source revoked lands, and an account it revoked lands with
@@ -1399,6 +1492,10 @@ async def _export(
         keys = _revocation_keys(rows, grants, users, actors | writers)
         _write(w, "revoked", await revocations(ch, keys))
         left = await _left_behind(ch, orgs, None if namespaces is None else content)
+        if with_items:
+            left["rows"] = sorted(
+                [*left["rows"], *with_items], key=lambda r: (r["kind"], r["org"], r["namespace"])
+            )
         # After the last read: one requested while the export read may have deleted rows
         # the bundle holds, and a deletion a legal hold kept back meanwhile owes one.
         await refuse_new_erasures(ch, orgs, erasures)
@@ -1410,6 +1507,10 @@ async def _export(
                 "source": {
                     "deployment_id": source,
                     "authority": "postgres" if pg.enabled() else "clickhouse",
+                    # The type and version the rows were written at, which an import
+                    # matches (`deployment_versions`).
+                    "shape": shape_of(settings.storage, pg.authority()),
+                    "migrations": await _migrations(ch),
                 },
                 "exported_at": datetime.now(UTC).isoformat(),
                 "orgs": orgs,

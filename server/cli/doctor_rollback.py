@@ -13,22 +13,43 @@ the target, so it also refuses while a shadow row, a row with removal entries or
 namespace default label exists. Below the release whose derived rows carry removals
 (`label_scope.DERIVED_LABEL_MIGRATION`) a build reads those rows with no label condition,
 so the check refuses while a thread title, a link, a facet or a derivation record carries
-removals. Every line reads with the deployment's credentials: ClickHouse, and the
-registered bots, the working-memory blocks and the thread heads from Postgres under the
-Postgres authority, which holds them there. It needs no running server
-(docs/operations/upgrades.md).
+removals. Below the release that checks a label's per-item entries
+(`label_scope.PER_ITEM_LABEL_MIGRATION`) a build would serve a row whose label carries
+items to every reader its other entries admit, and below the release that keeps them on
+every write over such a row (`label_scope.PER_ITEM_WRITE_MIGRATION`) a build's revision,
+consolidation, declassification or copy of the row would store a version without them,
+served to every reader of the target; so the check refuses while a shadow row's label set
+carries items, and under the Postgres memory authority while any label set carries
+items. Below the release that records per-item reads
+(`label_scope.PER_ITEM_MIGRATION`) a build's document purge leaves the item reads of a
+purged document, and under the Postgres memory authority its erasures and retention sweep
+leave every item read, so the check warns while any exists; that build also refuses the
+tokens of a bot that keeps contexts apart, so the check names each such bot with the
+command that restores it. Below the release that stores a task or run line with its
+items (`label_scope.LINE_PER_ITEM_MIGRATION`) a build would serve a line's text to every
+reader of its inbox or run, so the check refuses while a task, a task event, a run, a run
+intent, a run board row or a run check carries a line with items, and under the Postgres
+authority while a task or an unsent task event does. Below the release that reads a
+question's line and readers (`label_scope.QUESTION_READERS_MIGRATION`) a build would
+serve a question asked or answered after a per-item read to every reader of its inbox, so
+the check refuses while a question or its event carries a line with items or readers, or
+a question holds an answer its row's line does not cover. Every line reads with the
+deployment's credentials: ClickHouse, and the registered bots, the working-memory blocks,
+the thread heads, the label sets, the item reads, the tasks and the unsent task events
+from Postgres under the Postgres authority, which holds them there. It needs no running
+server (docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
 
 import json
 import shlex
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from server.auth.machines import TOKEN_TTL
 from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query, _doctor_pg_read
-from server.core import instances, naming, pg
+from server.core import instances, naming, pg, set_ids
 from server.core.ch import decision_reads, sequential_reads
 from server.core.label_scope import (
     CARRYING_DERIVED,
@@ -36,11 +57,18 @@ from server.core.label_scope import (
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
+    LINE_PER_ITEM_MIGRATION,
+    LINE_TABLES,
+    PER_ITEM_LABEL_MIGRATION,
+    PER_ITEM_MIGRATION,
+    PER_ITEM_WRITE_MIGRATION,
+    QUESTION_READERS_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.memory.domain.trust import subject_of
 from server.settings import settings
+from server.tasks.domain.questions import ANSWER_SET
 
 Line = tuple[str, str, str]
 Query = Callable[[str, dict[str, Any]], list[dict[str, Any]]]
@@ -80,6 +108,7 @@ _SETTINGS = ", ".join(
         "reads_as",
         "audience_groups",
         "require_audience",
+        "isolates_contexts",
     ]
 )
 # What `_recreate`'s command needs beside it for a bot that signs in with a key.
@@ -109,6 +138,24 @@ WHERE active AND NOT read_only AND NOT grants_only AND (platform_admin OR EXISTS
 ORDER BY org, name
 LIMIT {_READ_MAX}"""
 
+# Active registered bots that keep contexts apart, a flag their tokens carry, with what
+# `_recreate` restores. `total` counts every one past the limit.
+_ISOLATING_BOTS = f"""
+SELECT org, name, ns_roles, platform_admin, declares_derivation, {_SETTINGS},
+       public_keys != '' AS has_key, count() OVER () AS total
+FROM loom.machine_identities FINAL
+WHERE active = 1 AND isolates_contexts = 1
+ORDER BY org, name
+LIMIT {_READ_MAX}"""
+# The same, in the Postgres twin.
+_PG_ISOLATING_BOTS = f"""
+SELECT org, name, ns_roles, platform_admin, declares_derivation, {_SETTINGS},
+       public_keys <> '' AS has_key, count(*) OVER () AS total
+FROM loom.machine_identities
+WHERE active AND isolates_contexts
+ORDER BY org, name
+LIMIT {_READ_MAX}"""
+
 # Writers under the bot rule, from the request ledger. Each writer's age is ClickHouse's
 # own reading of its clock, so a skewed operator clock never makes a writer read as quiet.
 _LEDGER_WRITERS = f"""
@@ -123,16 +170,17 @@ LIMIT {_READ_MAX}"""
 
 # Writers under the bot rule, from the audit rows of the writes that compute a label,
 # which the ledger's private-namespace rule never drops: a point write's, a bulk write's
-# (its own, and one per entry written alone), and a source upload's or batch's. Grouped
-# by the `actor` column, the writer's subject with its kind's prefix (`trust.actor_for`):
-# the alias is `writer`.
+# (its own, and one per entry written alone), a source upload's or batch's and a copy's.
+# Grouped by the `actor` column, the writer's subject with its kind's prefix
+# (`trust.actor_for`): the alias is `writer`.
 _AUDIT_WRITERS = f"""
 SELECT org, actor AS writer,
        toUnixTimestamp64Milli(now64(3)) - toUnixTimestamp64Milli(max(ts)) AS age_ms
 FROM loom.audit_log
 WHERE event_type IN ('memory.set', 'memory.bulk_set', 'memory.import', 'knowledge.upsert',
                      'knowledge.bulk_add', 'knowledge.source.worker.put',
-                     'knowledge.source.worker.put_batch')
+                     'knowledge.source.worker.put_batch', 'memory.copy_to',
+                     'memory.cross_promote')
   AND ts >= now64(3) - toIntervalSecond({{window:UInt32}})
   AND JSONExtractString(subject, 'writer_rule') = 'bot'
 GROUP BY org, actor
@@ -174,6 +222,59 @@ WHERE right(namespace, length($1)) = $1
 ORDER BY org, namespace, agent, block_key
 LIMIT {_READ_MAX}"""
 
+# The label sets that carry items. A label's items take part in its id, so the id alone
+# tells a row that carries them.
+_ITEM_LABEL_SETS = "SELECT DISTINCT label_set_id FROM loom.label_sets WHERE item_set_id != 0"
+# Whether a label set carries items, in the Postgres twin.
+_PG_ITEM_LABEL_SET = "SELECT 1 FROM loom.label_sets WHERE item_set_id != 0 LIMIT 1"
+
+# Whether a per-item read is held: each names a person who read and a document read.
+_ITEM_READS = "SELECT 1 FROM loom.run_reads WHERE kind = 'item' AND expires_at > now() LIMIT 1"
+# The same, in the Postgres twin.
+_PG_ITEM_READS = "SELECT 1 FROM loom.run_read_items LIMIT 1"
+
+# Whether a table whose rows carry a task or run line (`LINE_TABLES`, read in this order)
+# holds one with items: row metadata alone. No index holds `item_set_id`, so the read stops
+# at the first row with a line and otherwise scans the column. Any version counts, since
+# an older build would serve the text of each.
+_LINE_TABLES = tuple(sorted(LINE_TABLES))
+_TASK_LINE = "SELECT 1 FROM {table} WHERE item_set_id != 0 LIMIT 1"
+# The same for the tasks the Postgres twin holds, and for the events its outbox has not
+# sent yet, whose line is a key of the event's JSON text (`pg_task_outbox.encode`) until
+# it reaches loom.task_events. The text is matched, not cast to jsonb, which refuses the
+# escaped NUL a note may hold.
+_PG_TASK_LINES = (
+    "SELECT 1 FROM loom.tasks WHERE item_set_id <> 0 LIMIT 1",
+    """SELECT 1 FROM loom.task_outbox WHERE row ~ '"item_set_id": -?[1-9]' LIMIT 1""",
+)
+
+# An answer whose line the row does not take (kept for another identity than its
+# question's, or carrying items its question does not) leaves the question's own line on
+# the row and names its item set in the outcome; a quote in an answer's text is escaped in
+# the JSON, so only the key matches.
+_HELD_ANSWER = f'"{ANSWER_SET}":'
+# Whether a question or a question's event carries a line with items or readers, or a
+# question holds an answer whose line its row does not take: any version.
+_QUESTION_LINES = f"""
+SELECT (SELECT count() FROM loom.tasks
+        WHERE kind = 'question'
+          AND (item_set_id != 0 OR notEmpty(readers)
+               OR position(outcome, '{_HELD_ANSWER}') > 0))
+     + (SELECT count() FROM loom.task_events
+        WHERE inbox LIKE 'questions-%' AND (item_set_id != 0 OR notEmpty(readers))) AS n"""
+# The same for the questions the Postgres twin holds: a row with readers carries items.
+_PG_QUESTION_LINE = (
+    "SELECT 1 FROM loom.tasks WHERE kind = 'question' "
+    f"AND (item_set_id <> 0 OR strpos(outcome, '{_HELD_ANSWER}') > 0) LIMIT 1"
+)
+
+# The shadow rows of one labelled table by label set: row metadata alone.
+_SHADOW_ROWS_BY_SET = """
+SELECT label_set_id, count() AS n
+FROM {table}
+WHERE endsWith(namespace, {suffix:String})
+GROUP BY label_set_id"""
+
 
 def _names(names: Sequence[str], total: int = 0) -> str:
     """`names` joined, at most NAMES_SHOWN of them, then how many more of `total`, or of
@@ -207,6 +308,8 @@ def _recreate(bot: dict[str, Any]) -> str:
         parts.append("--require-audience")
     if int(bot.get("declares_derivation") or 0):
         parts.append("--declares-derivation")
+    if int(bot.get("isolates_contexts") or 0):
+        parts.append("--isolates-contexts")
     parts.append("--replace")
     return " ".join(parts)
 
@@ -217,11 +320,15 @@ def _registered_bots(query: Query) -> list[dict[str, Any]]:
     upgrade, else ClickHouse."""
     if not pg.enabled():
         return query(_REGISTERED_WRITERS, {})
-    rows = _doctor_pg_read(lambda conn: conn.fetch(_REGISTERED_WRITERS_PG))
+    return _pg_bots(_doctor_pg_read(lambda conn: conn.fetch(_REGISTERED_WRITERS_PG)))
+
+
+def _pg_bots(rows: Iterable[Any]) -> list[dict[str, Any]]:
+    """Registry rows read from Postgres, their JSON columns decoded."""
     out = [dict(r) for r in rows]
     for bot in out:
         for column in ("ns_roles", "claims"):
-            if isinstance(bot[column], str):  # a jsonb read without a codec
+            if isinstance(bot.get(column), str):  # a jsonb read without a codec
                 bot[column] = json.loads(bot[column])
     return out
 
@@ -240,8 +347,11 @@ def _target_line(target_schema: int) -> Line:
         PASS,
         f"rolling back to schema version {target_schema} from {current}; labels are read "
         f"from migration {LABEL_READER_MIGRATION} and written from {WRITE_LABELS_MIGRATION}, "
-        f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, and derived rows carry "
-        f"removals from {DERIVED_LABEL_MIGRATION}",
+        f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, derived rows carry "
+        f"removals from {DERIVED_LABEL_MIGRATION}, a label's per-item entries are checked "
+        f"from {PER_ITEM_LABEL_MIGRATION}, per-item reads are recorded from "
+        f"{PER_ITEM_MIGRATION}, and task and run board lines carry items from "
+        f"{LINE_PER_ITEM_MIGRATION}",
     )
 
 
@@ -415,6 +525,68 @@ def _derived_state_line(query: Query, heads: Callable[[], int] | None) -> Line:
     return ("rollback_derived_state", PASS, "no derived row carries removals")
 
 
+def _pg_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`sql` on the Postgres twin, where the label sets, the item reads and the bots live
+    under its authority."""
+
+    async def read(conn: Any) -> list[dict[str, Any]]:
+        return [dict(r) for r in await conn.fetch(sql)]
+
+    return _doctor_pg_read(read)
+
+
+def _per_item_rows(query: Query) -> int:
+    """The shadow rows whose label set carries items, both read on ClickHouse: an item set
+    no row names any more holds no rollback back."""
+    carrying = {set_ids.u64(int(r["label_set_id"])) for r in query(_ITEM_LABEL_SETS, {})}
+    rows = 0
+    if carrying:
+        for table in sorted(LABELLED_TABLES):
+            by_set = query(
+                _SHADOW_ROWS_BY_SET.replace("{table}", table), {"suffix": naming.SHADOW_SUFFIX}
+            )
+            rows += sum(
+                int(r["n"]) for r in by_set if set_ids.u64(int(r["label_set_id"])) in carrying
+            )
+    return rows
+
+
+def _per_item_line(query: Query, pg_query: Query | None, target_schema: int) -> Line:
+    """FAIL while a shadow row's label set carries items, for a target below
+    `PER_ITEM_WRITE_MIGRATION`: below `PER_ITEM_LABEL_MIGRATION` it serves such a row by
+    namespace alone, above it its writes over such a row drop the items. Under the
+    Postgres memory authority (`pg_query`) ClickHouse may not yet hold a row Postgres
+    committed, so the line FAILs while any label set carries items."""
+    try:
+        if pg_query is None:
+            rows = _per_item_rows(query)
+            found = f"{rows} shadow row(s) carry per-item entries" if rows else ""
+        elif pg_query(_PG_ITEM_LABEL_SET, {}):
+            found = "label sets carry per-item entries, and the rows that carry them"
+        else:
+            found = ""
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_per_item_rows", FAIL, f"could not read the per-item labels: {e}")
+    if not found:
+        return ("rollback_per_item_rows", PASS, "no row carries per-item entries")
+    if target_schema < PER_ITEM_LABEL_MIGRATION:
+        risk = (
+            f" an older build would serve by namespace alone; a build below migration "
+            f"{PER_ITEM_LABEL_MIGRATION} runs no item's check"
+        )
+    else:
+        risk = (
+            f"; an older build drops those entries when it writes over such a row: a build "
+            f"below migration {PER_ITEM_WRITE_MIGRATION} stores a revision, consolidation, "
+            "declassification or copy of it for every reader of its target"
+        )
+    return (
+        "rollback_per_item_rows",
+        FAIL,
+        f"{found}{risk}. Erase those rows first, or roll forward instead.",
+    )
+
+
 def _pg_thread_heads() -> int:
     from server.knowledge.store import pg_threads
 
@@ -428,6 +600,116 @@ def _reads(timeout_s: float) -> Query:
     )
 
 
+def _task_lines_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a task, a task event, a run, a run intent, a run board row or a run check
+    carries a line with items: a build below `LINE_PER_ITEM_MIGRATION` reads no line, so it
+    serves a kept line's text and a labelled one to every reader. Under the Postgres memory
+    authority (`pg_query`) its tasks and its outbox's unsent events are read as well, since
+    ClickHouse may not yet hold a row Postgres committed."""
+    try:
+        held = any(query(_TASK_LINE.format(table=t), {}) for t in _LINE_TABLES) or (
+            pg_query is not None and any(pg_query(sql, {}) for sql in _PG_TASK_LINES)
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_task_lines", FAIL, f"could not read the task lines: {e}")
+    if not held:
+        return ("rollback_task_lines", PASS, "no task or run line carries items")
+    return (
+        "rollback_task_lines",
+        FAIL,
+        "task or run lines carry per-item entries, and a build below migration "
+        f"{LINE_PER_ITEM_MIGRATION} serves their text to every reader of the inbox or run. "
+        "Erase those tasks and runs first, or roll forward instead.",
+    )
+
+
+def _question_lines_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a question or its event carries a line with items or readers, or a
+    question holds an answer whose line its row does not take: a build below
+    `QUESTION_READERS_MIGRATION` reads a question with no check of its line, readers or
+    answer, so it serves them to every reader of its inbox. Under the Postgres memory
+    authority (`pg_query`) the questions are read there as well."""
+    try:
+        rows = int(query(_QUESTION_LINES, {})[0]["n"])
+        held = rows > 0 or (pg_query is not None and bool(pg_query(_PG_QUESTION_LINE, {})))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_question_lines", FAIL, f"could not read the question lines: {e}")
+    if not held:
+        return ("rollback_question_lines", PASS, "no question carries items or readers")
+    return (
+        "rollback_question_lines",
+        FAIL,
+        "questions carry per-item entries or readers, and a build below migration "
+        f"{QUESTION_READERS_MIGRATION} serves them to every reader of their inbox. Erase "
+        "those questions first, or roll forward instead.",
+    )
+
+
+def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
+    """WARN while per-item reads are held. An older build's document purge leaves those of
+    a purged document, which ClickHouse drops once they expire; under the Postgres memory
+    authority (`pg_query`) that build neither erases nor sweeps any, so they stay until a
+    roll-forward or a manual delete."""
+    try:
+        held = pg_query(_PG_ITEM_READS, {}) if pg_query is not None else query(_ITEM_READS, {})
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_per_item_reads", WARN, f"could not read the per-item reads: {e}")
+    if not held:
+        return ("rollback_per_item_reads", PASS, "no per-item read is held")
+    if pg_query is None:
+        days = int(settings.run_reads_retention_days)
+        detail = (
+            f"per-item reads are held, and a build below migration {PER_ITEM_MIGRATION} "
+            "purges a document without deleting its item reads. Those it leaves keep the "
+            "people and document addresses they name until they expire, at most "
+            f"run_reads_retention_days ({days} days) after their last read."
+        )
+    else:
+        detail = (
+            "per-item reads are held in loom.run_read_items, which a build below migration "
+            f"{PER_ITEM_MIGRATION} never erases or expires: none of its erasure steps, org "
+            "deletion, document purge or retention sweep reads that table. They keep the "
+            "people and document addresses they name until the deployment rolls forward to "
+            f"migration {PER_ITEM_MIGRATION} or later; once no process of this build serves, "
+            "deleting every row of loom.run_read_items removes them."
+        )
+    return ("rollback_per_item_reads", WARN, detail)
+
+
+def _isolating_line(query: Query, pg_query: Query | None) -> Line:
+    """WARN while an active bot keeps contexts apart: the tokens this build mints for it
+    carry the flag, which an older build cannot read, so it refuses them until they
+    expire. Read from Postgres under its memory authority (`pg_query`), which holds the
+    bots there."""
+    try:
+        if pg_query is None:
+            bots = query(_ISOLATING_BOTS, {})
+        else:
+            bots = _pg_bots(pg_query(_PG_ISOLATING_BOTS, {}))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_isolating_bots", WARN, f"could not read the bots' context flag: {e}")
+    if not bots:
+        return ("rollback_isolating_bots", PASS, "no bot keeps contexts apart")
+    each = [
+        f"{b['name']}: `{_recreate(b)}`{_KEY_FILE if b.get('has_key') else ''}"
+        for b in bots[:NAMES_SHOWN]
+    ]
+    total = max(int(bots[0].get("total") or 0), len(bots))
+    more = total - len(each)
+    tail = f"; and {more} more (`loom bot list` names them)" if more > 0 else ""
+    return (
+        "rollback_isolating_bots",
+        WARN,
+        f"{total} bot(s) keep contexts apart; the tokens this build minted for them carry "
+        f"the flag, which a build below migration {PER_ITEM_MIGRATION} refuses (503 "
+        "bot_flags_pending) until they expire. On the older build, restart each one's jobs "
+        "so they mint new tokens from their proofs, which carry no flag, or re-create the "
+        "bot there with `loom bot create --replace`, which ends its earlier tokens. After "
+        "the roll-forward, where `loom bot list` no longer shows the flag, re-create it with "
+        f"the flag: {'; '.join(each)}{tail}",
+    )
+
+
 def rollback_checks(
     target_schema: int,
     *,
@@ -436,29 +718,47 @@ def rollback_checks(
     query: Query | None = None,
     bots: Bots | None = None,
     pg_heads: Callable[[], int] | None = None,
+    pg_query: Query | None = None,
 ) -> list[Line]:
     """The `rollback_*` doctor lines for a rollback to a build at `target_schema`. Each
-    statement is a decision read with sequential consistency; a line whose read fails
-    FAILs (the registered bots' WARN says it could not read them and lists none), so the
-    check never passes on an unread store. The bot writers', the labelled state's and the
-    derived rows' reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the
-    working-memory blocks' read on ClickHouse. `query`, `bots` and `pg_heads` (the Postgres
-    thread heads that carry removals) stand in for ClickHouse, the bot registry and
-    Postgres in tests."""
+    statement is a decision read with sequential consistency; a line whose read fails FAILs
+    (the registered bots', the per-item reads' and the context flag's WARNs say they could
+    not read them, and list none), so the check never passes on an unread store. The bot
+    writers', the labelled state's and the derived rows' reads wait up to
+    `doctor_rollback_scan_timeout_s` seconds, as does the working-memory blocks' read on
+    ClickHouse, the per-item rows' and reads', the task lines' and the question lines';
+    the registry's reads wait 10 seconds. `query`, `bots`, `pg_heads` (the Postgres thread
+    heads that carry removals) and `pg_query` (the label sets, the item reads, the bots
+    that keep contexts apart, the tasks and the unsent task events under the Postgres
+    authority) stand in for ClickHouse, the bot registry and Postgres in tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= DERIVED_LABEL_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= QUESTION_READERS_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
+    pg_read = (pg_query or _pg_rows) if pg.enabled() else None
     scan: Query = query or _reads(settings.doctor_rollback_scan_timeout_s)
+    registry: Query = query or _reads(10.0)
     with sequential_reads(), decision_reads():
         if target_schema < WRITE_LABELS_MIGRATION:
             lines += _writer_lines(scan, quiet_s=quiet_s, window_s=window_s)
-            registered = bots or (lambda: _registered_bots(query or _reads(10.0)))
+            registered = bots or (lambda: _registered_bots(registry))
             lines.append(_registered_line(registered))
         if target_schema < LABEL_READER_MIGRATION:
             lines.append(_label_state_line(scan))
         if target_schema < LABELLED_BLOCKS_MIGRATION:
             lines.append(_labelled_blocks_line(scan))
-        lines.append(_derived_state_line(scan, pg_heads))
+        if target_schema < DERIVED_LABEL_MIGRATION:
+            lines.append(_derived_state_line(scan, pg_heads))
+        if target_schema < PER_ITEM_WRITE_MIGRATION:
+            lines.append(_per_item_line(scan, pg_read, target_schema))
+        if target_schema < PER_ITEM_MIGRATION:
+            lines.append(_item_reads_line(scan, pg_read))
+            lines.append(_isolating_line(registry, pg_read))
+        if target_schema < LINE_PER_ITEM_MIGRATION:
+            lines.append(_task_lines_line(scan, pg_read))
+        # Below every target: a build that reads task lines serves a question whatever its
+        # readers, and an answer whose line its row does not take leaves none on a
+        # question asked with no line, so only the outcome's `answer_set` shows it.
+        lines.append(_question_lines_line(scan, pg_read))
     return lines

@@ -29,6 +29,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   read-only role whose checklist names each privilege to revoke.
 - [Register a Prometheus-compatible API for live reads](live-promql-registration.md),
   with enforced label matchers and range, step, point and series caps.
+- [Run mapped live operations](live-mapped-operations.md) that the source worker sends
+  to an upstream from a live profile, under each operation's own credential mode.
 
 ## Put Loom to work
 
@@ -41,6 +43,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Keep engineering docs in sync with code for coding agents](keep-docs-in-sync-with-code.md).
   Anchor Markdown docs to code symbols so commits flag stale sections automatically and
   agents see covering docs before editing.
+- [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
+  Which tool fits when internal engineering docs have to stay attached to the code
+  a software factory's coding agents read.
 - [Keep engineering decisions and ADRs in sync with code across coding agents](keep-decisions-and-adrs-in-sync-with-code.md).
   Record architecture decisions with reasoning, rejected alternatives, governing files and
   assumptions so every coding agent sees them before editing and catches drift.
@@ -88,6 +93,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Migrate an agent framework to Loom](migrate-agent-framework.md). Replace its read
   tools with the `context` toolset, import its memory stores, publish its reports, and
   write under labels, with the surface each step uses.
+- [Name and guard a mail source's mailboxes](mail-sources.md). Name the mailboxes a mail
+  source reads, see each one's verdict, and attest a mailbox the directory reports no type
+  for; a mailbox that is or was a person's is refused.
 - [Read Slack channels into a namespace](slack-channels.md). Create an internal app,
   invite it to named public channels, post the notice Loom writes, and add the source.
 - [Write links from a source's metadata](source-profiles.md). Turn metadata fields and
@@ -125,6 +133,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   Check on your own server that agents share, change, protect and export one decision.
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
+- [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
+  Self-hosting, symbol links, commit staleness, a shared code graph, team memory, and a solo local setup.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
   [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).

@@ -32,11 +32,20 @@ from server.cli.instance_import import merge_patterns
 from server.cli.instance_plan import NsDecision, TargetOrg, plan
 from server.core import org_quota
 from server.core.naming import new_mirror_name
+from server.core.schema.status import repo_migrations
 from server.identity.domain.instance_map import MapError, parse_map, quoted
 from server.memory.app.blacklist_guard import match_value
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 SOURCE = "dep-1"
+# The source an export of this build records on ClickHouse: its type, and the migrations
+# its store applied, which an import matches.
+AT_THIS_VERSION = {
+    "deployment_id": SOURCE,
+    "authority": "clickhouse",
+    "shape": "clickhouse",
+    "migrations": {"clickhouse": repo_migrations()},
+}
 EMPTY = TargetOrg({}, frozenset())
 # A source row's created_at as the bundle holds it; its landed row reads back naive UTC.
 AT = "2025-03-04T05:06:07Z"
@@ -288,6 +297,29 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         asyncio.run(cut_off())
     assert list(failed.iterdir()) == []
     assert discarded_in and discarded_in[0] is not threading.main_thread()
+
+
+def test_an_org_an_absorb_not_landed_brings_takes_no_import_until_it_lands() -> None:
+    """Each pass of that absorb deletes the org's rows on the target as its own copies, an
+    import's among them: the plan refuses the org under that name and names the absorb's
+    source, and lands it under another."""
+    rows = [_ns("acme", "team", "alice")]
+    absorbing = TargetOrg({}, frozenset(), absorbing=("d2", "http://team-b:8123/loom"))
+    dropped: dict[str, Any] = {"subjects": {"acme/alice": "drop"}}
+    p = _plan(rows, subjects={"alice"}, target=absorbing, rules=dropped)
+    assert p.problems == [
+        "acme: orgs.acme: an absorb begun on the target and not landed brings 'acme', from "
+        "deployment d2 (http://team-b:8123/loom), and each of its passes deletes that org's "
+        "rows there as its own copies: map this org to another name, or let that absorb land "
+        "first"
+    ]
+    renamed = _plan(
+        rows,
+        subjects={"alice"},
+        targets={"acme": absorbing, "acme-b": EMPTY},
+        rules={**dropped, "orgs": {"acme": "acme-b"}},
+    )
+    assert renamed.problems == [] and renamed.orgs == {"acme": "acme-b"}
 
 
 def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
@@ -592,7 +624,9 @@ async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(imp, "load_target", load_target)
     monkeypatch.setattr(imp, "check", check)
     monkeypatch.setattr(imp, "plan_lines", lambda *_: [])
-    bundle: Any = SimpleNamespace(manifest={"namespaces": {}}, arecords=lambda _: _aiter([]))
+    bundle: Any = SimpleNamespace(
+        manifest={"namespaces": {}, "source": AT_THIS_VERSION}, arecords=lambda _: _aiter([])
+    )
     await imp.plan_import(None, bundle, parse_map(None))
     assert planned_in and planned_in[0] is not threading.main_thread()
 
@@ -687,7 +721,9 @@ async def test_the_plan_reads_every_section_before_any_write() -> None:
         return {}, {}
 
     plan = SimpleNamespace(problems=[], digest="d1")
-    bundle = SimpleNamespace(manifest={"namespaces": {"a": ["n"]}}, arecords=arecords)
+    bundle = SimpleNamespace(
+        manifest={"namespaces": {"a": ["n"]}, "source": AT_THIS_VERSION}, arecords=arecords
+    )
     with pytest.MonkeyPatch.context() as mp:
         for name, fake in (("load_target", nothing), ("check", nothing)):
             mp.setattr(imp, name, fake)
@@ -1552,6 +1588,8 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         ddl("audit_log"),
         ddl("revoked_tokens"),
         ddl("scim_users"),
+        ddl("move_partitions"),
+        ddl("deployment_moves"),
     )
     await ch.execute(
         "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('Mallory', now() + 3600), "
@@ -1598,10 +1636,22 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
             yield r
 
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
+    # An absorb from d2 not landed claims u, and one from d3 that landed claimed t.
+    await ch.execute(
+        "INSERT INTO loom.move_partitions (move_id, table_name, partition_id, source_parts) "
+        """VALUES ('absorb:d2:u', '', 'claim', '["u"]'), ('absorb:d3:t', '', 'claim', '["t"]')"""
+    )
+    await ch.execute(
+        "INSERT INTO loom.deployment_moves (move_id, role, source, state) VALUES "
+        "('absorb:d2:u', 'target', 'http://team-b:8123/loom', 'copying'), "
+        "('absorb:d3:t', 'target', 'http://team-c:8123/loom', 'moved')"
+    )
     targets, _ = await imp.load_target(ch, ["t", "u"])
     assert targets["t"].subjects == {"alice", "dave", "eve@x"}
     assert targets["u"].subjects == {"zed", "yan"}
     assert targets["t"].revoked == {"cy"} and targets["u"].revoked == frozenset()
+    assert targets["t"].absorbing is None
+    assert targets["u"].absorbing == ("d2", "http://team-b:8123/loom")
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1615,7 +1665,15 @@ async def test_the_target_rows_carry_the_join_policy_a_resume_narrows(
     from server.identity.domain.join_policy import OPEN, effective_join_policy
     from tests.unit.clickhouse_local import KeptCH
 
-    tables = ("namespaces", "namespace_grants", "audit_log", "revoked_tokens", "scim_users")
+    tables = (
+        "namespaces",
+        "namespace_grants",
+        "audit_log",
+        "revoked_tokens",
+        "scim_users",
+        "move_partitions",
+        "deployment_moves",
+    )
     ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
     await ch.execute(
         "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, visibility, "
@@ -1827,8 +1885,8 @@ async def test_the_export_refuses_before_it_writes(
     async def no_writers(*_: Any) -> Any:
         return set()
 
-    async def no_users(*_: Any) -> Any:
-        return set(), set()
+    async def no_memories(*_: Any) -> Any:  # no user, no actor, no shadow row left out
+        return set(), set(), []
 
     async def nothing(*_: Any) -> Any:
         return []
@@ -1839,7 +1897,7 @@ async def test_the_export_refuses_before_it_writes(
 
     for name, fake in (
         ("_identity_sections", no_writers),
-        ("_memories", no_users),
+        ("_memories", no_memories),
         ("_documents", nothing),
         ("_deletion_refusals", nothing),
         ("revocations", nothing),
@@ -1988,6 +2046,8 @@ def _shadow_export(
         ddl("documents"),
         ddl("knowledge_sources"),
         ddl("memory_refusals"),
+        # Where the export reads which of a shadow's label sets carry no items.
+        ddl("label_sets"),
         # What the refusal of a deletion a legal hold kept back, or of a copy a person
         # erasure left unjudged, reads.
         *(ddl(t) for t in ("document_removals", "erasure_hold_waits", "speaker_outside_rows")),
@@ -2034,12 +2094,16 @@ def _shadow_export(
     async def left(*_: Any) -> Any:
         return {"code_repos": [], "knowledge_sources": [], "rows": []}
 
+    async def applied(*_: Any) -> Any:
+        return {"clickhouse": repo_migrations()}
+
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     for name, fake in (
         ("_identity_sections", no_identity),
         ("_deletion_refusals", no_refusals),
         ("revocations", nothing),
         ("_left_behind", left),
+        ("_migrations", applied),
     ):
         monkeypatch.setattr(exp, name, fake)
     return Local(), sent
@@ -2351,7 +2415,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     # A column of each kind's rows, its value in a live row and in a deleted one (none
     # for ontology entries, operands and relation links, which have no deleted state; for
     # document rules, a row back at the defaults). An entity type's row is live while the
-    # memory row that gave it is.
+    # memory row that gave it is, and counts when it gives a type.
     held, gone = (f"toUUID('00000000-0000-0000-0000-00000000000{n}')" for n in (1, 2))
     marks = {
         "tasks": ("is_deleted", "0", "1"),
@@ -2381,6 +2445,11 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         ),
         "document_rules": ("document_repo", "'r'", "''"),
         "declared_links": ("asserter, removed", "'person:a', 0", "'person:a', 1"),
+        "answer_labels": (
+            "answered_at, kind, labeler_kind, label",
+            "now64(3), 'label', 'person', 'wrong'",
+            "now64(3), 'label', 'person', 'retracted'",
+        ),
         "context_offloads": (
             "expires_at, tombstoned_at",
             "now() + 3600, NULL",
@@ -2411,7 +2480,10 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         extra, more = {
             # A task's key is its inbox, not its namespace.
             "tasks": (", inbox", "'{ns}'"),
-            "entity_types": (", agent, user_id, session_id, memory_key", "'a', 'u', 's', 'k{ns}'"),
+            "entity_types": (
+                ", agent, user_id, session_id, memory_key, entity_type",
+                "'a', 'u', 's', 'k{ns}', 'team'",
+            ),
         }.get(kind, ("", ""))
         # Where a count reads the newest version, the deleted row's older live version
         # lands first, in a part of its own that no merge folds: read without FINAL, the
@@ -2424,6 +2496,12 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
             first = _insert_marks(name, cols, [("gone", live)], more, 1 if version else None)
             setup += [f"SYSTEM STOP MERGES {name}", first]
         setup.append(_insert_marks(name, cols, rows, more, 2 if version else None))
+    # A clear (type '') of a live value gives no type: not counted.
+    setup.append(
+        "INSERT INTO loom.entity_type_rows (org, namespace, memory_id, agent, user_id, "
+        f"session_id, memory_key, entity, entity_type) VALUES ('o', 'n', {held}, 'a', 'u', "
+        "'s', 'kn', 'acme', '')"
+    )
 
     def got(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
         return [(r["kind"], r["namespace"], r["n"]) for r in left[str(only)]["rows"]]
@@ -2513,6 +2591,55 @@ async def test_the_export_counts_the_entity_pairs_it_leaves_behind() -> None:
         ("entity_address_decisions", "n", 1),
         ("entity_suggestions", "n", 2),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_export_counts_the_answer_labels_it_leaves_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No bundle section carries `loom.answer_feedback`, so the manifest counts each
+    namespace's labels a person or automation gave, by each labeler's newest version: never
+    the answer's own record, the online judge's row, a retracted label, or one that no read
+    serves, past its row's retention or past the live setting, lowered since."""
+    from server.cli import instance_export as exp
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "answer_feedback_retention_days", 30)
+
+    def insert(rows: list[tuple[str, str, str, str, int, int, str]], version: int) -> str:
+        values = ", ".join(
+            f"(now64(3) - INTERVAL {age} DAY, 'o', '{ns}', 'r', '{kind}', '{labeler}', "
+            f"'{labeler_kind}', '{label}', {keep}, {version})"
+            for ns in ("n", "other")
+            for kind, labeler, labeler_kind, label, age, keep, _ in rows
+        )
+        return (
+            "INSERT INTO loom.answer_feedback (answered_at, org, namespace, run_id, kind, "
+            f"labeler, labeler_kind, label, retention_days, version) VALUES {values}"
+        )
+
+    # (kind, labeler, labeler kind, label, age in days, the row's retention, why). Two
+    # parts, unmerged: a label's older version is still stored beside its newest.
+    first = [
+        ("answer", "", "", "", 0, 365, "the answer's record"),
+        ("label", "person:a", "person", "wrong", 0, 365, "counted"),
+        ("label", "bot:ci", "automation", "correct", 0, 365, "counted"),
+        ("judge", "judge:fp", "judge", "wrong", 0, 365, "the online judge's"),
+        ("label", "person:b", "person", "unsure", 0, 365, "retracted since"),
+        ("label", "person:c", "person", "retracted", 0, 365, "retracted"),
+        ("label", "person:d", "person", "wrong", 20, 10, "past its row's retention"),
+        ("label", "person:e", "person", "wrong", 40, 365, "past the live setting"),
+    ]
+    then = [("label", "person:b", "person", "retracted", 0, 365, "")]
+    setup = _left_behind_tables() + ["SYSTEM STOP MERGES loom.answer_feedback"]
+    setup += [insert(first, 1), insert(then, 2)]
+
+    async def counted(only: dict[str, list[str]] | None) -> list[tuple[str, int]]:
+        left = await exp._left_behind(_Counting(*setup), ["o"], only)
+        return [(r["namespace"], r["n"]) for r in left["rows"] if r["kind"] == "answer_labels"]
+
+    assert await counted(None) == [("n", 2), ("other", 2)]
+    assert await counted({"o": ["n"]}) == [("n", 2)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -2611,7 +2738,9 @@ _GROUPED = {
     "tracker_sources",
     "model_calls_off",
     "org_retention",
+    "outbound_screen",
     "directory_erasures",
+    "address_history",
 }
 
 
@@ -2621,15 +2750,17 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
     nobody decided it since its last ask, a rejected one never; an inbox counts under its
     owner's namespace while it is not deleted; a stewardship target counts while its newest
     assignment names a review interval, the namespace's own while it names a steward; a
-    composite read counts once while a version of it serves or waits for approval; a
-    tracker source, the model-call switch, the default retention and an address kept out of
-    the org's directory count with the org's own settings (namespace '') while the source
-    is active, the switch off, the retention set and the address erased; a skill counts
-    while its acts hold a revision that is not void; a closed correction counts while its
-    plan waits for review or was applied in part; a page's link counts when its writer named
-    it in a field, not in the text's frontmatter; an item's link counts when an agent or a
-    person asserted it, not a source's rule; an offload counts until it expires, and a
-    search page never; a session's chunk and a long value's count apart while live."""
+    composite read counts once while a version of it serves or waits for approval; a tracker
+    source, the model-call switch, the default retention, an outbound screen term or
+    detector action and an address kept out of the org's directory count with the org's own
+    settings (namespace '') while the source is active, the switch off, the retention set,
+    the term or action not removed and the address erased, and so does an address that was a
+    person's, once whichever stores saw it; a skill counts while its acts hold a revision
+    that is not void; a closed correction counts while its plan waits for review or was
+    applied in part; a page's link counts when its writer named it in a field, not in the
+    text's frontmatter; an item's link counts when an agent or a person asserted it, not a
+    source's rule; an offload counts until it expires, and a search page never; a session's
+    chunk and a long value's count apart while live."""
     from server.cli import instance_export as exp
 
     def ago(minutes: int) -> str:
@@ -2706,12 +2837,32 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         "INSERT INTO loom.org_retention (org, retention_days, version) VALUES ('o', 0, 1), "
         "('o', 30, 2), ('p', 30, 1)"
     )
+    # o's term t1 and the action of its email detector count together. t2 was removed after
+    # it was live, and its live version is in a part of its own that no merge folds: read
+    # without FINAL, the count would take it. p is another org.
+    screen = (
+        "INSERT INTO loom.content_screen_terms (org, term_id, term, action, removed, version) "
+        "VALUES "
+    )
+    setup += [
+        "SYSTEM STOP MERGES loom.content_screen_terms",
+        screen + "('o', 't2', 'osprey', 'redact', 0, 1)",
+        screen + "('o', 't1', 'falcon', 'block', 0, 1), ('o', 't2', 'osprey', 'redact', 1, 2), "
+        "('o', 'detector:email', '', 'block', 0, 1), ('p', 't1', 'falcon', 'block', 0, 1)",
+    ]
     # o's erasure keeps h1 out of its directory, at the top version over the turn's row;
     # h2 is listed and h3 was removed; p is another org.
     setup.append(
         "INSERT INTO loom.org_identity_people (org, address_sha256, state, version) VALUES "
         "('o', 'h1', 'active', 1), ('o', 'h1', 'erased', 18446744073709551615), "
         "('o', 'h2', 'active', 1), ('o', 'h3', 'removed', 1), ('p', 'h1', 'erased', 1)"
+    )
+    # o's h1 was a user's address and an alias, h2 an alias; p is another org, and org ''
+    # holds the cell's own users' addresses.
+    setup.append(
+        "INSERT INTO loom.person_address_history (org, address_sha256, source, version) "
+        "VALUES ('o', 'h1', 'provisioning', 1), ('o', 'h1', 'alias', 1), "
+        "('o', 'h2', 'alias', 1), ('p', 'h1', 'alias', 1), ('', 'h3', 'provisioning', 1)"
     )
     setup.append(
         "INSERT INTO loom.corrections (org, namespace, correction_id, version, state, "
@@ -2764,6 +2915,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         return [(r["kind"], r["namespace"], r["n"]) for r in left["rows"]]
 
     assert await counted(None) == [
+        ("address_history", "", 2),
         ("change_requests", "n", 2),
         ("change_requests", "other", 2),
         ("composite_reads", "n", 1),
@@ -2776,6 +2928,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("long_value_chunks", "n", 1),
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
+        ("outbound_screen", "", 2),
         ("skills", "n", 1),
         ("skills", "other", 1),
         ("stewards", "n", 2),
@@ -2787,6 +2940,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("verbatim_chunks", "n", 1),
     ]
     assert await counted({"o": ["n"]}) == [
+        ("address_history", "", 2),
         ("change_requests", "n", 2),
         ("composite_reads", "n", 1),
         ("context_offloads", "n", 1),
@@ -2797,6 +2951,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("long_value_chunks", "n", 1),
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
+        ("outbound_screen", "", 2),
         ("skills", "n", 1),
         ("stewards", "n", 2),
         ("suites", "n", 2),
@@ -2906,6 +3061,9 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
         "namespaces to export,"
     ), text
     assert "export each once those have run" in text, text
+    # An export can cover several orgs: each holds command names the refused one's org.
+    assert "`loom holds list --org <org> --namespace <ns> --include-released`" in text, text
+    assert "`loom holds show <hold> --org <org> --namespace <ns> --waiting`" in text, text
     assert "has judged, in 2 of the 40 namespaces to export," in text, text
     assert "export each once an admin" in text, text
     assert (
@@ -3451,7 +3609,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
 
     plan = SimpleNamespace(problems=[], digest="d1")
     # The orgs the plan reads are the manifest's namespaces', whatever its orgs list says.
-    manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}}
+    manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}, "source": AT_THIS_VERSION}
     opened = SimpleNamespace(manifest=manifest, arecords=lambda _: _aiter([]))
     monkeypatch.setattr(Bundle, "open", lambda _: opened)
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
@@ -3462,7 +3620,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
     monkeypatch.setattr(imp, "plan_lines", lambda *_: ["plan d1"])
     stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
-    assert instance._cmd_import(stale) == 2 and accepted == []  # `apply` would raise
+    assert instance.cmd_import(stale) == 2 and accepted == []  # `apply` would raise
     assert loaded == [["a", "b"]]
     # Outside the run the value is refused as too long to check, without the regex run.
     assert asyncio.run(blacklist_guard.find_match(org="t", namespace="n", value=over))
@@ -3470,7 +3628,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     assert said.out == "plan d1\n" and "--expect-plan 'd0' is not this plan (d1)" in said.err
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
-        instance._cmd_import(args)
+        instance.cmd_import(args)
 
 
 def test_the_import_command_names_the_bundle_whose_record_it_refuses(
@@ -3492,7 +3650,7 @@ def test_the_import_command_names_the_bundle_whose_record_it_refuses(
     args = argparse.Namespace(bundle="b", map=None, dry_run=True, expect_plan="")
     said = "^b: section 'memories' holds a record that is not a JSON object$"
     with pytest.raises(SystemExit, match=said):
-        instance._cmd_import(args)
+        instance.cmd_import(args)
 
 
 def test_the_import_command_names_the_bundle_it_could_not_open(tmp_path: Path) -> None:
@@ -3503,7 +3661,7 @@ def test_the_import_command_names_the_bundle_it_could_not_open(tmp_path: Path) -
     args = argparse.Namespace(bundle=tmp_path, map=None, dry_run=True, expect_plan="")
     said = f"^{re.escape(str(tmp_path))}: the bundle has no manifest.json: "
     with pytest.raises(SystemExit, match=said):
-        instance._cmd_import(args)
+        instance.cmd_import(args)
 
 
 async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_plan(
@@ -3829,14 +3987,26 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
     lands and the second is counted as present, as a key both hold would be. An address
     the target's owners write while the run goes on is read just before its write. A
     document committed with its publication owed counts as written, and the run goes on.
-    Each write carries its document's writer kind, '' for one from a build before it."""
+    Each write carries its document's writer kind, '' for one from a build before it, and
+    the quoted sections its row stores, None for a row that stores none."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
+    from server.core.hashing import sha256_text
     from server.core.pg_lease import PublicationPending
     from server.knowledge.app import writes
+    from server.knowledge.domain import unfurl
 
+    quoted = unfurl.Sections(
+        item_sha256="b" * 64,
+        content_sha256=sha256_text("notes"),
+        sections=(
+            unfurl.Section(
+                "https://wiki.example/p", datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), 2, 5
+            ),
+        ),
+    )
     w = BundleWriter(tmp_path / "b")
     with w.section("documents") as sink:
         for ns, uri in (
@@ -3845,10 +4015,14 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
             ("notes", "own.md"),
             ("notes", "new.md"),
         ):
-            kind = {"author_kind": "agent"} if uri == "new.md" else {}
-            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns} | kind)
+            extra = (
+                {"author_kind": "agent", "unfurl_json": quoted.json(row_sha256="c" * 64)}
+                if uri == "new.md"
+                else {}
+            )
+            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns} | extra)
     _finish(w, {"source": {"deployment_id": SOURCE}})
-    landed: list[tuple[str, str | None]] = []
+    landed: list[tuple[str, str | None, unfurl.Sections | None]] = []
     counted: list[str] = []
 
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
@@ -3859,12 +4033,13 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         *,
         review_route: str = "",
         hidden: Any = None,
+        unfurled: Any = unfurl.CARRY,
         rewrite: bool = False,
         author_kind: str | None = None,
     ) -> None:
         # a stored text: screened under its source's policy, masked where it refuses
         assert review_route == "instance.import" and rewrite
-        landed.append((body.content, author_kind))
+        landed.append((body.content, author_kind, unfurled))
         if body.source_uri == "runbook.md":
             raise PublicationPending()  # committed; the worker publishes it
 
@@ -3881,7 +4056,7 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         count=lambda d, what, n=1: counted.append(what),
     )
     await imp._documents(run)
-    assert landed == [("notes", ""), ("notes", "agent")]
+    assert landed == [("notes", "", None), ("notes", "agent", quoted)]
     assert counted == ["documents", "documents_present", "documents_present", "documents"]
 
 
@@ -5172,6 +5347,7 @@ async def test_a_document_a_required_suite_holds_is_counted_and_the_import_goes_
         *,
         review_route: str = "",
         hidden: Any = None,
+        unfurled: Any = None,
         rewrite: bool = False,
         author_kind: str | None = None,
     ) -> None:
@@ -5224,6 +5400,7 @@ async def test_a_live_sources_schema_card_is_left_out_and_counted(
         *,
         review_route: str = "",
         hidden: Any = None,
+        unfurled: Any = None,
         rewrite: bool = False,
         author_kind: str | None = None,
     ) -> None:
@@ -5273,6 +5450,7 @@ async def test_a_held_document_leaves_its_address_to_a_later_copy(
         *,
         review_route: str = "",
         hidden: Any = None,
+        unfurled: Any = None,
         rewrite: bool = False,
         author_kind: str | None = None,
     ) -> None:

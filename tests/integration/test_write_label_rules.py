@@ -41,7 +41,7 @@ import pytest_asyncio
 
 from server.auth import machines, namespace_labels
 from server.auth.namespace_labels import NamespaceLabelFacts
-from server.core import ch, label_scope, pg
+from server.core import ch, instances, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationPendingError
 from server.erasure.store import census, steps_labels, steps_ledgers
@@ -55,14 +55,20 @@ from server.observability import run_context
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration.label_world import labelled_reads as labelled_reads
 
 pytestmark = pytest.mark.asyncio
 
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
 P1 = principal_of(Claims("p1", token_id="jti-p1", person="p1"))
+# Read as storing no content: a content write's per-item outcome has its own cases
+# (`tests/unit/test_per_item_write.py`).
 EXPERIMENTAL = SimpleNamespace(
-    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+    name="knowledge.upsert",
+    maturity="experimental",
+    input_model=KnowledgeUpsertInput,
+    stores_content=False,
 )
 
 
@@ -206,6 +212,26 @@ async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) 
     assert [r["run_key"] for r in reads] == ["run:x1"]
 
 
+async def test_a_user_erasure_leaves_a_writer_identitys_kept_entry(client: Any) -> None:
+    """A user spelled like a writer identity (`bot:<family>`) loses its plain entry, never
+    the kept entry of that writer identity, which a person's kept entry would match."""
+    org = unique_org("labels")
+    for set_id, entries in (
+        (1, ["user:bot:sa:b"]),
+        (2, ["r1#0", "user:bot:sa:b#kept"]),
+        (3, ["user:p1#kept"]),
+    ):
+        await label_sets.insert_set(org, "c~derived", set_id, entries, actor="sa:x", held=None)
+    assert await steps_labels.delete_label_sets_by_user(org, ["bot:sa:b"]) == 1
+    assert await steps_labels.delete_label_sets_by_user(org, ["p1"]) == 1
+    rows = await client.query_all(
+        "SELECT label_set_id FROM loom.label_sets FINAL WHERE org = {org:String}"
+        " ORDER BY label_set_id",
+        {"org": org},
+    )
+    assert [r["label_set_id"] for r in rows] == [2]
+
+
 # --- Through the ops --------------------------------------------------------------------
 
 NS, KEY, DOC = "notes", "meeting_hours", "people/p1.md"
@@ -216,18 +242,19 @@ HANDLE = "Pat"  # a person whose login handle has capitals
 
 
 @pytest_asyncio.fixture
-async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
+async def served(
+    monkeypatch: pytest.MonkeyPatch, labelled_reads: None
+) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The real operations, gates, handlers and label scope over HTTP and MCP, on a server
     that requires a token and trusts `gateway`, in this process, beside this process's
     ClickHouse client; every replica runs this build."""
     if pg.enabled():
         pytest.skip("the cases read the stored rows from ClickHouse")
-    from fastapi import FastAPI
-
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
@@ -240,17 +267,13 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "trusted_callers", GATEWAY)
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     monkeypatch.setattr(run_reads, "gate", gate)
-    # The loader boot installs, with the memory plane's writer rules; put back after.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     async with _in_process.stores() as store:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
@@ -258,7 +281,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
             transport=transport, base_url="http://test", timeout=60.0
         ) as http:
             yield store, http
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     set_current_auth(None)
 
@@ -426,6 +449,8 @@ async def test_a_bots_memory_for_one_person_is_that_persons_row(
         assert await _memory(w, w.gateway, body={"audience": "user:p1"}, **for_p1), bound
         assert not await _memory(w, w.x), bound
         assert not await _memory(w, w.y), bound
+        # A person entry is held by whom the request reads as, never by a role.
+        assert not await _memory(w, w.admin), bound
         everyone = {"namespace": NS, "agent": "a", "user_id": "*"}
         listed = await w.ok(w.y, "memory.list", everyone)
         assert KEY not in {e["memory_key"] for e in listed["entries"]}, bound
@@ -451,6 +476,7 @@ async def test_a_bots_document_for_one_person_is_read_by_that_bot_for_the_person
         assert not await _document(w, w.x, audience="user:p2"), bound
         assert not await _document(w, w.y), bound
         assert not await _document(w, w.y, audience="user:p1"), bound
+        assert not await _document(w, w.admin), bound
 
 
 async def test_a_persons_rows_go_with_a_user_erasure_under_their_handle(world: World) -> None:

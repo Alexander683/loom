@@ -237,9 +237,11 @@ def test_the_agent_runs_step_drops_the_runs_claims_too() -> None:
     assert "namespace IN {ns:Array(String)}" in ch.commands[0][0]
     assert ch.commands[0][1] == {"org": "o", "ns": ["a"]}
     ch = _StubCH()
-    asyncio.run(ledger_steps.delete_agent_runs_by_user("o", "alice", ch=ch))
-    assert _tables(ch) == ["loom.agent_run_claims", "loom.agent_runs"]
-    assert all("user_id = {uid:String}" in sql for sql, _ in ch.commands)
+    asyncio.run(ledger_steps.delete_agent_runs_by_user("o", "alice", ["alice"], ch=ch))
+    assert _tables(ch) == ["loom.agent_run_claims", "loom.agent_runs", "loom.agent_runs"]
+    *deletes, (scrub, params) = ch.commands
+    assert all("user_id = {uid:String}" in sql for sql, _ in deletes)
+    assert predicates.KEPT_LINE in scrub and params["spellings"] == ["alice"]
 
 
 def test_under_postgres_the_agent_runs_step_sends_keeper_no_delete(
@@ -250,8 +252,8 @@ def test_under_postgres_the_agent_runs_step_sends_keeper_no_delete(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ch = _StubCH(count=3)
     assert asyncio.run(ledger_steps.delete_agent_runs_by_namespace("o", ["a", "b"], ch=ch)) == 3
-    asyncio.run(ledger_steps.delete_agent_runs_by_user("o", "alice", ch=ch))
-    assert _tables(ch) == ["loom.agent_runs", "loom.agent_runs"]
+    asyncio.run(ledger_steps.delete_agent_runs_by_user("o", "alice", ["alice"], ch=ch))
+    assert _tables(ch) == ["loom.agent_runs", "loom.agent_runs", "loom.agent_runs"]
 
 
 def test_the_postgres_run_claims_step_deletes_the_scopes_claims_and_marks_itself(
@@ -756,11 +758,13 @@ def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it(
 
 
 @pytest.mark.parametrize("prefix", ["", "pg_"])
-def test_a_users_or_a_sessions_run_reads_step_moves_the_orgs_watermark_of_recorded_reads(
+def test_every_run_reads_step_moves_the_orgs_watermark_of_recorded_reads(
     monkeypatch: pytest.MonkeyPatch, prefix: str
 ) -> None:
     """A process remembers the reads it recorded, so it would skip a read whose row the
-    step deleted: each step moves the org's watermark, even when the delete found no row."""
+    step deleted: each step moves the org's watermark, even when the delete found no row.
+    A namespace's step does too: a read after its new incarnation stores a row this step
+    deletes, and a mirror or a shadow has no incarnation."""
     from server.core import grant_cache
     from server.memory.domain.run_reads import ERASED_KIND
 
@@ -777,12 +781,18 @@ def test_a_users_or_a_sessions_run_reads_step_moves_the_orgs_watermark_of_record
 
     monkeypatch.setattr(grant_cache, "changed", changed)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
-    for name in ("delete_run_reads_by_user", "delete_run_reads_by_session"):
-        monkeypatch.setattr(ledger_steps, name, none)
-        monkeypatch.setattr(steps_pg, f"delete_pg_{name.removeprefix('delete_')}", none)
+    for by in ("user", "session", "namespace"):
+        monkeypatch.setattr(ledger_steps, f"delete_run_reads_by_{by}", none)
+        monkeypatch.setattr(steps_pg, f"delete_pg_run_reads_by_{by}", none)
+    monkeypatch.setattr(steps_pg, "delete_pg_run_read_items_by_namespace", none)
     step = f"{prefix}run_reads.delete"
     by_user = dict(saga_steps._LATE_STEPS_USER)[step]
     by_session = dict(saga_steps.SESSION_STEPS)[step]
+    by_namespace = dict(saga_steps._LATE_STEPS_NS)
     asyncio.run(by_user("o", "alice"))
     asyncio.run(by_session("o", "team", "s1"))
-    assert moved == [("o", ERASED_KIND), ("o", ERASED_KIND)]
+    asyncio.run(by_namespace[step]("o", "team"))
+    assert moved == [("o", ERASED_KIND)] * 3
+    if prefix:
+        asyncio.run(by_namespace["pg_run_read_items.delete"]("o", ["team", "mirror"]))
+        assert moved == [("o", ERASED_KIND)] * 4

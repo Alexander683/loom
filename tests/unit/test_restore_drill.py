@@ -30,11 +30,10 @@ from server.core.backup_groups import GROUPS, LITE, RECOVERY_TIME, backup_path
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import preflight
 from server.core.schema.journal import migration_number
-from server.core.vectors.index import budget, build, methods
+from server.core.vectors.index import budget, build, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
-from server.knowledge.store import vector_centroids
 from server.observability import otel_probes
 from server.settings import settings
 from server.workers import pass_context
@@ -702,13 +701,13 @@ class _Store:
     def __init__(self, *, estimate: int = 10, load_error: Exception | None = None) -> None:
         self.estimate, self.load_error = estimate, load_error
 
-    async def sample(self, org: str, namespace: str, *, model: str, vectors: int) -> list[str]:
-        return ["key-1"]
+    async def stored_key(self, org: str, namespace: str, *, model: str) -> str:
+        return "key-1"
 
-    async def load_probe(self, org: str, namespace: str, **_: Any) -> str:
+    async def warm(self, org: str, namespace: str, **_: Any) -> dict[str, float]:
         if self.load_error is not None:
             raise self.load_error
-        return ""
+        return {}
 
     async def parts(self, org: str, namespace: str, *, model: str) -> dict[str, int]:
         return {"estimate": self.estimate}
@@ -1012,7 +1011,7 @@ def test_the_drills_reconcile_ends_each_restored_connection_asking_no_provider(
     monkeypatch.setattr(restore, "_record_restore", nothing)
     # Under the authority: the steps before the cleanup, and the legal holds' after it,
     # whose refusal ends the run there.
-    monkeypatch.setattr(restore, "_listed", AsyncMock(return_value=([], [], [], 0)))
+    monkeypatch.setattr(restore, "_listed", AsyncMock(return_value=([], [], [], [], 0)))
     monkeypatch.setattr(restore, "_print_republication", nothing)
     monkeypatch.setattr(restore, "_code_repos_mirror", nothing)
     monkeypatch.setattr(restore, "_access_heads", nothing)

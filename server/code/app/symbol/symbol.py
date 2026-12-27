@@ -51,7 +51,10 @@ from server.code.app.spans import (
     start_stage_wall,
 )
 from server.code.app.symbol.edit_calls import edit_calls, merge_calls
-from server.code.app.symbol.edit_lessons import attach_verified_caller_lessons
+from server.code.app.symbol.edit_lessons import (
+    attach_current_lessons,
+    attach_verified_caller_lessons,
+)
 from server.code.app.symbol.edit_reads import read_sources_for_definitions
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.hierarchy import _symbol_hierarchy
@@ -61,6 +64,7 @@ from server.code.app.symbol.neighbours import (
     _soft,
     documented_in_for,
 )
+from server.code.app.symbol.numbered import numbered_bundle, numbered_sources, numbered_unit
 from server.code.app.symbol.outline import _container_skeleton, _is_large_container, sent_unit
 from server.code.app.symbol.resolve import (
     _indexed_commit,
@@ -335,15 +339,23 @@ class _SymbolLegs:
                 related_test_names=related_test_names,
             )
         )
-        self.documented_in = asyncio.ensure_future(
-            _staged("symbol.documented_in", _soft(documented_in_for(repo, org, ns, rows), []))
+        self.documented_in = (
+            asyncio.ensure_future(
+                _staged("symbol.documented_in", _soft(documented_in_for(repo, org, ns, rows), []))
+            )
+            if input.include_relationships
+            else None
         )
         self.block = asyncio.ensure_future(
             _staged("symbol.block", _symbol_neighbours(repo, org, ns, rows, input))
         )
         # a type's supertypes / subtypes (inherits edges); {} for functions
-        self.hierarchy = asyncio.ensure_future(
-            _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
+        self.hierarchy = (
+            asyncio.ensure_future(
+                _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
+            )
+            if input.include_relationships
+            else None
         )
         # where the first definition, a function, is registered; an edit read's when the name
         # resolved to one declaration, as its calls
@@ -365,7 +377,7 @@ class _SymbolLegs:
                     )
                 )
             )
-            if not for_edit or _uses_brief.one_declaration(head)
+            if input.include_relationships and (not for_edit or _uses_brief.one_declaration(head))
             else None
         )
 
@@ -477,15 +489,11 @@ async def _symbol_bodies(
     return list(await asyncio.gather(*(one(r) for r in head)))
 
 
-def _unit_with_body(
-    r: dict[str, Any], body: tuple[str, list[dict[str, Any]], str, str], hashes: dict[str, str]
-) -> Any:
+def _unit_with_body(r: dict[str, Any], body: tuple[str, list[dict[str, Any]], str, str]) -> Any:
     from server.code.domain.units import unit_from_symbol
 
     text, outline, next_step, granularity = body
     u = unit_from_symbol(r, body=text)
-    if r.get("tier") != OVERLAY_TIER:  # its id can be that of an indexed body
-        u.body_hash = hashes.get(str(r.get("symbol_id") or ""), "")
     if granularity == "skeleton":
         u.outline = outline
         u.granularity = "skeleton"
@@ -912,6 +920,7 @@ def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
     require_code_intel()
     local = input.source_mode == "local_read"
+    numbered = input.source_mode == "numbered"
     if local:
         if input.names or input.diff:
             raise ValidationError("local_read needs a single edit or a flow")
@@ -929,7 +938,7 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
         raise ValidationError("code.edit_context requires a name or literal clues")
     # File validation and packing can still change the cost or refuse the answer.
     pending: dict[str, Any] | None = (
-        {} if (local or input.token_budget) and not input.names else None
+        {} if (local or numbered or input.token_budget) and not input.names else None
     )
     if input.at_commit:
         answer = await _edit_context_at_commit(input, pending)
@@ -938,19 +947,27 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     else:
         answer = await _single_edit_context(input, pending)
     if pending is not None:
-        from server.code.app.symbol.edit_budget import local_read, pack_edit
+        from server.code.app.symbol.edit_budget import _price, local_read, pack_edit
 
         if local:
             local_read(answer, input.name)
+        if numbered and answer.definitions and not answer.edit_targets:
+            # Source verification and clue matching require the unmodified text.
+            org, ns = resolve_code_identity(input.org, input.namespace)
+            answer.definitions = await numbered_bundle(CodeRepo(), org, ns, answer.definitions)
+            if answer.read_sources:
+                answer.read_sources = numbered_sources(answer.read_sources)
         budget = input.token_budget
-        if input.reply_chars:
+        if input.reply_chars and (local or input.token_budget):
             ceiling = max(1, (input.reply_chars - 3) // 4)
             budget = min(budget or ceiling, ceiling)
         packed = pack_edit(answer, input.name, budget)
+        if numbered and not budget:
+            _price(packed)
         if pending:
             pending["tokens_returned"] = packed.tokens_returned
-            if local:
-                pending["args"] = dict(pending.get("args") or {}, source_mode="local_read")
+            if local or numbered:
+                pending["args"] = dict(pending.get("args") or {}, source_mode=input.source_mode)
             schedule_code_trace(**pending)
         set_code_span_attributes(tokens_returned=packed.tokens_returned)
         return packed
@@ -1199,12 +1216,15 @@ async def _single_edit_context(
 ) -> CodeSymbolOutput:
     from server.code.app.symbol.edit_target import EditTarget, locate_edit_target
 
+    started = time.monotonic()
+    compact = bool(input.token_budget or input.source_mode == "local_read")
+    # Defer memory until the file read verifies the edit and identifies its revision.
+    lookup = input.model_copy(update={"include_lessons": False}) if compact else input
     if input.clues:
-        started = time.monotonic()
-        target = await locate_edit_target(input)
+        target = await locate_edit_target(lookup)
         if target.declarations:
             answer, _ = await _read_batch(
-                input.model_copy(update={"token_budget": 0}),
+                lookup.model_copy(update={"token_budget": 0}),
                 located=target,
                 started=started,
                 pending=pending,
@@ -1212,9 +1232,9 @@ async def _single_edit_context(
             return answer
     else:
         target = EditTarget(name=input.name)
-    answer = await _edit_context_for_target(input, target, pending=pending)
+    answer = await _edit_context_for_target(lookup, target, pending=pending)
     if (
-        (input.token_budget or input.source_mode == "local_read")
+        compact
         and len(answer.definitions) == 1
         and not answer.ambiguous
         and not answer.edit_targets
@@ -1224,6 +1244,14 @@ async def _single_edit_context(
         # The file revision is an index read. It must precede the shipment check.
         org, ns = resolve_code_identity(input.org, input.namespace)
         await pin_source(answer, CodeRepo(), org, ns)
+        await attach_current_lessons(
+            input,
+            org,
+            ns,
+            answer.definitions[0],
+            answer.edit_budget.get("indexed_commit", ""),
+            started=started,
+        )
     return answer
 
 
@@ -1436,7 +1464,13 @@ async def _read_batch(
     by_name = near | await _read_edit_targets(input, rest, lookups, keys)
     if input.token_budget:
         read, unread, by_name = _cut_to_budget(
-            names, keys, read, unread, by_name, input.token_budget
+            names,
+            keys,
+            read,
+            unread,
+            by_name,
+            input.token_budget,
+            numbered=input.source_mode == "numbered",
         )
     definitions, targets = _placed_definitions(requested, by_name)
     deduplicate_indirect_caller_sources(definitions)
@@ -1450,17 +1484,22 @@ async def _read_batch(
         shape = "named_batch"
     note_budget_shape(shape)
     candidates = located.candidates if located else []
-    tokens = (
-        sum(estimate_unit_tokens(unit) for unit in definitions)
-        + estimate_json_tokens([target.model_dump() for target in targets])
-        + estimate_json_tokens(candidates)
-    )
     read_sources = (
         await batch_read_sources(org, ns, definitions, targets)
         if input.include_related_source
         else []
     )
-    tokens += estimate_json_tokens([source.model_dump() for source in read_sources])
+    if input.source_mode == "numbered":
+        definitions = await numbered_bundle(
+            CodeRepo(), org, ns, definitions, capped_batch=bool(input.token_budget)
+        )
+        read_sources = numbered_sources(read_sources)
+    tokens = (
+        sum(estimate_unit_tokens(unit) for unit in definitions)
+        + estimate_json_tokens([target.model_dump() for target in targets])
+        + estimate_json_tokens(candidates)
+        + estimate_json_tokens([source.model_dump() for source in read_sources])
+    )
     # only a diff's batch, or one with a token_budget, answers fewer names than it holds
     cut = (
         {"read_n": len(read), "unread_n": len(unread) + outside_left}
@@ -1483,6 +1522,7 @@ async def _read_batch(
             "names_n": len(names),
             "shape": shape,
             "placed_n": sum(bool(target.picked_by) for target in targets),
+            **({"source_mode": input.source_mode} if input.source_mode == "numbered" else {}),
             **cut,
         },
     )
@@ -1514,8 +1554,6 @@ def _placed_definitions(
 ) -> tuple[list[CodeUnit], list[CodeEditContextTarget]]:
     """A batch's definitions, each once, and an `edit_targets` entry for each answered
     name pointing at its definitions."""
-    from server.code.app.enrich import merge_indirect_caller_sources
-
     definitions: list[CodeUnit] = []
     positions: dict[str, int] = {}
     targets: list[CodeEditContextTarget] = []
@@ -1529,11 +1567,26 @@ def _placed_definitions(
             if index == len(definitions):
                 definitions.append(unit)
             else:
-                merge_indirect_caller_sources(definitions[index], unit)
-                merge_calls(definitions[index], unit)
+                definitions[index] = _merge_edit_unit(definitions[index], unit)
             indices.append(index)
         targets.append(_edit_target_entry(name, result, indices))
     return definitions, targets
+
+
+def _merge_edit_unit(first: CodeUnit, later: CodeUnit) -> CodeUnit:
+    """Previewing a later read must not change what an earlier budget can return."""
+    from server.code.app.enrich import merge_indirect_caller_sources
+
+    if first is later:
+        return first
+    merged = first.model_copy(update={"examples": [example.copy() for example in first.examples]})
+    merge_indirect_caller_sources(merged, later)
+    merge_calls(merged, later)
+    # Test links describe one gate result. Keep its rows and state together.
+    if not (first.test_link_state or first.tests) and (later.test_link_state or later.tests):
+        merged.tests = later.tests
+        merged.test_link_state = later.test_link_state
+    return merged
 
 
 def _unit_key(unit: CodeUnit) -> str:
@@ -1546,6 +1599,8 @@ def _unit_key(unit: CodeUnit) -> str:
             "callers": True,
             "callees": True,
             "callees_truncated": True,
+            "tests": True,
+            "test_link_state": True,
         }
     )
 
@@ -1619,6 +1674,8 @@ def _cut_to_budget(
     unread: list[str],
     by_name: dict[str, CodeSymbolOutput],
     token_budget: int,
+    *,
+    numbered: bool = False,
 ) -> tuple[list[str], list[str], dict[str, CodeSymbolOutput]]:
     """The `read` names whose definitions and candidates fit in `token_budget`, each
     definition counted once. The first name is always kept, and so is a later name that
@@ -1626,16 +1683,24 @@ def _cut_to_budget(
     kept, `unread` with the cut names in `names` order, and the kept names' reads."""
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
 
-    seen: set[str] = set()
+    def cost(unit: CodeUnit) -> int:
+        return estimate_unit_tokens(numbered_unit(unit) if numbered else unit)
+
+    seen: dict[str, CodeUnit] = {}
     tokens = 0
     fits = len(read)
     for index, name in enumerate(read):
         result = by_name[name]
         for unit in result.definitions:
             key = _unit_key(unit)
-            if key not in seen:
-                seen.add(key)
-                tokens += estimate_unit_tokens(unit)
+            prior = seen.get(key)
+            if prior is unit:
+                continue
+            if prior is not None:
+                unit = _merge_edit_unit(prior, unit)
+                tokens -= cost(prior)
+            seen[key] = unit
+            tokens += cost(unit)
         tokens += estimate_json_tokens(result.candidates)
         if tokens > token_budget:
             fits = max(index, 1)
@@ -1784,7 +1849,9 @@ async def _rank_by_fan_in(
 ) -> list[CodeUnit]:
     from server.code.app import fan_in as code_fan_in
 
-    if not units:
+    if not units or (
+        not input.include_relationships and not input.min_fan_in and input.sort_by != "fan_in"
+    ):
         return units
     with code_span("symbol.fan_in") as sp:
         span_attrs(sp, results=await code_fan_in.annotate_units(repo, org, ns, units, stats=stats))
@@ -1865,10 +1932,7 @@ async def handle_code_symbol(
 
     rows, picked_by = await _rank_symbol_rows(repo, org, ns, input, rows)
 
-    # Every read that needs only the resolved definitions starts here (the defining-chunk
-    # hashes, the uses legs, the enrichment, the citing documents and the neighbours
-    # block) and the bodies are read side by side too, so none of them waits on the
-    # bodies. Each leg stays fail-open on its own, but for the lead's `at_commit` refusal.
+    # Start independent reads before the bodies. Only the lead can refuse `at_commit`.
     head = rows if matched_members else rows[:MAX_DEFINITIONS]
     legs = _SymbolLegs(
         repo,
@@ -1887,25 +1951,25 @@ async def handle_code_symbol(
             bodies = await _symbol_bodies(
                 repo, org, ns, input, head, expected_commit=expected_commit, sent=sent
             )
-        hashes = await legs.hashes
-        units = [_unit_with_body(r, b, hashes) for r, b in zip(head, bodies, strict=True)]
+        units = [_unit_with_body(r, b) for r, b in zip(head, bodies, strict=True)]
         if match_witnesses and not all(_matches_source(u, match_witnesses) for u in units):
             legs.cancel()
             return _unverified_clues(input, org, ns, started, op_name)
 
-        # symbol fan-in: one point read on the stats table's ORDER BY; the field rides on
-        # every definition when the weekly stats are enabled, and an explicit filter/sort
-        # asks for it regardless.
+        # Fan-in only needs the ids, so its read can overlap the chunk hashes.
         brief: dict[str, Any] = {}
         brief_stats: dict[str, dict[str, Any]] | None = None
         if legs.brief is not None:
             brief, brief_stats = await legs.brief
         units = await _rank_by_fan_in(repo, org, ns, units, input, brief_stats)
+        hashes = await legs.hashes
+        for unit in units:
+            if unit.tier != OVERLAY_TIER:  # an edit can share an indexed body's id
+                unit.body_hash = hashes.get(unit.unit_id, "")
         legs.drop_lead_unless_served(head, units)
         _apply_enrichment(units, await legs.enrich)  # PRs, examples, lessons
-        # the documents that cite the definition, beside it
-        documented_in = await legs.documented_in
-        hierarchy = await legs.hierarchy
+        documented_in = await legs.documented_in if legs.documented_in is not None else []
+        hierarchy = await legs.hierarchy if legs.hierarchy is not None else {}
         registered = await legs.registered()
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
@@ -1928,6 +1992,8 @@ async def handle_code_symbol(
     brief_omitted = bool(input.token_budget and uses_tokens > input.token_budget)
     if brief_omitted:
         brief, uses_tokens = {}, 0
+    if input.source_mode == "numbered":
+        units = await numbered_bundle(repo, org, ns, units)
     with code_span("symbol.budget"):
         budgeted, tokens, lessons_left_out = _budget_definitions(
             units, remaining_token_budget(input.token_budget, uses_tokens)
@@ -1979,9 +2045,11 @@ async def handle_code_symbol(
                 (input.example_context_lines or None) if input.include_examples else None
             ),
             near_paths_n=len(input.near_paths) or None,
+            source_mode=input.source_mode if input.source_mode == "numbered" else None,
             picked_by=picked_by or None,
             shape=shape or None,
             lead=False if not input.lead else None,
+            include_relationships=False if not input.include_relationships else None,
             lead_unread=code_lead.unread_of(lead_rows) or None,
         ),
     )

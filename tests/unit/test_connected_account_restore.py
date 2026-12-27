@@ -88,6 +88,8 @@ class _RestoreWorld(_World):
                 if _worker_marked(row)
                 and not (row.credential_mode == "worker" and not row.owner_subject)
             ]
+        if "arrayJoin(reach_removed)" in query:  # no stored row carries a label removal
+            return []
         if "FROM loom.knowledge_sources" in query and "DISTINCT" in query:
             assert "FINAL" not in query
             # The native listings leave a worker-marked row out.
@@ -188,6 +190,9 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     async def behind(*args, **kwargs):
         return knowledge_restore.Behind(0, [])
 
+    async def none_ahead(*args, **kwargs):
+        return knowledge_restore.Ahead(0, 0)
+
     async def readable(*args, **kwargs):
         return True
 
@@ -222,7 +227,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(code_link_cursors, "rewind_after_restore", zero)
     monkeypatch.setattr(replay, "completed_since", empty)
     monkeypatch.setattr(replay, "still_open", empty)
-    monkeypatch.setattr(replay, "abandoned_since", empty)
+    monkeypatch.setattr(replay, "left_to_the_operator", empty)
     monkeypatch.setattr(replay, "copy_refusals", zero)
     monkeypatch.setattr(legal_holds_boot, "write_back", no_holds)
     monkeypatch.setattr(legal_holds_boot, "record_behind", no_holds)
@@ -233,7 +238,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(knowledge_restore, "hold", zero)
     monkeypatch.setattr(knowledge_restore, "hold_documents_behind", behind)
     monkeypatch.setattr(knowledge_restore, "past_horizon", empty)
-    monkeypatch.setattr(knowledge_restore, "documents_ahead", zero)
+    monkeypatch.setattr(knowledge_restore, "documents_ahead", none_ahead)
     monkeypatch.setattr(knowledge_restore, "held_sources", empty)
     monkeypatch.setattr(knowledge_restore, "dataset_sources_lost", empty)
     monkeypatch.setattr(knowledge_restore, "count_document_indexes", zero)

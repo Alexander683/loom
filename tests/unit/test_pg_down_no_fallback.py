@@ -11,7 +11,9 @@ where each answers 503 the same way. ClickHouse answers a live shared copy, a ma
 chunk, a matching document and its clock, an anchor of the configured repository, and
 the caller's open user-correction offers, a correction event and a decline, so a
 demotion, a document search, a grep, a covering read, a move and a user-correction
-decision reach the step that asks Postgres, and no other row. The only ClickHouse write
+decision reach the step that asks Postgres, and no other row. A search is sent once more
+over a ClickHouse that holds no row (`_RANKING_NOTHING`), where it answers 503 the same
+way: an empty page rests on Postgres as a full one does. The only ClickHouse write
 allowed is a lease in `loom._migration_lock`, such as the per-key lease a write takes in
 ClickHouse, which the Postgres head replaces.
 """
@@ -28,10 +30,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth import machines
-from server.core import ch, pg
+from server.core import ch, instances, pg
 from server.core.leases import LOCK_TABLE
 from server.knowledge.app import source_worker_turns
+from server.knowledge.store import source_candidates
 from server.memory.app import for_file
 from server.memory.store import user_corrections
 from server.observability import capture_consent
@@ -222,6 +224,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.access.explain": (
         "knowledge.access.explain",
         {"org": "o", "namespace": "n", "item": "doc.md", "principal": "carol@example.com"},
+    ),
+    # The namespace's sources are read from the registry, Postgres's under its authority,
+    # before any document head or stored link.
+    "knowledge.source.locate": (
+        "knowledge.source.locate",
+        {"org": "o", "namespace": "n", "entries": ["notion:x"]},
     ),
     # The source it names is read from the registry, Postgres's under its authority,
     # before any held row is read or written.
@@ -418,6 +426,12 @@ EXEMPT: dict[str, str] = {
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
             "knowledge.source.import_archive",
+            # Every action passes the fleet gate first.
+            "knowledge.suites.decision_label",
+            # A draw and a close pass the fleet gate first, which reads the heartbeats; a get
+            # reads the task's rows, ClickHouse's alone, then its items' document heads and
+            # decision records, Postgres's under its authority.
+            "knowledge.suites.decision_sample",
             "knowledge.suites.publish",
             # Its kinds gate reads the heartbeats, Postgres's under its authority, and an
             # unread fleet refuses.
@@ -593,7 +607,10 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     recording = (
         RecordingCH(strict=False)
         .on("FROM loom.shared FINAL", [_SHARED])
-        .on(re.compile(r"AS distance\s+FROM loom\.chunks\b"), [_CHUNK])
+        # knowledge.search's ranking of the chunks' coded copies, then its read of the
+        # hit's chunk row at its key.
+        .on(re.compile(r"AS distance\s+FROM loom\.chunk_ivf\b"), [_CHUNK])
+        .on(f"AS revision, {source_candidates.HIT_FIELDS} FROM loom.chunks", [_CHUNK])
         # knowledge.grep's key, size and text reads of the document.
         .on(re.compile(r"SELECT namespace, source_uri\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("length(content) AS text_bytes", [_DOCUMENT])
@@ -667,6 +684,27 @@ def test_an_op_postgres_backs_answers_503_and_writes_no_clickhouse_row(
     assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
     assert down["attempts"], f"{case} answered 503 without trying Postgres"
     assert _writes(down["ch"].calls) == []
+
+
+# The searches sent again over a ClickHouse that holds no row.
+_RANKING_NOTHING = ("knowledge.search", "memory.search")
+
+
+@pytest.mark.parametrize("case", _RANKING_NOTHING)
+def test_a_search_that_ranks_no_row_answers_503_and_writes_no_clickhouse_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    # Fails when a search whose legs rank nothing answers an empty page while Postgres,
+    # which holds the heads a page is checked by, is unreachable: the answer would read
+    # as a namespace with nothing to find.
+    empty = RecordingCH(strict=False)
+    monkeypatch.setattr(ch, "_ch", empty)
+    op, body = BODIES[case]
+    r = down["client"].post(f"/v1/{op}", json=body)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], f"{case} answered 503 without trying Postgres"
+    assert _writes(empty.calls) == []
 
 
 def test_a_file_read_serves_no_document_while_postgres_is_down(
@@ -763,7 +801,7 @@ def _no_fleet_question(monkeypatch: pytest.MonkeyPatch) -> None:
     async def not_asked(_migration: int) -> bool:
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", not_asked)
+    monkeypatch.setattr(instances, "fleet_at_cached", not_asked)
 
 
 def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(

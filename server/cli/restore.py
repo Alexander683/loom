@@ -610,8 +610,8 @@ async def _reconciled(
         else:
             if store == "postgres":
                 await _relink_originals(ch, apply=False, steps=steps)
-            code = await _reconcile(
-                store, point, live=live, revoke=revoke, ch=ch, steps=steps, journal=journal
+            code = await _reconcile_dry_run(
+                store, point, live=live, ch=ch, steps=steps, journal=journal
             )
         return journal.exit_code(code) if journal is not None else code
 
@@ -725,13 +725,16 @@ async def _journal_replay(
     ch: Any,
     steps: list[StepTime],
     erasures: Sequence[Mapping[str, Any]] = (),
+    to_request_again: Sequence[Mapping[str, Any]] = (),
     redactions: Sequence[Mapping[str, Any]] = (),
     ahead: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> int:
     """The journal's restrictive records made again (listed in a dry run), then each
     widening change the restored store lacks listed with its audit event, both over the
     rows `ahead` an apply writes first, then the erasure residue census: how many failed,
-    the census's residue counting one."""
+    the census's residue counting one. The record of an erasure in `erasures` (the
+    ledger's) or in `to_request_again` (those the reconcile names for a new request) is
+    skipped."""
     if not journal.replays:
         return 0
     with timed(steps, "journal_replay") as step:
@@ -740,6 +743,7 @@ async def _journal_replay(
             apply=apply,
             ch=ch,
             from_ledger=[str(e["id"]) for e in erasures],
+            to_request_again=[str(e["id"]) for e in to_request_again],
             ledger_redactions=[(str(r["memory_id"]), int(r["version"])) for r in redactions],
             ahead=ahead,
         )
@@ -930,6 +934,50 @@ async def _rewind_link_cursors(steps: list[StepTime]) -> None:
     print(f"code-link cursors above their restored generation: {step.rows} deleted, rescanned")
 
 
+def _counted_from(point: datetime) -> datetime:
+    """Where the revisions and redactions a restore lost are counted from:
+    `pg.write_margin()` before the point, since one could draw its time before the point
+    and commit after it, and running either again changes nothing else. Erasures count from
+    the point alone: every step of one ran before its completion, so one completed before
+    the point is in the restored store, and running it again would delete what the user
+    wrote after it."""
+    from server.core import pg
+
+    return point - pg.write_margin()
+
+
+async def _reconcile_dry_run(
+    store: Restored,
+    point: datetime,
+    *,
+    live: bool,
+    ch: Any,
+    steps: list[StepTime],
+    journal: JournalRun | None = None,
+) -> int:
+    """What the applied run past the steps of one store (`_reconcile`) would do, listed;
+    its exit code."""
+    after = _counted_from(point)
+    erasures, still_open, to_request_again, redactions, _indexes = await _listed(
+        store, point, after, steps
+    )
+    if store == "clickhouse":
+        await _print_republication(after)
+    await _documents_dry_run(store, after, ch, steps)
+    return await _dry_run(
+        ch,
+        store,
+        after,
+        live=live,
+        steps=steps,
+        journal=journal,
+        erasures=erasures,
+        still_open=still_open,
+        to_request_again=to_request_again,
+        redactions=redactions,
+    )
+
+
 async def _reconcile(
     store: Restored,
     point: datetime,
@@ -938,36 +986,19 @@ async def _reconcile(
     revoke: bool,
     ch: Any,
     steps: list[StepTime],
-    tally: _Tally | None = None,
+    tally: _Tally,
     journal: JournalRun | None = None,
 ) -> int:
-    """The run past the steps of one store: a dry run with no `tally`, else the applied
-    run, which counts into `tally` for its record (`_applied`)."""
-    from server.core import pg
+    """The applied run past the steps of one store, which counts into `tally` for its
+    record (`_applied`)."""
     from server.memory.app import restore_reconcile
 
-    # Revisions and redactions from `pg.write_margin()` before the point: one could draw its time
-    # before the point and commit after it, and running either again changes nothing
-    # else. Erasures from the point alone: every step of one ran before its completion,
-    # so one completed before the point is in the restored store, and running it again
-    # would delete what the user wrote after it.
-    after = point - pg.write_margin()
-    erasures, still_open, redactions, indexes = await _listed(store, point, after, steps)
+    after = _counted_from(point)
+    erasures, still_open, to_request_again, redactions, indexes = await _listed(
+        store, point, after, steps
+    )
     if store == "clickhouse":
         await _print_republication(after)
-    if tally is None:
-        await _documents_dry_run(store, after, ch, steps)
-        return await _dry_run(
-            ch,
-            store,
-            after,
-            live=live,
-            steps=steps,
-            journal=journal,
-            erasures=erasures,
-            still_open=still_open,
-            redactions=redactions,
-        )
     tally.listed = {
         "erasures": len(erasures),
         "open_erasures": len(still_open),
@@ -1004,9 +1035,11 @@ async def _reconcile(
     unfinished = 0
     if journal is not None:
         # Before the ledger's erasures, so the holds and revocations it makes again are in
-        # force first, and one of an org whose hold it could not make again is held back.
-        # Its own records of the ledger's erasures and redactions are skipped: those run
-        # from the ledger's richer entries. Before anything is published again.
+        # force first, and one of an org whose hold it could not make again is held back,
+        # a completed one and an open one alike. Its own records of the ledger's erasures
+        # and redactions are skipped: those run from the ledger's richer entries. So is
+        # its record of an erasure named for a new request, which nothing runs. Before
+        # anything is published again.
         unfinished = await _journal_replay(
             journal,
             store,
@@ -1014,11 +1047,14 @@ async def _reconcile(
             ch=ch,
             steps=steps,
             erasures=[*erasures, *still_open],
+            to_request_again=to_request_again,
             redactions=redactions,
             ahead={"loom.legal_holds": holds.rows},
         )
         tally.failed += unfinished
         erasures = journal.hold_back(erasures)
+        still_open = journal.hold_back(still_open)
+        tally.listed["open_erasures"] = len(still_open)
     # Counted as they go, so the restore's record has them however the run ends.
     unfinished += await _erasures(ch, store, point, erasures, still_open, steps, tally)
     tally.failed += await _index_reset(steps, journal, indexes)
@@ -1268,14 +1304,16 @@ async def _dry_run(
     journal: JournalRun | None = None,
     erasures: Sequence[Mapping[str, Any]] = (),
     still_open: Sequence[Mapping[str, Any]] = (),
+    to_request_again: Sequence[Mapping[str, Any]] = (),
     redactions: Sequence[Mapping[str, Any]] = (),
 ) -> int:
     """What a dry run lists past the erasures and redactions: the source cleanup, after a
     Postgres restore the sources to list in full again and the heads of purged documents
     to delete, the legal holds the restored store is behind on, the record heads and
     projection records to send again or close, the journal's records to make again with
-    the listed `erasures` a missing legal hold holds back, and after a Postgres restore
-    the instance transfers to end. Its exit code."""
+    the listed `erasures` and `still_open` ones a missing legal hold holds back, and
+    after a Postgres restore the instance transfers to end. Its exit code. The journal's
+    replay skips the record of an erasure in `to_request_again`, as an apply's does."""
     with timed(steps, "source_cleanup"):
         # A dry run asks no provider anything.
         failed = await _private_sources(ch, apply=False, restored=store, revoke=False)
@@ -1295,12 +1333,14 @@ async def _dry_run(
             ch=ch,
             steps=steps,
             erasures=[*erasures, *still_open],
+            to_request_again=to_request_again,
             redactions=redactions,
             # The holds an apply writes back before its replay: read as restored, so the
             # list is the apply's.
             ahead={"loom.legal_holds": holds.rows},
         )
         journal.hold_back(erasures)
+        journal.hold_back(still_open)
     return max(min(failed, 1), await _transfers(ch, store, apply=False, live=live, steps=steps))
 
 
@@ -1344,7 +1384,7 @@ async def _republish(
                 f"  past the restore horizon: {settled.held} of {len(past) - live} deleted "
                 f"heads published again without text; of {live} live heads, "
                 f"{settled.followed} moved onto ClickHouse's row of their source and "
-                f"{settled.dropped} deleted where it holds none"
+                f"{settled.dropped} deleted, as ClickHouse holds no row of their source"
             )
     with timed(steps, "publish") as step:
         step.rows = await knowledge_reconcile.publish_held()
@@ -1371,9 +1411,9 @@ def _print_past_horizon(past: Sequence[Uncovered]) -> None:
 
 
 async def _documents_ahead(after: datetime, ch: Any, steps: list[StepTime], *, apply: bool) -> None:
-    """After a Postgres restore, the document heads ClickHouse holds a newer row of, moved
-    onto it; the dry run counts those an applied run moves, without the heads of purged
-    documents."""
+    """After a Postgres restore, the document heads ClickHouse holds a newer row of, settled
+    as `documents_ahead` says. An applied run prints how many it moved and how many it
+    dropped; the dry run prints how many it would move."""
     from server.core import governance_journal
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
 
@@ -1381,9 +1421,15 @@ async def _documents_ahead(after: datetime, ch: Any, steps: list[StepTime], *, a
         timed(steps, "documents_ahead") as step,
         governance_journal.not_journalled("knowledge.reconcile"),
     ):
-        step.rows = await knowledge_reconcile.documents_ahead(after, ch, apply=apply)
-    verb = "moved onto it" if apply else "to move onto it"
-    print(f"  document heads behind ClickHouse's row, {verb}: {step.rows}")
+        ahead = await knowledge_reconcile.documents_ahead(after, ch, apply=apply)
+        step.rows = sum(ahead)
+    if apply:
+        print(
+            f"  document heads behind ClickHouse's row: {ahead.followed} moved onto it, "
+            f"{ahead.dropped} deleted, as ClickHouse holds no row of their source"
+        )
+    else:
+        print(f"  document heads behind ClickHouse's row, to move onto it: {ahead.followed}")
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
@@ -1703,11 +1749,18 @@ async def _legal_holds(
 
 async def _listed(
     store: Restored, point: datetime, after: datetime, steps: list[StepTime]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], int]:
-    """The erasures to run again, each named with its scope, those still open, the
-    redactions to run again and how many document vector indexes to build again, printed
-    with the sources to ingest again. After a Postgres restore it also prints each erasure
-    abandoned since the point, which the operator runs again."""
+) -> tuple[
+    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], int
+]:
+    """The erasures to run again, each named with its scope, those still open, those to
+    request again, the redactions to run again and how many document vector indexes to
+    build again, printed with the sources to ingest again. After a Postgres restore it
+    also prints each erasure abandoned since the point, which the operator runs again.
+    After a ClickHouse restore the open ones are those with no terminal state, or
+    abandoned since the point, that were requested within the days the recovery worker
+    resumes, and it prints each older one of either kind, which the operator requests
+    again: those are the ones to request again, none after a Postgres restore. Each of
+    the two lines counts the abandoned ones among its erasures."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -1715,15 +1768,17 @@ async def _listed(
 
     with timed(steps, "list") as step:
         erasures = await erasure_replay.completed_since(store, point)
-        still_open = await erasure_replay.still_open(store)
-        abandoned = await erasure_replay.abandoned_since(store, point)
+        still_open = await erasure_replay.still_open(store, point)
+        for_operator = await erasure_replay.left_to_the_operator(store, point)
         redactions = await restore_reconcile.redactions_lost_by(store, after)
         indexes = await knowledge_reconcile.count_document_indexes()
         # A dataset's rows live in ClickHouse alone too, and only an ingest builds them.
         lost: list[dict[str, Any]] = []
         if store == "clickhouse":
             lost = await knowledge_reconcile.dataset_sources_lost(after)
-        step.rows = len(erasures) + len(still_open) + len(abandoned) + len(redactions) + len(lost)
+        step.rows = (
+            len(erasures) + len(still_open) + len(for_operator) + len(redactions) + len(lost)
+        )
 
     def named(entries: list[dict[str, Any]]) -> None:
         for e in entries:
@@ -1733,16 +1788,30 @@ async def _listed(
     print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
     print(f"  erasures completed since, to run again: {len(erasures)}")
     named(erasures)
+
+    def abandoned_of(entries: list[dict[str, Any]]) -> str:
+        """How many of `entries` the Postgres ledger records as abandoned since the
+        point, for their line: read after a ClickHouse restore alone."""
+        if store == "postgres":
+            return ""
+        count = sum(1 for e in entries if e.get("abandoned_at"))
+        return f" {count} of them abandoned since the point,"
+
     print(
-        f"  erasures still open: {len(still_open)}, left to the recovery worker unless "
-        "the restored ledger shows them ended"
+        f"  erasures still open: {len(still_open)},{abandoned_of(still_open)} left to the "
+        "recovery worker unless the restored ledger shows them ended"
     )
     if store == "postgres":
         print(
-            f"  erasures abandoned since: {len(abandoned)}, each to run again with "
+            f"  erasures abandoned since: {len(for_operator)}, each to run again with "
             "`loom erasure-re-verify --id <id> --resume` once the deployment runs"
         )
-        named(abandoned)
+    else:
+        print(
+            "  erasures requested before the days the recovery worker resumes: "
+            f"{len(for_operator)},{abandoned_of(for_operator)} each to request again"
+        )
+    named(for_operator)
     print(f"  redactions to run again: {len(redactions)}")
     print(
         f"  document vector indexes to build again: {indexes}, searches scanning until each "
@@ -1753,7 +1822,7 @@ async def _listed(
             f"  to ingest again (its datasets may miss rows): org {s['org']}, "
             f"namespace {s['namespace']}, source_uri {s['source_uri']}"
         )
-    return erasures, still_open, redactions, indexes
+    return erasures, still_open, for_operator if store == "clickhouse" else [], redactions, indexes
 
 
 async def _print_republication(after: datetime) -> None:

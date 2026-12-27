@@ -9,6 +9,7 @@ wait and cache drop a step makes. `DerivedWorld.install` puts it in place of the
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -111,9 +112,11 @@ class DerivedWorld:
         *,
         ns: str = NS,
         state: str = "listed",
+        line: str | None = None,
     ) -> None:
         """A preview_derived row of block `ns`, built from `sources` (addresses there, or
-        (namespace, address) pairs), as the saga copied it under its erasure id."""
+        (namespace, address) pairs), as the saga copied it under its erasure id; with
+        `line`, a per-item row counted on that mirror line ('' for none)."""
         value = {
             "kind": kind,
             "basis": "quotes",
@@ -123,6 +126,8 @@ class DerivedWorld:
             "sources": sorted([ns, s] if isinstance(s, str) else list(s) for s in sources),
             "path": "derived_from",
         }
+        if line is not None:
+            value |= {"per_item": True, "line": line}
         self.world.item_store[(ERASURE_ID, speaker_items.PREVIEW_DERIVED, ns, key)] = (
             speaker_items.dumps(value)
         )
@@ -369,10 +374,40 @@ class DerivedWorld:
             d.waits.append({"namespace": ns, "scope_type": scope_type, "docs": dict(held), **kw})
             return len(held)
 
-        async def derived_waits(
-            org: str, erasure_ids: Sequence[str], **kw: Any
+        def erasing(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [r for r in rows if r["scope_type"] == waits_store.DERIVED_SCOPES[0]]
+
+        async def derived_wait_counts(
+            org: str, erasure_ids: Sequence[str], *, kept: str, per_item: str, **kw: Any
         ) -> list[dict[str, Any]]:
-            return [r for r in d.wait_rows if r["erasure_id"] in erasure_ids]
+            groups: Counter[tuple[str, str, bool, bool, str]] = Counter()
+            for r in erasing(d.wait_rows):
+                keys = list(r["decision_keys"])
+                if r["erasure_id"] in erasure_ids:
+                    first = next((k for k in keys if k.startswith(per_item)), "")
+                    groups[
+                        r["erasure_id"], r["namespace"], r["state"] == "done", kept in keys, first
+                    ] += 1
+            names = ("erasure_id", "namespace", "done", "kept", "per_item")
+            return [{**dict(zip(names, g, strict=True)), "n": n} for g, n in sorted(groups.items())]
+
+        async def derived_waiting(
+            org: str,
+            erasure_id: str,
+            namespaces: Sequence[str],
+            *,
+            per_item: str,
+            limit: int,
+            **kw: Any,
+        ) -> list[tuple[str, str]]:
+            return sorted(
+                (r["namespace"], r["source_uri"])
+                for r in erasing(d.wait_rows)
+                if r["erasure_id"] == erasure_id
+                and r["namespace"] in namespaces
+                and r["state"] != "done"
+                and not any(k.startswith(per_item) for k in r["decision_keys"])
+            )[:limit]
 
         async def preview_holds(
             org: str,
@@ -383,10 +418,25 @@ class DerivedWorld:
             **kw: Any,
         ) -> bool:
             d.calls.append("preview_holds")
+            flag = kw.get("flag")
             return any(
                 (the_id, k) == (preview_id, kind)
                 and n in namespaces
                 and value(raw).get("kind") in values_of
+                and (not flag or value(raw).get(flag) is True)
+                for (the_id, k, n, _key), raw in d.world.item_store.items()
+            )
+
+        async def preview_holds_copies(
+            org: str, preview_id: str, mirrors: Sequence[str], **kw: Any
+        ) -> bool:
+            if not mirrors:  # no statement, as the store's
+                return False
+            d.calls.append("preview_holds_copies")
+            return any(
+                (the_id, k) == (preview_id, speaker_items.PREVIEW_DOC)
+                and n in mirrors
+                and value(raw).get("state") == speaker_items.MIRROR_STATE
                 for (the_id, k, n, _key), raw in d.world.item_store.items()
             )
 
@@ -414,13 +464,15 @@ class DerivedWorld:
         monkeypatch.setattr(derived_rows, "erased_left", erased_left)
         monkeypatch.setattr(derived_rows, "versions_left", versions_left)
         monkeypatch.setattr(speaker_items, "preview_holds", preview_holds)
+        monkeypatch.setattr(speaker_items, "preview_holds_copies", preview_holds_copies)
         monkeypatch.setattr(derived_erasure, "tombstone", tombstone)
         monkeypatch.setattr(derived_erasure, "redact", redact)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
         monkeypatch.setattr(legal_holds, "held_set", held_set)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
         monkeypatch.setattr(hold_waits, "admin_namespaces", admin_namespaces)
-        monkeypatch.setattr(waits_store, "derived_waits", derived_waits)
+        monkeypatch.setattr(waits_store, "derived_wait_counts", derived_wait_counts)
+        monkeypatch.setattr(waits_store, "derived_waiting", derived_waiting)
         monkeypatch.setattr(speaker_saga, "drop_answer_caches", drop_caches)
         return d
 
