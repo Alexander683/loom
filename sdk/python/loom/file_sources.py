@@ -17,9 +17,11 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.file_annotations import bound_request, field_bounds
 from loom.file_branches import copy_setting, returned_copies
 from loom.file_defaults import Interface, default_paths, default_request, read_interfaces
 from loom.file_delegation import Evidence, delegated_error, error_operations
+from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_ordering import OrderSite, order_operands, order_request
@@ -343,6 +345,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
         or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
+        or (escape_request(query) is not None and any(p.endswith(".java") for p in paths))
+        or bound_request(query, catalog) is not None
     )
 
 
@@ -552,6 +556,8 @@ def source_catalog(
         _copies=MappingProxyType(returned_copies(verified if python_only else {}, names)),
         _delegated=MappingProxyType(error_operations(catalog, scripts, _digest)),
         _limits=_limit_terms(catalog, verified),
+        _escapes=MappingProxyType(escape_sites(catalog, verified)),
+        _bounds=MappingProxyType(field_bounds(catalog, verified)),
     )
 
 
@@ -742,6 +748,8 @@ class SourceCatalog:
     _errors: Mapping[str, tuple[str, frozenset[bytes]]] = field(repr=False)
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
+    _bounds: Mapping[bytes, str] = field(repr=False)
+    _escapes: Mapping[bytes, EscapeSite | None] = field(repr=False)
 
     _copies: Mapping[bytes, str] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
@@ -1035,6 +1043,16 @@ class SourceCatalog:
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()
+        # Veto an ambiguous mapping without suppressing unrelated source matches.
+        if (
+            self._escapes
+            and (escape := escape_request(query))
+            and any(c in self._escapes for c in escape.characters)
+        ):
+            path = escape.locate(self._escapes)
+            return _locations(query, (path,)) if path else ()
+        if key := bound_request(query, self.catalog):
+            return _locations(query, (self._bounds[key],)) if key in self._bounds else ()
         if request := _source_query(query):
             if paths := self._single(query, request):
                 return paths
