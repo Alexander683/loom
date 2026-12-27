@@ -22828,8 +22828,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      every name gets the row as stored. N-1 answers the subject as stored. While both
      builds serve, and after a rollback, a reader of the namespace is told every name and
      the hash by an N-1 replica, and only the names it reads by an N one. Both builds
-     store the same row, so a rollback leaves nothing behind
-     ([labels](labels.md#setting-it)).
+     store the same row, so for it a rollback leaves nothing behind
+     ([labels](labels.md#setting-it)). N's three readers write a
+     `namespace.restricted_access` row for a restricted label namespace the caller reads,
+     where N-1 writes none; those rows stay after a rollback.
      `tests/unit/test_label_settings_audit.py` checks N's side; the mixed-version gate
      does not check this rule.
 
@@ -23713,15 +23715,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      dashboard and `loom audit document` word a move whose `to_namespace` is blank "Moved
      to another namespace"; a dashboard bundle or an SDK a release behind words it with
      the namespace the documents were in. Both builds store the same rows of the two
-     events, so a rollback leaves nothing behind
+     events, so for them a rollback leaves nothing behind
      ([reading the trail](../features/observability/audit.md#reading-the-trail)). The
      `namespace.restricted_access` row a read of a restricted namespace leaves differs:
      N's snapshot writes it with the transport `op` for a namespace its audit tail or a
      memory row's lineage names, where N-1's writes `copy_lineage`, and N's three readers
      write one for a restricted namespace a row of either event names, where N-1 writes
-     none. No reader of either build reads the transport.
-     `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate does not
-     check this rule.
+     none. Those rows stay after a rollback, and no reader of either build reads the
+     transport. `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 965. **A worker or push source's issue thread is composed only once every live build
      composes it** (`481_issue_thread_shape_gate.sql`, no statement). N-1 refuses the
@@ -23821,7 +23823,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      that a first build below it at the part budget begins in the first table; the
      mixed-version gate does not check this rule.
 
-968. **Under the Postgres authority each record head whose projection shows its version
+968. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
+     (Postgres migration `186_memory_deliveries_vectors_follow.sql` adds a column; no wire
+     change). N commits the row of a write that `set_after_answer` takes owing its search
+     document, with no vectors staged, marks its delivery `vectors_follow`, and answers
+     `conflict_verdict` `pending`; the step after the answer embeds the row, stores its
+     search document once the lanes published the row, and judges it. N-1 embeds and judges
+     the write before its commit, stages its vectors and answers at its commit, and its
+     lanes store the document from those vectors; it ignores the column, which its commits
+     leave false. While both serve, a near duplicate or a close write against a pinned row
+     is stored and flagged when it reaches N, and answered or refused when it reaches N-1,
+     and a keyed call has the same request hash on both builds (rule 865). N's peer checks,
+     search overlay and search barriers wait for no document a step owes. N-1's peer checks,
+     those of a waiting write and of `memory.update_by_id`, and its search barriers wait for
+     it, at most until the stub its lanes send 2 s after its commit, and can answer 503
+     `PROJECTION_BEHIND` while N writes new keys to the namespace without pause; N-1's
+     overlay counts it toward its cap. N-1's lanes look for the step's document only at the
+     version of the row's own revision, so when a copy such as a pin lands within 2 s of the
+     commit they store a stub over the document the step stored at the copy's version, which
+     the embedding worker fills. A row N committed whose step had not run when N stopped
+     gets the stub either build's lanes send for its document 2 s after its commit, which
+     either build's embedding worker fills, with no verdict of its own, and a rollback needs
+     no step. `tests/unit/test_memory_set_after_answer.py` and
+     `tests/integration/test_memory_set_after_answer.py`, which runs under Postgres too,
+     check N's side; the mixed-version gate does not check this rule.
+
+969. **Under the Postgres authority each record head whose projection shows its version
      with other label columns than its writer's row is sent again once, after every live
      process publishes record labels** (no migration; a `loom.mode_step_passes` row,
      `records_relabelled`; [labels](labels.md#every-rewrite-carries-them)). N's
