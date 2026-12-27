@@ -208,7 +208,7 @@ def _declared(catalog: FileCatalog, cls: _Declaration, fn: ast.FunctionDef) -> b
 
 
 def _arguments(
-    catalog: FileCatalog, cls: _Declaration, owner: ast.ClassDef, roles: list[_Role]
+    catalog: FileCatalog, cls: _Declaration, owner: ast.ClassDef, binder: str, roles: list[_Role]
 ) -> set[str]:
     """Only a direct parameter store can connect a caller's literal to getattr."""
     init = next(
@@ -228,14 +228,15 @@ def _arguments(
     params = {a.arg for a in (*init.args.args[1:], *init.args.kwonlyargs)}
     options = init.args.kwarg
     assignments = {}
+    initialized: Counter[str] = Counter()
     for step in _body(init):
         match step:
-            case ast.Assign([ast.Attribute(ast.Name("self"), field)], ast.Name(arg)) if (
-                arg in params
-            ):
-                assignments[field] = arg
-                continue
-            case ast.Assign([ast.Attribute(ast.Name("self"), _)], ast.Constant()):
+            case ast.Assign([ast.Attribute(ast.Name("self"), field)], value):
+                if isinstance(value, ast.Name) and value.id in params:
+                    assignments[field] = value.id
+                elif not isinstance(value, ast.Constant):
+                    return set()
+                initialized[field] += 1
                 continue
             case ast.Assign([ast.Subscript(ast.Name(name), ast.Constant(str()))], _) if (
                 options and name == options.arg
@@ -255,7 +256,8 @@ def _arguments(
             return set()
     if not assignments:
         return set()
-    local = _bindings(init)
+    # Assigning self.name leaves a parameter named name unchanged.
+    local = _bindings(init) - initialized
     writes: Counter[str] = Counter()
     calls: Counter[str] = Counter()
     for node in ast.walk(owner):
@@ -266,6 +268,8 @@ def _arguments(
                 writes[field] += 1
             case ast.Call(ast.Attribute(ast.Name("self"), field)):
                 calls[field] += 1
+    if writes[binder]:
+        return set()
     reached = Counter(assignments.get(role.lookup) for role in roles)
     return {
         keyword
@@ -274,7 +278,8 @@ def _arguments(
         and reached[keyword] == 1
         and local[keyword] == local["self"] == 1
         and writes[role.lookup] == 1
-        and writes[role.stored] == local[role.stored] + 1
+        and writes[role.stored] == initialized[role.stored] + 1
+        and not writes[role.consumer.name]
         and calls[role.stored] == 1
         and _declared(catalog, cls, role.consumer)
     }
@@ -354,7 +359,8 @@ def _proof(
         names = Counter(role.name for role in roles)
         keys = {_key(base.lower(), name) for name in names if names[name] == 1}
         keys.update(
-            _key(base.lower(), arg, error) for arg in _arguments(catalog, cls[0], owner, roles)
+            _key(base.lower(), arg, error)
+            for arg in _arguments(catalog, cls[0], owner, fn.name, roles)
         )
         return frozenset(keys)
     return frozenset()

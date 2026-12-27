@@ -174,10 +174,24 @@ def test_a_keyword_only_argument_can_feed_a_different_error():
     )
 
 
-def test_the_public_keyword_can_differ_from_the_callback_name():
-    binder = _CODEC.replace("encode=None", "writer=None").replace("bool(encode)", "bool(writer)")
-    binder = binder.replace("self.encode_method_name = encode", "self.encode_method_name = writer")
-    _query(_PATHS, q=_EXAMPLE.replace("encode=", "writer="), binder=binder)
+@pytest.mark.parametrize("keyword", ["writer", "encode_method_name"])
+def test_constructor_parameters_and_instance_attributes_have_separate_namespaces(keyword):
+    binder = _CODEC.replace("encode=None", f"{keyword}=None").replace(
+        "bool(encode)", f"bool({keyword})"
+    )
+    binder = binder.replace(
+        "self.encode_method_name = encode", f"self.encode_method_name = {keyword}"
+    )
+    query = _EXAMPLE.replace("encode=", f"{keyword}=")
+    _query(_PATHS, q=query, binder=binder)
+    _query(q=_EXAMPLE, binder=binder)
+    _query(q=query, binder=binder.replace(f"bool({keyword})", f"bool({keyword} := other)"))
+
+
+@pytest.mark.parametrize("method", ["_bind_to_queue", "_encode"])
+def test_instance_attributes_can_shadow_the_binding_or_consuming_method(method):
+    marker = "self._decode_method = None"
+    binder = _CODEC.replace(marker, f"{marker}\n        self.{method} = None")
     _query(q=_EXAMPLE, binder=binder)
 
 
