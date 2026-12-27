@@ -1132,9 +1132,7 @@ async def _ended(
         # The slot goes back before the answer's end goes out, so the next question never
         # finds it held; a whole answer's response gives it back with its turn key.
         ticket.release()
-    # The answer completed with its turn key: its completion and cost status are kept
-    # before anything goes out, so a stream cancelled from here on, while the record is
-    # written say, still leaves both on its ledger row.
+    # Kept before anything is sent: a stream cancelled from here on still records its completion.
     answer.completion = done
     metrics.record_assistant_cost_status(done.cost_status)
     for chart in answer.charts:

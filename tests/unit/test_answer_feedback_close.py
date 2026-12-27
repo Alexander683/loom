@@ -6,7 +6,8 @@ namespace, and one whose reach could not be verified is refused 503 with a retry
 namespace's history rules judge a close its admin check admitted there. A close copies the
 label with its `ts` and the next version (the round trip on clickhouse-local, and a newer
 label replacing it, is in test_answer_report_worklist.py), unless an erasure that deletes
-the label reached it since the close began. CH-free: the label read, the gates, the
+the label reached it since the close began or a full page of erasures is open; an unread
+erasure ledger or directory fails the close. CH-free: the label read, the gates, the
 erasure ledger, the directory and the insert are stubbed."""
 
 from __future__ import annotations
@@ -18,10 +19,10 @@ import pytest
 
 from server.assistant.api.models import AssistantFeedbackCloseInput
 from server.assistant.api.ops import assistant_feedback_close
-from server.assistant.app import answer_record, feedback
+from server.assistant.app import feedback
 from server.assistant.domain.feedback import EPOCH
 from server.assistant.store import feedback as feedback_store
-from server.auth import authz, machines
+from server.auth import aliases, authz, machines
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -84,13 +85,14 @@ class World:
         self.inserted: list[dict[str, Any]] = []
         self.fleet = True
         # The namespaces and the users an unfinished erasure covers, the namespaces an
-        # abandoned one covers, each read of the erasure ledger, and each person whose
-        # spellings were read.
+        # abandoned one covers, each read of the erasure ledger, each person whose
+        # spellings were read, and the reads that raise (`ledger`, `directory`).
         self.erased: set[str] = set()
         self.erased_users: set[str] = set()
         self.abandoned: set[str] = set()
         self.ledger: list[tuple[str, int]] = []
         self.spelled: list[str] = []
+        self.down: set[str] = set()
 
         async def label_of(org: str, run_id: str, labeler: str, *, retention: int) -> Any:
             self.read.append((org, run_id, labeler, retention))
@@ -116,13 +118,18 @@ class World:
             skip_abandoned: bool = False,
         ) -> list[dict[str, Any]]:
             self.ledger.append((org, since_s))
+            if "ledger" in self.down:
+                raise BackendUnavailableError("ledger down")
             erased = self.erased | (set() if skip_abandoned else self.abandoned)
-            return [{"scope_type": "namespace", "scope_value": n} for n in sorted(erased)] + [
+            rows = [{"scope_type": "namespace", "scope_value": n} for n in sorted(erased)] + [
                 {"scope_type": "user_id", "scope_value": u} for u in sorted(self.erased_users)
             ]
+            return rows[:limit]
 
         async def spellings(org: str, subject: str, **_: Any) -> list[str]:
             self.spelled.append(subject)
+            if "directory" in self.down:
+                raise BackendUnavailableError("directory down")
             return [subject]
 
         async def insert_rows(rows: list[dict[str, Any]]) -> None:
@@ -137,7 +144,7 @@ class World:
         monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
         monkeypatch.setattr(authz, "row_reach", row_reach)
         monkeypatch.setattr(ledger_reads, "unfinished_since", unfinished_since)
-        monkeypatch.setattr(answer_record, "spellings", spellings)
+        monkeypatch.setattr(aliases, "spellings", spellings)
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
         monkeypatch.setattr(settings, "answer_feedback_retention_days", RETENTION)
 
@@ -322,6 +329,37 @@ async def test_an_abandoned_erasure_leaves_the_close_alone(world: World) -> None
     world.abandoned = {HOME, READ}
     assert await world.close() is True
     assert len(world.inserted) == 1
+
+
+@pytest.mark.parametrize(("open_erasures", "refused"), [(99, False), (100, True)])
+async def test_a_full_page_of_unfinished_erasures_refuses_the_close(
+    world: World, open_erasures: int, refused: bool
+) -> None:
+    """Fails when a full page of unfinished erasures, the most one ledger read takes, lets
+    the copy be written: one that deletes the label may lie past the page, so the page
+    refuses whatever its rows reach. A page short of full is judged row by row, and other
+    people's erasures leave the close alone."""
+    world.erased_users = {f"user-{i}@example.com" for i in range(open_erasures)}
+    if refused:
+        with pytest.raises(ErasureRunningError):
+            await world.close()
+    else:
+        assert await world.close() is True
+    assert len(world.inserted) == int(not refused)
+
+
+@pytest.mark.parametrize("down", ["ledger", "directory"])
+async def test_an_unread_ledger_or_directory_fails_the_close_with_its_error(
+    world: World, down: str
+) -> None:
+    """Fails when a read that could not tell whether an erasure runs writes the copy, or
+    answers 409 `ERASURE_RUNNING` as if one did: the close fails with the read's own
+    error and writes nothing. The directory is read for an open user erasure."""
+    world.down = {down}
+    world.erased_users = {"bo@example.com"}
+    with pytest.raises(BackendUnavailableError, match=f"{down} down"):
+        await world.close()
+    assert world.inserted == []
 
 
 def test_the_op_is_an_admins_row_scoped_write_kept_off_mcp() -> None:

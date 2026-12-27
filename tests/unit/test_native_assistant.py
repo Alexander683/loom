@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
+import inspect
 import json
 from typing import Any
 
@@ -26,7 +28,7 @@ from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.llm.billing import Usage
 from server.observability import cost_accumulator, ledger
-from server.observability.event_args import request_work_columns
+from server.observability.event_args import coverage_columns, request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
@@ -1996,21 +1998,27 @@ def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch)
     assert _trail(bag) == {} and ticks == []
 
 
-def test_no_ledger_fact_takes_a_trail_figures_name(offline, monkeypatch):
+def _keys_stored(function: Any) -> set[str]:
+    """Each constant key `function`'s source stores a value under, bare or after a prefix
+    (`out[RESULT_PREFIX + "key"]`)."""
+    keys: set[str] = set()
+    for node in ast.walk(ast.parse(inspect.getsource(function))):
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            key = node.slice.right if isinstance(node.slice, ast.BinOp) else node.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                keys.add(key.value)
+    return keys
+
+
+def test_no_ledger_fact_takes_a_trail_figures_name() -> None:
     """Fails when an answer's ledger fact is named as a trail figure: both ride the bag's
-    facts, so the one written last would replace the other on the row."""
-    answer, _, _ = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
-    facts = ledger_facts.facts(
-        answer.state,
-        searched=answer.searched,
-        coverage=answer.coverage,
-        completion=answer.completion,
-        turn_key_checked=True,
-        turn_key_state="claimed",
-        answer_set=AnswerSet("ns", ("ns",)),
-        audience="self",
-    )
-    assert facts and not set(facts) & set(TRAIL_KEYS)
+    facts, so the one written last would replace the other on the row. Every key `facts`
+    can write is read from its source, the coverage block's among them, so a fact only
+    some answers carry is compared too."""
+    keys = _keys_stored(ledger_facts.facts) | _keys_stored(coverage_columns)
+    # Among them, facts only some answers carry.
+    assert {"charts_dropped", "history_used", "composite_part_states", "coverage_legs"} <= keys
+    assert not keys & set(TRAIL_KEYS)
 
 
 def test_an_abstention_is_on_the_trail(offline, monkeypatch):

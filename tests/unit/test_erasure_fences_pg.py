@@ -112,10 +112,11 @@ async def test_an_org_fence_reads_postgres(monkeypatch: pytest.MonkeyPatch) -> N
 async def test_an_org_fence_can_leave_an_abandoned_postgres_row_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The flag reaches Postgres's read; the rows it leaves out are in
+    tests/integration/test_erasure_ledger_fences_pg.py."""
     store = _postgres(monkeypatch, [])
     assert await ledger_reads.unfinished_since(ORG, 1_000_000, 60, skip_abandoned=True) == []
-    ((sql, args),) = store.reads
-    assert "NOT ($4 AND abandoned_at IS NOT NULL)" in sql
+    ((_, args),) = store.reads
     assert args == (ORG, datetime.fromtimestamp(999_940, UTC), None, True)
 
 

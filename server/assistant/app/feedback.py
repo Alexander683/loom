@@ -320,7 +320,9 @@ async def handle_assistant_feedback_close(
     admin the run, with its note withheld. One whose reach of such a namespace could not
     be verified is refused 503 with a retry. The admin check files the call under the home
     namespace, whose history rules then judge it (`gate_row`). An erasure that deletes the
-    label and reached it since the close began refuses the close (409 `ERASURE_RUNNING`)."""
+    label and reached it since the close began refuses the close (409 `ERASURE_RUNNING`),
+    as does a full page of unfinished erasures in the org; an erasure ledger or directory
+    that cannot be read fails it with the read's error."""
     await machines.require_fleet(ch.get_client(), feedback_store.ANSWER_FEEDBACK_MIGRATION)
     # Before the label is read: an erasure from here on may delete what the copy repeats.
     started_s = int(time.time())

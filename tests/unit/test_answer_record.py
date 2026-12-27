@@ -23,6 +23,7 @@ from server.assistant.app.tools import Receipt
 from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.feedback import EPOCH, MAX_CITED_ITEMS, CitedItem, answer_digest
 from server.assistant.store import feedback as feedback_store
+from server.auth import aliases
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import instances
@@ -122,12 +123,13 @@ class Ledger:
     """The erasure ledger as the record reads it: the erasures unfinished since the answer
     was asked (none until a test adds one), an abandoned one marked `abandoned`, and each
     second it was asked for; and the directory, which gives each person their own spelling
-    alone."""
+    alone. Either raises once a test names it in `down`."""
 
     def __init__(self) -> None:
         self.unfinished: list[dict[str, Any]] = []
         self.since: list[int] = []
         self.spelled: list[str] = []
+        self.down: set[str] = set()
 
     async def unfinished_since(
         self,
@@ -140,11 +142,15 @@ class Ledger:
     ) -> list[dict[str, Any]]:
         assert (org, margin_s) == (ORG, ledger_reads.LEDGER_CLOCK_MARGIN_S)
         self.since.append(since_s)
+        if "ledger" in self.down:
+            raise RuntimeError("ledger down")
         kept = [r for r in self.unfinished if not (skip_abandoned and r.get("abandoned"))]
         return kept[:limit]
 
     async def spellings(self, org: str, subject: str, **_: Any) -> list[str]:
         self.spelled.append(subject)
+        if "directory" in self.down:
+            raise RuntimeError("directory down")
         return [subject]
 
 
@@ -152,7 +158,7 @@ class Ledger:
 def ledger(monkeypatch: pytest.MonkeyPatch) -> Ledger:
     fake = Ledger()
     monkeypatch.setattr(ledger_reads, "unfinished_since", fake.unfinished_since)
-    monkeypatch.setattr(answer_record, "spellings", fake.spellings)
+    monkeypatch.setattr(aliases, "spellings", fake.spellings)
     return fake
 
 
@@ -318,6 +324,21 @@ async def test_a_full_page_of_unfinished_erasures_leaves_the_answer_unrecorded(
     assert not await answer_record.record_answer(
         event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S
     )
+    assert ch.inserted(feedback_store.TABLE) == []
+
+
+@pytest.mark.parametrize("down", ["ledger", "directory"])
+async def test_an_unread_ledger_or_directory_raises_and_writes_nothing(
+    ch: RecordingCH, fleet: list[bool], ledger: Ledger, down: str
+) -> None:
+    """Fails when an erasure ledger or a directory that cannot be read lets the row be
+    written: an erasure it would have named may have passed the answer. The directory is
+    read for an open user erasure."""
+    ledger.down = {down}
+    ledger.unfinished.append({"scope_type": "user_id", "scope_value": "bo@example.com"})
+    event = answer_record.finished_answer(_ticket(), _answer())
+    with pytest.raises(RuntimeError, match=f"{down} down"):
+        await answer_record.record_answer(event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S)
     assert ch.inserted(feedback_store.TABLE) == []
 
 
