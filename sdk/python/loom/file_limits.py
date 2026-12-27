@@ -59,31 +59,76 @@ _READ = re.compile(r"(?:int|char) (\w+) = (\w+)\((true|false)?\);")
 _NEXT = r"\w+\[\w+\+\+\]"
 
 
-def _returns_input(body: Node) -> bool:
-    """The helper must return the consumed element unchanged, or a negative end marker."""
+def _preserves(steps: list[Node], value: str, symbol: str) -> bool:
+    """Follow the fallthrough for this character, never a different character's return."""
+    for i, step in enumerate(steps):
+        last = i == len(steps) - 1
+        if last and _text(step) == f"return {value};":
+            return True
+        if step.type != "if_statement":
+            return False
+        arm: Node | None = step
+        while arm and arm.type == "if_statement":
+            condition = _text(arm.child_by_field_name("condition"))
+            if not condition.startswith("(") or not condition.endswith(")"):
+                return False
+            # A filter may consume whitespace or a comment marker. Require
+            # each excluded character to be known and distinct from the input.
+            for term in condition[1:-1].split(" || "):
+                char = re.fullmatch(rf"{value} == '([^'\\]|\\[nrtfb])'", term)
+                if not char or char[1] == symbol:
+                    return False
+            arm = arm.child_by_field_name("alternative")
+        if arm is None:
+            continue
+        # A reader can publish the updated cursor before returning the character.
+        if not last or arm.type != "block":
+            return False
+        body = arm.named_children
+        if (
+            len(body) == 2
+            and (write := re.fullmatch(r"(\w+) = (\w+);", _text(body[0])))
+            and value not in write.groups()
+        ):
+            body = body[1:]
+        return len(body) == 1 and _text(body[0]) == f"return {value};"
+    return False
+
+
+def _returns_input(body: Node, symbol: str) -> bool:
+    """Keep the consumed element and its return in the same scope."""
     if re.fullmatch(rf"\{{\s*return {_NEXT};\s*\}}", _text(body)):
         return True
-    nodes = list(_walk(body))
-    reads = [
-        m[1]
-        for n in nodes
-        if n.type == "local_variable_declaration"
-        and (m := re.fullmatch(rf"(?:char|int) (\w+) = {_NEXT};", _text(n)))
-    ]
-    if len(reads) != 1:
-        return False
-    value = reads[0]
-    returns = set()
-    for n in nodes:
-        if n.type == "return_statement":
-            returns.add(_text(n))
-        elif n.type == "assignment_expression" and _text(n.child_by_field_name("left")) == value:
+    steps = [n for n in body.named_children if not n.is_extra]
+    loops = [i for i, n in enumerate(steps) if n.type == "while_statement"]
+    if loops:
+        i = loops[0]
+        loop = steps[i]
+        if (
+            len(loops) != 1
+            or any(n.type != "local_variable_declaration" for n in steps[:i])
+            or _text(loop.child_by_field_name("condition")) != "(true)"
+            or not (block := loop.child_by_field_name("body"))
+            or block.type != "block"
+        ):
             return False
-        elif n.type == "update_expression" and any(_text(a) == value for a in n.named_children):
-            return False
-        elif n.type in ("lambda_expression", "class_body", "class_declaration"):
-            return False
-    return returns - {"return -1;"} == {f"return {value};"}
+        steps = [n for n in block.named_children if not n.is_extra]
+        # An initial refill can break out of the loop on end of input.
+        if (
+            steps
+            and steps[0].type == "if_statement"
+            and re.fullmatch(r"\(\w+ == \w+\)", _text(steps[0].child_by_field_name("condition")))
+            and not any(
+                n.type in ("return_statement", "continue_statement") for n in _walk(steps[0])
+            )
+        ):
+            steps = steps[1:]
+    return bool(
+        len(steps) >= 2
+        and steps[0].type == "local_variable_declaration"
+        and (read := re.fullmatch(rf"(?:char|int) (\w+) = {_NEXT};", _text(steps[0])))
+        and _preserves(steps[1:], read[1], symbol)
+    )
 
 
 def _returned_symbol(block: Node, cache: str, label: str) -> tuple[str, str, bool] | None:
@@ -153,7 +198,7 @@ def _received(
         return ""
     char, read, flag = step
     source = _method(lines, methods.get(read, []), owner, read, flag)
-    return char if source and _returns_input(source) else ""
+    return char if source and _returns_input(source, char) else ""
 
 
 def _calls(opening: list[str]) -> Iterator[tuple[str, str, re.Match[str] | None]]:
