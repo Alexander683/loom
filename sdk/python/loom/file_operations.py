@@ -141,6 +141,7 @@ class Operation(NamedTuple):
     inputs: frozenset[bytes]
     action: frozenset[bytes]
     fields: frozenset[bytes]
+    copies: tuple[frozenset[bytes], ...]
 
     def supports(self, req: _Request, terms: _Terms) -> bool:
         if self.stored != req.stored or self.action != frozenset(terms(req.effect)):
@@ -154,13 +155,27 @@ class Operation(NamedTuple):
                 return False
         elif not context & self.inputs or context - self.inputs - self.fields:
             return False
-        # Two coordinated field names can share a trailing category noun.
-        if " and " in req.fields:
-            left, right = req.fields.split(" and ")
-            names = set(terms(left + " " + right.split()[0]))
-            return len(names) == 2 and names <= self.fields
-        fields = set(terms(req.fields))
-        return bool(fields and fields <= self.fields)
+        if not self.stored:
+            detail = set(terms(req.fields))
+            return bool(detail and detail <= self.fields)
+        # Keep a qualifier with the field it describes. A different copy
+        # in the same function cannot supply a missing part of the name.
+        matches = []
+        for noun in req.fields.split(" and "):
+            words = set(terms(noun))
+            sites = {idx for idx, field in enumerate(self.copies) if words and words <= field}
+            if len(sites) != 1:
+                return False
+            matches.append(sites.pop())
+        return len(matches) == len(set(matches))
+
+
+def _field_terms(path: str, terms: _Terms) -> frozenset[bytes]:
+    # A regular expression describes a pattern, even when the leaf omits the type.
+    owner, _, leaf = path.rpartition(".")
+    if any(w in {"regexp", "regex"} for w in _spelling(owner)):
+        return frozenset(terms(leaf + " pattern"))
+    return frozenset(terms(leaf))
 
 
 def operation_paths(query: str, sites: tuple[Operation, ...], terms: _Terms) -> tuple[str, ...]:
@@ -315,7 +330,7 @@ def _effect(fn: Node) -> tuple[str, str] | None:
             ):
                 continue
         siblings.discard(field[1].partition(".")[0])
-        fields.append(field[1].rsplit(".", 1)[-1])
+        fields.append(field[1])
     return (verbs[0], " ".join(fields)) if fields else None
 
 
@@ -365,6 +380,7 @@ def operation_sites(catalog: FileCatalog, load: GoLoader, terms: _Terms) -> tupl
                             inputs,
                             frozenset(terms(action)),
                             targets,
+                            tuple(_field_terms(f, terms) for f in fields.split()) if stored else (),
                         )
                     )
     return tuple(result)

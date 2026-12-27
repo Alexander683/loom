@@ -179,6 +179,14 @@ def test_operations_use_the_same_call_in_both_loading_modes(query, reverse):
             },
         ),
         (_STORE.replace("keys", "cells"), {}),
+        (_STORE.replace("keys", "key bindings"), {}),
+        (_STORE.replace("keys", "key columns"), {}),
+        (_STORE.replace("keys", "key patterns"), {}),
+        (_STORE.replace("keys", "columns"), {}),
+        (
+            _STORE.replace("keys", "key bindings"),
+            {"right": _RIGHT.replace("keys []string", "keys []string; keyBindings []string")},
+        ),
         (_STORE.replace("same palette", "same style"), {}),
         (_STORE.replace("its columns", "the widget's columns"), {}),
         (_STORE.replace("pane", "brush"), {}),
@@ -258,3 +266,14 @@ def test_missing_go_parser_keeps_the_deferred_reader_idle(monkeypatch):
     )
     assert lazy and not lazy.shortlist(_STORE, expected_commit=_SHA)
     assert not lazy.shortlist(_CHECK, expected_commit=_SHA)
+
+
+def test_qualifier_has_to_agree_with_the_copied_field():
+    right = _RIGHT.replace("keys", "keyBindings")
+    catalog, texts = _catalog(right=right)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local
+    assert local.shortlist(_STORE.replace("keys", "key bindings"), expected_commit=_SHA) == tuple(
+        texts
+    )
+    assert not local.shortlist(_STORE.replace("keys", "key events"), expected_commit=_SHA)
