@@ -344,8 +344,10 @@ A refused write stores nothing:
 - 422 with reason `derivation_required`, `derivation_unknown`, `label_too_wide`,
   `label_shadow`, `label_person` or `label_alias` is a bug in what the write declares:
   alert, and never send it again as it is.
-- 422 with reason `derived_from_mirror` means the content may not be stored: its label
-  would name a mirrored source's items.
+- 422 with reason `derived_from_mirror` means the write's `labels` declare a mirrored
+  source, or its `derived_from` names one with none of its items. Each mirrored copy has
+  readers of its own, and a write carries the copies its run read or its `derived_from`
+  cites, never the whole source: cite the copies instead.
 - 503 with reason `run_label_unavailable` or `derivation_pending`, and
   `rollout_incomplete` while an upgrade reaches every server, is sent again after
   `Retry-After`. The Python `Agent` sends such a write again itself, under the same
