@@ -2142,7 +2142,6 @@ _TEMPLATES = [
     rules.RESERVED,
     rules.BUDGET_UNREAD,
     rules.LABEL_PREDICATE,
-    rules.DERIVED_UNCLUSTERED,
     rules.NO_DERIVED_SCOPE,
     rules.MEMORY_SHADOW_FIXED,
     reference.BELOW_MIN_SIZE,

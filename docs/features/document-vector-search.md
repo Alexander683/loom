@@ -467,10 +467,13 @@ from `loom.chunks`; a readable shadow is scored beside, at the precision of the 
 own method, from its copy rows within the label sets the caller holds there once its
 copy is filled, else from its chunks, and the lists merge by distance ([reads of a
 chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector)). A shadow's
-method is the scope `derived` of its target, a scan whatever its target's method: by
-default the coded copy's, `codes_first` where the copy is coded, and full precision where
+method is the scope `derived` of its target, whatever its target's method: by default
+the coded copy's scan, `codes_first` where the copy is coded, and full precision where
 the shadow's method is `exact` or the request asks for brute force ([derived
-shadows](../architecture/vector-index-methods.md#derived-shadows)). A namespace whose
+shadows](../architecture/vector-index-methods.md#derived-shadows)). Set to `ivf`, a
+documents shadow is read through clusters trained within each of its label sets, once
+their recall is checked, in the same key ranges ([the shadow's
+clusters](../architecture/vector-index-methods.md#the-shadows-clusters)). A namespace whose
 method is `ivf` is read through the copy's clusters
 ([below](#namespaces-read-through-clusters)). One that a search ranks by a scan (its
 method or the documents default is `exact` or `codes_first`, the default is `hnsw` or

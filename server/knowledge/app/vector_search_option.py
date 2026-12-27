@@ -9,10 +9,11 @@ default too. Every refusal comes before any write, and a dry run meets the same 
 - 422 `invalid_scope` for documents' `mirror` on a namespace with no live access mirror,
   and `mirror_remedy` for `hnsw` or `ivf` on it: a namespace's mirrored sources take no
   graph or clusters;
-- 422 for the scope `derived`, the namespace's derived shadow, which takes a scan alone
-  (`rules.derived_refusal`): `no_derived_scope` on a class no shadow holds rows of,
+- 422 for the scope `derived`, the namespace's derived shadow, which takes a scan, and
+  on documents clusters trained within its label sets (`shadow_clusters`)
+  (`rules.derived_refusal`): `no_derived_scope` on a class no shadow holds rows of, and
   `label_predicate` for `hnsw`, whose graph cannot apply the per-reader label
-  predicate, and `method_unavailable` for `ivf`, since no build clusters its rows;
+  predicate; `ivf` on another class is `method_unavailable` (`methods.SERVED`);
 - 422 `scope_not_settable` for a scope the status lists and no set writes
   (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes, documents'
   `mirror`, whose method is fixed, and memory's `derived`, whose memories the fact
@@ -37,7 +38,9 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   (`vi.DEFAULT_GRAPH_MIGRATION`, `methods.Switch.default_graph_gated`): a server below
   it reads a graph with no override as none, copies no index row into it and turns it
   off. Memory's `ivf` waits for the migration of its coded copies too
-  (`vector_copy.MEMORY_COPY_MIGRATION`), which a process below it does not write.
+  (`vector_copy.MEMORY_COPY_MIGRATION`), which a process below it does not write, and a
+  derived shadow's for the migration from which every erasure drops its clusters
+  (`vector_copy.SHADOW_CLUSTERS_MIGRATION`).
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
@@ -805,7 +808,7 @@ async def _derived_scope(org: str, namespace: str, cls: VectorClass, *, admin: b
     row is the namespace's under that scope (`methods.state_address`); memory's has none
     and names its reason (`rules.READ_ONLY`). An admin's also holds the shadow's vectors
     of the class (`_shadow_rows`, null while unread) and the methods it refuses whatever
-    its size, a graph and clusters."""
+    its size, a graph."""
     refused = {m: text for m, (_, text) in rules.DERIVED_REFUSALS.items()} if admin else {}
     status = await _scope(org, namespace, cls, DERIVED_SCOPE, docs=None, refused=refused)
     if admin:
@@ -1154,6 +1157,10 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
                 # Memory's clusters are of its coded copies, which a process below their
                 # migration does not write.
                 needed = max(needed, MEMORY_COPY_MIGRATION)
+        if scope == DERIVED_SCOPE and change.value == vi.IVF:
+            # A process below it deletes a shadow's copy rows on an erasure and leaves its
+            # clusters' centroids.
+            needed = max(needed, vector_copy.SHADOW_CLUSTERS_MIGRATION)
         if change.default_graph_gated:
             needed = max(needed, vi.DEFAULT_GRAPH_MIGRATION)
         await machines.require_fleet(get_client(), needed)

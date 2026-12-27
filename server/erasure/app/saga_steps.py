@@ -1776,15 +1776,25 @@ async def _clustered_of(
     yet, and the build trains again (a build where the user wrote nothing keeps its
     progress); and those that serve a generation, whose every cluster the erasure moves,
     since a centroid may hold the vector of a row of the user's the copy's retention TTL
-    took."""
+    took. A derived shadow is either by its target's rows of the scope `derived`, and
+    the erasure drops its clusters (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     states, rows = state
     building = {
         s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
+    } | {
+        shadow_of(str(r["namespace"]))
+        for r in rows
+        if r["slot"] == methods.SHADOW_BUILD_SLOT and r["value"] in (CLUSTERING, VERIFYING)
     }
     serving = {
         str(r["namespace"])
         for r in rows
         if r["slot"] == methods.GENERATION_SLOT and methods.generation_of(str(r["value"] or ""))
+    } | {
+        shadow_of(str(r["namespace"]))
+        for r in rows
+        if r["slot"] == methods.SHADOW_GENERATION_SLOT
+        and methods.generation_of(str(r["value"] or ""))
     }
     with own_write_reads(), decision_reads():
         written = set(

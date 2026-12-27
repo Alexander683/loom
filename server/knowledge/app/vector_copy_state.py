@@ -306,15 +306,22 @@ async def census(model: str, *, ch: Any = None) -> tuple[int, int]:
     return sum(1 for key in names if key in ready), len(names)
 
 
-# The build state of an org's namespaces, and the rows of their `copy` and `generation` slots.
+# The build state of an org's namespaces, and the rows of their `copy` and `generation`
+# slots and of their derived shadows' `build` and `generation` slots.
 ClusterState = tuple[list[IndexState], list[dict[str, Any]]]
+_CLUSTER_SLOTS: Final = [
+    COPY_SLOT,
+    GENERATION_SLOT,
+    methods.SHADOW_BUILD_SLOT,
+    methods.SHADOW_GENERATION_SLOT,
+]
 
 
 async def cluster_state(org: str) -> ClusterState:
     """The org's `ClusterState`, read now for a user erasure, which acts on it."""
     with own_write_reads(), decision_reads():
         states = await index_state.org_build_states(DOCUMENT_INDEX, org)
-        rows = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT, GENERATION_SLOT], org=org)
+        rows = await index_state.read_slots(DOCUMENT_INDEX, _CLUSTER_SLOTS, org=org)
     return states, rows
 
 
