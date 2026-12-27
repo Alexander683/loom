@@ -356,6 +356,7 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
         monkeypatch.setattr(label_scope, "_item_check", admitting)
         found = body()
         gates.per_item(decl, current_auth(), found, transport="http")
+        assert per_item_scope.current().items is per_item_scope.Items.ADMITTED
         out = await dr.handle_decision_review(found)
     finally:
         per_item_scope.clear()
