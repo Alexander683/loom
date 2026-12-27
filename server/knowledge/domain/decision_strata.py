@@ -1239,7 +1239,8 @@ class Reviewed:
     source: str  # the source of the item it was first said in
     outcome: ReviewOutcome
     stated: frozenset[str] = frozenset()  # the people fields its mined version stated
-    corrected: frozenset[str] = frozenset()  # of them, those a person's correction changed
+    # the people fields a person's standing correction changed, stated or not
+    corrected: frozenset[str] = frozenset()
 
 
 def precision_figures(reviewed: Iterable[Reviewed]) -> dict[str, dict[str, Figure]]:

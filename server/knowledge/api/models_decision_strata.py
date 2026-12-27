@@ -120,7 +120,9 @@ class FigureOut(BaseModel):
     ci_low: float | None = None
     ci_high: float | None = None
     # `pass`; `fail`, below the gate; `too_few`, over fewer than 30 items, none included,
-    # which never alerts. No figure of a report reads `not_measured`.
+    # which never alerts. A report computed now gives no figure `not_measured`; a report
+    # stored by an earlier build of main can carry it on a people figure, and `get` serves
+    # a stored report as it was computed.
     state: Literal["pass", "fail", "too_few", "not_measured"] = "too_few"
 
 

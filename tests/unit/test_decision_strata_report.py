@@ -63,6 +63,23 @@ def _nothing() -> dict[str, dict[str, ds.Figure]]:
     return {o: {k: ds.figure(k, 0, 0) for k in ds.FIGURE_KEYS} for o in ds.STRATUM_ORIGINS}
 
 
+def _correct(review_id: str, before: str, after: str, *fields: str) -> ReviewRecord:
+    """A person's correction of decision m1 from content `before` to `after`, changing
+    `fields`."""
+    return ReviewRecord(
+        review_id=review_id,
+        memory_id="m1",
+        action="correct",
+        via="decision.review",
+        actor=f"human:{ANA}",
+        at=T0,
+        participant=False,
+        sha256_before=before,
+        sha256_after=after,
+        fields=fields,
+    )
+
+
 # --- the precision half ---------------------------------------------------------------------
 
 
@@ -98,10 +115,7 @@ def test_every_people_figure_is_one_a_review_can_correct() -> None:
     while `decision.review` can correct that field: a correction naming every people field
     changes every field a people figure counts."""
     assert set(PEOPLE_FIELDS) <= set(CORRECTABLE_FIELDS)
-    every = ReviewRecord(
-        "r1", "m1", "correct", "decision.review", f"human:{ANA}", T0, False, "a", "b",
-        PEOPLE_FIELDS,
-    )  # fmt: skip
+    every = _correct("r1", "a", "b", *PEOPLE_FIELDS)
     assert decision_sample.corrected_people([every], current_sha256="b") == set(ds.PEOPLE_PRECISION)
 
 
@@ -164,16 +178,10 @@ def test_source_figures_count_each_source_apart() -> None:
 
 
 def test_a_correction_changes_the_people_fields_on_the_way_to_the_current_content() -> None:
-    def correct(review_id: str, before: str, after: str, *fields: str) -> ReviewRecord:
-        return ReviewRecord(
-            review_id, "m1", "correct", "decision.review", f"human:{ANA}", T0, False,
-            before, after, fields,
-        )  # fmt: skip
-
     records = [
-        correct("r1", "a", "b", "owner", "outcome"),
-        correct("r2", "b", "c", "due"),
-        correct("r3", "a", "x", "decision_maker"),  # a correction the content moved past
+        _correct("r1", "a", "b", "owner", "outcome"),
+        _correct("r2", "b", "c", "due"),
+        _correct("r3", "a", "x", "decision_maker"),  # a correction the content moved past
     ]
     assert decision_sample.corrected_people(records, current_sha256="c") == {"owner", "due"}
     assert decision_sample.corrected_people(records, current_sha256="b") == {"owner"}

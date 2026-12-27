@@ -810,14 +810,20 @@ async def test_a_link_writes_no_revocation(
 # ---- where the decision is asked --------------------------------------------------
 
 # The functions that ask the decision for a token (`refuses_auth`): authentication's
-# check past the token, in the org its caller passes, and the one gate that asks the org a
-# call names.
+# check past the token, which asks the token's own org unless its caller passes one, and
+# the one gate that asks the org a call names.
 _ASKS_FOR_A_TOKEN = {
     ("server/auth/jwt.py", "check_admitted"),
     ("server/auth/authz.py", "_check_provisioning"),
 }
-# The callers of `check_admitted` that pass it an org: authentication alone, with its
-# fallback for a token of no one org. Every other caller asks the token's own org.
+# The callers of `check_admitted`, each with the token it verified: authentication, and
+# the MCP listen stream's recheck of the token it verified.
+_ADMITS = {
+    ("server/auth/jwt.py", "authenticate_token"),
+    ("server/transport/mcp_listen.py", "token_watch"),
+}
+# Those that pass it an org: authentication alone, with its fallback for a token of no
+# one org. Every other caller asks the token's own org.
 _PASSES_AN_ORG = {("server/auth/jwt.py", "authenticate_token")}
 # The functions that ask it for a subject (`refuses_subject`) outside the decision's own
 # modules: each asks the account's own org, with the address the caller verified.
@@ -871,14 +877,34 @@ def _calls() -> dict[str, list[tuple[str, str, ast.Call]]]:
     return found
 
 
+def _org_default(path: str, function: str) -> str | None:
+    """The default of the `org` parameter of the module-level `function` in `path`, as
+    source; None when it has none."""
+    tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
+    (fn,) = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
+    ]
+    a = fn.args
+    positional = [*a.posonlyargs, *a.args]
+    pairs = [
+        *zip(positional[len(positional) - len(a.defaults) :], a.defaults, strict=True),
+        *zip(a.kwonlyargs, a.kw_defaults, strict=True),
+    ]
+    return next((ast.unparse(d) for arg, d in pairs if arg.arg == "org" and d is not None), None)
+
+
 def test_another_org_is_asked_about_a_token_in_one_place() -> None:
     """Fails when a new caller asks the decision of another org by a name: a call of
     `refuses_auth` outside authentication's `check_admitted` and the provisioning gate,
-    one there that passes an org other than its caller's, a call of `check_admitted` that
-    passes an org outside authentication or one other than its fallback for a token of no
-    one org, a call of `refuses_subject` outside the listed own-org callers or one that
-    passes a token's org or issue time, a decision built elsewhere, or `refuses_auth` not
-    passing the token's org and issue time."""
+    one there that passes an org other than its caller's, `check_admitted`'s org not
+    defaulting to none, a call of `check_admitted` outside authentication and the MCP
+    listen stream's recheck, one with another token than the one its caller verified, or
+    one that passes an org outside authentication or other than its fallback for a token
+    of no one org, a call of `refuses_subject` outside the listed own-org callers or one
+    that passes a token's org or issue time, a decision built elsewhere, or
+    `refuses_auth` not passing the token's org and issue time."""
     calls = _calls()
     assert {(f, fn) for f, fn, _ in calls["refuses_auth"]} == _ASKS_FOR_A_TOKEN
     admitting = [c for f, fn, c in calls["refuses_auth"] if fn == "check_admitted"]
@@ -886,6 +912,10 @@ def test_another_org_is_asked_about_a_token_in_one_place() -> None:
         ("org", "org")
     }
     assert not [c for c in admitting if c.args[1:]]
+    assert _org_default("server/auth/jwt.py", "check_admitted") == "None"
+    assert {(f, fn) for f, fn, _ in calls["check_admitted"]} == _ADMITS
+    tokens = {ast.unparse(c.args[0]) if c.args else "" for _, _, c in calls["check_admitted"]}
+    assert tokens == {"auth"}
     passing = [(f, fn, c) for f, fn, c in calls["check_admitted"] if c.args[1:] or c.keywords]
     assert {(f, fn) for f, fn, _ in passing} == _PASSES_AN_ORG
     fallback = "fallback_org if auth.org in ('', '*') else None"
