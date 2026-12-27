@@ -24,6 +24,7 @@ from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_diagnostics import can_diagnose, diagnostic_paths, diagnostic_sites
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
+from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_limits import limit_checks
@@ -633,6 +634,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_diagnose(catalog, query)
         or can_check_integer(catalog, query)
         or can_omit(catalog, query)
+        or can_pair(catalog, query, _terms)
     )
 
 
@@ -667,6 +669,15 @@ class _Document:
     length: int
     positions: Mapping[bytes, tuple[int, ...]]
     names: frozenset[bytes]
+
+
+def _cached_terms(text: str, memo: dict[str, _Spelling]) -> Iterator[bytes]:
+    """Reuse the document's hashes for overlapping declaration spans."""
+    for token in _IDENTIFIER.finditer(text):
+        if entry := memo.get(token[0]):
+            yield from entry[0]
+        else:
+            yield from _terms(token[0])
 
 
 def _literal(word: str) -> bytes | None:
@@ -872,7 +883,6 @@ def source_catalog(
         if len(frequency) > _VOCABULARY:
             return None
         documents.append(doc)
-    del memo
     count = len(documents)
     weights = {w: log((count + 1) / (n + 0.5)) for w, n in frequency.items()}
     unique = frozenset(w for w, n in frequency.items() if n == 1)
@@ -897,6 +907,7 @@ def source_catalog(
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _validators=MappingProxyType(validators),
+        _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
@@ -1121,6 +1132,7 @@ class SourceCatalog:
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
+    _handoffs: tuple[Handoff, ...] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
@@ -1479,10 +1491,12 @@ class SourceCatalog:
             if site in self._orders and self._orders[site].issuperset(_order_keys(operands)):
                 return _locations(query, (site.path,))
         if self._validators:
-            return validation_paths(self.catalog, query, self._validators)
-        return stage_paths(query, self._stages, _digest) or diagnostic_paths(
-            query, self._diagnostics, _digest
-        )
+            paths = validation_paths(self.catalog, query, self._validators)
+        else:
+            paths = stage_paths(query, self._stages, _digest) or diagnostic_paths(
+                query, self._diagnostics, _digest
+            )
+        return paths or pair_paths(query, self._handoffs, _terms)
 
     def _single(self, query: str, request: _SourceQuery) -> tuple[str, ...]:
         parts, modifiers, terms, anchor, prose, repeated = request
