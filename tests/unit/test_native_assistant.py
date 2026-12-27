@@ -26,7 +26,7 @@ from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.llm.billing import Usage
 from server.observability import cost_accumulator, ledger
-from server.observability.event_args import request_work_columns
+from server.observability.event_args import marked_request_args, request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
@@ -1845,7 +1845,9 @@ def _whole_answer(
 ) -> tuple[runtime.Answer, list[bytes]]:
     """An answer of `text` to `question`, read as the whole-answer route and
     `assistant.ask` read it (no live events), mirrored when asked: the answer and the
-    frames it sent."""
+    frames it sent. Its ticket holds the bag bound when it opens, as `open_answer` takes
+    it."""
+    work = request_work.current()
 
     class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
@@ -1863,7 +1865,15 @@ def _whole_answer(
             frame
             async for frame in runtime.stream(
                 runtime.Ticket(
-                    "org", "ns", "t", 1, "viewer", ALONE, mirrored, reader_digest="reader"
+                    "org",
+                    "ns",
+                    "t",
+                    1,
+                    "viewer",
+                    ALONE,
+                    mirrored,
+                    reader_digest="reader",
+                    work=work,
                 ),
                 [{"role": "user", "content": question}],
                 answer,
@@ -1983,13 +1993,15 @@ def test_an_unverified_citation_or_an_unknown_name_is_on_the_trail(offline, monk
 
 
 def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch):
-    """A mirrored answer's checks run as private work: the row's bag takes nothing from them
-    and the counter, which drops what private work records, does not tick."""
+    """A mirrored answer's row is marked and keeps none of its facts, the trail among them;
+    its checks run as private work, and the counter, which drops what private work
+    records, does not tick."""
     answer, bag, ticks = _trailed(
         monkeypatch, "The policy is weekly [memory:unread@v1].", mirrored=True
     )
     assert answer.mirrored and answer.support == "unsupported"
-    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+    assert not marked_request_args(request_work_columns(bag)).keys() & set(TRAIL_KEYS)
+    assert ticks == []
 
 
 def test_an_abstention_is_on_the_trail(offline, monkeypatch):
@@ -2037,7 +2049,7 @@ def test_an_answer_that_fails_before_its_checks_has_no_trail(offline, monkeypatc
     request = httpx.Request("POST", "https://provider.invalid/v1/responses")
     with request_work.bind(bag):
         _provider_failure(monkeypatch, httpx.ConnectError("refused", request=request))
-    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+    assert _trail(bag) == {} and ticks == []
 
 
 def test_a_trail_that_cannot_be_noted_never_fails_the_answer(offline, monkeypatch, caplog):
@@ -2061,11 +2073,14 @@ def _provider_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict
             yield ""
 
     monkeypatch.setattr(model, "model_for", lambda *_: Fails())
+    work = request_work.current()
 
     async def scenario() -> AssistantUpstreamError:
         with pytest.raises(AssistantUpstreamError) as raised:
             async for _ in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
+                runtime.Ticket(
+                    "org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader", work=work
+                ),
                 [{"role": "user", "content": "policy"}],
                 runtime.Answer(ALONE),
             ):
