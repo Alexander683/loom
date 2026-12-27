@@ -277,7 +277,7 @@ export function Users() {
           {/* org.platform_grants answers the org's own tokens alone, and org.owner.set takes them alone. */}
           {whoami?.org === identity.org ? (
             <div className="space-y-6">
-              <OwnerAddress org={identity.org} />
+              <OwnerAddress org={identity.org} whoami={whoami} />
               <OperatorAccess org={identity.org} />
             </div>
           ) : (
