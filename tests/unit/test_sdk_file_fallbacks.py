@@ -149,6 +149,17 @@ def test_checked_wrapper_may_forward_to_a_local_static_method() -> None:
     assert not local.shortlist(
         "A message with 11 bytes is truncated. " + ask, expected_commit=_HEAD
     )
+    for extra in (
+        "result.append(text);",
+        "consume(text.substring(1));",
+        "if (invalid) return text;",
+    ):
+        changed = {
+            **texts,
+            _HELPER: texts[_HELPER].replace("return result;", extra + " return result;"),
+        }
+        index = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
+        assert index and not index.shortlist(ask, expected_commit=_HEAD)
 
 
 @pytest.mark.parametrize(
@@ -172,6 +183,8 @@ def test_checked_wrapper_may_forward_to_a_local_static_method() -> None:
         (_HELPER, "String text", "Object text"),
         (_HELPER, "int stop =", "// int stop ="),
         (_HELPER, "endOfSymbols", "startOfSymbols"),
+        (_HELPER, "int cursor = 0;", "if (text.length() > 4) return text; int cursor = 0;"),
+        (_HELPER, "int cursor = 0;", "int cursor = text.length();"),
         (_HELPER, "return label;", "label = other; return label;"),
         (_HELPER, "Math.min", "Math.max"),
         (_HELPER, "int cursor", "Object Math = other; int cursor"),
@@ -321,3 +334,135 @@ def test_oversized_fallbacks_do_not_start_a_parse(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr("loom.file_fallbacks._parser", lambda: pytest.fail("oversized source"))
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_ASK, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "System.out.println(label); return text;",
+        "return label + text.substring(bound, stop);",
+        "return restore(label, text);",
+        "return text.length() <= 4 ? label : text;",
+        "return label + suffix;",
+        "cursor = bound; return label;",
+        "use(text.substring(bound, cursor)); return label;",
+    ],
+)
+def test_a_reference_to_the_clipped_value_cannot_prove_a_clipped_result(replacement: str) -> None:
+    texts = {**_TEXT, _HELPER: _TARGET.replace("return label;", replacement)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_WIDE, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "text.length() <= 4",
+        "text.length() < 8",
+        "enabled",
+        "hasPermission(text)",
+    ],
+)
+def test_an_unproved_guard_cannot_explain_the_reported_width(guard: str) -> None:
+    target = _TARGET.replace("int stop", f"if ({guard}) {{ int stop").replace(
+        "return label;", "return label; } return text;"
+    )
+    texts = {**_TEXT, _HELPER: target}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_WIDE, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "return Beacon2Decoder.unpack( payload );",
+        "return\n      Beacon2Decoder . unpack (payload) ;",
+        "return Beacon2Decoder /* input */ . unpack(/* source */ payload);",
+    ],
+)
+def test_call_spacing_does_not_change_the_number_of_callers(statement: str) -> None:
+    caller = _SOURCE.replace("return Beacon2Decoder.unpack(payload);", statement)
+    texts = {**_TEXT, _CALLER: caller}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and local.shortlist(_WIDE, expected_commit=_HEAD) == (_CALLER, _HELPER)
+    texts = {**_TEXT, "code/demo/Other.java": caller.replace("Envelope", "Other")}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_WIDE, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "Beacon2Decoder.unpack((payload))",
+        "demo.codec.Beacon2Decoder.unpack(payload)",
+        "Beacon2Decoder.unpack(source.getText())",
+        "other(Beacon2Decoder.unpack(payload))",
+    ],
+)
+def test_an_unsupported_competitor_cannot_make_another_caller_unique(call: str) -> None:
+    other = _SOURCE.replace("Envelope", "Other").replace("Beacon2Decoder.unpack(payload)", call)
+    texts = {**_TEXT, "code/demo/Other.java": other}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_WIDE, expected_commit=_HEAD)
+
+
+def test_a_comment_about_a_helper_is_not_a_possible_caller() -> None:
+    other = _SOURCE.replace("Envelope", "Other").replace("import demo.codec.Beacon2Decoder;", "")
+    other = other.replace(
+        "Beacon2Decoder.unpack(payload)", "payload /* Beacon2Decoder.unpack(payload) */"
+    )
+    texts = {**_TEXT, "code/demo/Other.java": other}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and local.shortlist(_WIDE, expected_commit=_HEAD) == (_CALLER, _HELPER)
+
+
+def test_a_guarded_component_must_reach_the_returned_object() -> None:
+    def typed(text: str) -> str:
+        return text.replace(";\n", ";\nimport demo.types.Entry;\n", 1).replace(
+            "String unpack", "Entry unpack"
+        )
+
+    caller = typed(_SOURCE)
+    target = (
+        typed(_TARGET)
+        .replace(
+            "int stop",
+            """int size = 0;
+    if (text.length() > cursor) {
+      int stop""",
+        )
+        .replace(
+            "cursor = stop;\n    return label;",
+            """switch (bound - cursor) {
+        case 1: size = 0; break;
+        default: size = label.length();
+      }
+      cursor = stop;
+    }
+    EntryBuilder result = new EntryBuilder();
+    result.setSize(size);
+    return result.getEntry();""",
+        )
+    )
+    texts = {_CALLER: caller, _HELPER: target}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and local.shortlist(_WIDE, expected_commit=_HEAD) == (_CALLER, _HELPER)
+    for before, after in (
+        ("text.length() > cursor", "text.length() <= 4"),
+        ("text.length() > cursor", "isEnabled()"),
+        ("int cursor", "if (text.length() > 4) return recover(text); int cursor"),
+        ("EntryBuilder result", "cursor = 0; recover(text.substring(cursor)); EntryBuilder result"),
+        ("size = label.length();", "log(label); size = 0;"),
+        ("size = label.length();", "size = text.length();"),
+        ("cursor = stop;", "cursor = stop; inspect(text.substring(bound));"),
+        ("EntryBuilder result", "--cursor; recover(text.substring(cursor)); EntryBuilder result"),
+        ("EntryBuilder result", "cursor--; recover(text.substring(cursor)); EntryBuilder result"),
+        ("result.setSize(size);", "log(size); result.setSize(0);"),
+        ("result.setSize(size);", "size = 123; result.setSize(size);"),
+        ("result.setSize(size);", "result.setSize(size); result.setSize(0);"),
+        ("return result", "return other"),
+    ):
+        changed = {**texts, _HELPER: target.replace(before, after)}
+        assert changed != texts
+        local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
+        assert local and not local.shortlist(_WIDE, expected_commit=_HEAD), after

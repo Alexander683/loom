@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_endpoints import (
     _BUDGET,
-    _FORWARD,
     _MAX_FILE,
     _imports,
     _matches_span,
@@ -202,6 +201,24 @@ def _class(catalog: FileCatalog, root: Node, row: _Declaration) -> _Class | None
     return _Class(cls, imports, methods)
 
 
+def _returned_call(statement: Node, receiver: str, value: str) -> str:
+    """Whitespace and comments do not distinguish calls on the same identifier."""
+    expressions = _statements(statement)
+    if statement.type != "return_statement" or len(expressions) != 1:
+        return ""
+    call = expressions[0]
+    args = _statements(call.child_by_field_name("arguments"))
+    if (
+        call.type != "method_invocation"
+        or call.child_by_field_name("type_arguments")
+        or _text(call.child_by_field_name("object")) != receiver
+        or len(args) != 1
+        or _text(args[0]) != value
+    ):
+        return ""
+    return _name(call)
+
+
 def _retry(loop: Node, value: str) -> str:
     """A successful attempt returns. Only a caught failure goes on to the next attempt."""
     if loop.type == "synchronized_statement":
@@ -228,11 +245,7 @@ def _retry(loop: Node, value: str) -> str:
     elif len(steps) != 1 or len(handlers) != 1:
         return ""
     actions = _statements(call)
-    if (
-        _body(handlers[0])
-        or len(actions) != 1
-        or not re.fullmatch(rf"return {receiver}\.\w+\({value}\);", _text(actions[0]))
-    ):
+    if _body(handlers[0]) or len(actions) != 1 or not _returned_call(actions[0], receiver, value):
         return ""
     return items
 
@@ -256,9 +269,8 @@ def _attempt(method: Node, target: str) -> tuple[str, str, str] | None:
         if len(statements) != 1 or len(failure) != 1 or failure[0].type != "throw_statement":
             return None
         last = statements[0]
-    call = _FORWARD.fullmatch(_text(last))
-    if call and call[1] == target and call[3] == value[1]:
-        return actor[1], attempts, call[2]
+    if call := _returned_call(last, target, value[1]):
+        return actor[1], attempts, call
     return None
 
 
@@ -285,37 +297,147 @@ _RANGE = re.compile(
 )
 
 
-def _advanced(read: re.Match[str], steps: list[Node]) -> bool:
-    """A switch may use the shorter length before the cursor skips the whole range."""
-    cursor, stop = read["cursor"], read["stop"]
-    i = 0
-    if steps[0].type == "local_variable_declaration" and re.fullmatch(r"\w+ \w+;", _text(steps[0])):
-        i += 1
-    if i < len(steps) and steps[i].type == "switch_expression":
-        switch = steps[i]
-        if _text(switch.child_by_field_name("condition")) != f"({read['bound']} - {cursor})":
-            return False
-        body = switch.child_by_field_name("body")
-        if not body or any(
-            n.type in {"throw_statement", "return_statement", "continue_statement"}
-            or (n.type == "identifier" and _text(n) in (cursor, stop, read["value"]))
-            for n in _walk(body)
+def _component(switch: Node, read: re.Match[str]) -> str:
+    """A length switch can scale one clipped field into a single local."""
+    if _text(switch.child_by_field_name("condition")) != f"({read['bound']} - {read['cursor']})":
+        return ""
+    field = read["field"]
+    groups = _body(switch)
+    output = ""
+    used = False
+    for i, group in enumerate(groups):
+        parts = _statements(group)
+        if len(parts) == 3 and _text(parts[2]) == "break;":
+            parts.pop()
+        elif i != len(groups) - 1:
+            return ""
+        if len(parts) != 2 or not re.fullmatch(r"case [0-9]+|default", _text(parts[0])):
+            return ""
+        assign = re.fullmatch(
+            rf"(\w+) = (0|{field}(?: \* [1-9][0-9]*|\.length\(\))?);", _text(parts[1])
+        )
+        if not assign or (output and output != assign[1]) or assign[1] in read.groups():
+            return ""
+        output = assign[1]
+        used |= assign[2] != "0"
+    return output if used else ""
+
+
+def _marker(guard: Node, before: list[Node], read: re.Match[str]) -> bool:
+    """Only a positive availability or delimiter check may enclose a component."""
+    value, cursor = read["value"], read["cursor"]
+    condition = _text(guard.child_by_field_name("condition"))[1:-1]
+    check = rf"\w+\({value}, {cursor}, '.'\)"
+    if condition == f"{value}.length() > {cursor}" or re.fullmatch(check, condition):
+        return True
+    if condition.isidentifier():
+        return any(re.fullmatch(rf"boolean {condition} = {check};", _text(n)) for n in before)
+    char = re.fullmatch(r"(\w+) != '.'(?: && \1 != '.')*", condition)
+    return bool(
+        char and before and _text(before[-1]) == f"char {char[1]} = {value}.charAt({cursor});"
+    )
+
+
+def _after_guards(method: Node, block: Node, read: re.Match[str]) -> list[Node]:
+    """Walk out only through consecutive positive branches into the main result path."""
+    while (guard := block.parent) and guard.type == "if_statement":
+        outer = guard.parent
+        if not outer or outer.type != "block" or guard.child_by_field_name("alternative"):
+            return []
+        steps = _statements(outer)
+        i = steps.index(guard)
+        if not _marker(guard, steps[:i], read):
+            return []
+        block = outer
+        if i + 1 == len(steps):
+            continue
+        parent = outer.parent
+        if outer == method.child_by_field_name("body") or (
+            parent and parent.type == "try_statement" and parent in _body(method)
+        ):
+            return steps[i + 1 :]
+        break
+    return []
+
+
+def _assembled(method: Node, block: Node, read: re.Match[str], output: str) -> bool:
+    """The final setter must use that component on the receiver whose result is returned."""
+    tail = _after_guards(method, block, read)
+    if len(tail) < 2 or not (end := re.fullmatch(r"return (\w+)\.get\w+\(\);", _text(tail[-1]))):
+        return False
+    obj = end[1]
+    value, cursor = read["value"], read["cursor"]
+    # An earlier return is compatible only at the end of the input.
+    for n in _walk(method):
+        if n.type != "return_statement" or n == tail[-1]:
+            continue
+        guard = n.parent.parent if n.parent else None
+        if (
+            n.start_byte > block.start_byte
+            or _text(n) != _text(tail[-1])
+            or not guard
+            or guard.type != "if_statement"
+            or not re.fullmatch(
+                rf"\((?:!\w+ && \()?{value}\.length\(\) <= {cursor}\)?\)",
+                _text(guard.child_by_field_name("condition")),
+            )
         ):
             return False
-        i += 1
-    if i >= len(steps) or _text(steps[i]) != f"{cursor} = {stop};":
+    setter = tail[-2]
+    if len(tail) > 2 and re.fullmatch(rf"\w+\.set\w+\({cursor}\);", _text(setter)):
+        setter = tail[-3]
+    if not re.fullmatch(rf"{obj}\.set\w*\((?:[\w.]+, )?{output}\);", _text(setter)):
         return False
-    used = False
-    for step in steps:
-        for node in _walk(step):
-            if (
-                node.type == "assignment_expression"
-                and _text(node.child_by_field_name("left")) == read["field"]
+    if not any(re.fullmatch(rf"\w+ {obj} = new \w+\([^;]*\);", _text(n)) for n in tail):
+        return False
+    for step in tail:
+        for n in _walk(step):
+            if n.type == "update_expression" and any(_text(x) == cursor for x in _statements(n)):
+                return False
+            if n.type == "assignment_expression" and _text(n.child_by_field_name("left")) == cursor:
+                if not re.fullmatch(rf"{cursor} \+= (?:[0-9]+|\w+\.length\(\))", _text(n)):
+                    return False
+            if n.type != "identifier":
+                continue
+            name = _text(n)
+            if name == output and step != setter:
+                return False
+            if name == value and _text(n.parent) not in (
+                f"{value}.length()",
+                f"{value}.charAt({cursor})",
+                f"{value}.substring({cursor})",
             ):
                 return False
-            if node.type == "identifier" and _text(node) == read["field"]:
-                used = True
-    return used
+    return True
+
+
+def _advanced(
+    method: Node, block: Node, read: re.Match[str], steps: list[Node], start: int
+) -> bool:
+    if block == method.child_by_field_name("body"):
+        params = _statements(method.child_by_field_name("parameters"))
+        state = _name(params[1]) if len(params) == 2 else ""
+        if start != 1 or not re.fullmatch(
+            rf"int {read['cursor']} = (?:0|{state}\.\w+\(\));", _text(steps[0])
+        ):
+            return False
+    steps = steps[start + 3 :]
+    output = read["field"]
+    if steps[0].type == "local_variable_declaration" and re.fullmatch(r"\w+ \w+;", _text(steps[0])):
+        steps = steps[1:]
+    if steps and steps[0].type == "switch_expression":
+        if not (output := _component(steps[0], read)):
+            return False
+        steps = steps[1:]
+    if not steps or _text(steps[0]) != f"{read['cursor']} = {read['stop']};":
+        return False
+    if block != method.child_by_field_name("body"):
+        return len(steps) == 1 and _assembled(method, block, read, output)
+    result = _text(method.child_by_field_name("type"))
+    return len(steps) == 2 and _text(steps[1]) in (
+        f"return {output};",
+        f"return new {result}({output});",
+    )
 
 
 def _ranges(method: Node, value: str) -> Iterator[tuple[str, str, int]]:
@@ -343,7 +465,7 @@ def _ranges(method: Node, value: str) -> Iterator[tuple[str, str, int]]:
                 and read["value"] == value
                 and (words := _spelling(read["scan"]))
                 and {"end", "non"}.intersection(words[:-1])
-                and _advanced(read, steps[i + 3 :])
+                and _advanced(method, block, read, steps, i)
             ):
                 yield words[-1], _root(read["field"]), int(read["width"])
 
@@ -361,12 +483,21 @@ def _consumed(
         )
         if not call or _text(steps[-1]) != f"return {call[1]};":
             return
-        if any(
-            n.type in ("return_statement", "assignment_expression", "update_expression")
-            for step in steps[2:-1]
-            for n in _walk(step)
-        ):
-            return
+        # A wrapper may check how far the delegate read before returning its result.
+        if checks := steps[2:-1]:
+            index = re.fullmatch(rf"int (\w+) = {state[2]}\.\w+\(\);", _text(checks[0]))
+            if len(checks) != 2 or not index or checks[1].type != "if_statement":
+                return
+            guard = checks[1]
+            failure = _statements(guard.child_by_field_name("consequence"))
+            if (
+                _text(guard.child_by_field_name("condition"))
+                != f"({index[1]} != {arg[1]}.length())"
+                or guard.child_by_field_name("alternative")
+                or len(failure) != 1
+                or failure[0].type != "throw_statement"
+            ):
+                return
         entry = cls.methods.get(call[2])
         if not entry or not (arg := _static(entry, result, state[1])):
             return
@@ -377,11 +508,11 @@ def _sites(
     catalog: FileCatalog,
     sources: Mapping[str, str],
     parser: Parser,
+    root: Node,
     caller: _Declaration,
     target: _Declaration,
     digest: Callable[[str], bytes],
 ) -> Iterator[Fallback]:
-    root = parser.parse(sources[caller.path].encode()).root_node
     cls = _class(catalog, root, caller)
     if not cls or target.name not in (imports := _imports(root, caller, catalog, sources)):
         return
@@ -442,11 +573,10 @@ def java_fallbacks(
     if not candidates or "Math" in catalog._owners or "String" in catalog._owners:
         return ()
     routes = [
-        (path, candidates[m[1]])
+        (path, candidates[name])
         for path, text in sources.items()
-        if "catch" in text
-        for m in _FORWARD.finditer(text)
-        if m[1] in candidates and candidates[m[1]].path != path
+        for name in sorted(candidates.keys() & re.findall(r"\w+", text))
+        if candidates[name].path != path
     ]
     if not routes or len(routes) > 8:
         return ()
@@ -459,9 +589,23 @@ def java_fallbacks(
         or not (parser := _parser())
     ):
         return ()
+    # Count possible callers before rejecting unsupported syntax, overloads or stale spans.
+    roots = {p: parser.parse(sources[p].encode()).root_node for p, _ in routes}
+    callers = [
+        (path, target)
+        for path, target in routes
+        if roots[path].has_error
+        or any(
+            n.type in {"identifier", "type_identifier"} and _text(n) == target.name
+            for n in _walk(roots[path])
+        )
+    ]
+    counts = Counter(target.name for _, target in callers)
     return tuple(
         site
-        for path, target in routes
-        if (owner := _type(catalog, path.rsplit("/", 1)[-1][:-5])) and owner.path == path
-        for site in _sites(catalog, sources, parser, owner, target, digest)
+        for path, target in callers
+        if counts[target.name] == 1
+        and (owner := _type(catalog, path.rsplit("/", 1)[-1][:-5]))
+        and owner.path == path
+        for site in _sites(catalog, sources, parser, roots[path], owner, target, digest)
     )
