@@ -302,14 +302,18 @@ def _backed(catalog: FileCatalog, caller: _Unit, item: str, field: str) -> bool:
 
 
 def _view(
-    catalog: FileCatalog, caller: _Unit, unit: _Unit, constructor: Node
+    catalog: FileCatalog, caller: _Unit, unit: _Unit, constructor: Node, views: set[str]
 ) -> Iterator[tuple[str, Construction]]:
     getters = [
         n
         for n in caller.members
         if n.type == "method_declaration"
         and not _statements(n.child_by_field_name("parameters"))
-        and re.search(rf"\b(?:\w*List|{unit.owner.name})\b", _text(n.child_by_field_name("type")))
+        and (result := n.child_by_field_name("type"))
+        and any(
+            t.type == "type_identifier" and (_text(t).endswith("List") or _text(t) in views)
+            for t in _walk(result)
+        )
     ]
     if (
         len(getters) != 1
@@ -464,6 +468,10 @@ def construction_sites(
         and row.path == p
         and (u := _unit(parser.parse(sources[p].encode()).root_node, row))
     }
+    # Count competing concrete return types even if their constructors cannot be verified.
+    views = {
+        path.rsplit("/", 1)[-1][:-5] for path, text in sources.items() if "AbstractList" in text
+    }
     sites: dict[bytes, Construction | None] = {}
     for source, path in sorted(routes):
         caller, unit = units.get(source), units.get(path)
@@ -472,7 +480,7 @@ def construction_sites(
         if source == path:
             facts = _strings(catalog, unit, constructor, digest)
         elif unit.owner.name in _imports(caller.root, caller.owner, catalog, sources):
-            facts = _view(catalog, caller, unit, constructor)
+            facts = _view(catalog, caller, unit, constructor, views)
         else:
             continue
         for key, site in facts:

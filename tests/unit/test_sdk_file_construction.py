@@ -360,3 +360,34 @@ def test_each_initializer_must_create_the_field_passed_to_the_view() -> None:
         texts = {**_TEXT, _OWNER: queue.replace("<>(capacity)", f"<>({replacement})")}
         local = _catalog(texts, stale).with_sources(texts, expected_commit=_HEAD)
         assert local and local.shortlist(_INSERT, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize(
+    "other,expected",
+    [
+        ("public SecondView<Parcel> other()", ()),
+        ("public demo.io.SecondView <Parcel> other()", ()),
+        ("public SecondView<Parcel> other(int index)", (_OWNER, _WRAPPER)),
+    ],
+)
+def test_concrete_return_types_count_toward_view_ambiguity(
+    other: str, expected: tuple[str, ...]
+) -> None:
+    queue = _QUEUE.replace(
+        "import demo.io.CheckedView;", "import demo.io.CheckedView;\nimport demo.io.SecondView;"
+    )
+    queue = queue.replace(
+        "  public List<Parcel>",
+        f"  {other} {{\n    return new SecondView<>(entries);\n  }}\n  public List<Parcel>",
+    )
+    texts = {
+        **_TEXT,
+        _OWNER: queue,
+        "code/demo/io/SecondView.java": _VIEW.replace("CheckedView", "SecondView"),
+    }
+    catalog = _catalog(texts)
+    eager = catalog.with_sources(texts, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda *_: texts, expected_commit=_HEAD)
+    assert eager and lazy
+    for index in eager, lazy:
+        assert index.shortlist(_INSERT, expected_commit=_HEAD) == expected
