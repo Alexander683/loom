@@ -176,7 +176,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import mirrors, vector_index_read, vector_ivf_build
+from server.knowledge.app import mirrors, shadow_clusters, vector_index_read, vector_ivf_build
 from server.knowledge.app.vector_ivf_maintenance import COUNTED_AT, FRESH_ROWS, OVERSIZED
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
@@ -563,6 +563,61 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     return out
 
 
+async def _shadow_clusters(org: str, namespace: str) -> dict[str, Any]:
+    """The fields of the documents scope `derived` configured or serving `ivf`, from its
+    target's rows of the scope (`shadow_clusters`): the generation its `generation` row
+    names, with the clusters, probes and recall its check settled on and its label sets'
+    fresh tiers, whether a delete outside the lease left clusters to re-centre, and its
+    build's reason (why it failed or what it waits for) and recall. A build row of another
+    method's build is no state of it."""
+    rows = {
+        str(r["slot"]): r
+        for r in await index_state.read_slots(
+            DOCUMENT_INDEX,
+            [
+                methods.SHADOW_BUILD_SLOT,
+                methods.SHADOW_GENERATION_SLOT,
+                methods.SHADOW_RECENTRE_SLOT,
+            ],
+            org=org,
+            namespace=namespace,
+        )
+    }
+    row = rows.get(methods.SHADOW_GENERATION_SLOT) or {}
+    generation = methods.generation_of(str(row.get("value") or ""))
+    served = row["detail"] if generation else {}
+    held = rows.get(methods.SHADOW_BUILD_SLOT) or {}
+    built = held["detail"] if held and held["detail"].get("method") == vi.IVF else {}
+    build = str(held["value"]) if built else ""
+    reason = str(built.get("reason") or "") if build in (vi.READY, vi.FAILED) else ""
+    waiting = int(built.get(vector_ivf_build.WAITING) or 0)
+    if build in (vi.CLUSTERING, vi.VERIFYING) and waiting:
+        reason = rules.REASON_DELETES_PENDING
+    # The serving generation's recall, or that of a check under way or failed.
+    checked = served or (built if build != vi.READY else {})
+    out: dict[str, Any] = {
+        "detail_facts": {
+            "recall": built.get("recall"),
+            "floor": vi.RECALL_FLOOR_METHOD,
+            "read": rules.ivf_read(generation, label_sets=True) if build == vi.FAILED else "",
+            "deletes": f"{waiting:,}",
+        },
+        "recall": _recall(checked.get("recall")),
+        "clusters": int(served["clusters"]) if served.get("clusters") else None,
+        "generation": generation,
+        "fresh_rows": sum(int(n) for _set, n in served.get(shadow_clusters.FRESH) or ()),
+        "recentre_due": bool(
+            generation and (rows.get(methods.SHADOW_RECENTRE_SLOT) or {}).get("value")
+        ),
+        "ivf": VectorIvfStatus(
+            probes=max(settings.vector_ivf_probes, int(served.get("probes") or 0))
+        ),
+    }
+    if reason in _IVF_REASONS:
+        out["reason"] = reason
+    return out
+
+
 async def _copy(org: str, namespace: str, *, model: str, rows: int) -> VectorCopyStatus | None:
     """The namespace's coded copy: `ready`, since it holds every chunk vector of the
     namespace (`vector_copy_state`), with the namespace's live chunk rows of the serving
@@ -636,6 +691,12 @@ async def _scope(
             fields.update(await _graph(org, namespace, docs, state))
         if checking:
             fields.update(_move_check(docs.index))
+        facts = fields.pop("detail_facts", {})
+    elif (cls, scope) == ("documents", DERIVED_SCOPE) and vi.IVF in (
+        state.serving,
+        state.configured,
+    ):
+        fields.update(await _shadow_clusters(org, namespace))
         facts = fields.pop("detail_facts", {})
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
@@ -806,9 +867,10 @@ async def _mirror_scope(org: str, namespace: str, *, admin: bool) -> ScopeStatus
 async def _derived_scope(org: str, namespace: str, cls: VectorClass, *, admin: bool) -> ScopeStatus:
     """The scope `derived` of the class: the namespace's derived shadow, whose method
     row is the namespace's under that scope (`methods.state_address`); memory's has none
-    and names its reason (`rules.READ_ONLY`). An admin's also holds the shadow's vectors
-    of the class (`_shadow_rows`, null while unread) and the methods it refuses whatever
-    its size, a graph."""
+    and names its reason (`rules.READ_ONLY`). The documents scope configured or serving
+    `ivf` also holds its clusters and its build's reason (`_shadow_clusters`). An admin's
+    also holds the shadow's vectors of the class (`_shadow_rows`, null while unread) and
+    the methods it refuses whatever its size, a graph."""
     refused = {m: text for m, (_, text) in rules.DERIVED_REFUSALS.items()} if admin else {}
     status = await _scope(org, namespace, cls, DERIVED_SCOPE, docs=None, refused=refused)
     if admin:

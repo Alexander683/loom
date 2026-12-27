@@ -17,26 +17,15 @@ clusters. Nothing here fails a read.
 
 from __future__ import annotations
 
-import logging
-from typing import Final, cast
+from typing import Final
 
-from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.core.single_flight import SingleFlight
-from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors.index import budget, ivf, methods, vector_centroids
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VectorClass
 from server.core.vectors.index.domain import IndexSpec
+from server.core.vectors.index.router_cache import RouterCache
 
-log = logging.getLogger(__name__)
-
-# How long a loaded generation is kept since its load.
-# not a setting: the state row says which generation serves.
-ROUTER_CACHE_SECONDS: Final = 600.0
-# How long a failed load is remembered.
-# not a setting: it bounds how often a failing store is read again.
-_UNREAD_SECONDS: Final = 5.0
 # The centroids this process keeps, in bytes (`ivf_routers.ROUTER_CACHE_BYTES`).
 # not a setting: a process memory bound
 ROUTER_CACHE_BYTES: Final = 1 << 29
@@ -44,14 +33,12 @@ ROUTER_CACHE_BYTES: Final = 1 << 29
 # (state table, org, namespace, class, scope of the generation row, model, row value)
 Key = tuple[str, str, str, str, str, str, str]
 
-_routers: TtlCache[Key, ivf.Centroids | None] = TtlCache(
-    ROUTER_CACHE_SECONDS,
-    name="core.copy_routers",
+_routers: RouterCache[Key, ivf.Centroids] = RouterCache(
+    "core.copy_routers",
     maxsize=4096,
-    weigh=lambda c: 0 if c is None else int(c.matrix.nbytes),
+    weigh=lambda c: int(c.matrix.nbytes),
     maxweight=ROUTER_CACHE_BYTES,
 )
-_loads: SingleFlight[Key, ivf.Centroids | None] = SingleFlight()
 
 
 def reset_cache() -> None:
@@ -90,32 +77,12 @@ async def centroids(
     value = await serving_value(spec, org, namespace, cls, scope)
     if not methods.generation_of(value):
         return None
-    key = (spec.state_table, org, namespace, cls, generation_scope(cls, scope), model, value)
-    held = _routers.get(key, MISS)
-    if held is not MISS:
-        return held
-    return await _loads.run(key, lambda: _cached_load(spec, key))
-
-
-async def _cached_load(spec: IndexSpec, key: Key) -> ivf.Centroids | None:
-    """`load_generation` of the key, kept in the cache; a load that fails is remembered
-    as none for a few seconds."""
-    started_at = _routers.generation
-    _table, org, namespace, cls, scope, model, value = key
-    try:
-        found = await load_generation(
-            spec, org, namespace, cast("VectorClass", cls), scope, model=model, value=value
-        )
-    except Exception as e:  # noqa: BLE001 — unread centroids read the copy as one cluster
-        log.warning(
-            "ivf centroids of %s unread; read as one cluster: %s",
-            log_value(namespace),
-            error_summary(e),
-        )
-        _routers.put(key, None, ttl_s=_UNREAD_SECONDS, generation=started_at)
-        return None
-    _routers.put(key, found, generation=started_at)
-    return found
+    of = generation_scope(cls, scope)
+    return await _routers.get(
+        (spec.state_table, org, namespace, cls, of, model, value),
+        lambda: load_generation(spec, org, namespace, cls, of, model=model, value=value),
+        unread=f"ivf centroids of {log_value(namespace)} unread; read as one cluster",
+    )
 
 
 async def load_generation(
