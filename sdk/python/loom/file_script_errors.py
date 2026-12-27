@@ -448,18 +448,20 @@ def _message(guard: Node) -> tuple[str, list[Node]] | None:
     while pending:
         node = pending.pop()
         if node.type == "binary_expression" and _field(node, "operator") == "+":
-            pending.extend(_children(node))
+            pending.extend(reversed(_children(node)))
         elif node.type in ("template_string", "string"):
             for child in _children(node):
                 if child.type == "string_fragment":
                     text.append(_text(child))
                 elif child.type == "template_substitution" and (value := _one(child)):
+                    text.append(" ")
                     values.append(value)
         elif node.type == "call_expression":
+            text.append(" ")
             values.append(node)
         else:
             return None
-    return " ".join(text), values
+    return "".join(text), values
 
 
 def _returned(fn: Node) -> Node | None:
@@ -543,10 +545,11 @@ def _other_type(step: Node, name: str) -> bool:
 def _suggestion(text: str, terms: _Terms) -> _Words:
     words: set[bytes] = set()
     for sentence in re.split(r"[.!?;]", text):
+        sentence = re.split(r"\b(?:instead of|rather than)\b", sentence, maxsplit=1, flags=re.I)[0]
         if re.search(r"\b(?:not|never|without|no|avoid)\b|n't\b", sentence, re.I):
             continue
         if match := re.search(
-            r"\b(?:try|did you|consider|maybe|use|perhaps|instead of)\s+(.+)", sentence, re.I
+            r"\b(?:try|did you|consider|maybe|use|perhaps)\s+(.+)", sentence, re.I
         ):
             words.update(terms(match[1]))
     return frozenset(words)
@@ -559,7 +562,7 @@ def _mode(check: Node | None, named: bool) -> bool:
         and _field(check, "operator") in ("===", "!==")
         and re.fullmatch(r"(?:process\.env\.\w+|import\.meta\.env\.MODE)", _field(check, "left"))
         and (label := check.child_by_field_name("right"))
-        and label.type == "string"
+        and label.type in ("string", "template_string")
         and _text(label)[1:-1]
         in (("development", "production") if named else ("development", "production", "test"))
     )

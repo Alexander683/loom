@@ -395,3 +395,25 @@ def test_a_parameter_cannot_stand_in_for_the_environment():
         .replace("detail(value)", "detail(process)")
     )
     _check((_READ, local), _EXAMPLE)
+
+
+@pytest.mark.parametrize("query", [_FORMAT, _EXAMPLE])
+def test_a_static_template_literal_can_name_the_build_mode(query):
+    _check((_READ, _LABEL.replace("'production'", "`production`")), query, _PATHS)
+    _check((_READ, _LABEL.replace("'production'", "`${mode}`")), query)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("'Try a ' + 'conversion.'", _PATHS),
+        ("'Try a con' + 'version.'", _PATHS),
+        ("'Do not ' + 'try a conversion.'", ()),
+        ("'Try a different value instead of a conversion.'", ()),
+        ("'Try a conversion instead of a different value.'", _PATHS),
+        ("'Try a different value rather than a conversion.'", ()),
+        ("'Try a different value, not a conversion.'", ()),
+    ],
+)
+def test_suggestions_keep_the_order_of_the_literals_and_the_alternatives(value, expected):
+    _check((_READ.replace("'Try a conversion.'", value), _LABEL), _EXAMPLE, expected)
