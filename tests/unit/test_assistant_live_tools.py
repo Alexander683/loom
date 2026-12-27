@@ -187,18 +187,15 @@ def test_each_call_counts_as_one_tool_call_and_the_budget_holds_across_requests(
     tool = tools.Tools("acme", HOME, "t", "r")
     _sent(tool, _calls(5))
     assert tool.calls_used == 5 and len(offline) == 1
-    refused = _sent(tool, _calls(6))
-    # Refused unsent, counted as one call, which the calls left it names leave out.
-    assert refused.result == {
-        "error": {"code": "TOOL_BUDGET", "message": "the answer has 4 tool calls left"}
-    }
-    assert len(offline) == 1 and tool.calls_used == 6
-    _sent(tool, _calls(2))
-    assert _sent(tool, _calls(3)).result["error"]["message"] == "the answer has 1 tool call left"
-    _sent(tool, _calls(1))
+    # A request whose calls would pass the budget is a step that does not fit: unsent. In
+    # an answer the wrap-up refuses it first, as the share is below the whole budget.
+    with pytest.raises(AssistantUpstreamError, match="tool budget"):
+        _sent(tool, _calls(6, op=OPEN))
+    assert len(offline) == 1 and tool.calls_used == 5
+    _sent(tool, _calls(5, op=OPEN))
     assert tool.calls_used == 10
     with pytest.raises(AssistantUpstreamError, match="tool budget"):
-        _sent(tool, _calls(1, op=f"{HOME}/tickets/open"))
+        _sent(tool, _calls(1, op=f"{HOME}/tickets/closed"))
 
 
 def test_a_live_request_that_would_take_the_tool_calls_past_the_share_wraps_up_the_answer(
@@ -269,6 +266,37 @@ def test_a_request_waits_no_longer_than_the_setting_or_the_answer_s_wrap_up(
         "message": "no time is left for a live operation",
     }
     assert _refused_unsent(refused) and len(offline) == 2
+
+
+def test_a_request_s_wait_is_worked_out_as_it_is_sent(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request that waited for a free send slot behind its turn's other calls
+    is sent with the wait worked out when it was checked, past the wrap-up threshold."""
+    monkeypatch.setattr(settings, "live_query_deadline_s", 30.0)
+    monkeypatch.setattr(settings, "assistant_answer_ttl_s", TTL_S)
+    monkeypatch.setattr(settings, "assistant_wrap_up_share", SHARE)
+
+    async def queued(waited: float) -> tuple[tools.CallRecord, int]:
+        loop = asyncio.get_running_loop()
+        clock = ManualClock(t=100.0)
+        with idle_time(loop, clock):
+            # Checked 10 s before the threshold, then sent once `waited` seconds passed.
+            tool = tools.Tools("acme", HOME, "t", "r", ends=loop.time() + AFTER_S + 10.0)
+            checked = tool.prepare("c1", LIVE, _calls(3), origin="model_tool", wrapped=False)
+            assert isinstance(checked, tools.Prepared)
+            clock.t += waited
+            return await tool.dispatch(checked), tool.calls_used
+
+    sent, used = asyncio.run(queued(6.0))
+    assert sent.outcome == "ok" and offline[-1][1]["deadline_ms"] == 4000 and used == 3
+    # Less than a second left by then: refused unsent, and counted as one call.
+    late, used = asyncio.run(queued(9.5))
+    assert _refused_unsent(late) and late.result["error"] == {
+        "code": "NO_TIME_LEFT",
+        "message": "no time is left for a live operation",
+    }
+    assert len(offline) == 1 and used == 1
 
 
 def test_a_setting_under_a_second_is_the_wait_and_never_refuses_for_time(

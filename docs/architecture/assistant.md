@@ -786,29 +786,33 @@ deployment's `live_sql_enabled` and the source's own switch) and the source's en
 reads SQL. `live.query`'s description is then one that also offers ad hoc SQL, and
 otherwise one that names approved operations alone; either is the same for every answer
 of the set, and with a composite read offered either also says how one is called and its
-parts cited. The system block ends with the offered
-operations under the heading `## Live operations`, each one's address, title and
-parameters (name, type, and whether it is required), in a `data` fence whose nonce is
-drawn from the lines it holds: an admin wrote each title and parameter in the source's
-spec, so they are data the model reads, never instructions. The block lists them in the
-set's order, the home namespace's first, then by source name, and counts the rest past
-8,000 bytes or 8% of `assistant_max_context_bytes`, whichever is smaller, measured as the
-request's JSON holds them, since the block is sent at every turn. The operations are the
-set's, never the question's, so the tools and the system block still lead the prefix the
-provider caches ([prompt caching](#prompt-caching)). Under `live: false` no live
-operation is offered, and the answer's coverage holds a `live` leg skipped as
-`filtered_out`, which leaves it complete. The option also reaches every `search.query`
-call, whose `live` the model is not offered: `true` sends `live: true`, so the search also
-reads the asker's connected sources and the search operations of the live sources, and
-`false` sends `live: false`; unset, a search keeps its own default and reads none.
+parts cited. The system block ends with the offered operations under the heading
+`## Live operations`, each one's address, title and parameters (name, type, and whether
+it is required), in a `data` fence whose nonce is drawn from the lines it holds: an admin
+wrote each title and parameter in the source's spec, so they are data the model reads,
+never instructions. The block lists them in the set's order, the home namespace's first,
+then by source name, and counts the rest past 8,000 bytes or 8% of
+`assistant_max_context_bytes`, whichever is smaller, measured as the request's JSON holds
+them, since the block is sent at every turn. The operations are the set's, never the
+question's, so the tools and the system block still lead the prefix the provider caches
+([prompt caching](#prompt-caching)). Under `live: false` no live operation is offered,
+and the answer's coverage holds a `live` leg skipped as `filtered_out`, which leaves it
+complete. The option also reaches every `search.query` call, whose `live` the model is
+not offered: `true` sends `live: true`, so the search also reads the search operations of
+the live sources, and the asker's connected sources only for a marked answer ([each
+caller's own identity](#each-callers-own-identity)): under any other, every answer under
+an audience that narrows the read among them, the search's connected-source section reads
+`not_served`, with every outcome `unavailable` ([live connected-source
+search](live-source-search.md)). `false` sends `live: false`; unset, a search keeps its
+own default and reads none.
 
 Each call of a request counts as one tool call against `assistant_max_tool_calls`, so one
 request cannot fan out past the answer's budget, and the [wrap-up](#wrap-up) share counts
 each of them too: a request whose calls would take the tool calls past it is refused with
 the rest of its turn, and the wrap-up follows. A cut live result's `next` names a read
 of the next page of the call's stored result (`handle`, `offset`, `limit` and `format`,
-which `live.query` takes and no other op does); that read holds no calls and counts as
-one. The model sends a `next` back as it came, so `live.query` offers it `calls` alone,
+which `live.query` accepts as sent and never offers); that read holds no calls and counts
+as one. The model sends a `next` back as it came, so `live.query` offers it `calls` alone,
 each call an approved operation's (its `op`, required, and `params`) with the call's own
 options, and no `source`, `sql` or `promql`. Where the set runs ad hoc SQL, a call may
 instead be an ad hoc SQL statement's (its `source` and `sql`), and only `promql` is left
@@ -826,7 +830,6 @@ null is left out, so a null `handle` beside calls is no page read. A request tha
 | A call names neither an operation nor a live source                      | Shown to the model: `each live call names an op`                                |
 | A call's operation or live source belongs to a namespace outside the set | The answer ends, `namespace_not_in_set`, naming only the set                    |
 | It holds calls and a page input, or neither calls nor a `handle`         | Shown to the model: `send calls, or a cut result's next arguments as they came` |
-| Its calls would pass the tool budget                                     | Shown to the model: `the answer has N tool calls left`                          |
 | It holds more calls than `live_query_max_calls`                          | Shown to the model: `a live request holds at most N calls`                      |
 | Less than a second is left before the answer's wrap-up threshold         | Shown to the model: `no time is left for a live operation`                      |
 
@@ -845,16 +848,18 @@ refuse it for the `deadline_ms` the host sets. An address that does not parse as
 plane answers that call `not_found` with the operations it may have meant.
 
 A refusal the host makes before sending is a [recoverable result](#recoverable-results)
-with the codes above (`TOOL_BUDGET`, `TOO_MANY_CALLS` and `NO_TIME_LEFT` for the last
-three), and counts as one tool call: the calls left that the budget refusal names are
-those after it. As a refusal of the op does, it holds the key of its arguments as sent, so
-the same request again is a repeat and its correction is checked. A request that runs
+with the codes above (`TOO_MANY_CALLS` and `NO_TIME_LEFT` for the last two), and counts
+as one tool call. As a refusal of the op does, it holds the key of its arguments as sent,
+so the same request again is a repeat and its correction is checked. A request that runs
 calls is sent with `deadline_ms`, the smaller of `live_query_deadline_s` and the time left
 before the answer's wrap-up threshold, `assistant_wrap_up_share` of
 `assistant_answer_ttl_s`, past which the answer is asked to finish ([wrap-up](#wrap-up)),
 so a live request never takes the time the answer needs to write its text; a page read
-runs nothing upstream and is sent without one. `deadline_ms` is in no repeat key, so the
-same request is a repeat whatever it may wait.
+runs nothing upstream and is sent without one. The time left is read as the request is
+sent, so one that waited for a free send slot behind its turn's other calls
+([parallel tool calls](#parallel-tool-calls)) waits no longer, and one left less than a
+second by then is refused `NO_TIME_LEFT` unsent, as the check before sending would.
+`deadline_ms` is in no repeat key, so the same request is a repeat whatever it may wait.
 
 A whole request refused `RATE_LIMITED` or `SERVER_BUSY` (a 429, from the live plane's rate
 limit or the server's own admission, which the MCP transport answers as an `isError`
@@ -3049,6 +3054,13 @@ chat route `loom.charts`. An SDK from before charts skips `loom.chart` as any `l
 event it does not know. An answer runs on one replica, so its declarations only name the
 results it read there.
 
+Live operations change no stored shape. A replica of the build before them offers no
+live operation and writes no live facts on its ledger rows; on `assistant.ask` it names
+`live` in `ignored_args`, and on the chat route `loom.live`, and its answer carries no
+`live`, so an SDK caller that sent `live` gets `NotAppliedError`
+([answer sets](answer-sets.md#what-an-answer-says-back)). An answer runs on one replica,
+so its live citations only name the calls it ran there.
+
 The online answer judge writes under the same gate as the record: no judge row until
 every live replica runs migration 442. A build without the judge grades nothing and reads
 a judge row as the online judge's label of the run, which the table held from its first
@@ -3068,6 +3080,7 @@ statements run on the serving compute until it is replaced, since it does not re
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts and quotes.
+- `server/assistant/domain/live_cites.py`: the citable calls of a `live.query` result.
 - `server/assistant/app/charts.py`, `clarify.py`: the chart and clarification
   declarations the host runs itself.
 - `server/assistant/domain/corrections.py`: citation failure reasons and the correction
