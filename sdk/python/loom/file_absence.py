@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
 
 _MISSING = re.compile(
-    r"(?:What|Which|what|which) (?:check|condition|branch) in (\w+) "
+    r"(?:What|Which|what|which) check in (\w+) "
     r"(?:(returns|uses|chooses|selects|makes) (?:the )?(default|fallback)(?: value)?"
     r"(?: apply)?) only (?:when|if|for) (?:the |an? )?([a-z]+)(?: is)? (?:absent|missing|unset)"
 )
@@ -33,7 +33,12 @@ def _key(*values: str) -> bytes:
 
 
 def absence_request(catalog: FileCatalog, query: str) -> bytes | None:
-    if not go_package(catalog) or not (loc := location_request(query)):
+    if len(query) > 256 or not go_package(catalog):
+        return None
+    question = re.sub(
+        r"\b(what|which) (?:branch|condition) in ", r"\1 check in ", query, flags=re.I
+    )
+    if not (loc := location_request(question)):
         return None
     if check := _MISSING.fullmatch(loc.action):
         rows = catalog._matches(check[1])

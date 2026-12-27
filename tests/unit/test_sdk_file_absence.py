@@ -151,3 +151,10 @@ def test_alternatives_must_reach_the_same_use(old, new):
 )
 def test_direction_operand_and_result_all_matter(query, source):
     _select(query, source, ())
+
+
+@pytest.mark.parametrize("noun", ["condition", "branch"])
+def test_naming_a_branch_still_requires_the_same_map_lookup(noun):
+    query = _MISSING.replace("check", noun)
+    _select(query, _MAP, (_PATH,), read=1)
+    _select(query, _MAP.replace("!exists", "item == nil"), ())
