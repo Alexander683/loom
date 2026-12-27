@@ -253,13 +253,42 @@ def _rejection(step: ast.stmt, value: str) -> str:
     return ""
 
 
+def _plain_fields(module: ast.Module, name: str, fields: set[str], assigned: Counter[str]) -> bool:
+    """Follow a single local base chain. A descriptor can intercept a direct store."""
+    hooks = {
+        "__getattribute__",
+        "__getattr__",
+        "__setattr__",
+        "__new__",
+        "__init_subclass__",
+        "__bases__",
+    }
+    protected = fields | hooks
+    if assigned.keys() & protected:
+        return False
+    for stmt in reversed(module.body):
+        match stmt:
+            case ast.ClassDef() if stmt.name == name:
+                if stmt.keywords or stmt.decorator_list or _bindings(stmt).keys() & protected:
+                    return False
+                if not stmt.bases:
+                    return True
+                if len(stmt.bases) != 1 or not (name := _name(stmt.bases[0])):
+                    return False
+                if name == "object" and not assigned[name]:
+                    return True
+                if assigned[name] != 1:
+                    return False
+            case ast.ImportFrom(module="abc", level=0):
+                if any(a.name == "ABC" and (a.asname or a.name) == name for a in stmt.names):
+                    return True
+    return False
+
+
 def _initialized(owner: ast.ClassDef, init: ast.FunctionDef, fields: set[str]) -> bool:
     args = init.args
     params = [a.arg for a in (*args.args, *args.kwonlyargs)]
     if args.vararg or args.kwarg or len(params) != len(set(params)) or not fields.issubset(params):
-        return False
-    hooks = {"__getattribute__", "__setattr__", "__new__"}
-    if owner.keywords or _bindings(owner).keys() & (fields | hooks):
         return False
     stored = set()
     for step in _body(init):
@@ -286,7 +315,9 @@ def _initialized(owner: ast.ClassDef, init: ast.FunctionDef, fields: set[str]) -
     return stored == fields and all(writes[field] == 1 for field in fields)
 
 
-def _validator(catalog: FileCatalog, module: ast.Module, name: str, path: str) -> set[bytes]:
+def _validator(
+    catalog: FileCatalog, module: ast.Module, name: str, path: str, assigned: Counter[str]
+) -> set[bytes]:
     rows = _members(catalog, name)
     if not rows or rows[0].path != path:
         return set()
@@ -307,7 +338,8 @@ def _validator(catalog: FileCatalog, module: ast.Module, name: str, path: str) -
     bounds = {option.partition("_")[0] for option in options}
     if not all(options) or len({_SIDES[b] for b in bounds}) != len(options):
         return set()
-    if not _initialized(cls, init[1], bounds.union(options)):
+    fields = bounds.union(options)
+    if not _plain_fields(module, name, fields, assigned) or not _initialized(cls, init[1], fields):
         return set()
     return {_boundary_key(name, option) for option in options}
 
@@ -368,7 +400,9 @@ def interval_sites(
         ):
             for name in candidates[path]:
                 if assigned[name] == 1:
-                    result.update(dict.fromkeys(_validator(catalog, module, name, path), path))
+                    result.update(
+                        dict.fromkeys(_validator(catalog, module, name, path, assigned), path)
+                    )
         if not versions:
             continue
         for fn in module.body:

@@ -280,3 +280,36 @@ def test_validator_evidence_reuses_the_tree_and_skips_oversized_candidate_sets(m
     monkeypatch.setattr(ast, "parse", lambda *_: pytest.fail("unexpected parse"))
     assert set(interval_sites(catalog, sources, {_BOUNDS: tree}).values()) == {_BOUNDS}
     assert not interval_sites(large, many, {})
+
+
+_PROPERTY = "property(lambda self: True, lambda self, flag: None)"
+_DERIVED = _BAND.replace("class Band:", "class Band(Base):")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _BAND + "Band.high_inclusive = " + _PROPERTY,
+        _BAND + "Band.high = " + _PROPERTY,
+        _BAND + "Band.__getattribute__ = other",
+        _BAND + "Band.__setattr__ = other",
+        "class Base:\n    high_inclusive = " + _PROPERTY + "\n" + _DERIVED,
+        "class Base:\n    def __getattribute__(self, key): return True\n" + _DERIVED,
+        "class Parent:\n    high = " + _PROPERTY + "\nclass Base(Parent): pass\n" + _DERIVED,
+        "class Base: pass\n" + _DERIVED + "Base.high_inclusive = " + _PROPERTY,
+        "from elsewhere import Base\n" + _DERIVED,
+        "from elsewhere import ABC\nclass Base(ABC): pass\n" + _DERIVED,
+    ],
+)
+def test_descriptors_and_custom_attribute_access_can_change_the_stored_bound(text):
+    _boundary(text=text, reads=1)
+
+
+def test_an_abstract_base_can_leave_the_bound_and_flag_unchanged():
+    text = """\
+from abc import ABC, abstractmethod
+class Base(ABC):
+    @abstractmethod
+    def __call__(self, reading): ...
+"""
+    _boundary((_BOUNDS,), text=text + _DERIVED, reads=1)
