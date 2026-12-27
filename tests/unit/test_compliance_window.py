@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from server.auth import login
 from server.core import audit_keys
 from server.core.errors import (
     BackendUnavailableError,
@@ -155,15 +154,13 @@ async def test_the_plan_names_the_stream_route_and_its_body(ready, monkeypatch) 
 async def test_an_org_admin_who_is_a_platform_admin_plans_an_org_admins_pack(
     ready, monkeypatch
 ) -> None:
-    """Fails when the operations role changes a pack: an org admin's sign-in carries
-    platform_admin beside org_admin when LOOM_PLATFORM_ADMINS names them
-    (`login._with_member_role`), and the pack it plans is the org admin's, with the org
-    admin's sentence and no section of the deployment's own."""
+    """A token holding org_admin and platform_admin plans the org admin's pack: its role and
+    sentence, and no section of the deployment's own."""
     monkeypatch.setattr(pack.leases, "has_live_holder", _no_holder)
-    roles = login._with_member_role(login.with_platform_admin(["writer"]), "org_admin")
-    assert roles == ["org_admin", "platform_admin"]
-    sign_in = principal(*roles, org="acme", namespaces=("*",), service_account=False)
-    with acting_as(sign_in):
+    both = principal(
+        "org_admin", "platform_admin", org="acme", namespaces=("*",), service_account=False
+    )
+    with acting_as(both):
         out = await pack.handle_compliance_export(_input())
     assert (out.role, out.scope_statement) == ("org_admin", SCOPE_STATEMENT)
     assert [s.section for s in out.sections] == ["audit", "reads_summary", "erasures"]

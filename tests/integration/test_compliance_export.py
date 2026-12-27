@@ -203,7 +203,7 @@ def test_the_default_plan_names_every_section_and_its_pack_verifies(
 def test_an_org_admin_who_is_a_platform_admin_exports_an_org_admins_pack(
     control_plane_url: str, tokens: dict[str, str], tmp_path: Path
 ) -> None:
-    """Their sign-in carries both roles, and the pack is the org admin's: its role and
+    """A token holding org_admin and platform_admin gets the org admin's pack: its role and
     sentence, and no file of the deployment's own."""
     body = {"org": ORG, **_window(1)}
     manifest, files = _export(control_plane_url, tokens["platform"], body, tmp_path)
