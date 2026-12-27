@@ -202,3 +202,14 @@ def test_replacing_a_method_or_check_invalidates_the_proof(change):
 
 def test_a_sibling_package_can_shadow_the_imported_helper():
     _query(extra={"lib/rules/__init__.py": "def check(x): return x\n"})
+
+
+def test_a_package_cannot_export_a_different_binding_under_the_imported_name():
+    _query(
+        extra={
+            "lib/__init__.py": "from . import soft_rules as rules\n",
+            "lib/soft_rules.py": "def check(x): return x\n",
+        }
+    )
+    _query(extra={"lib/__init__.py": "def __getattr__(name): return soft_rules\n"})
+    _query(_PATHS, extra={"lib/__init__.py": "from . import resources\n"})

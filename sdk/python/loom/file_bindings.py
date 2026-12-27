@@ -226,6 +226,22 @@ def _proof(
     return frozenset()
 
 
+def _initializer(link: Link) -> str:
+    return link.target.path.rpartition("/")[0] + "/__init__.py"
+
+
+def _visible(link: Link, sources: Mapping[str, str], trees: dict[str, ast.Module]) -> bool:
+    path = link.target.path
+    if path[:-3] + "/__init__.py" in sources:
+        return False
+    # An explicit package export wins over the sibling module of the same name.
+    if (parent := _initializer(link)) in sources:
+        names = _bindings(trees[parent])
+        if any(names[n] for n in (path.rsplit("/", 1)[-1][:-3], "*", "__getattr__")):
+            return False
+    return True
+
+
 def binding_sites(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
 ) -> dict[Link, frozenset[bytes]]:
@@ -233,6 +249,7 @@ def binding_sites(
         return {}
     links = _candidates(catalog)
     paths = {d.path for e in links for d in (e.caller, e.target)}
+    paths.update(_initializer(e) for e in links if _initializer(e) in sources)
     if (
         not 0 < len(links) <= 16
         or not paths <= sources.keys()
@@ -248,7 +265,7 @@ def binding_sites(
     return {
         e: proof
         for e in links
-        if e.target.path[:-3] + "/__init__.py" not in sources
+        if _visible(e, sources, trees)
         and (proof := _proof(catalog, e, trees[e.caller.path], trees[e.target.path]))
     }
 
