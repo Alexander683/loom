@@ -576,8 +576,7 @@ async def delete(
             return answer(row)
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
-        action = "org_delete"
-        detail: dict[str, Any] = {"org": name, "immediate": immediate, "reason": reason}
+        detail: dict[str, Any]
         if reissue:
             # The earlier receipt stops answering.
             await conn.execute(
@@ -597,6 +596,8 @@ async def delete(
             )
             if row["past"]:
                 action, detail = "org_deleting", {"org": name}
+            else:
+                action, detail = "org_delete", {"org": name, "immediate": True, "reason": reason}
         elif immediate:
             await conn.execute(
                 "UPDATE loom_router.org_directory SET state = 'deleting', deleting_at = now(), "
@@ -607,6 +608,7 @@ async def delete(
                 reason,
                 receipt_sha256,
             )
+            action, detail = "org_delete", {"org": name, "immediate": True, "reason": reason}
         else:
             await conn.execute(
                 "UPDATE loom_router.org_directory SET state = 'suspended', "
@@ -620,6 +622,7 @@ async def delete(
                 reason,
                 receipt_sha256,
             )
+            action, detail = "org_delete", {"org": name, "immediate": False, "reason": reason}
         await _audit(conn, actor, action, detail)
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
 

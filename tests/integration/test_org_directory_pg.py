@@ -477,16 +477,20 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
             assert again["version"] == 2 and again["delete_requested_by"] == "human:ann"
         # A resend with a receipt keeps the first; a reissue writes only its hash.
         other = hashlib.sha256(b"another receipt").digest()
-        for reissue in (False, True):
-            again = await orgs.delete(
-                LATER,
-                later,
-                name="acme",
-                actor="b",
-                immediate=False,
-                due=False,
-                **{**kw, "receipt_sha256": other, "reissue": reissue},
-            )
+        resend = {**kw, "receipt_sha256": other}
+        again = await orgs.delete(
+            LATER, later, name="acme", actor="b", immediate=False, due=False, **resend
+        )
+        assert (again["version"], again["delete_receipt_sha256"]) == (2, digest.hex())
+        again = await orgs.delete(
+            LATER,
+            later,
+            name="acme",
+            actor="b",
+            immediate=False,
+            due=False,
+            **{**resend, "reissue": True},
+        )
         assert (again["version"], again["delete_receipt_sha256"]) == (3, other.hex())
         assert (again["delete_requested_by"], again["delete_after"]) == (
             "human:ann",

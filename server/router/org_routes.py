@@ -293,7 +293,9 @@ class OrgRoutes:
         if type(due) is not bool or (receipt and digest is None):
             return _refused(400, "a delete's due is a boolean and its receipt a SHA-256 in hex")
         if type(reissue) is not bool or (reissue and (digest is None or immediate or due)):
-            return _refused(400, "a delete's reissue is a boolean, with a receipt and alone")
+            return _refused(
+                400, "a delete's reissue is a boolean, with a receipt and no immediate or due"
+            )
         if immediate and not reason.strip():
             return _refused(400, "an immediate delete states its reason", code="VALIDATION_FAILED")
 

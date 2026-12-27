@@ -476,7 +476,7 @@ def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:
     assert r.status_code == 400 and "due" in r.json()["error"]
     r = client.post(f"{url}/delete", json={**body, "delete_receipt_sha256": "ab"})
     assert r.status_code == 400 and "SHA-256" in r.json()["error"]
-    # A reissue is a boolean, carries a receipt, and comes alone.
+    # A reissue is a boolean, carries a receipt, and has no immediate or due.
     receipt = {"delete_receipt_sha256": "ab" * 32}
     for bad in (
         {"reissue": "yes"},
