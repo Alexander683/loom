@@ -371,8 +371,8 @@ class DisclosedSource(BaseModel):
     source: str = Field(
         ...,
         description="The source the items came from; '' for items whose source cannot be "
-        "named: erased, no longer served, from a source no longer registered, or on a page "
-        "whose sources could not be read (`degraded` says so).",
+        "named: erased, no longer served, from a source no longer registered, or unread "
+        "(`degraded`).",
     )
     count: int = Field(..., description="How many of the disclosure's items came from it.")
 

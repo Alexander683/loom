@@ -195,8 +195,10 @@ describe("The Review queue's Labelled outputs tab", () => {
     seed(person, [member("team", "viewer")]);
     render(<LabelledOutputsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Disclosures" }));
-    const notes = await screen.findByRole("status");
-    expect(within(notes).getByText("Part of this answer is missing:")).toBeInTheDocument();
+    const notes = must(
+      (await screen.findByText("Part of this answer is missing:")).closest<HTMLElement>('[role="status"]'),
+      "notes",
+    );
     expect(within(notes).getByText("governance.labelled_list: disclosure_sources_unread")).toBeInTheDocument();
   });
 
