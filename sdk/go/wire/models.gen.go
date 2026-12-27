@@ -19604,6 +19604,7 @@ type MemoryGetOutput struct {
 	NamesReplacedMore       *int64                        `json:"names_replaced_more,omitempty"`
 	Quote                   Optional[QuoteOut]            `json:"quote,omitempty"`
 	SourceGone              *bool                         `json:"source_gone,omitempty"`
+	LineageFolded           Optional[int64]               `json:"lineage_folded,omitempty"`
 	Reviews                 Optional[[]ReviewEntry]       `json:"reviews,omitempty"`
 	ReviewActions           Optional[[]string]            `json:"review_actions,omitempty"`
 	ReviewKinds             Optional[[]string]            `json:"review_kinds,omitempty"`
@@ -22381,6 +22382,7 @@ type ModelMemoryGetOutput struct {
 	NamesReplacedMore       *int64                        `json:"names_replaced_more,omitempty"`
 	Quote                   Optional[QuoteOut]            `json:"quote,omitempty"`
 	SourceGone              *bool                         `json:"source_gone,omitempty"`
+	LineageFolded           Optional[int64]               `json:"lineage_folded,omitempty"`
 	Reviews                 Optional[[]ReviewEntry]       `json:"reviews,omitempty"`
 	ReviewActions           Optional[[]string]            `json:"review_actions,omitempty"`
 	ReviewKinds             Optional[[]string]            `json:"review_kinds,omitempty"`
