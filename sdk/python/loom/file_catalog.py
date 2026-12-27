@@ -36,6 +36,7 @@ from loom.file_sources import (
     source_catalog,
     source_paths,
 )
+from loom.file_string_parts import string_request
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -296,7 +297,7 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        if needs_copy(query, self):
+        if needs_copy(query, self) or string_request(self, query) is not None:
             return ()
         answer = _locations(query, match(self._modules, query)) or _locations(
             query, connected(query, (), self._owners, self._links)
