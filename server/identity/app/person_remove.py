@@ -175,13 +175,7 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
     )
     if not input.dry_run:
         out.org_admin_revoked = await _revoke_org_admin(org, admin_rows, actor)
-        # A cutoff, never outright, as the org admin's revoke_subject: no request lifts a
-        # revocation, so an outright one would bar their spellings from the org for good.
-        done = await subject_revocation.revoke_spellings(
-            org, names, by=actor, reason=_REASON, at=revocation.from_now_on()
-        )
-        out.sessions = sum(d.sessions for _, d in done)
-        out.tokens = sum(d.tokens for _, d in done)
+        done = await _revoke_up_to_now(org, names, actor)
         out.grants_revoked = await _revoke_grants(org, names, actor)
         if own:
             erased = await namespace_purge.erase_namespaces(
@@ -199,6 +193,13 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
             )
             if await release_claim(org=org, namespace=ns, reason=_REASON, actor_subject=actor):
                 out.released.append(ns)
+        if out.released:
+            # Until the release their password and single sign-on link still signed them
+            # in after the first cutoff: a cutoff taken now ends those tokens too.
+            done = await _revoke_up_to_now(org, names, actor)
+        # The last revocation counts what the first one ended too.
+        out.sessions = sum(d.sessions for _, d in done)
+        out.tokens = sum(d.tokens for _, d in done)
     # The shared namespaces that keep what they wrote: their own go with the removal.
     left, out.memories_written_left_truncated = await erasure.written_left(
         "person.remove", org, person, spellings=sorted({n.lower() for n in names})
@@ -207,6 +208,17 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         left = [w for w in left if w.namespace not in own]
     out.memories_written_left = left
     return out
+
+
+async def _revoke_up_to_now(
+    org: str, names: list[str], actor: str
+) -> list[tuple[str, subject_revocation.Revoked]]:
+    """Revoke `names` in `org` up to the current time, never outright, as the org admin's
+    revoke_subject: no request lifts a revocation, so an outright one would bar their
+    spellings from the org for good."""
+    return await subject_revocation.revoke_spellings(
+        org, names, by=actor, reason=_REASON, at=revocation.from_now_on()
+    )
 
 
 async def _refuse_unverified_ties(org: str, person: str, names: list[str]) -> None:

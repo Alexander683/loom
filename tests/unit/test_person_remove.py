@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -245,6 +245,7 @@ def test_each_step_runs_in_order(steps: _Steps) -> None:
         ("release", "personal-kim"),
         ("note", "person.remove", "kim"),
         ("release", "kim"),
+        ("revoke", tuple(_KIM), "human:boss"),
         ("written_left", "person.remove", "kim", tuple(_KIM)),
     ]
 
@@ -256,8 +257,32 @@ def test_the_revocation_has_a_cutoff_never_outright(steps: _Steps) -> None:
     removal revokes outright (`at` None)."""
     before = datetime.now(UTC)
     _remove()
-    (at,) = steps.cutoffs
-    assert at is not None and before < at <= revocation.from_now_on()
+    assert len(steps.cutoffs) == 2
+    for at in steps.cutoffs:
+        assert at is not None and before < at <= revocation.from_now_on()
+
+
+def test_the_last_revocation_ends_a_sign_in_before_the_release(steps, monkeypatch) -> None:
+    """Until the release clears kim's password and single sign-on link, she signs in again
+    past the first cutoff, so the spellings are revoked once more after the release, up to
+    a later instant. A person with nothing to release is revoked once. Fails when the last
+    revocation is missing, runs before a release, or reuses the first cutoff: a sign-in in
+    between would keep a 365-day token."""
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def from_now_on() -> datetime:  # a second later after each release
+        return start + timedelta(seconds=steps.names().count("release"))
+
+    monkeypatch.setattr(revocation, "from_now_on", from_now_on)
+    out = _remove()
+    backwards = steps.names()[::-1]
+    assert backwards.count("revoke") == 2
+    assert backwards.index("revoke") < backwards.index("release")  # the last one after
+    assert steps.cutoffs == [start, start + timedelta(seconds=2)]
+    assert (out.sessions, out.tokens) == (4, 2)  # the last one's counts, not both summed
+    steps.calls.clear()
+    out = _remove("lee")
+    assert out.released == [] and steps.names().count("revoke") == 1
 
 
 def test_an_address_only_an_unverified_email_ties_reaches_no_one(steps: _Steps) -> None:

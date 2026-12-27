@@ -991,7 +991,8 @@ grants itself access in the open, then removes the person, and each release of a
 own namespace writes a `namespace.restricted_access` row, as `/v1/admin/claim_release` does.
 The account named after the person is released last: its release clears the contact email
 that ties their other spellings, which a retry reads to find their other namespaces. The
-tokens and sessions are revoked up to the current time, never outright.
+tokens and sessions are revoked up to the current time, never outright, and again after the
+release, since the person's password and single sign-on link signed them in until then.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an

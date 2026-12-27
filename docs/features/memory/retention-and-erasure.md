@@ -617,11 +617,15 @@ order:
    id across the org** box is ticked, so the refusal shows before the confirmation. An
    erasure that does not complete, one that failed or handed what was left to recovery,
    answers 503 `BACKEND_UNAVAILABLE` naming it, with `reason: "erasure_unfinished"`, and
-   nothing is released.
+   nothing is released. Until the removal is sent again the person can still sign in, and
+   the retry's revocation ends those tokens.
 5. Their own namespaces are released, as `loom claim-release` releases one, the account
    named after them last: no sign-in reaches the account again. Each release of a
    restricted namespace writes a `namespace.restricted_access` audit row, as
    `/v1/admin/claim_release` does.
+6. Once something was released, every spelling is revoked again up to the current time:
+   until the release the person's password and single sign-on link still signed them in,
+   and this ends a token they got that way after step 2.
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
