@@ -59,6 +59,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.auth.sign_in_client import is_dashboard_session
 from server.core import audit_label, governance_journal, label_scope, naming
 from server.core.datetimes import iso_utc_ms
+from server.core.error_summary import error_summary
 from server.core.errors import (
     DISCLOSURE_NO_TARGET_TEXT,
     DISCLOSURE_NOTHING_TEXT,
@@ -73,6 +74,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import ItemRef
+from server.core.logging_config import log_value
 from server.identity.app import readers
 from server.identity.domain import widening
 from server.knowledge.app import item_check
@@ -203,8 +205,9 @@ async def may_disclose(
     the target), every item's list admits the caller, and the item's source allows
     disclosure. Each fact is read once per request; with `decision` (a preview or a
     confirm, `decide`), as decision statements with sequential consistency, else (a row's
-    facts) as plain reads. False for no item; None when a fact cannot be read, which holds
-    no right either."""
+    facts) as plain reads. False for no item; None when a read it makes itself fails (the
+    mirrors' collections, the sources' controls), which holds no right either. The
+    declassify reach and the list check mark the request themselves and answer False."""
     wanted = list(dict.fromkeys(items))
     if not wanted:
         return False
@@ -219,7 +222,7 @@ async def may_disclose(
             return False
         return len(await item_check.disclosable(org, wanted, decision=decision)) == len(wanted)
     except Exception as e:  # noqa: BLE001 — a right that cannot be read is not held
-        log.warning("disclosure rights unread: %s", type(e).__name__)
+        log.warning("disclosure rights of %s unread: %s", log_value(org), error_summary(e))
         return None
 
 

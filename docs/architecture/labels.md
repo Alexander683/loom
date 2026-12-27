@@ -3346,12 +3346,12 @@ row. Both steps then refuse, in this order, each with nothing stored:
 | The confirm omits an item the preview named (confirm only)                                                              | 422 `disclosure_incomplete`, with how many        |
 
 The declassify role is the one of the collection the item's mirror mirrors, never the
-target's (`disclosure.may_disclose`, the one rights check). A right that cannot be read
-refuses as one not held, and marks the answer as the server's. A source's `disclosure`
-control, set by a namespace admin with `knowledge.source.update` on a mirrored source,
-the only kind whose items carry lists, is `declassify_role` (the default) or `off`, which
-no holder overrides. No refusal names an item. The preview runs the checks too, so it
-counts a target's readers only for a caller who could confirm.
+target's (`disclosure.may_disclose`, the one rights check). A right of that check that
+cannot be read refuses as one not held, and marks the answer as the server's. A source's
+`disclosure` control, set by a namespace admin with `knowledge.source.update` on a
+mirrored source, the only kind whose items carry lists, is `declassify_role` (the
+default) or `off`, which no holder overrides. No refusal names an item. The preview runs
+the checks too, so it counts a target's readers only for a caller who could confirm.
 
 The confirm then writes:
 
