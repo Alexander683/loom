@@ -168,20 +168,24 @@ the plan without --apply and the apply's answer with it. `hide`, `unhide`, `foll
 the memory-facts flags of `set` print the `set_inherited_ontology` answer, without --apply
 its dry run's, which holds `reach` with --scope org.
 
-Without --apply, `set`, `retire` and `restore` print `{"register_ontology": <the body
---apply sends>}`, with `new` for `set`, and with `preview`: for `set` in a namespace the
-try answer for the term (null from a server that cannot try one, and beside it
-`preview_without`, the fields a server a release behind could not try, absent when none),
-and with --scope org the org register's dry run. `stale` prints `{"namespace": ...,
-"terms": [...]}`, each term as listed with its `confirm_command`, or null and the
-`confirm_refusal` that says why the server would refuse it.
+Without --apply, the other runs of `set`, `retire` and `restore` print
+`{"register_ontology": <the body --apply sends>}`, with `new` for `set`, and with
+`preview`: for `set` in a namespace the try answer for the term (null from a server that
+cannot try one, and beside it `preview_without`, the fields a server a release behind
+could not try, absent when none), and with --scope org the org register's dry run.
+`stale` prints `{"namespace": ..., "terms": [...]}`, each term as listed with its
+`confirm_command`, or null and the `confirm_refusal` that says why the server would
+refuse it.
 
 Exit 0 when the command did what it printed, a run without --apply, a save that changes
 nothing and a prompt that delivers nothing included; 1 when the server refused or did not
 apply the call, a plan holds a refused term (without --skip-refused) or an unresolved
 conflict, the term changed after it was read, no term has the name, or the listing
 could not read every code ref a code ref change sends back, a run without --apply
-included; 2 for a usage error.
+included; 2 for a usage error. A run with nothing to do (`unhide` of a term not hidden,
+`follow` without a copy, `retire` of a retired term or `restore` of a live one, `accept`
+with nothing pending) says so on standard error and exits 0, so with --json standard
+output is empty.
 """
 
 from __future__ import annotations
