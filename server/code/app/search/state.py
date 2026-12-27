@@ -87,6 +87,8 @@ class CodeSearchResult:
     preview_model: str | None = None
     # Explicit location questions that can need source files alongside tests.
     preview_locations: int = 0
+    # Words specific to each of two requested files, discarded with the preview.
+    preview_pair: tuple[frozenset[str], frozenset[str]] | None = None
     # The one exact definition a multi-stage trace must keep first.
     preview_trace: CodeUnit | None = None
     preview_reader: PreviewReader | None = None

@@ -273,6 +273,96 @@ def queue_page(page):
     return units, run
 
 
+_FILES = "Which file handles dispatch and which file saves the receipt?"
+
+
+@pytest.fixture
+def dispatch_page(queue_page):
+    units, run = queue_page
+    for u, path, symbol in zip(
+        units,
+        ["dispatch.go", "jobs_test.go", "about.go", "save.go", "check.go"],
+        ["jobs::Dispatch", "jobs::TestDispatch", "", "jobs::saveReceipt", "jobs::checkQueue"],
+        strict=True,
+    ):
+        u.path, u.symbol = "src/" + path, symbol
+    units[2].kind = "other"
+    return units, run
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _FILES,
+        "Trace the dispatch process. Which file schedules a job and which saves its receipt?",
+    ],
+)
+async def test_preview_can_use_a_duplicate_test_slot_for_the_second_file(dispatch_page, query):
+    units, run = dispatch_page
+    result = await run(query=query)
+    assert [u.path for u in result.units] == [units[i].path for i in (0, 2, 3)]
+    assert [u.score for u in result.units] == [units[i].score for i in (0, 2, 3)]
+    assert result.preview_pair is None
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which file handles dispatch?",
+        "Which file handles dispatch and which tests the receipt?",
+        "Which file handles dispatch and which documents the receipt?",
+        "Which file handles dispatch or which saves the receipt?",
+        "Which file handles dispatch and which saves the receipt instead of saving it?",
+        "Which file handles dispatch and which file skips the receipt?",
+        "Which file handles dispatch and which saves the invoice?",
+        "Which file accepts the message and which saves the receipt?",
+        "Which file handles dispatch and which saves the receipt and sends a message?",
+        "Which file handles dispatch and which saves the receipt in src/save.go?",
+        "Which file handles dispatch and which saves the receipt in jobs_test.go?",
+    ],
+)
+async def test_a_test_keeps_its_slot_for_other_intents(dispatch_page, query):
+    units, run = dispatch_page
+    result = await run(query=query)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    ("slot", "field", "value"),
+    [
+        (0, "via", "vector"),
+        (0, "kind", "other"),
+        (1, "symbol", "jobs::TestDispatchError"),
+        (1, "via", "lexical"),
+        (1, "path", "src/other/job_test.go"),
+        (1, "kind", "other"),
+        (2, "kind", "function"),
+        (3, "path", "src/nested/save.go"),
+        (3, "path", "src/save_test.go"),
+        (3, "path", "src/save.ts"),
+        (3, "via", "vector"),
+        (3, "kind", "class"),
+        (4, "symbol", "jobs::Other::dispatch"),
+    ],
+)
+async def test_a_mirror_requires_both_rankings_and_the_same_package(
+    dispatch_page, slot, field, value
+):
+    units, run = dispatch_page
+    setattr(units[slot], field, value)
+    result = await run(query=_FILES)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+async def test_a_mirror_cannot_move_a_file_across_the_page_or_budget(dispatch_page):
+    units, run = dispatch_page
+    page = await run(query=_FILES, top_k=3)
+    assert [u.path for u in page.units] == [u.path for u in units[:3]]
+    units[3].path = "src/" + "x" * 250 + ".go"
+    result = await run(query=_FILES, token_budget=page.tokens_returned)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
 _TRACE = "A job needs a receipt. Trace QueueBatch from intake through dispatch to storage."
 
 

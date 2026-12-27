@@ -18,6 +18,7 @@ from server.code.app.search.shape import is_code_word
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.anchor import bare_name
 from server.code.domain.deadline import Budget
+from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.index.question_kind import mentions_incident
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.test_conventions import TEST_PAYLOAD_PATH_PATTERN, is_test_unit_path
@@ -79,6 +80,33 @@ def _location_questions(query: str) -> int:
     return 0
 
 
+def _file_pair(query: str) -> tuple[frozenset[str], frozenset[str]] | None:
+    """Keep the two subjects separate when a question asks for two files."""
+    if (
+        len(query) > 512
+        or not re.fullmatch(r"[A-Za-z ,.-]+\??", query)
+        or re.search(
+            r"\.\w|\b(?:only|neither|nor|unless|skips|ignores|excludes|avoids|never|fails)\b",
+            query,
+            re.I,
+        )
+        or _OTHER_INTENT.search(query)
+    ):
+        return None
+    parts = re.split(r"\band\s+which\s+", query, flags=re.I)
+    if len(parts) != 2 or not (first := re.search(r"\bwhich\s+file\s+", parts[0], re.I)):
+        return None
+    parts[0] = parts[0][: first.start()] + " " + parts[0][first.end() :]
+    if any(_TRACE_EXCLUSION.search(part) for part in parts):
+        return None
+    left, right = (
+        frozenset(re.findall(r"\b[a-z]{4,}\b", part.lower()))
+        - {"file", "implements", "implementation", "from", "with", "code", "that", "this"}
+        for part in parts
+    )
+    return left - right, right - left
+
+
 def set_preview_intent(
     st: _SearchState,
     query: str,
@@ -91,14 +119,18 @@ def set_preview_intent(
     # Long location questions can take the issue route. Only hybrid questions
     # can use a wrapper's body to find its implementation.
     locations = 0
+    pair = None
     if not (report or extra_terms or kind_prior) and connectivity == "off":
         locations = _location_questions(query)
+        if st.result.retrieval_risk == "low":
+            pair = _file_pair(query)
         if head and _named_trace(st, query, head):
             st.result.preview_trace = head
-    if st.shape == "hybrid" or locations:
+    if st.shape == "hybrid" or locations or pair:
         terms = plain_preview(st, query, report)
         st.result.preview_terms = terms if st.shape == "hybrid" else frozenset()
         st.result.preview_locations = locations if terms else 0
+        st.result.preview_pair = pair if terms else None
 
 
 def preview_source_path(path: str) -> bool:
@@ -192,6 +224,42 @@ def _trace_swap(
     return [(slot, other)]
 
 
+def _mirrored_test(
+    files: list[CodeUnit],
+    other: CodeUnit,
+    units: list[CodeUnit],
+    pair: tuple[frozenset[str], frozenset[str]],
+) -> list[tuple[int, CodeUnit]]:
+    """Trade a duplicate test for a second operation in the same package."""
+    head = files[0]
+    name = bare_name(head.symbol).lower()
+    target = bare_name(other.symbol)
+    left, right = pair
+    if (
+        not _source_function(head)
+        or not _source_function(other)
+        or name not in left
+        or not target.isidentifier()
+        or right.isdisjoint(code_tokens(target))
+        or any(_source_function(u) for u in files[1:])
+        or sum(bare_name(u.symbol).lower() == name for u in units) != 1
+    ):
+        return []
+    tests = [i for i, u in enumerate(files) if is_test_path(u.path)]
+    if len(tests) != 1:
+        return []
+    test = files[tests[0]]
+    if (
+        test.kind != "function"
+        or test.via != "both"
+        or bare_name(test.symbol).lower() not in {"test" + name, "test_" + name}
+        or len({u.path.rpartition("/")[0] for u in (head, test, other)}) != 1
+        or len({u.path.rpartition(".")[2] for u in (head, test, other)}) != 1
+    ):
+        return []
+    return [(tests[0], other)]
+
+
 def _test_slots(
     files: list[CodeUnit], others: list[CodeUnit], locations: int
 ) -> list[tuple[int, CodeUnit]]:
@@ -254,7 +322,9 @@ async def _locations(
     limit: int,
 ) -> tuple[list[CodeUnit], int]:
     extra = (
-        2 if result.preview_locations else int(bool(result.preview_terms or result.preview_trace))
+        2
+        if result.preview_locations
+        else int(bool(result.preview_terms or result.preview_trace or result.preview_pair))
     )
     ranked = _distinct_files(org, ns, units, limit + extra)
     files, others = ranked[:limit], ranked[limit:]
@@ -283,6 +353,8 @@ async def _locations(
     )
     if result.preview_trace is files[0] and limit == _MAX_FILES and not swaps:
         swaps = _trace_swap(files, others[0], units)
+    if result.preview_pair and limit == _MAX_FILES and not swaps:
+        swaps = _mirrored_test(files, others[0], units, result.preview_pair)
     for slot, replacement in swaps:
         card = _card(replacement)
         total = spent - estimate_unit_tokens(cards[slot]) + estimate_unit_tokens(card)
@@ -376,6 +448,7 @@ async def serve_preview(
     res.preview_model = None
     res.preview_locations = 0
     res.preview_trace = None
+    res.preview_pair = None
     if len(res.units) < max(len(ranked), len(res.pool)):
         res.retrieval_work["paths_omitted" if paths_only else "preview_omitted"] = 1
     res.pool = []
