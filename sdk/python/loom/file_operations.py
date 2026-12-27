@@ -267,6 +267,39 @@ def _stored(fn: Node, helper: str, decls: dict[str, _Decl]) -> Iterator[tuple[st
                 yield name + " " + _child(literal, "type"), key
 
 
+def _separate(fn: Node, check: Node, new: str, old: str) -> bool:
+    """The first argument must reach the call independently of the stored field."""
+    receiver = old.partition(".")[0]
+    if new == receiver:
+        return False
+    # Only inspect preceding statements in enclosing blocks. A write in the
+    # other arm of the same if cannot reach this comparison.
+    node = check
+    while (scope := node.parent) and scope != fn:
+        if scope.type == "statement_list":
+            for before in _items(scope):
+                if before == node:
+                    break
+                for write in _nodes(before, "assignment_statement", "short_var_declaration"):
+                    for lhs in _items(write.child_by_field_name("left")):
+                        dest = _text(lhs)
+                        if old == dest or old.startswith(dest + "."):
+                            return False
+                        if dest != new and not dest.startswith(new + "."):
+                            continue
+                        # A freshly computed value can be checked before storage.
+                        values = _items(write.child_by_field_name("right"))
+                        if (
+                            write != before
+                            or write.type != "short_var_declaration"
+                            or len(values) != 1
+                            or values[0].type != "call_expression"
+                        ):
+                            return False
+        node = scope
+    return True
+
+
 def _checked(fn: Node, helper: str) -> Iterator[tuple[str, str]]:
     """Look just past the error check or its enclosing presence check."""
     recv, _ = _receiver(fn)
@@ -305,7 +338,9 @@ def _checked(fn: Node, helper: str) -> Iterator[tuple[str, str]]:
             following = guard.next_named_sibling
         if not following or following.type not in ("assignment_statement", "if_statement"):
             continue
-        if _rebound(following, match[2], recv):
+        if _rebound(following, match[2], recv) or not _separate(
+            fn, branch, match[2], recv + "." + match[3]
+        ):
             continue
         for write in _nodes(following, "assignment_statement"):
             field = _child(write, "left")
@@ -313,7 +348,7 @@ def _checked(fn: Node, helper: str) -> Iterator[tuple[str, str]]:
                 yield field.rsplit(".", 1)[-1], match[3]
 
 
-def _diagnostic(fn: Node, check: Node) -> str:
+def _diagnostic(fn: Node, check: Node, terms: _Terms) -> str:
     """Only the error from comparing both inputs can name the failure."""
     params = _items(fn.child_by_field_name("parameters"))
     inputs = {_text(n) for p in params for n in p.children_by_field_name("name")}
@@ -340,8 +375,7 @@ def _diagnostic(fn: Node, check: Node) -> str:
         len(inputs) != 2
         or len(body) != 1
         or not condition
-        or check.child_by_field_name("initializer")
-        or check.child_by_field_name("alternative")
+        or ((init := check.child_by_field_name("initializer")) and _rebound(init, *inputs, "fmt"))
         or _child(condition, "operator") not in ("==", "!=", "<", "<=", ">", ">=")
         or {_child(condition, "left"), _child(condition, "right")}
         not in (inputs, {f"len({name})" for name in inputs})
@@ -351,7 +385,7 @@ def _diagnostic(fn: Node, check: Node) -> str:
     if not error:
         return ""
     message = error[1]
-    if re.search(r"\bduplicat(?:e|ed|es)\b", message, re.I):
+    if not set(terms("duplicate")).isdisjoint(terms(message)):
         if (
             _child(condition, "operator") != "=="
             or _child(condition, "left") not in inputs
@@ -365,13 +399,13 @@ def _diagnostic(fn: Node, check: Node) -> str:
     return message
 
 
-def _effect(fn: Node) -> tuple[str, str] | None:
+def _effect(fn: Node, terms: _Terms) -> tuple[str, str] | None:
     """Check the actual operands of the named operation on the returned value."""
     steps = _body(fn)
     if len(steps) < 2 or not _stays_live(steps[:-1]):
         return None
     if _child(fn, "result") == "error" and len(steps) == 2 and _text(steps[-1]) == "return nil":
-        return "report", _diagnostic(fn, steps[0])
+        return "report", _diagnostic(fn, steps[0], terms)
     verbs = _spelling(_child(fn, "name"))
     src, dest = _child(steps[0], "right"), _child(steps[0], "left")
     if (
@@ -432,7 +466,7 @@ def operation_sites(catalog: FileCatalog, load: GoLoader, terms: _Terms) -> tupl
         if (
             _rebound(caller.node, link.target.name)
             or any(next(_nodes(n, "func_literal"), None) for n in (caller.node, helper.node))
-            or not (effect := _effect(helper.node))
+            or not (effect := _effect(helper.node, terms))
         ):
             continue
         action, fields = effect

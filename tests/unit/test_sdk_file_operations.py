@@ -295,8 +295,8 @@ _ACTIVE = (
 )
 
 
-def _active(query, expected=(), *, source=_COMPARE):
-    catalog, texts = _catalog(right=source)
+def _active(query, expected=(), *, source=_COMPARE, caller=_LEFT):
+    catalog, texts = _catalog(left=caller, right=source)
     for index in (
         catalog.with_sources(texts, expected_commit=_SHA),
         catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
@@ -344,3 +344,29 @@ def test_only_equal_elements_can_establish_a_duplicate_name(operator):
 )
 def test_duplicate_evidence_needs_both_original_inputs(original, change):
     _active(_ACTIVE, source=_COMPARE.replace(original, change))
+
+
+@pytest.mark.parametrize("diagnostic", ("duplicate_name", "duplicateName", "DUPLICATE_NAME"))
+def test_duplicate_operands_use_the_same_terms_as_the_diagnostic(diagnostic):
+    source = _COMPARE.replace("duplicate variable", diagnostic)
+    _active(_ACTIVE, ("view.go", "support.go"), source=source)
+    _active(_ACTIVE, source=source.replace("item == prior", "item != prior"))
+
+
+@pytest.mark.parametrize(
+    "change", ("text = c.title", "c.title = text", "text, err := c.title, 1", "text = other")
+)
+def test_changed_operands_cannot_prove_order(change):
+    _active(_ACTIVE, caller=_LEFT.replace("if err :=", change + "; if err :="))
+
+
+def test_unrelated_logging_does_not_change_a_comparison():
+    for source in (
+        _RIGHT.replace("if len(a)", 'if fmt.Println("checking width"); len(a)'),
+        _RIGHT.replace(
+            'width mismatch")\n    }',
+            'width mismatch")\n    } else {fmt.Println("widths match")}',
+        ),
+    ):
+        assert source != _RIGHT
+        _active(_CHECK, ("view.go", "support.go"), source=source)
