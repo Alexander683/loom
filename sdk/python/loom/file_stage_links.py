@@ -188,6 +188,7 @@ def rust_package(catalog: FileCatalog) -> bool:
     files = catalog._modules
     return (
         3 <= len(files) <= 32
+        and any(m.path == _LIB for m in files)
         and all(m.path.endswith(".rs") for m in files)
         and sum(m.size_bytes or 0 for m in files) <= _BUDGET
     )

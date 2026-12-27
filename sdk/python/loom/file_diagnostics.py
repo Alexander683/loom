@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import sentences
+from loom.file_omissions import parsed_prefix
 from loom.file_rust import _code, _steps, ok_value
 from loom.file_selection import _locations, _ordered_anchors, _root, _spelling
 from loom.file_stage_links import ModuleLoader, _Module, _parser, _text, rust_package
@@ -288,6 +289,37 @@ def _tried(step: Node) -> str:
     return _code(step) if step.type == "try_expression" else ""
 
 
+def _split_once(source: str, value: Node | None) -> bool:
+    return bool(
+        re.fullmatch(
+            rf"""{source}\.split_once\('[^']'\)\.unwrap_or\(\({source},""\)\)""", _code(value)
+        )
+    )
+
+
+def _returns_tail(reader: Node, element: str) -> bool:
+    """A tuple type alone permits a reader that consumes the entire input."""
+    arg = re.fullmatch(r"\((\w+):&str\)", _code(reader.child_by_field_name("parameters")))
+    if not arg or reader.end_byte - reader.start_byte > 8192:
+        return False
+    source = arg[1]
+    steps = _steps(reader.child_by_field_name("body"))
+    if len(steps) != 2:
+        return parsed_prefix(reader, source, element) is not None
+    binding, result = steps
+    if binding.type != "let_declaration" or not (value := ok_value(result)):
+        return False
+    pattern = _code(binding.child_by_field_name("pattern"))
+    read = binding.child_by_field_name("value")
+    if pair := re.fullmatch(r"\((\w+),(\w+)\)", pattern):
+        return _split_once(source, read) and _code(value) == f"({pair[1]}.to_owned(),{pair[2]})"
+    return bool(
+        pattern.isidentifier()
+        and re.fullmatch(rf"{source}\.find\('[^']'\)\.unwrap_or\({source}\.len\(\)\)", _code(read))
+        and _code(value) == f"({source}[..{pattern}].to_owned(),&{source}[{pattern}..])"
+    )
+
+
 def _split(step: Node, source: str, element: str, mod: _Module) -> tuple[str, str] | None:
     """Bind the next item and unconsumed tail to a split or a typed parser call."""
     if step.type != "let_declaration" or not (value := step.child_by_field_name("value")):
@@ -296,11 +328,7 @@ def _split(step: Node, source: str, element: str, mod: _Module) -> tuple[str, st
     if not pair or pair[1] == pair[2]:
         return None
     if value.type == "call_expression":
-        if not re.fullmatch(
-            rf"""{source}\.split_once\('[^']'\)\.unwrap_or\(\({source},""\)\)""", _code(value)
-        ):
-            return None
-        return pair[1], pair[2]
+        return (pair[1], pair[2]) if _split_once(source, value) else None
     if value.type == "match_expression":
         arms = _steps(value.child_by_field_name("body"))
         if len(arms) != 2 or not re.fullmatch(r"Ok\((\w+)\)=>\1,?", _code(arms[0])):
@@ -318,6 +346,7 @@ def _split(step: Node, source: str, element: str, mod: _Module) -> tuple[str, st
             rf"Result<\({element}(?:,\w+)?,&str\),\w+>",
             _code(helper.child_by_field_name("return_type")),
         )
+        and _returns_tail(helper, element)
     ):
         return pair[1], pair[2]
     return None

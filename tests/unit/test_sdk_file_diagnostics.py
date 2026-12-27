@@ -383,3 +383,33 @@ fn gather(""",
         assert changed != texts
         local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
         assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+def test_a_missing_library_root_cannot_trigger_a_read():
+    texts = dict(_TEXT)
+    texts["src/main.rs"] = texts.pop(_LIB)
+    catalog = _catalog(texts)
+    lazy = catalog.defer_sources(lambda *_: pytest.fail("unexpected read"), expected_commit=_HEAD)
+    assert lazy and not lazy.shortlist(_QUERY, expected_commit=_HEAD)
+    assert not catalog.source_paths_for(_QUERY, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'Ok((input.to_owned(), ""))',
+        'let tail = ""; Ok((input.to_owned(), tail))',
+        "let end = input.len(); Ok((input.to_owned(), &input[end..]))",
+        'let (item, tail) = input.split_once(\';\').unwrap_or((input, "")); let tail = ""; Ok((item.to_owned(), tail))',
+    ],
+)
+def test_a_reader_that_consumes_everything_cannot_reach_the_limit(body):
+    source = _TEXT[_READ].replace(
+        """let (line, tail) = input.split_once(';').unwrap_or((input, ""));
+    out.push(line.to_owned());""",
+        "let (line, tail) = take(input)?; out.push(line);",
+    )
+    source += f"fn take(input: &str) -> Result<(String, &str), Issue> {{ {body} }}\n"
+    texts = {**_TEXT, _READ: source}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
