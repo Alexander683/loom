@@ -38,7 +38,7 @@ from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
-from loom.file_intervals import interval_request, interval_sites
+from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_lookups import Lookup, lookup_request, lookup_sites
@@ -404,7 +404,7 @@ def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
     """Check the single-file question before reading any source."""
     if len(query) > 256 or not query.isprintable() or not _question(query):
         return None
-    if reports_tie(query, catalog._owners):
+    if reports_tie(query, catalog._owners) or names_boundary(query):
         return None
     repeated = _repeated_action(query) if catalog._locals and catalog._contracts else None
     if repeated and not (
