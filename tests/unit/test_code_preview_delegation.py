@@ -409,6 +409,30 @@ async def test_a_compound_object_needs_evidence_beyond_a_prefix(dispatch_page, s
     assert [u.path for u in result.units] == [u.path for u in units[:3]]
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "// TODO: saveOrderAddr(order.address)\n send(order)",
+        "/* saveOrderAddr(order.address) */ send(order)",
+        'log("saveOrderAddr(order.address)")',
+        "log(`example\nsaveOrderAddr(order.address)\n`)",
+        "other.saveOrderAddr(order.address)",
+        "other. saveOrderAddr(order.address)",
+        "saveOrderAddr(order.address.postcode)",
+        "saveOrderAddr(order.billing) // address\n",
+    ],
+)
+async def test_an_example_cannot_substitute_for_an_actual_call(dispatch_page, statement):
+    units, run = dispatch_page
+    units[3].symbol = "jobs::saveOrderAddr"
+    units[0].body = f"func Dispatch(order Order) {{ {statement} }}"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the order address?"
+    )
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
 @pytest.mark.parametrize("valid", [True, False])
 async def test_abbreviated_helper_rechecks_only_the_two_indexed_locations(dispatch_page, valid):
     from server.code.app.search.state import CodeSearchResult

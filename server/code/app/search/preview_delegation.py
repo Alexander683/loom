@@ -20,7 +20,7 @@ from server.core.ch_errors import is_passing_state
 from server.core.errors import BACKEND_NOT_NOW
 from server.observability import degradations
 
-_MAX_BODY_CHARS = 6000  # not a setting: bound inspection to a single default retrieval chunk
+MAX_BODY_CHARS = 6000  # not a setting: bound inspection to a single default retrieval chunk
 _MIN_DOC_CHARS = 80  # not a setting: short summaries often repeat across unrelated methods
 
 
@@ -71,7 +71,7 @@ _FORWARD = re.compile(
 def _documented(unit: CodeUnit, name: str) -> tuple[str, str]:
     # A complete indexed function has its documentation before the physical lines.
     # Only trust that prefix when it also occurs as the function's own docstring.
-    if len(unit.body) > _MAX_BODY_CHARS:
+    if len(unit.body) > MAX_BODY_CHARS:
         return "", ""
     lines = unit.body.removesuffix("\n").split("\n")
     start = len(lines) - (unit.end_line - unit.start_line + 1)

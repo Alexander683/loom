@@ -972,9 +972,10 @@ the receipt?”, a test named after the leading function can give up its
 place. The next distinct file must contain a function whose name matches
 the second part of the question. Both searches must find the functions
 and the test in the same directory. All three must use the same extension.
-An abbreviated object in a compound name needs supporting words and
-a call in the indexed caller. Loom can check the two indexed locations
-together. A search with a deadline keeps the test in this case.
+Loom can also recognize an abbreviated object in a Go helper name.
+It checks both indexed locations together. The caller must explain the
+object and call the helper on it. A comment alone cannot show a call.
+When the request has a deadline the test keeps its slot.
 
 A Python function that forwards a call to an earlier method can give up its slot.
 Both must have the same name and matching documentation. The next distinct

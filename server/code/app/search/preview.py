@@ -13,6 +13,7 @@ from server.code.api.models_read import CodeReadRange
 from server.code.app import read
 from server.code.app.index.denylist import under_prefixes
 from server.code.app.search.preview_delegation import (
+    MAX_BODY_CHARS,
     checked_chunks,
     delegate_slot,
     plain_preview,
@@ -243,6 +244,26 @@ def _trace_swap(
     return [(slot, other)]
 
 
+def _go_function(unit: CodeUnit) -> tuple[str, str]:
+    """Keep explanatory words separate from the statements that prove a call."""
+    if not unit.path.endswith(".go") or len(unit.body) > MAX_BODY_CHARS:
+        return "", ""
+    # The index can prepend prose and examples. Inspect only the physical lines.
+    span = unit.end_line - unit.start_line + 1
+    if span <= 0:
+        return "", ""
+    body = "\n".join(unit.body.removesuffix("\n").split("\n")[-span:])
+    code = "\n".join(line.partition("//")[0] for line in body.split("\n")).strip()
+    # Accept only simple bodies. A string or block comment could hide a call
+    # or a comment boundary, including across lines.
+    if re.search(r"""["'`]|/\*""", code) or not code.endswith("}"):
+        return "", ""
+    name = re.escape(bare_name(unit.symbol))
+    if not re.match(rf"func\s+(?:\([^()]*\)\s+)?{name}\s*\(", code):
+        return "", ""
+    return body, code
+
+
 async def _confirms_object(
     repo: CodeRepo, org: str, ns: str, pair: PreviewPair, head: CodeUnit, other: CodeUnit
 ) -> bool:
@@ -267,19 +288,27 @@ async def _confirms_object(
         return False
     if tokens[1:] == [pair.modifier, pair.operand] and not pair.detail:
         return True
+    if not head.path.endswith(".go"):
+        return False
     if not head.body or not other.body:
         verified = await checked_chunks(repo, org, ns, pair.model, {0: head, 1: other})
         if not verified:
             return False
         head, other = verified[0], verified[1]
-    if max(len(head.body), len(other.body)) > 6000:
+    body, caller = _go_function(head)
+    _, helper = _go_function(other)
+    if not caller or not helper:
         return False
-    words = set(code_tokens(head.body))
-    if not {pair.modifier, pair.operand} <= words or not re.search(
-        rf"\b{re.escape(name)}\s*\(", head.body
-    ):
+    if not {pair.modifier, pair.operand} <= set(code_tokens(body)):
         return False
-    target = set(code_tokens(other.body))
+    # A qualified call can belong to a different package.
+    call = re.search(rf"(?<![\w.]){re.escape(name)}\s*\(\s*([\w.]+)\s*\)", caller)
+    if not call or caller[: call.start()].rstrip().endswith("."):
+        return False
+    argument = code_tokens(call[1].rsplit(".", 1)[-1])
+    if not argument or argument[-1] not in (tokens[2], pair.operand):
+        return False
+    target = set(code_tokens(helper))
     return all(
         w in target or w + "s" in target or (w.endswith("y") and w[:-1] + "ies" in target)
         for w in pair.detail
