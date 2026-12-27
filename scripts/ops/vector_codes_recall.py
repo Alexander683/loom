@@ -136,9 +136,9 @@ class Read(Site):
     predicate that leaves that memory out in `self_excluded`: the site's, or, where its
     caller drops the memory's key from the rows the statement returns, the probe's, and
     `self_dropped_by` names that caller (`path:function`). `model` is the label the read
-    is probed under, the rows label when empty. `served_in` is a term
-    over the namespace column that a read set's namespace meets: the read serves only
-    those namespaces, every other one's rows holding no vector it ranks."""
+    is probed under, the rows label when empty. `served_in` is a term over the namespace
+    column that a read set's namespace meets: the read serves only those namespaces,
+    every other one's rows holding no vector it ranks."""
 
     final: bool
     limit: int
@@ -819,9 +819,11 @@ class Probe:
         reads["knowledge_copy"] = [
             self.knowledge_limit(reads["knowledge_copy"][0], spare=CANDIDATE_SPARE_KEYS)
         ]
-        candidates = int(settings.memory_conflict_candidates_max)
         reads["memory_set_peer_scan"] = [
-            dataclasses.replace(reads["memory_set_peer_scan"][0], limit=candidates)
+            dataclasses.replace(
+                reads["memory_set_peer_scan"][0],
+                limit=int(settings.memory_conflict_candidates_max),
+            )
         ]
         reads["memory_copy_conflict"] = self.copy_conflict(reads["memory_copy_conflict"][0])
         reads["code_chunks"] += self.alias_reads(reads["code_chunks"][0])
