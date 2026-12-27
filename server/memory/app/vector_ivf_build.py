@@ -64,9 +64,8 @@ the row it replaced, inside the pass's budget: the next pass goes on with a swee
 budget cut from the namespace it stopped at, and one with no budget left reads nothing.
 A namespace's copy rows, by which the sweep finds it, are deleted after its centroids and
 `generation` row, so a namespace whose delete failed still holds them and the next sweep
-clears it again. Nothing runs
-while a process below the copies' migration is live (`vector_copy.MEMORY_COPY_MIGRATION`),
-or with every index turned off for the deployment.
+clears it again. Nothing runs while a process below the copies' migration is live
+(`vector_copy.MEMORY_COPY_MIGRATION`), or with every index turned off for the deployment.
 """
 
 from __future__ import annotations
