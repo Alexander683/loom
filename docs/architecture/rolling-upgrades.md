@@ -15244,7 +15244,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      builds; every other token's digest is the one N-1 computes. N records a person
      audience by login handle
      (`user:<handle>`), and its user erasure scrubs a ledger row whose audience names the
-     user under any spelling the directory ties to them, where N-1's matches
+     user under any of their spellings, where N-1's matches
      `user:<user id>` as given. N therefore writes the audience to the ledger only once
      `ops.capabilities.audience` reads `enforced`, when no N-1 process is left to run a
      user erasure that would miss it, and `''` before. N also names in each ledger row
@@ -24217,6 +24217,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_ledger_keyed_args.py`,
      `tests/unit/test_copy_rule_audit_projection.py` and
      `tests/unit/test_erasure_export_pages.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+980. **A user erasure selects by the spellings the directory ties to the user that name
+     no other account, read by the build that runs each step** (no migration; nothing
+     stored changes form): N's user steps that select by a spelling, its census, a
+     replay, `loom erasure-re-verify`, the hold reads and the receipts of
+     `erasure.export` select a row by the user id and by each spelling the directory
+     ties to the id that names no other account: of those spellings, the login handle of
+     the one account that holds the id, or that alone stores it, where no other account
+     holds it as a verified email, each address that account alone holds, and each
+     address no account holds unless another person holds it as a verified alias; the id
+     alone where no one account is the user's or the directory ties nothing to the id,
+     or the id is itself an address no account holds that another person holds as a
+     verified alias. Each build reads its own list when its step or its census runs, and
+     the build that resumes a saga runs the steps again by its own list. A user saga
+     keys the person hashes its row pins, whichever build pinned them. Nothing is gated.
+     Where N's list is wanted for an erasure, request it once every replica runs N. A
+     rollback needs no step. `tests/unit/test_alias_erasure.py` checks N; the
+     mixed-version gate does not check this rule.
+
+981. **A source's mining options are written only once every live build mines within
+     them** (`490_decision_mining_spend.sql`, additive: the table
+     `decision_mining_spend`). N's worker records each mined document's spend there and
+     checks the source's daily budget before each document; a spent budget turns the
+     source's ripe pending rows `queued`, reason `budget` (`paused` at a budget of 0),
+     and its options skip the documents they leave out (`skipped`, reason `not_selected`
+     or `excluded`), and leave one whose facets are not derived at its revision waiting
+     for them (`waiting`, reason `facets_pending`) while the source has exclusion rules.
+     N-1's worker chooses `queued` and `waiting` rows with the pending ones and mines
+     them with no budget, writing no spend row, so the day's spend N reads leaves out
+     what N-1 mined while it served; no document is lost. N-1 waits the deployment's
+     quiet period for every thread, a source's `quiet_period_s` notwithstanding. N's
+     `knowledge.source.add` and `knowledge.source.update` write `mining` only once every
+     live replica runs migration 490 (`MINING_SPEND_MIGRATION`), answering 503
+     `OVERLOADED`, reason `rollout_incomplete`, before, since N-1 mines with none of the
+     options; N-1 names `mining` in `ignored_args`, on which the Python SDK raises
+     `NotAppliedError`. N serves `sync.mining_queued` in `knowledge.source.list` and
+     `mining_queued` on a read's coverage sources, which N-1 does not; the list reads it
+     from the counts the worker keeps, which an N-1 pass keeps without it, so it reads 0
+     until an N pass counts the source's org again. **Rollback**: N-1 reads neither the
+     table nor the options beyond the switch: it mines the queued rows with no budget
+     and every thread after the deployment's quiet period, and the rows N skipped for
+     the options stay skipped until their document changes. An N-1 write of the source's
+     controls carries `mining_json` as stored, and its switch write keeps the other
+     options. `tests/unit/test_mining_budget.py` and
+     `tests/unit/test_mining_selection.py` check N's side; the mixed-version gate does
      not check this rule.
 
 980. **Under the Postgres authority a record head stores the label its version was
