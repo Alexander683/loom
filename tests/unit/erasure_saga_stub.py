@@ -260,7 +260,7 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _noop)
     monkeypatch.setattr(erasure_census, "residue_census", _clean)
     # The saga's tables and the ones a replay or a hold's wait reads (`steps_for`).
-    for table in ("USER_STEPS", "NAMESPACE_STEPS"):
+    for table in ("USER_STEPS", "NAMESPACE_STEPS", "SESSION_STEPS"):
         unwaited = _unwaited(getattr(saga_steps, table))
         monkeypatch.setattr(saga, table, unwaited)
         monkeypatch.setattr(saga_steps, table, unwaited)

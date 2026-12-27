@@ -23,6 +23,10 @@ from server.core import naming, runtime_overrides, secrets_at_rest, settings_ove
 from server.core.embedding_space import fingerprint
 from server.core.schema.vector_codec_ddl import CODED_BEFORE, CODED_TABLES
 from server.core.vectors import code_tables
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
+from server.core.vectors.index.state import SlotValues
+from server.core.vectors.search_settings import shortlist_multiplier
 from server.insights.api.models_provider_setup import ProviderSetupInput
 from server.insights.app import provider_runtime
 from server.insights.app.provider_credentials import seal_configuration
@@ -30,6 +34,7 @@ from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.test_vector_search_query_shape import _read
@@ -59,6 +64,7 @@ class FakeCH:
         }
         self.patches: Any = lambda: 0
         self.sets: dict[str, list[tuple[str, str, int]]] = {}
+        self.state: list[dict[str, Any]] = []  # loom.memory_vector_state, newest rows
         self.mismatch: dict[str, list[tuple[Any, ...]]] = {}
         self.second: dict[str, int] = {}
         self.vectors: dict[str, list[list[float]]] = {}
@@ -101,6 +107,8 @@ class FakeCH:
             return _Result(["org", "namespace", "served", "n", "labels"], rows)
         if "GROUP BY o, ns" in sql:
             sets = [s for s in self.sets.get(table, []) if s[2] >= params["counting"]]
+            if MEMORY_INDEX.state_table in sql:
+                sets = [s for s in sets if _copy_serves(self.state, table, sql, s[0], s[1])]
             if params["org"] and "{org:String}" in sql:
                 sets = [s for s in sets if s[0] == params["org"]]
             return _Result(["o", "ns", "n"], sets[: params["sets"]])
@@ -170,6 +178,36 @@ def counting(
     ch: FakeCH, table: str = "loom.memory_embeddings", *sets: tuple[str, str, int]
 ) -> None:
     ch.sets[table] = list(sets) or [("o1", "n1", 30_000)]
+    if table in ("loom.memory_ivf", "loom.memory_chunk_ivf"):  # the copies serve each one
+        for org, ns, _ in ch.sets[table]:
+            ch.state += _serving_rows(org, ns, generation="1:t")
+
+
+def _serving_rows(org: str, ns: str, *, generation: str) -> list[dict[str, Any]]:
+    """The state rows of a namespace whose memory method is `ivf`, both copies built,
+    whose `generation` rows hold `generation`: '' for copies read as one cluster."""
+    rows = [{"slot": methods.slot("method", "memory"), "value": vi.IVF, "detail": "{}"}]
+    for scope in ("private", methods.MEMORY_CHUNK_SCOPE):
+        of = methods.build_scope("memory", scope)
+        built = json.dumps({"method": vi.IVF, "reset": 0})
+        rows.append(
+            {"slot": methods.slot("build", "memory", of), "value": vi.READY, "detail": built}
+        )
+        rows.append(
+            {"slot": methods.slot("generation", "memory", of), "value": generation, "detail": "{}"}
+        )
+    return [{"org": org, "namespace": ns, **r} for r in rows]
+
+
+def _copy_serves(state: list[dict[str, Any]], table: str, sql: str, org: str, ns: str) -> bool:
+    """Whether the server sends (org, ns) the copy read whose read sets `sql` counts, by its
+    own reading of the namespace's state rows (`methods.method_from`, `copy_routers.centroids`)."""
+    values = SlotValues.of_rows([r for r in state if (r["org"], r["namespace"]) == (org, ns)])
+    scope = methods.MEMORY_CHUNK_SCOPE if table == "loom.memory_chunk_ivf" else "private"
+    held = methods.method_from(values, ns, "memory", scope)
+    # the conflict read, of value rows, routes by the generation's centroids alone
+    routed = "leg = 'value'" in sql
+    return held.serving == "ivf" and (held.generation > 0 or not routed)
 
 
 # -- scoring -------------------------------------------------------------------------
@@ -894,19 +932,53 @@ def test_the_copy_conflict_read_follows_the_conflict_candidates(
     """A write's conflict check of `memory_conflict_candidates_max` candidates asks an
     `ivf` scope's clusters for twice as many value rows; past half
     `vector_index_candidate_ceiling` it scans and sends no clustered read, so none is
-    probed."""
+    probed, the run names it with the reason, and a run of it alone ends NOT SENT."""
     monkeypatch.setattr(
         runtime_overrides, "load", _snapshot({"memory_conflict_candidates_max": candidates})
     )
     ch = FakeCH()
     counting(ch, "loom.memory_ivf")
     rc, out = run(ch, "--read", "memory_copy_conflict", capsys=capsys)
+    unsent = (
+        f"not sent memory_copy_conflict: memory_conflict_candidates_max {candidates} passes "
+        f"half vector_index_candidate_ceiling {settings.vector_index_candidate_ceiling}"
+    )
     if rows is None:
         assert "memory_copy_conflict" not in lines(out) and not ch.probes(1)
-        assert rc == 2 and out.splitlines()[-1] == "verdict NO READ SET"
+        assert unsent in out.splitlines()
+        assert rc == 0 and out.splitlines()[-1] == "verdict NOT SENT"
+        counting(ch)  # a full run names it and passes on the reads it sends
+        rc, out = run(ch, capsys=capsys)
+        assert unsent in out.splitlines() and "memory_copy_conflict" not in lines(out)
+        assert rc == 0 and out.splitlines()[-1].startswith("verdict PASS")
     else:
         assert rc == 0 and lines(out)["memory_copy_conflict"]["limit"] == rows
         assert ch.probes(1) and all(sql.endswith(f"LIMIT {rows}") for sql, _, _ in ch.probes(1))
+        assert not any(ln.startswith("not sent") for ln in out.splitlines())
+
+
+def test_a_copy_read_counts_only_the_namespaces_its_copy_serves(capsys: Any) -> None:
+    """A copy read's read sets are the namespaces whose memory method is `ivf` with the
+    copy built; the conflict read's only those whose generation names centroids: a copy
+    read as one cluster is sent the search's reads, which read it whole, and no conflict
+    read (`memory_vector_leg._peer_copy_rows`)."""
+    served = {
+        "memory_copy": ["routed", "whole"],
+        "memory_chunk_copy": ["routed", "whole"],
+        "memory_copy_conflict": ["routed"],
+    }
+    for name, namespaces in served.items():
+        read = _entry(name)
+        ch = FakeCH()
+        sets = [("o1", "routed", 40_000), ("o1", "whole", 35_000), ("o1", "scanned", 30_000)]
+        ch.sets[read.table] = sets
+        ch.state = [
+            *_serving_rows("o1", "routed", generation="2:t"),
+            *_serving_rows("o1", "whole", generation=""),
+        ]
+        rc, out = run(ch, "--read", name, "--read-sets", "5", capsys=capsys)
+        assert rc == 0
+        assert [s["namespace"] for s in lines(out)[name]["read_sets"]] == namespaces
 
 
 # -- the ceiling ---------------------------------------------------------------------
@@ -1364,13 +1436,63 @@ def test_a_record_built_outside_its_module_level_names_fails_the_census() -> Non
     assert _record_builds(_RECORDS, "Copy", ("CHUNKS", "FACTS")) == ()
 
 
-def test_a_followed_parameter_s_function_named_elsewhere_fails_the_census() -> None:
-    """A private function whose table parameter the census follows to its callers in its
-    module may not be named by another server file, whose calls it would not see."""
+_FOLLOWED = """
+def _read(sql, table):
+    return vector_search_settings(limit=1, table=table)
+
+def a():
+    return _read("q", "loom.a")
+
+def b():
+    return _read("q", table="loom.b")
+"""
+
+
+def _followed(
+    source: str, name: str = "_read", rel: str = "server/memory/store/vector_copy.py"
+) -> list[tuple[str, str]]:
+    """(caller, table) of each call `_arguments` follows `name`'s table parameter to, in
+    `source` read as the server file `rel`."""
+    tree = ast.parse(source)
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    return [(c.name, ast.unparse(t)) for c, t in _arguments(rel, tree, fn, "table")]
+
+
+def test_the_census_follows_a_table_parameter_only_to_calls_it_sees() -> None:
+    """A private function's table parameter is followed to each call of it in its module,
+    by position or by keyword. The census fails where a call could go unseen: the function
+    is public, another server file names it, it is handed on uncalled or called outside a
+    function; and where a call passes no table."""
+    assert _followed(_FOLLOWED) == [("a", "'loom.a'"), ("b", "'loom.b'")]
+    refused = {
+        "takes its table as a public parameter": (_FOLLOWED.replace("_read", "read"), "read"),
+        "hands _read on uncalled": (f"{_FOLLOWED}\ndef c():\n    return run(_read)\n", "_read"),
+        "calls _read outside a function": (f"{_FOLLOWED}\nX = _read('q', 'loom.x')\n", "_read"),
+        "passes _read no table": (f"{_FOLLOWED}\ndef c():\n    return _read('q')\n", "_read"),
+    }
+    for refusal, (source, name) in refused.items():
+        with pytest.raises(AssertionError, match=refusal):
+            _followed(source, name)
+    # a name every store module imports from its module
+    with pytest.raises(AssertionError, match="is named outside its module"):
+        _followed(
+            _FOLLOWED.replace("_read", "_default_client"),
+            "_default_client",
+            "server/core/repo_base.py",
+        )
     assert _named_elsewhere(_RECORDS, "_nearest") == ()
-    # a public read of the module is named by its caller
-    found = _named_elsewhere(_RECORDS, "value_rows")
-    assert [f.split(":")[0] for f in found] == ["server/memory/app/retrieval/memory_vector_leg.py"]
+
+
+def test_the_copy_conflict_read_is_the_peer_read_s_alone() -> None:
+    """`value_rows`, whose scope memory_copy_conflict binds to the one a write's conflict
+    read reads (`_built_where`), is called by `_peer_copy_rows` with that scope, and named
+    by no other server file."""
+    leg = "server/memory/app/retrieval/memory_vector_leg.py"
+    assert [f.split(":")[0] for f in _named_elsewhere(_RECORDS, "value_rows")] == [leg]
+    assert len(re.findall(r"\bvalue_rows\(", (ROOT / leg).read_text())) == 1
+    assert re.search(
+        r"value_rows\([^)]*\bscope=PEER_SCOPE,", _function_source(leg, "_peer_copy_rows")
+    )
 
 
 def test_every_coded_column_is_ranked_or_says_why_not() -> None:
@@ -1494,13 +1616,8 @@ def _built_where() -> dict[str, str]:
     from server.memory.store.vector_copy import FACT_VALUES
 
     knowledge = HybridSearchQuery("o", ("n",), "m", [0.1], 5)
-    # The copy's conflict read is sent by `_peer_copy_rows` alone, for the scope a write's
-    # conflict read reads.
-    leg = "server/memory/app/retrieval/memory_vector_leg.py"
-    assert [f.split(":")[0] for f in _named_elsewhere(_RECORDS, "value_rows")] == [leg]
-    assert re.search(
-        r"value_rows\([^)]*\bscope=PEER_SCOPE,", _function_source(leg, "_peer_copy_rows")
-    )
+    # the scope of the conflict read, `value_rows`' one caller
+    # (test_the_copy_conflict_read_is_the_peer_read_s_alone)
     return {
         "knowledge_scan": " AND ".join(asyncio.run(_common_where(knowledge))[0]),
         "memory_copy_conflict": FACT_VALUES.replace("{scope:String}", f"'{PEER_SCOPE}'"),
@@ -1588,13 +1705,15 @@ def _passes_shadows_only(rel: str, caller: str, callee: str) -> bool:
 
 
 class _Capture:
-    """A client that records the parameters of each statement and returns no row."""
+    """A client that records each statement and its parameters and returns no row."""
 
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
+        self.sql: list[str] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
         self.sent.append(dict(params or {}))
+        self.sql.append(sql)
         return []
 
 
@@ -1714,46 +1833,15 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
     assert _limit("derived_date_seed") == 3
 
 
-def test_the_conflict_read_limits_are_the_ones_the_sites_bind(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.core import instances
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+def test_the_conflict_read_limits_are_the_ones_the_sites_bind() -> None:
     from server.memory.app import conflicts
-    from server.memory.app.retrieval import memory_vector_leg
     from server.memory.domain import fact_scope
-    from server.memory.store import conflict_resolver, vector_copy
+    from server.memory.store import conflict_resolver
 
     ch = _Capture()
     params = {"org": "o", "ns": "n", "max_dist": 0.5}
     asyncio.run(conflicts.nearest_peer_rows(ch, params, write_scope=fact_scope.EVERYWHERE_KEY))
     assert ch.sent[0]["k"] == _limit("memory_set_peer_scan")
-
-    # the value rows a namespace-wide writer's read of the same candidates asks the
-    # clusters of an `ivf` scope for
-    async def fleet_at(_migration: str) -> bool:
-        return True
-
-    async def probes(*_: Any) -> tuple[list[int], int, None]:
-        return [1, 2], int(settings.vector_ivf_codes_multiplier), None
-
-    ch = _Capture()
-    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
-    monkeypatch.setattr(memory_vector_leg, "_probes", probes)
-    monkeypatch.setattr(vector_copy, "_default_client", lambda: ch)
-    asyncio.run(
-        memory_vector_leg.peer_keys(
-            f"o-{uuid4().hex}",
-            "n",
-            "ivf",
-            model="m",
-            vector=[0.1],
-            limit=int(settings.memory_conflict_candidates_max),
-            read_scope=WHOLE_NAMESPACE,
-            skipped=(),
-        )
-    )
-    assert ch.sent[0]["c"] == _limit("memory_copy_conflict")
 
     ch = _Capture()
     row = {
@@ -1770,6 +1858,104 @@ def test_the_conflict_read_limits_are_the_ones_the_sites_bind(
     limit = int(settings.memory_conflict_resolver_max_peers)  # the resolver's limit
     asyncio.run(conflict_resolver.cluster_peers(row, floor=0.5, limit=limit, ch=ch))  # type: ignore[arg-type]
     assert ch.sent[0]["lim"] == _limit("conflict_resolver_nearest")
+
+
+_COPY_READS = ("memory_copy", "memory_chunk_copy", "memory_copy_conflict")
+
+
+def _copy_reads() -> tuple[dict[str, vcr.Read], dict[str, str]]:
+    """The memory copies' reads `served_reads` gives under the settings in force, and why
+    each one it leaves out is not sent."""
+    probe = vcr.Probe(FakeCH(), vcr.parse(["--cache-model", CACHE]))
+    reads = {r.name: r for r in probe.served_reads() if r.name in _COPY_READS}
+    return reads, probe.unsent
+
+
+@pytest.mark.parametrize("generation", [None, 10, 80])
+def test_the_copy_reads_send_the_served_limits_and_multipliers(
+    monkeypatch: pytest.MonkeyPatch, generation: int | None
+) -> None:
+    """With codes first on, a search's fact and chunk reads of the copies and a write's
+    conflict read bind the LIMIT `served_reads` gives each, at its entry's at the defaults,
+    and send the shortlist of the multiplier the probe reads at: with no generation, and
+    with one whose check settled on a lower multiplier. One that settled on a higher one is
+    sent at that one. The conflict read is sent only through a generation's clusters."""
+    from server.core import instances
+    from server.core.vectors import search_settings
+    from server.core.vectors.index import copy_routers, ivf
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app.retrieval import memory_vector_leg as leg
+    from server.memory.domain.search_types import SearchQuery
+    from server.memory.store import vector_copy
+
+    async def fleet_at(_migration: str) -> bool:
+        return True
+
+    async def centroids(*_: Any) -> SimpleNamespace | None:
+        if generation is None:
+            return None
+        return SimpleNamespace(probes=1, codes_multiplier=generation)
+
+    ch = _Capture()
+    monkeypatch.setattr(search_settings, "codes_first_applies", lambda **_: True)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(copy_routers, "centroids", centroids)
+    monkeypatch.setattr(ivf, "probe_ids", lambda *_: ([1, 2], None))
+    monkeypatch.setattr(vector_copy, "_default_client", lambda: ch)
+    q = SearchQuery(
+        org=f"o-{uuid4().hex}",
+        namespace="n",
+        agent="*",
+        query_vec=[0.1],
+        embedding_model="m",
+        top_k=MemorySearchInput.model_fields["top_k"].default,
+        scope="private",
+    )
+    asyncio.run(leg._clustered(q, [], {}, "codes_first", None))  # type: ignore[arg-type]
+    asyncio.run(leg._chunk_clustered(q, _limit("memory_chunk_leg"), None))  # type: ignore[arg-type]
+    asyncio.run(
+        leg.peer_keys(
+            q.org,
+            q.namespace,
+            "ivf",
+            model="m",
+            vector=[0.1],
+            limit=int(settings.memory_conflict_candidates_max),
+            read_scope=WHOLE_NAMESPACE,
+            skipped=(),
+        )
+    )
+    served, _ = _copy_reads()
+    sent = [served["memory_copy"], served["memory_chunk_copy"]]
+    if generation is not None:
+        sent.append(served["memory_copy_conflict"])
+    assert [p["c"] for p in ch.sent] == [r.limit for r in sent] == [_limit(r.name) for r in sent]
+    for sql, read in zip(ch.sql, sent, strict=True):
+        probed = getattr(settings, read.multiplier)
+        multiplier = probed if generation is None or generation < probed else generation
+        shortlist = shortlist_multiplier(read.limit, multiplier)
+        assert f"vector_search_index_fetch_multiplier = {shortlist}" in sql
+
+
+@pytest.mark.parametrize(
+    ("ceiling", "limits", "unsent"),
+    [
+        (1000, {"memory_copy": 960, "memory_chunk_copy": 240, "memory_copy_conflict": 100}, {}),
+        (
+            100,
+            {"memory_chunk_copy": 100, "memory_copy_conflict": 100},
+            {"memory_copy": "fact_leg's 60 rows pass half vector_index_candidate_ceiling 100"},
+        ),
+    ],
+)
+def test_the_copy_reads_follow_the_candidate_ceiling(
+    monkeypatch: pytest.MonkeyPatch, ceiling: int, limits: dict[str, int], unsent: dict[str, str]
+) -> None:
+    """A copy read binds the candidates the server asks for under the ceiling in force,
+    and one the server would not send is named with the reason instead."""
+    monkeypatch.setattr(settings, "vector_index_candidate_ceiling", ceiling)
+    served, why = _copy_reads()
+    assert {name: r.limit for name, r in served.items()} == limits and why == unsent
 
 
 def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> None:
@@ -1808,6 +1994,73 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
     ch = _Capture()
     asyncio.run(TrackerEmbedRepo(ch).nearest("o", "n", vector=[0.1], dim=1))  # type: ignore[arg-type]
     assert ch.sent[0]["limit"] == _limit("tracker_embed")
+
+
+# -- on a real state table -----------------------------------------------------------
+
+
+def _with_build(rows: list[dict[str, Any]], **changed: str) -> list[dict[str, Any]]:
+    return [r | changed if r["slot"].startswith(vi.BUILD) else r for r in rows]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_copy_reads_served_in_reads_the_state_as_the_server_does(tmp_path: Path) -> None:
+    """Each memory copy read's `served_in`, run on the state table, holds for the
+    namespaces the server's own reading of their newest rows sends the read: copies routed
+    by centroids, copies read whole, a build still clustering, a graph's build, a
+    generation a newer row emptied, and a namespace with no state."""
+    older = [
+        *_serving_rows("o1", "routed", generation="2:t"),
+        *_serving_rows("o1", "whole", generation=""),
+        *_with_build(_serving_rows("o1", "building", generation="1:t"), value=vi.CLUSTERING),
+        *_with_build(
+            _serving_rows("o1", "graph", generation="1:t"),
+            detail=json.dumps({"method": vi.HNSW, "reset": 0}),
+        ),
+        *_serving_rows("o1", "emptied", generation="3:t"),
+    ]
+    newer = [
+        r
+        for r in _serving_rows("o1", "emptied", generation="")
+        if r["slot"].startswith("generation")
+    ]
+
+    def inserted(rows: list[dict[str, Any]], second: int) -> str:
+        values = ", ".join(
+            f"('{r['org']}', '{r['namespace']}', '{r['slot']}', '{r['value']}', "
+            f"'{r['detail']}', toDateTime64({second}, 3, 'UTC'))"
+            for r in rows
+        )
+        return (
+            f"INSERT INTO {MEMORY_INDEX.state_table} "
+            f"(org, namespace, slot, value, detail, written_at) VALUES {values}"
+        )
+
+    setup = [
+        clickhouse_local.ddl(MEMORY_INDEX.state_table.removeprefix("loom.")),
+        inserted(older, 1),
+        inserted(newer, 2),
+    ]
+    clickhouse_local.run(setup, "SELECT 1", path=tmp_path)
+    newest = {(r["namespace"], r["slot"]): r for r in [*older, *newer]}
+    namespaces = ["building", "emptied", "graph", "none", "routed", "whole"]
+    for name in _COPY_READS:
+        read = _entry(name)
+        found = clickhouse_local.run(
+            [],
+            "SELECT namespace FROM (SELECT 'o1' AS org, "
+            "arrayJoin({ns:Array(String)}) AS namespace) "
+            f"WHERE {read.served_in} ORDER BY namespace",
+            {"ns": namespaces},
+            path=tmp_path,
+        )
+        expected = [
+            ns
+            for ns in namespaces
+            if _copy_serves(list(newest.values()), read.table, read.read_filter, "o1", ns)
+        ]
+        assert [r["namespace"] for r in found] == expected, name
+    assert expected == ["routed"]
 
 
 # -- on a real coded table -----------------------------------------------------------
