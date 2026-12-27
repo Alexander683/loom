@@ -513,28 +513,13 @@ async def test_a_hash_of_other_golden_parameters_refuses(world: World) -> None:
     assert world.draft()["status"] == "pending"
 
 
-async def test_a_reviewer_who_is_not_an_admin_is_answered_as_for_a_missing_draft(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _ready(world)
-    written = (len(world.store.rows), len(world.store.specs))
-
-    async def viewer(org: str, ns: str, role: Any = None) -> bool:
-        return False
-
-    monkeypatch.setattr(authz, "row_reach", viewer)
-    with pytest.raises(NotFoundError):
-        await proven.approve_draft("acme", "team", world.draft(), approved_sha256=_sha(world))
-    assert (len(world.store.rows), len(world.store.specs)) == written
-    assert world.checked == []
-
-
 @pytest.mark.parametrize(("verdict", "marked"), [(None, True), (False, False)])
-async def test_a_review_by_an_admin_check_that_cannot_be_read_is_marked_the_servers(
+async def test_only_an_unread_admin_check_of_the_approval_marks_the_request_the_servers(
     world: World, monkeypatch: pytest.MonkeyPatch, verdict: bool | None, marked: bool
 ) -> None:
-    """An admin check of the approval that could not be read answers as for a missing
-    draft and marks the request the server's; one that answers no is the caller's."""
+    """A caller who is not a namespace admin is answered as for a missing draft, and so is
+    one whose admin check of the approval could not be read, which alone marks the
+    request the server's; neither writes."""
     await _ready(world)
     written = (len(world.store.rows), len(world.store.specs))
 

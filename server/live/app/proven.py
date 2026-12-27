@@ -478,8 +478,8 @@ async def approve_draft(
     refused, so no older record's literals stay in it. A refusal leaves the draft pending.
     The handlers run as on the Live tab, with the caller's authority, and each writes the
     audit row its op writes: a caller who is not a namespace admin is answered as for a
-    missing draft, and one whose admin check could not be read is too, marked the
-    server's."""
+    missing draft, and so is one whose admin check could not be read, which marks the
+    request the server's."""
     reach = await authz.row_reach(org, namespace, Role.ADMIN)
     if reach is None:  # an admin check that could not be read: the server's refusal
         fail_closed.note_answered_unverified()
