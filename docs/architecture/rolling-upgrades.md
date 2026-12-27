@@ -22518,7 +22518,9 @@ in ClickHouse as before.
      the cascade decides the whole decision, as N-1 does. An older cascade still running
      beside N deletes under a privacy removal a decision N keeps in part: it removes only
      the extractor's own rows, and N keeps only versions another live source supports or
-     a person or a process stood behind.
+     a person or a process stood behind. It also turns a `kept` edge `live` again without
+     taking the `source_gone` mark off the versions that edge supports; N takes it off at
+     the decision's next removal plan, or when a placement's edge supports the version.
      **Rollback**: the versions, edges and proposals stay; N-1 serves the current version,
      and its next mining of a source of a decision with several sources acts on that
      decision as on one with a single source. N-1's world-time `memory.record.query`
@@ -22754,7 +22756,20 @@ in ClickHouse as before.
      `tests/unit/test_correction_plan.py` and `tests/unit/test_untrusted_fence.py` check
      N's side; the mixed-version gate does not check this rule.
 
-932. **Under the Postgres authority the record versions a write or a retirement publishes
+932. **`namespace.worklist` lists the open decisions whose owner left, and takes up to 64
+     kinds** (no migration). N lists the kind `decision_owner_inactive` after
+     `discussion_decision`, to a writer, with each entry's count in `open_count`, the field
+     an `entity_suggestion` entry already sends. N-1 names the kind in `unknown_kinds` when
+     asked for it, which a client reads as nothing counted. N takes a `kinds` list of up to
+     64 names, where N-1 refuses one of more than 20 with 422 for the whole call: a client
+     that names more than 20 kinds, such as a count read of every Review queue kind past
+     20, ships only in a release after this one, once no replica runs N-1. The gauge
+     `loom.decision.owners_inactive` and `memory_decision_owner_inactive_alert_days` store
+     nothing. **Rollback**: N-1 drops the kind and the gauge; nothing is stored.
+     `tests/unit/test_namespace_worklist.py` and `tests/unit/test_cli_worklist.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+933. **Under the Postgres authority the record versions a write or a retirement publishes
      carry their label columns** (no migration; a `record.publish` payload entry added).
      N's record write publishes the closed version of the head it replaces with the label
      of the head's writer's memory row at the key, and the new record and its field rows
