@@ -318,3 +318,55 @@ async def test_the_branch_uses_the_local_grammar(extension, template, signature)
     )
     assert catalog
     assert await _resolve((catalog, texts, preview)) == ("lib/jobs" + extension,)
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            _SOURCE.replace("reroute_parcel", "process_item").replace(
+                "dispatcher.reroute(", "dispatcher.reroute_parcel("
+            ),
+            ("lib/jobs.py",),
+        ),
+        (
+            "def build_callbacks():\n"
+            "    def damaged_parcel(parcel):\n"
+            "        return parcel.damaged\n"
+            "    def backup_carrier(dispatcher):\n"
+            "        if dispatcher.backup_carrier:\n"
+            "            return dispatcher\n"
+            "    return damaged_parcel, backup_carrier\n",
+            (),
+        ),
+        (
+            "def process_item(item: DamagedParcel):\n"
+            "    if dispatcher.backup_carrier:\n"
+            "        return 5\n"
+            "    return 0\n",
+            (),
+        ),
+        (
+            "def process_item(item):\n"
+            "    label: DamagedParcel = item\n"
+            "    if dispatcher.backup_carrier:\n"
+            "        return 5\n"
+            "    return 0\n",
+            (),
+        ),
+    ],
+)
+async def test_live_suggestion_needs_one_executable_body(source, expected):
+    from unittest.mock import AsyncMock
+
+    from loom.code import CodeClient
+
+    catalog, texts, preview = _fixture(
+        source, extra={"lib/events.py": "def damaged_parcel(): pass\n"}
+    )
+    client = CodeClient(Mock(org="org", transport=Mock(post=AsyncMock(return_value=preview))))
+    assert not (await client.file_selection(_QUERY, namespace="code-demo")).shortlist
+    local = catalog.defer_sources(Mock(return_value=texts), expected_commit=_REV)
+    assert local
+    result = await client.file_selection(_QUERY, namespace="code-demo", sources=local)
+    assert result.shortlist == expected

@@ -186,15 +186,37 @@ def _methods(root: Node) -> Iterator[Node]:
 
 def _branch(path: str, fn: Node, name: str, words: Callable[[str], _Words]) -> Branch | None:
     """Only identifiers in code can supply evidence. Keep each predicate separate."""
-    identifiers: set[bytes] = set()
+    body = fn.child_by_field_name("body")
+    if not body:
+        return None
+    operation = words(name)
+    identifiers = set(operation)
     conditions: list[set[bytes]] = []
-    compounds: set[_Words] = set()
+    compounds: set[_Words] = {operation} if len(operation) >= 2 else set()
     compares = False
-    pending: list[tuple[Node, set[bytes] | None]] = [(fn, None)]
+    pending: list[tuple[Node, set[bytes] | None]] = [(body, None)]
     while pending:
         node, guard = pending.pop()
-        if node.type in (
+        if node.type in _METHODS or node.type in (
+            "class_definition",
+            "class_body",
+            "function_expression",
+            "generator_function",
+            "generator_function_declaration",
+            "func_literal",
+            "arrow_function",
+            "lambda",
+            "lambda_expression",
+            "type",
+            "type_annotation",
+            "type_identifier",
+            "type_arguments",
+            "type_parameters",
+            "interface_declaration",
+            "type_alias_declaration",
             "comment",
+            "line_comment",
+            "block_comment",
             "string",
             "template_string",
             "string_literal",
@@ -221,7 +243,6 @@ def _branch(path: str, fn: Node, name: str, words: Callable[[str], _Words]) -> B
     checks = tuple(frozenset(c) for c in conditions if len(c) >= 2)
     if not checks or not compounds:
         return None
-    operation = words(name)
     if compares and name == "__eq__" and (owner := _enclosing_type(fn)):
         # The class owns this operator. A bare equality in another method
         # is not an implementation of the type's equality protocol.
