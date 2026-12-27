@@ -73,10 +73,12 @@ async def erasure_may_have_passed(
     a row written now would keep what it erased. Any scope but a user's counts when it may
     cover one of `namespaces` (`may_cover`); a user's only when it names a spelling of one
     of `people`, read from the directory once a user erasure is open. One ledger read for
-    every namespace, a full page of which counts as one. Raises when the ledger or the
-    directory cannot be read, and the caller writes nothing."""
+    every namespace, a full page of which counts as one. An abandoned saga is left out: it
+    would stay unfinished for good, and once resumed it is in progress again and its
+    residue census counts a row written meanwhile. Raises when the ledger or the directory
+    cannot be read, and the caller writes nothing."""
     rows = await ledger_reads.unfinished_since(
-        org, since_s, ledger_reads.LEDGER_CLOCK_MARGIN_S, limit=_LEDGER_ROWS
+        org, since_s, ledger_reads.LEDGER_CLOCK_MARGIN_S, limit=_LEDGER_ROWS, skip_abandoned=True
     )
     if len(rows) >= _LEDGER_ROWS:
         return True

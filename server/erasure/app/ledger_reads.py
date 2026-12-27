@@ -71,13 +71,22 @@ async def org_namespaces(org: str) -> list[str]:
 
 
 async def unfinished_since(
-    org: str, since_s: int, margin_s: int, *, limit: int | None = None
+    org: str,
+    since_s: int,
+    margin_s: int,
+    *,
+    limit: int | None = None,
+    skip_abandoned: bool = False,
 ) -> list[dict[str, Any]]:
     """The org's erasures that had not finished by `since_s` (`ledger.unfinished_since`,
-    `pg_ledger.unfinished_since`)."""
+    `pg_ledger.unfinished_since`), an abandoned one left out when `skip_abandoned`."""
     if pg.enabled():
-        return await pg_ledger.unfinished_since(org, since_s, margin_s, limit=limit)
-    return await ledger.unfinished_since(org, since_s, margin_s, limit=limit)
+        return await pg_ledger.unfinished_since(
+            org, since_s, margin_s, limit=limit, skip_abandoned=skip_abandoned
+        )
+    return await ledger.unfinished_since(
+        org, since_s, margin_s, limit=limit, skip_abandoned=skip_abandoned
+    )
 
 
 async def open_namespace_erasures(org: str, *, ch: Any = None) -> list[dict[str, Any]]:

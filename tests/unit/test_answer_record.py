@@ -120,8 +120,9 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 
 class Ledger:
     """The erasure ledger as the record reads it: the erasures unfinished since the answer
-    was asked (none until a test adds one), and each second it was asked for; and the
-    directory, which gives each person their own spelling alone."""
+    was asked (none until a test adds one), an abandoned one marked `abandoned`, and each
+    second it was asked for; and the directory, which gives each person their own spelling
+    alone."""
 
     def __init__(self) -> None:
         self.unfinished: list[dict[str, Any]] = []
@@ -129,11 +130,18 @@ class Ledger:
         self.spelled: list[str] = []
 
     async def unfinished_since(
-        self, org: str, since_s: int, margin_s: int, *, limit: int | None = None
+        self,
+        org: str,
+        since_s: int,
+        margin_s: int,
+        *,
+        limit: int | None = None,
+        skip_abandoned: bool = False,
     ) -> list[dict[str, Any]]:
         assert (org, margin_s) == (ORG, ledger_reads.LEDGER_CLOCK_MARGIN_S)
         self.since.append(since_s)
-        return self.unfinished[:limit]
+        kept = [r for r in self.unfinished if not (skip_abandoned and r.get("abandoned"))]
+        return kept[:limit]
 
     async def spellings(self, org: str, subject: str, **_: Any) -> list[str]:
         self.spelled.append(subject)
@@ -311,6 +319,29 @@ async def test_a_full_page_of_unfinished_erasures_leaves_the_answer_unrecorded(
         event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S
     )
     assert ch.inserted(feedback_store.TABLE) == []
+
+
+async def test_an_abandoned_erasure_leaves_the_answer_recorded(
+    ch: RecordingCH, fleet: list[bool], ledger: Ledger
+) -> None:
+    """Fails when a saga the recovery worker gave up on fences the record: it stays
+    unfinished for good, so no answer reading its namespace, or asked by its user, would be
+    recorded again. Resumed, it is in progress again and fences as any other."""
+    ledger.unfinished.extend(
+        [
+            {"scope_type": "namespace", "scope_value": READ, "abandoned": True},
+            {"scope_type": "user_id", "scope_value": "ada@example.com", "abandoned": True},
+        ]
+        + [
+            {"scope_type": "namespace", "scope_value": f"archive-{i}", "abandoned": True}
+            for i in range(200)
+        ]
+    )
+    event = answer_record.finished_answer(_ticket(), _answer())
+    assert await answer_record.record_answer(
+        event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S
+    )
+    assert len(ch.inserted(feedback_store.TABLE)) == 1
 
 
 async def test_an_erasure_that_reaches_none_of_the_reads_leaves_the_record_alone(

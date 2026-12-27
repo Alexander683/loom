@@ -83,10 +83,12 @@ class World:
         self.read: list[tuple[str, str, str, int]] = []
         self.inserted: list[dict[str, Any]] = []
         self.fleet = True
-        # The namespaces and the users an unfinished erasure covers, each read of the
-        # erasure ledger, and each person whose spellings were read.
+        # The namespaces and the users an unfinished erasure covers, the namespaces an
+        # abandoned one covers, each read of the erasure ledger, and each person whose
+        # spellings were read.
         self.erased: set[str] = set()
         self.erased_users: set[str] = set()
+        self.abandoned: set[str] = set()
         self.ledger: list[tuple[str, int]] = []
         self.spelled: list[str] = []
 
@@ -106,10 +108,16 @@ class World:
             return self.reach.get(namespace, False)
 
         async def unfinished_since(
-            org: str, since_s: int, margin_s: int, *, limit: int | None = None
+            org: str,
+            since_s: int,
+            margin_s: int,
+            *,
+            limit: int | None = None,
+            skip_abandoned: bool = False,
         ) -> list[dict[str, Any]]:
             self.ledger.append((org, since_s))
-            return [{"scope_type": "namespace", "scope_value": n} for n in sorted(self.erased)] + [
+            erased = self.erased | (set() if skip_abandoned else self.abandoned)
+            return [{"scope_type": "namespace", "scope_value": n} for n in sorted(erased)] + [
                 {"scope_type": "user_id", "scope_value": u} for u in sorted(self.erased_users)
             ]
 
@@ -306,6 +314,14 @@ async def test_only_a_user_erasure_of_the_labeler_refuses_the_copy(
         assert await world.close() is True
     assert len(world.inserted) == int(not refused)
     assert world.spelled == [LABELER]
+
+
+async def test_an_abandoned_erasure_leaves_the_close_alone(world: World) -> None:
+    """Fails when a saga the recovery worker gave up on refuses the close: it stays
+    unfinished for good, so no label of an answer that read its namespace could be closed."""
+    world.abandoned = {HOME, READ}
+    assert await world.close() is True
+    assert len(world.inserted) == 1
 
 
 def test_the_op_is_an_admins_row_scoped_write_kept_off_mcp() -> None:
