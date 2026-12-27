@@ -17,7 +17,9 @@ a failure part-way leaves the rows written so far declassified, a row that chang
 the confirm's selection was read is left as it was (`declassified` then counts fewer
 rows than `count`), and the next dry run shows the rest under a new hash. The audit row
 and the journal record count the rows written, and are written for those rows even when
-a later row fails.
+a later row fails. A journal record that cannot be written is logged and counted
+(`governance_journal.FAILED`), as for any widening record written after its change: the
+rows stand, and the answer, or a row's refusal, is what the caller gets.
 
 `Reader` and `note_read` are what this op and the labelled lists share: what the caller
 reads, decided once per request, and the read receipt of a row whose title an answer
@@ -42,6 +44,7 @@ from server.core.datetimes import as_aware_utc, iso_utc_ms, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
+    GovernanceOutboxUnavailable,
     NotFoundError,
     PreconditionFailedError,
     ScopeTooLargeError,
@@ -148,7 +151,8 @@ async def declassifies(org: str, namespace: str) -> bool:
 
 async def authorize_drop(org: str, names: Iterable[str]) -> None:
     """Each of `names` is read by the caller, else 404 as a missing namespace, and its
-    declassify role is held, else 403 naming the role."""
+    declassify role is held, else 403 naming the role. The roles come from the org's
+    cached settings: the confirm reads the names' incarnations once, after this check."""
     wanted = sorted(set(names))
     for name in wanted:
         verdict = await authz.row_reach(org, name, Role.VIEWER)
@@ -156,7 +160,7 @@ async def authorize_drop(org: str, names: Iterable[str]) -> None:
             if verdict is None:
                 note_answered_unverified()
             raise NotFoundError(f"namespace {quoted_name(name)} not found")
-    roles = await namespace_labels.facts(org, wanted)
+    roles = await namespace_labels.settings_of(org, wanted)
     for name in wanted:
         role = roles[name].declassify_role
         if not await holds_role(org, name, role):
@@ -712,22 +716,29 @@ async def _record(
     """The confirm's audit row, then its widening record in the governance journal, each
     counting the rows written. The audit row also names each row written by its kind and
     id, which names no content: at most `declassify_rows_max` ids, more than a journal
-    record holds."""
+    record holds. A record the journal refuses is logged and counted, as `governed_write`
+    does after a widening write: the rows are written, so it neither fails the confirm nor
+    replaces a later row's refusal."""
     count, moved = len(written), _moved(written)
     body = _body(input, preview, drop=drop, count=count, moved=moved)
     await _audit(input, {**body, "rows": _ids(written)})
     body.pop("reason")
-    await governance_journal.record(
-        governance_journal.Change(
-            kind=OP,
-            effect="widening",
-            org=input.org,
-            namespace=input.namespace,
-            filed_on="namespace",
-            body=body,
-            actor=writer_actor() or "",
+    try:
+        await governance_journal.record(
+            governance_journal.Change(
+                kind=OP,
+                effect="widening",
+                org=input.org,
+                namespace=input.namespace,
+                filed_on="namespace",
+                body=body,
+                actor=writer_actor() or "",
+            )
         )
-    )
+    # ValueError: a body `canonical` refuses, which the rows written must not answer for
+    except (GovernanceOutboxUnavailable, ValueError) as e:
+        governance_journal.FAILED["widening_after_write"] += 1
+        log.error("governance widening record not written for %s: %s", OP, type(e).__name__)
 
 
 __all__ = [

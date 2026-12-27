@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -137,6 +137,9 @@ async def test_two_delegators_reads_stay_apart_and_a_context_keeps_its_own(
             writer_key=WID_B,
             context=("z@example.com", ""),
             recorded=True,
+            token_reads=(),
+            unrecorded_until=datetime.min,
+            since=datetime.min,
         )
         assert [e.delegator for e in kept.entries] == ["z@example.com"]
 

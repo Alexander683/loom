@@ -30,10 +30,10 @@ items (`label_scope.LINE_PER_ITEM_MIGRATION`) a build would serve a line's text 
 reader of its inbox or run, so the check refuses while a task, a task event, a run, a run
 intent, a run board row or a run check carries a line with items, and under the Postgres
 authority while a task or an unsent task event does. Every line reads with the
-deployment's credentials: ClickHouse, and the registered bots, the working-memory blocks,
-the thread heads, the label sets, the item reads, the tasks and the unsent task events
-from Postgres under the Postgres authority, which holds them there. It needs no running
-server (docs/operations/upgrades.md).
+deployment's credentials: ClickHouse, and the registered bots, the memory, document and
+working-memory heads, the thread heads, the label sets, the item reads, the tasks and
+the unsent task events from Postgres under the Postgres authority, which holds them
+there. It needs no running server (docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -188,6 +188,21 @@ SELECT countIf(endsWith(namespace, {suffix:String})) AS shadow_rows,
        countIf(notEmpty(reach_removed)) AS reach_removed_rows
 FROM {table}"""
 
+# The same counts over the heads the Postgres memory authority holds, which ClickHouse may
+# not have received yet (an outbox row parked or not yet sent): a memory's and a document's
+# label fields live in its row's JSON, a working-memory block's in columns. Row metadata
+# alone; the suffix is a constant, as `_pg_rows` binds no parameters.
+_PG_SHADOW = f"right(namespace, {len(naming.SHADOW_SUFFIX)}) = '{naming.SHADOW_SUFFIX}'"
+_PG_ROW_REMOVED = "coalesce(row->'reach_removed', '[]'::jsonb) <> '[]'::jsonb"
+_PG_LABELLED_STATE = f"""
+SELECT (SELECT count(*) FROM loom.memory_current WHERE {_PG_SHADOW})
+     + (SELECT count(*) FROM loom.knowledge_heads WHERE {_PG_SHADOW})
+     + (SELECT count(*) FROM loom.working_memory WHERE {_PG_SHADOW}) AS shadow_rows,
+       (SELECT count(*) FROM loom.memory_current WHERE {_PG_ROW_REMOVED})
+     + (SELECT count(*) FROM loom.knowledge_heads WHERE {_PG_ROW_REMOVED})
+     + (SELECT count(*) FROM loom.working_memory WHERE cardinality(reach_removed) > 0)
+       AS reach_removed_rows"""
+
 _DEFAULT_LABELS = """
 SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)"""
 
@@ -198,22 +213,25 @@ SELECT countIf(notEmpty(reach_removed)) AS reach_removed_rows FROM {table} FINAL
 # their view, so each link is counted once, in `item_links`.
 _DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE}))
 
+# The identity `working_memory.delete` addresses a block by, in the order a line names it.
+_BLOCK_IDENTITY = "org, namespace, agent, user_id, session_id, run_id, block_key"
+
 # The live working-memory blocks stored in a derived shadow, by identity alone, never their
 # content: each key's newest row under that name, unless a tombstone. `total` counts every
 # one past the limit.
 _SHADOW_BLOCKS = f"""
-SELECT org, namespace, agent, block_key, count() OVER () AS total
+SELECT {_BLOCK_IDENTITY}, count() OVER () AS total
 FROM loom.working_memory FINAL
 WHERE endsWith(namespace, {{suffix:String}}) AND tombstoned_at IS NULL
-ORDER BY org, namespace, agent, block_key
+ORDER BY {_BLOCK_IDENTITY}
 LIMIT {_READ_MAX}"""
 
 # The same blocks where the Postgres authority holds them, one row per live block.
 _SHADOW_BLOCKS_PG = f"""
-SELECT org, namespace, agent, block_key, count(*) OVER () AS total
+SELECT {_BLOCK_IDENTITY}, count(*) OVER () AS total
 FROM loom.working_memory
 WHERE right(namespace, length($1)) = $1
-ORDER BY org, namespace, agent, block_key
+ORDER BY {_BLOCK_IDENTITY}
 LIMIT {_READ_MAX}"""
 
 # The label sets that carry items. A label's items take part in its id, so the id alone
@@ -421,8 +439,12 @@ def _registered_line(bots_of: Bots) -> Line:
     )
 
 
-def _label_state_line(query: Query) -> Line:
-    shadow = removed = defaults = 0
+def _label_state_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a shadow row, a row with removal entries or a namespace default label
+    exists. Under the Postgres memory authority (`pg_query`) its memory, document and
+    block heads are counted too, since ClickHouse may not yet hold a head Postgres
+    committed."""
+    shadow = removed = defaults = pg_shadow = pg_removed = 0
     try:
         for table in sorted(LABELLED_TABLES):
             row = query(
@@ -431,14 +453,23 @@ def _label_state_line(query: Query) -> Line:
             shadow += int(row["shadow_rows"])
             removed += int(row["reach_removed_rows"])
         defaults = int(query(_DEFAULT_LABELS, {})[0]["n"])
+        if pg_query is not None:
+            row = pg_query(_PG_LABELLED_STATE, {})[0]
+            pg_shadow, pg_removed = int(row["shadow_rows"]), int(row["reach_removed_rows"])
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("rollback_label_state", FAIL, f"could not read the labelled state: {e}")
-    if shadow or removed or defaults:
+    if shadow or removed or defaults or pg_shadow or pg_removed:
+        held = (
+            f", and Postgres holds {pg_shadow} shadow head(s) and {pg_removed} head(s) with "
+            "removal entries"
+            if pg_query is not None
+            else ""
+        )
         return (
             "rollback_label_state",
             FAIL,
             f"{shadow} shadow row(s), {removed} row(s) with removal entries and {defaults} "
-            f"namespace default label(s) exist; a build below migration "
+            f"namespace default label(s) exist{held}; a build below migration "
             f"{LABEL_READER_MIGRATION} would serve them to every reader of the namespace. "
             "Declassify or erase the labelled state first, or roll forward instead.",
         )
@@ -462,7 +493,10 @@ def _labelled_blocks_line(query: Query) -> Line:
     if not blocks:
         return ("rollback_labelled_blocks", PASS, "no working-memory block is stored in a shadow")
     names = [
-        f"{b['org']}/{naming.target_of(str(b['namespace']))}/{b['agent']}/{b['block_key']}"
+        "/".join(
+            str(b[c] if c != "namespace" else naming.target_of(str(b[c])))
+            for c in _BLOCK_IDENTITY.split(", ")
+        )
         for b in blocks
     ]
     total = max(int(blocks[0].get("total") or 0), len(blocks))
@@ -471,8 +505,10 @@ def _labelled_blocks_line(query: Query) -> Line:
         FAIL,
         f"{total} working-memory block(s) are stored in a derived shadow, which a build below "
         f"migration {LABELLED_BLOCKS_MIGRATION} does not read, and its next write to one "
-        f"drops the block's earlier text: {_names(names, total)}. Roll forward instead, or "
-        "delete those blocks (`working_memory.delete`) first.",
+        f"drops the block's earlier text, each named "
+        f"org/namespace/agent/user_id/session_id/run_id/block_key: {_names(names, total)}. "
+        "Roll forward instead, or delete those blocks (`working_memory.delete` with each "
+        "one's namespace, agent, user_id, session_id, run_id and block_key) first.",
     )
 
 
@@ -680,8 +716,9 @@ def rollback_checks(
     `doctor_rollback_scan_timeout_s` seconds, as does the working-memory blocks' read on
     ClickHouse, the per-item rows' and reads' and the task lines'; the registry's reads
     wait 10 seconds. `query`, `bots`, `pg_heads` (the Postgres thread heads that carry
-    removals) and `pg_query` (the label sets, the item reads, the bots that keep contexts
-    apart, the tasks and the unsent task events under the Postgres authority) stand in for
+    removals) and `pg_query` (the labelled heads, the label sets, the item reads, the bots
+    that keep contexts apart, the tasks and the unsent task events under the Postgres
+    authority) stand in for
     ClickHouse, the bot registry and Postgres in tests."""
     lines = [_target_line(target_schema)]
     if lines[0][1] == FAIL or target_schema >= LINE_PER_ITEM_MIGRATION:
@@ -697,7 +734,7 @@ def rollback_checks(
             registered = bots or (lambda: _registered_bots(registry))
             lines.append(_registered_line(registered))
         if target_schema < LABEL_READER_MIGRATION:
-            lines.append(_label_state_line(scan))
+            lines.append(_label_state_line(scan, pg_read))
         if target_schema < LABELLED_BLOCKS_MIGRATION:
             lines.append(_labelled_blocks_line(scan))
         if target_schema < DERIVED_LABEL_MIGRATION:

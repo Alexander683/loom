@@ -15,6 +15,7 @@ row whose title an answer carries is recorded read by its whole key and its revi
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -25,9 +26,9 @@ from typing import Any
 import pytest
 
 from server.auth.namespace_labels import NamespaceLabelFacts
-from server.core import set_ids
+from server.core import governance_journal, set_ids
 from server.core.datetimes import iso_utc_ms, to_naive_utc
-from server.core.errors import ValidationError
+from server.core.errors import GovernanceOutboxUnavailable, ValidationError
 from server.knowledge.app import move, writes
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify, declassify_places, read_receipts
@@ -90,6 +91,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return await emit(event, **kw)
 
     async def record(change: Any) -> list[str]:
+        if state.get("journal_down"):
+            raise GovernanceOutboxUnavailable()
         state["journal"].append(change)
         return []
 
@@ -161,6 +164,35 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
     assert after == []
 
 
+async def test_a_memory_row_under_a_newer_live_version_of_its_key_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shadow row a failed supersede left live beside a newer version of its
+    key under the target is written over that version: the key would serve the older
+    text, and the newer write would be lost without an error."""
+    row = _row(5)
+    current = SimpleNamespace(version=5, tombstoned_at=None)
+    newer = SimpleNamespace(version=7, tombstoned_at=None)
+    after: list[str] = []
+
+    async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {keys[0]: newer, keys[1]: current}
+
+    async def unexpected(*a: Any, **kw: Any) -> None:
+        after.append("written")
+
+    repo = declassify_places.memory_repo
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
+    monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
+    monkeypatch.setattr(repo, "insert_versions_over_heads", unexpected)
+    monkeypatch.setattr(declassify_places.labels, "supersede_other_name", unexpected)
+    monkeypatch.setattr(declassify_places, "queue_written", unexpected)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="person", writer_kind="person")
+    await declassify_places.place("acme", "team", row, label, lambda: after.append("landed"))
+    assert after == []
+
+
 async def test_a_memory_row_counts_once_its_version_landed(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -209,6 +241,34 @@ async def test_a_refusal_part_way_audits_the_rows_already_widened(world: dict[st
     ((_, subject),) = world["audit"]
     assert (subject["count"], subject["moved"]) == (1, 1)
     assert [c.body["count"] for c in world["journal"]] == [1]
+
+
+async def test_a_journal_refusal_after_every_row_was_written_answers_them(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the journal's refusal of the widening record fails a confirm whose rows
+    were all declassified, whose resend would then meet `preview_changed`: the rows stand,
+    and the refusal is counted as any widening record's after its write."""
+    monkeypatch.setattr(governance_journal, "FAILED", Counter())
+    world["placed"] = [True, True, True]
+    world["journal_down"] = True
+    out = await _confirm()
+    assert (out.count, out.declassified) == (3, 3)
+    assert world["journal"] == [] and len(world["audit"]) == 1
+    assert governance_journal.FAILED == Counter({"widening_after_write": 1})
+
+
+async def test_a_journal_refusal_never_replaces_a_rows_refusal(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the journal's refusal of the record of the rows written before a row
+    refused answers in place of that row's refusal."""
+    monkeypatch.setattr(governance_journal, "FAILED", Counter())
+    world["placed"] = [True, ValidationError("the document could not be moved")]
+    world["journal_down"] = True
+    with pytest.raises(ValidationError):
+        await _confirm()
+    assert governance_journal.FAILED == Counter({"widening_after_write": 1})
 
 
 @pytest.fixture

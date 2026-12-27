@@ -196,8 +196,17 @@ def test_unread_derived_rows_fail() -> None:
     assert grade == FAIL and detail.startswith("could not read the derived rows")
 
 
-def _block(n: int) -> dict[str, Any]:
-    return {"org": "acme", "namespace": "notes~derived", "agent": "a", "block_key": f"k{n:03d}"}
+def _block(n: int, **identity: str) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "namespace": "notes~derived",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "-",
+        "block_key": f"k{n:03d}",
+        **identity,
+    }
 
 
 def test_a_working_memory_block_in_a_shadow_fails_by_name() -> None:
@@ -208,9 +217,23 @@ def test_a_working_memory_block_in_a_shadow_fails_by_name() -> None:
     grade, detail = _lines(WRITE_LABELS_MIGRATION, ch)["rollback_labelled_blocks"]
     assert grade == FAIL
     assert detail.startswith("1 working-memory block(s) are stored in a derived shadow")
-    assert "acme/notes/a/k001" in detail and "~derived" not in detail.split(": ", 1)[1]
+    assert "acme/notes/a/-/-/-/k001" in detail and "~derived" not in detail.split(": ", 1)[1]
     blocks = [sql for sql in ch.sent if "block_key" in sql]
     assert len(blocks) == 1 and "tombstoned_at IS NULL" in blocks[0]
+
+
+def test_a_block_is_named_by_the_identity_its_delete_takes() -> None:
+    """Fails when two blocks that share a key under different people or runs print as one
+    name, or when a name leaves out a field `working_memory.delete` needs to find it."""
+    ch = FakeCH(
+        blocks=[
+            {**_block(1, user_id="ana"), "total": 2},
+            {**_block(1, session_id="s1", run_id="cc-s1"), "total": 2},
+        ]
+    )
+    detail = _lines(WRITE_LABELS_MIGRATION, ch)["rollback_labelled_blocks"][1]
+    assert "org/namespace/agent/user_id/session_id/run_id/block_key" in detail
+    assert "acme/notes/a/ana/-/-/k001, acme/notes/a/-/s1/cc-s1/k001" in detail
 
 
 def test_blocks_past_the_read_are_counted() -> None:
@@ -263,7 +286,7 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
     monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", pg_read)
     ch = FakeCH(blocks=[_block(9)])
     grade, detail = doctor_rollback._labelled_blocks_line(ch)[1:]
-    assert grade == FAIL and "acme/notes/a/k001" in detail
+    assert grade == FAIL and "acme/notes/a/-/-/-/k001" in detail
     assert ch.sent == []  # the ClickHouse copy is never read
 
 
@@ -814,6 +837,49 @@ def test_below_the_reader_release_a_shadow_row_fails_with_its_count() -> None:
     grade, detail = _lines(BELOW, ch)["rollback_label_state"]
     assert grade == FAIL and detail.startswith("1 shadow row(s)")
     assert sorted(ch.tables) == sorted(LABELLED_TABLES)
+
+
+def _no_postgres(read: Any) -> Any:
+    """The lines that open their own Postgres connection (the blocks' read) fail apart."""
+    raise ConnectionError("connection refused")
+
+
+@pytest.mark.parametrize(("shadow", "removed"), [(1, 0), (0, 2)])
+def test_under_postgres_a_labelled_head_postgres_holds_fails(
+    monkeypatch: pytest.MonkeyPatch, shadow: int, removed: int
+) -> None:
+    """Fails when a shadow head or a head with removal entries the Postgres authority
+    committed, which ClickHouse has not received yet, leaves the line passing."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", _no_postgres)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql == doctor_rollback._PG_LABELLED_STATE:
+            return [{"shadow_rows": shadow, "reach_removed_rows": removed}]
+        return []
+
+    out = doctor_rollback.rollback_checks(
+        BELOW, query=FakeCH(), bots=list, pg_heads=lambda: 0, pg_query=twin
+    )
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_label_state"]
+    assert grade == FAIL
+    assert f"Postgres holds {shadow} shadow head(s) and {removed} head(s) with removal" in detail
+
+
+def test_under_postgres_an_unread_labelled_head_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", _no_postgres)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql == doctor_rollback._PG_LABELLED_STATE:
+            raise ConnectionError("connection refused")
+        return []
+
+    out = doctor_rollback.rollback_checks(
+        BELOW, query=FakeCH(), bots=list, pg_heads=lambda: 0, pg_query=twin
+    )
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_label_state"]
+    assert grade == FAIL and detail.startswith("could not read the labelled state")
 
 
 def test_below_the_reader_release_a_default_label_fails() -> None:
