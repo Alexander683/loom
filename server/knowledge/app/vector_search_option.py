@@ -11,10 +11,15 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   graph or clusters;
 - 422 `scope_not_settable` for a scope the status lists and no set writes
   (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes, and documents'
-  `mirror`, whose method is fixed), `invalid_scope` for a scope the class does not take
-  (memory takes `private` and `shared`), `method_unavailable` for a method this
-  release does not serve for the class (`methods.SERVED`) and for `hnsw` on an agent's
-  conversations scope, whose graph is the namespace's (`rules.agent_graph`);
+  `mirror`, whose method is fixed);
+- 422 for the scope `derived`, the namespace's derived shadow, which takes a scan alone
+  (`rules.derived_refusal`): `no_derived_scope` on a class no shadow holds rows of,
+  `label_predicate` for `hnsw`, whose graph cannot apply the per-reader label
+  predicate, and `method_unavailable` for `ivf`, since no coded copy holds its rows;
+- 422 `invalid_scope` for a scope the class does not take (memory takes `private`,
+  `shared` and `derived`), `method_unavailable` for a method this release does not
+  serve for the class (`methods.SERVED`) and for `hnsw` on an agent's conversations
+  scope, whose graph is the namespace's (`rules.agent_graph`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
   namespace (`rules.refusal`), a fact that cannot be read included;
 - 422 `budget_exceeded` or `org_share_exceeded` when the graph or router a change
@@ -64,7 +69,11 @@ The status answers one `ClassStatus` per class with its default, and one `ScopeS
 per scope where the namespace holds the class's vectors (`methods.classes_present`) or a
 `method` or `build` row of it: the namespace-wide scope, and each scope with a row of
 its own; for memory, `private`, `shared` and `chunks`, whose reason is
-`follows_memory_scopes` unless its chunk graph is not built yet. A status that names a
+`follows_memory_scopes` unless its chunk graph is not built yet. Documents, memory and
+conversations list `derived` where the namespace's derived shadow holds rows of the
+class (`methods.shadow_classes`) or the scope holds its `method` row: its own method,
+the shadow's scan by default, and for an admin the shadow's vectors of the class and
+the methods it refuses (`_derived_scope`). A status that names a
 class answers that class alone, with its scopes whatever the namespace holds. A scope's
 method is `methods.method_for`'s. The documents class's whole-namespace scope also reads
 what its index holds (the graph's parts and loaded bytes, or the clusters) and whether a
@@ -117,7 +126,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.logging_config import log_value
-from server.core.naming import is_reserved_name
+from server.core.naming import is_reserved_name, shadow_of
 from server.core.read_envelope import Applied
 from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import (
@@ -136,6 +145,9 @@ from server.core.vectors.index.classes import (
     CHUNKS_SCOPE,
     CLASS_INDEXES,
     CLASS_TABLES,
+    DERIVED_SCOPE,
+    MEMORY_SCOPES,
+    SHADOWED_CLASSES,
     VECTOR_CLASSES,
     Method,
     VectorClass,
@@ -237,10 +249,10 @@ async def _weigh(
 ) -> budget.Weight | None:
     """The memory budget a change of the scope is weighed against, beside the scope's own
     graph where its index builds scopes apart and the graphs it builds again too
-    (`rebuilt`); None when unread."""
-    weighing = budget.weigh(
-        org, namespace, _graph_table(cls), specs=INDEX_SPECS, scope=scope, rebuilt=rebuilt
-    )
+    (`rebuilt`); None when unread. A derived shadow's scope has no graph of its own, so
+    its change replaces none of the namespace's."""
+    own = "" if scope == DERIVED_SCOPE else _graph_table(cls)
+    weighing = budget.weigh(org, namespace, own, specs=INDEX_SPECS, scope=scope, rebuilt=rebuilt)
     return await _read("vector index budget", weighing)
 
 
@@ -740,6 +752,9 @@ async def _class(
         facts = await reads.facts()
         refused = {m: text for m in _INDEXED if (text := rules.refusal(facts, m))}
     for scope in rules.listed_scopes(cls, held):
+        if scope == DERIVED_SCOPE:
+            out.scopes.append(await _derived_scope(org, namespace, cls, admin=admin))
+            continue
         whole = docs if not scope else None
         out.scopes.append(
             await _scope(
@@ -778,6 +793,35 @@ async def _mirror_scope(org: str, namespace: str, *, admin: bool) -> ScopeStatus
         rows=rows,
         refused=dict.fromkeys(_INDEXED, rules.MIRROR_REMEDY) if admin else {},
     )
+
+
+async def _derived_scope(org: str, namespace: str, cls: VectorClass, *, admin: bool) -> ScopeStatus:
+    """The scope `derived` of the class: the namespace's derived shadow, whose method
+    row is the namespace's under that scope (`methods.state_address`). An admin's also
+    holds the shadow's vectors of the class (`_shadow_rows`, null while unread) and the
+    methods it refuses whatever its size, a graph and clusters."""
+    refused = {m: text for m, (_, text) in rules.DERIVED_REFUSALS.items()} if admin else {}
+    status = await _scope(org, namespace, cls, DERIVED_SCOPE, docs=None, refused=refused)
+    if admin:
+        status.rows = await _read("derived shadow rows", _shadow_rows(org, namespace, cls))
+    return status
+
+
+async def _shadow_rows(org: str, namespace: str, cls: VectorClass) -> int:
+    """The vectors of the class the namespace's derived shadow holds at the serving
+    model, which a scan of it ranks: its live chunks; for memory, a value vector of each
+    live memory, a key vector beside it of the same width and its chunks; its
+    conversation turns."""
+    shadow = shadow_of(namespace)
+    if cls == "documents":
+        return await repo.live_chunks(org, shadow, model=get_embedder().model_name)
+    if cls == "memory":
+        private, shared = MEMORY_SCOPES
+        memories = memory_vector_index_build.graph_rows
+        return await memories(org, shadow, private, chunks=True) + await memories(
+            org, shadow, shared, chunks=False
+        )
+    return await class_index_build.graph_rows(cls, org, shadow)
 
 
 def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
@@ -864,12 +908,18 @@ async def _status(
     cannot be read, every class lists its scopes. `docs` is the documents class's
     reads, when the caller made them after its last write, and `reads` an admin's reads
     the caller made, which no write changes. An admin's also carries the org's use of
-    the memory budget and each scope's refusals, from one read of the budget."""
+    the memory budget and each scope's refusals, from one read of the budget. A class
+    the namespace's derived shadow holds rows of lists the scope `derived`; while those
+    cannot be read, only where the scope holds its `method` row."""
     classes = (only,) if only else VECTOR_CLASSES
     present = None
     if only is None:
         present = await _read("vector classes", methods.classes_present(org, namespace))
     held = await _scopes(org, namespace, classes)
+    if SHADOWED_CLASSES.intersection(classes):
+        shadowed = await _read("derived shadow classes", methods.shadow_classes(org, namespace))
+        for cls in (shadowed or frozenset()) & held.keys():
+            held[cls].add(DERIVED_SCOPE)
     if not admin:
         reads = None
     elif reads is None:
@@ -919,7 +969,8 @@ async def _dry_run(
     `vector_index_build.graph_rows`), as are memory's clusters, whose copies take the
     same rows, and a graph of another class by the live rows of
     the build's width of its base tables, every agent's of a conversation
-    (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. A
+    (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more, but
+    for a derived shadow's, which states the scan of the shadow's own vectors. A
     cleared override whose class default is a graph or clusters costs the class's scan,
     which reads the scope (`reference.unbuilt_default`), but where it leaves the
     documents default's graph asked for, or the namespace's graph that fills the scope's
@@ -933,7 +984,9 @@ async def _dry_run(
     dims = docs.dims if docs is not None else get_embedder().dim
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
-    if method in _INDEXED and cls == "memory":
+    if change.scope == DERIVED_SCOPE:
+        rows = await _shadow_rows(org, namespace, cls)
+    elif method in _INDEXED and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(
             org, namespace, change.scope, chunks=bool(_rebuilt(change))
         )
@@ -1037,10 +1090,15 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         await _refuse_mirror(org, namespace, input.method)
     if read_only := rules.READ_ONLY.get((cls, scope)):
         raise ValidationError(read_only.refusal, reason="scope_not_settable")
+    if scope == DERIVED_SCOPE and (derived := rules.derived_refusal(cls, input.method)):
+        reason, text = derived
+        raise ValidationError(text, reason=reason)
     if not rules.valid_scope(cls, scope):
         raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
     method = rules.resolve(
-        input.method, scan=methods.class_scan(cls), default=methods.class_default(cls)
+        input.method,
+        scan=methods.scope_scan(cls, scope),
+        default=methods.scope_default(cls, scope),
     )
     if method not in methods.SERVED[cls]:
         raise ValidationError(rules.unavailable(cls, method), reason="method_unavailable")
@@ -1058,7 +1116,10 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         refusal = rules.refusal(facts, method)
         if refusal:
             raise PreconditionFailedError(refusal, reason="not_eligible")
-    docs = await _documents(org, namespace) if cls == "documents" else None
+    # A derived shadow's scope ranks the shadow's rows, not the namespace's documents.
+    docs = (
+        await _documents(org, namespace) if cls == "documents" and scope != DERIVED_SCOPE else None
+    )
     dry = await _dry_run(org, namespace, change, reads.weight, docs)
     if refused := _budget_refusal(change, dry, reads.weight):
         raise refused
