@@ -3142,13 +3142,27 @@ async def test_a_brute_force_request_scans_every_shadow_at_full_precision(
 def _hold_shadow_copied(
     namespace: str, monkeypatch: pytest.MonkeyPatch, *, model: str = MODEL
 ) -> None:
-    """Mark `namespace`'s shadow's copy filled, its target's row `ready` for `model`, with
-    every live process at the shadow copy's migration."""
+    """Mark `namespace`'s shadow's copy filled, its target's row `ready` for `model`, of a
+    walk no beat of a process below the shadow copy's migration followed."""
+    from server.knowledge.app import shadow_copy
 
-    async def at(migration: int) -> bool:
-        return True
+    async def no_beat(ch: Any, migration: int) -> tuple[int, bool]:
+        return 10**12, False
 
-    monkeypatch.setattr(instances, "fleet_at_cached", at)
+    real = index_state.read_slots
+
+    async def read_slots(spec: Any, slots: list[str], **kw: Any) -> list[dict[str, Any]]:
+        if list(slots) != [methods.SHADOW_COPY_SLOT]:
+            return await real(spec, slots, **kw)
+        at = vi.stamp_text(datetime.now(UTC))
+        detail = {"model": model, vi.STARTED_AT: at, vi.READY_AT: at}
+        return [
+            {"org": ORG, "namespace": namespace, "value": vi.READY, "detail": detail, "age_ms": 0}
+        ]
+
+    shadow_copy.reset()
+    monkeypatch.setattr(instances, "read_below", no_beat)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
     row = {
         "namespace": namespace,
         "slot": methods.SHADOW_COPY_SLOT,

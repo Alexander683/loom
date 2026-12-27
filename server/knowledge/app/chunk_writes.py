@@ -28,8 +28,9 @@ before this one, which serves beside it during a rolling upgrade, erases the cop
 That build writes a shadow's chunks with no copy row, and ranks a shadow's copy rows
 beside its chunks, so a write copies a shadow's chunks only once every live replica runs
 `SHADOW_COPY_MIGRATION` (`shadow_copied`), and the shadow's fill copies the chunks written
-before (`shadow_copy`). A restore writes no copy row: the copy keeps the rows of retired
-versions.
+before (`shadow_copy`); a write to a shadow while the replicas cannot be read stores
+nothing and answers a retryable 503. A restore writes no copy row: the copy keeps the
+rows of retired versions.
 
 Once every live replica of every deployment runs `VECTORS_IN_COPY_MIGRATION`
 (`vectors_dropped`), a chunk of a namespace that drops its vector
@@ -100,21 +101,31 @@ async def vectors_dropped() -> bool:
 async def shadow_copied() -> bool:
     """Whether a write copies a derived shadow's chunks: every live replica of every
     deployment runs `SHADOW_COPY_MIGRATION`, so none ranks a shadow's copy rows beside its
-    chunks. Kept `instances.FLEET_CACHE_S`, as `vectors_dropped`; a fleet that cannot be
-    read is closed, and the shadow's fill copies what a write left out."""
-    return await instances.fleet_at_cached(vector_copy.SHADOW_COPY_MIGRATION)
+    chunks. Kept `instances.FLEET_CACHE_S`, as `vectors_dropped`. A fleet that cannot be
+    read raises: a chunk written then with no copy row would be missing from a filled
+    shadow's copy, which the fill walks again only after a process below the migration
+    beat (`shadow_copy.stale`)."""
+    copied = await instances.fleet_state_cached(vector_copy.SHADOW_COPY_MIGRATION)
+    if copied is None:
+        raise RuntimeError("the schema versions of the live replicas could not be read")
+    return copied
 
 
 async def _takes_copy(namespace: str) -> bool:
     """Whether a write to `namespace` takes its copy rows: every namespace's, a derived
-    shadow's once `shadow_copied`."""
-    return not naming.is_shadow(namespace) or await shadow_copied()
+    shadow's once `shadow_copied`, whose failure fails the write as a failed copy
+    statement does (`_copy_write`)."""
+    if not naming.is_shadow(namespace):
+        return True
+    async with _copy_write([namespace]):
+        return await shadow_copied()
 
 
 @asynccontextmanager
 async def _copy_write(namespaces: Collection[str]) -> AsyncIterator[None]:
-    """A failed copy statement answers a retryable 503 before anything else is written;
-    the log names every namespace the statement wrote."""
+    """A failed copy statement, or a failed read of whether a shadow takes one
+    (`_takes_copy`), answers a retryable 503 before anything else is written; the log
+    names every namespace the statement wrote."""
     try:
         yield
     except Exception as e:

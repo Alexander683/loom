@@ -1076,16 +1076,23 @@ async def candidates(
         return await (ch or _default_client()).query_all(sql, params=params)
 
 
-def _key_ranges(param: str) -> str:
-    """The term that keeps a read of the copy to the (namespace, set id) key ranges bound
-    as `param`, a typed tuple parameter, which ClickHouse keeps a key condition."""
-    return f"(namespace, set_id) IN {{{param}:Array(Tuple(String, UInt64))}}"
+def _key_ranges(pairs: Sequence[tuple[str, int]], param: str) -> tuple[str, dict[str, Any]]:
+    """The term that keeps a read of the copy to the (namespace, set id) key ranges
+    `pairs`, typed tuple parameters, which ClickHouse keeps a key condition, and its
+    parameters: one named `param` while the pairs fit a form field, else one a field's
+    worth each (`ch_params.one_of`), so many readable namespaces near `MAX_SET_RANGES`
+    sets each never pass ClickHouse's field limit."""
+    return ch_params.one_of(
+        "(namespace, set_id)",
+        [(ns, int(s)) for ns, s in pairs],
+        param,
+        of="Tuple(String, UInt64)",
+    )
 
 
-# A mirror search's read of the reader's access sets (`access_sets.reader_sets`): the
-# (mirror, set id) key ranges, and the copies of the sources the search reads, by the
-# source id each mirrored address ends with (`sources.mirror_uri`).
-_SET_RANGES = _key_ranges("set_ranges")
+# A mirror search's read of the copies of the sources it reads, by the source id each
+# mirrored address ends with (`sources.mirror_uri`), beside the reader's access sets as
+# key ranges (`access_sets.reader_sets`).
 _OF_SOURCES = "splitByChar('#', source_uri)[-1] IN {source_ids:Array(String)}"
 
 
@@ -1103,27 +1110,22 @@ async def set_candidates(
     key and distance. `where` is the search's scope over the copy rows
     (`search._common_where`), the label condition among its terms, and `params` binds it
     and the query's vector `q`. The ranges only prune: the per-row check decides."""
-    terms = [*where, _SET_RANGES, _OF_SOURCES]
+    in_ranges, ranges_params = _key_ranges(ranges, "set_ranges")
+    terms = [*where, in_ranges, _OF_SOURCES]
     sql = (
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
         f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
         f"WHERE {' AND '.join(terms)} ORDER BY distance ASC LIMIT {{n:UInt32}} "
         f"{vector_search_settings(limit=count, table=COPY_TABLE)}"
     )
-    bound = {
-        **params,
-        "set_ranges": [(ns, int(s)) for ns, s in ranges],
-        "source_ids": sorted(set(source_ids)),
-        "n": count,
-    }
+    bound = {**params, **ranges_params, "source_ids": sorted(set(source_ids)), "n": count}
     return await (ch or _default_client()).query_all(sql, params=bound)
 
 
 # --- A shadow search's key ranges, and a derived shadow's fill and re-stamp ---
 
-# The (shadow, set id) key ranges a shadow search reads (`access_sets.shadow_ranges`), and
-# the shadows it reads whole.
-_SHADOW_RANGES = _key_ranges("shadow_ranges")
+# The shadows a shadow search reads whole, beside the (shadow, set id) key ranges of the
+# others (`access_sets.shadow_ranges`).
 _WHOLE_SHADOWS = "namespace IN {whole_shadows:Array(String)}"
 
 
@@ -1135,8 +1137,9 @@ def shadow_ranges_sql(
     read's label condition is a term of its own: the ranges only prune."""
     terms = []
     if pairs:
-        params["shadow_ranges"] = [(ns, int(s)) for ns, s in pairs]
-        terms.append(_SHADOW_RANGES)
+        in_ranges, bound = _key_ranges(pairs, "shadow_ranges")
+        params.update(bound)
+        terms.append(in_ranges)
     if whole:
         params["whole_shadows"] = list(whole)
         terms.append(_WHOLE_SHADOWS)
@@ -1311,7 +1314,9 @@ async def restamp_shadow(
             at = [k[2:] for k in some]
             gone = set(at) - _keys(await client.query_all(CHUNKS_AT, {**scope, "at": at}))
             await _delete_gone(client, org, shadow, model, gone)
-            await client.execute(DELETE_RESTAMPED, params=bound, settings=_SYNC_DELETE)
+            await client.execute(
+                DELETE_RESTAMPED, params={**scope, "keys": bound["keys"]}, settings=_SYNC_DELETE
+            )
     return len(stamped)
 
 

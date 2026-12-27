@@ -469,12 +469,11 @@ async def test_the_namespace_scope_deletes_the_state_rows(
 @pytest.fixture
 def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """Records the copy step's waits, leases, centroid deletes, state writes, deletes and
-    reads of the org's build states; `kb` is the org's one namespace whose method is
-    `ivf`, and both `kb` and `plain` hold copy rows of the user, of model `m`. Every
-    namespace's copy back-fill batches are waited out first (`copy wait`), and the fills
-    of the copies of their derived shadows on their targets' rows (`shadow wait`). No state row
-    names a generation, and each namespace holds one, so every generation delete is
-    sent."""
+    reads of the org's build states; `kb` is the org's one namespace whose method is `ivf`,
+    and both `kb` and `plain` hold copy rows of the user, of model `m`. Every namespace's
+    copy back-fill batches are waited out first (`copy wait`), and the fills of the copies
+    of their derived shadows on their targets' rows (`shadow wait`). No state row names a
+    generation, and each namespace holds one, so every generation delete is sent."""
     events: list[tuple[Any, ...]] = []
     states = [
         vi.index_state({"org": "o", "namespace": "kb", "method": vi.IVF}),

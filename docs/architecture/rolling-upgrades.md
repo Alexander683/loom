@@ -22798,32 +22798,39 @@ in ClickHouse as before.
      chunks: it scans the chunks of a readable shadow, and its copy reads of the target
      name the target's readable shadows, under the label condition the copy rows carry
      as the chunks do. So N writes a shadow's copy rows only while
-     `instances.fleet_at_cached(479)` holds (`chunk_writes.shadow_copied`), from each
-     writer that copies chunks: a batch, a move, a re-flag and a tag rewrite, each row
-     in its chunk's label set (`chunk_ivf.set_id`). While a process below 479 is live, N
-     writes the chunks alone, as N-1 does. An embedding rebuild's twin copies no
-     shadow's rows in either build, so its verification counts the same rows whichever
-     build staged a page, and N's publication marks every shadow's copy unfilled. N
-     reads a shadow through the copy only where the target's `copy/documents/derived`
-     row says `ready` for the search's model and the fleet read holds, and scans its
-     chunks, which keep their vectors, otherwise. N fills a shadow's copy after the
-     daily copy count, a pass budget at a time from the place the row keeps, then
-     re-stamps the shadow's set-0 rows into their label sets and writes that row; the
-     count comes back after `COUNT_RETRY_SECONDS` while a shadow is left unfilled, or
-     while a process below 479 beat within its live window and the fleet read's cache
-     before. A row left in set 0 is served before the re-stamp and after it, since every
-     read's ranges take set 0. A process below 479 that beats again after a fill, as in
-     a rollback, makes N's next count mark every filled shadow unfilled and fill it
-     again from the start, since such a process may have written a shadow's chunks with
-     no copy row. A rollback leaves the shadow copy rows N wrote: N-1 ranks each such
-     chunk from its copy row and from its chunk, so the chunk can take two places of
-     N-1's vector leg, and the fused answer lists it once; the label condition keeps out
-     every row the reader may not read. An erasure waits out each fill statement through
-     the start it records on that row (`saga_steps.wait_out_copy_fill`), which N-1's
-     erasure does not read; N-1 writes no shadow copy row, and its erasure deletes the
-     shadow's copy rows by namespace or by user as N's does.
-     `tests/unit/test_chunk_copy_writes.py` checks that a shadow's chunks take no copy
-     row while a process below 479 is live, and `tests/unit/test_shadow_copy.py` and
+     `instances.fleet_state_cached(479)` holds (`chunk_writes.shadow_copied`), from
+     each writer that copies chunks: a batch, a move, a re-flag and a tag rewrite, each
+     row in its chunk's label set (`chunk_ivf.set_id`). While a process below 479 is
+     live, N writes the chunks alone, as N-1 does; while the fleet cannot be read, N
+     refuses the write with a retryable 503 before it stores anything. An embedding
+     rebuild's twin copies no shadow's rows in either build, so its verification counts
+     the same rows whichever build staged a page, and N's publication marks every
+     shadow's copy unfilled. N fills a shadow's copy after the daily copy count, from
+     the place the row keeps, then re-stamps the shadow's set-0 rows into their label
+     sets and writes that row; the same shadows are filled again after
+     `COUNT_RETRY_SECONDS` while one is left unfilled, or while a process below 479 beat
+     within its live window and the fleet read's cache before (the lag). A row left in
+     set 0 is served before the re-stamp and after it, since every read's ranges take
+     set 0. Each walk from the start stamps its start on the row (`vi.STARTED_AT`). A
+     beat of a process below 479 less than the lag after that start, or after it, as in
+     a rollback, makes the shadow's copy stale (`shadow_copy.stale`), since such a
+     process, or a writer whose fleet read it kept, may have written a shadow's chunks
+     with no copy row: N reads a shadow through the copy only where the target's
+     `copy/documents/derived` row says `ready` for the search's model and is not stale,
+     from a read of the beats and the rows kept `vi.STATE_CACHE_SECONDS`, and scans its
+     chunks, which keep their vectors, otherwise; N's next fill writes a stale row
+     unfilled and walks the shadow again from the start. The check holds on the store's
+     clock whichever N process makes it, so a restart or a lease move refills nothing a
+     beat did not make stale. A rollback leaves the shadow copy rows N wrote: N-1 ranks
+     each such chunk from its copy row and from its chunk, so the chunk can take two
+     places of N-1's vector leg, and the fused answer lists it once; the label condition
+     keeps out every row the reader may not read. An erasure waits out each fill
+     statement through the start it records on that row
+     (`saga_steps.wait_out_copy_fill`), which N-1's erasure does not read; N-1 writes no
+     shadow copy row, and its erasure deletes the shadow's copy rows by namespace or by
+     user as N's does. `tests/unit/test_chunk_copy_writes.py` checks that a shadow's
+     chunks take no copy row while a process below 479 is live and that the write is
+     refused while the fleet cannot be read, and `tests/unit/test_shadow_copy.py` and
      `tests/integration/test_derived_shadow_methods.py` check N's side; the
      mixed-version gate does not check this rule.
 

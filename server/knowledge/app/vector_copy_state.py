@@ -16,9 +16,10 @@ after the count instead, and its row is its target's (`shadow_copy`).
   one read of the deployment, each but a derived shadow written `ready` with its count
   where its row is of no such count: none, another model's, another count, or a walk an
   earlier build left, `WRITES_AT_ONCE` rows at a time; then the shadows it lists are
-  filled (`shadow_copy.fill`), inside the pass's budget, and while one waits for every
-  live process to run their migration or is left unfilled, or when their pass fails or
-  is stopped, the next count comes after `COUNT_RETRY_SECONDS`.
+  filled (`shadow_copy.fill`), up to the pass's budget less the upkeep's end, and for at
+  least `FILL_LEAST_SECONDS`. While one waits for every live process to run their
+  migration or is left unfilled, or when their pass fails or is stopped, the same
+  shadows are filled again after `COUNT_RETRY_SECONDS`, with no count.
   Every other key of the row is kept: a generation an earlier build's back-fill trained
   stays for the erasure (`trained_namespaces`). An org that takes no work is skipped. A
   count that cannot be read is tried again after `COUNT_RETRY_SECONDS`. The pass runs at
@@ -46,6 +47,7 @@ import math
 import time
 from collections import Counter
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from typing import Any, Final
 
 from server.core import naming, org_registry
@@ -75,6 +77,11 @@ COUNT_SECONDS: Final = 86_400.0
 # How long a count that could not be read waits before the next one.
 # not a setting: an aggregate over the deployment is not run again every pass
 COUNT_RETRY_SECONDS: Final = 900.0
+# The least the shadow fill runs in a pass, from its own start, where the builds and the
+# count before it used the pass's budget up: each fill goes on from the place the last
+# left, and a shadow left unfilled is read from its chunks.
+# not a setting: a share of the pass, as the upkeep's end is
+FILL_LEAST_SECONDS: Final = 20.0
 # The `ready` rows one count writes at once.
 # not a setting: each is one small statement, and the stores' pools bound them all
 WRITES_AT_ONCE: Final = 8
@@ -103,10 +110,23 @@ _CLUSTERS: Final = (
 _due = -math.inf
 
 
+@dataclass(frozen=True)
+class _Left:
+    """The shadows a count listed for `model` that its fill left, with when the next fill
+    of them is due (`time.monotonic()`)."""
+
+    model: str
+    shadows: dict[tuple[str, str], int]
+    due: float
+
+
+_left: _Left | None = None
+
+
 def reset() -> None:
     """Tests only."""
-    global _due
-    _due = -math.inf
+    global _due, _left
+    _due, _left = -math.inf, None
 
 
 async def write_ready(
@@ -145,17 +165,24 @@ def counted(value: str, detail: Mapping[str, Any], *, model: str, rows: int) -> 
 
 async def run_once(after: build.AfterPass) -> dict[str, int]:
     """The count, when it is due, after the `hnsw` and `ivf` turns, for the orgs that take
-    work (`build.AfterPass`), and the fill of the shadows it lists, inside the pass's
-    budget. Its outcomes are named `copy.<outcome>`: the rows written (`copy.counted`) and
-    those whose write failed (`copy.failed`); and `shadow.<outcome>`: the shadows filled
-    (`shadow.filled`), those the budget left (`shadow.pending`), those whose fill failed
-    (`shadow.failed`) and those that wait (`shadow.waiting`)."""
+    work (`build.AfterPass`), and the fill of the shadows it lists (`_fill`); between two
+    counts, the fill of the shadows the last one left, once it is due. Its outcomes are
+    named `copy.<outcome>`: the rows written (`copy.counted`) and those whose write failed
+    (`copy.failed`); and `shadow.<outcome>`: the shadows filled (`shadow.filled`), those
+    the deadline left (`shadow.pending`), those whose fill failed (`shadow.failed`) and
+    those that wait (`shadow.waiting`)."""
     global _due
     refused = after.refused
-    if refused is None or time.monotonic() < _due:
+    if refused is None:
         return {}
-    set_query_tag(QUERY_TAG)
     model = get_embedder().model_name
+    now = time.monotonic()
+    if now < _due:
+        if _left is None or _left.model != model or now < _left.due:
+            return {}
+        set_query_tag(QUERY_TAG)
+        return dict(await _fill(model, _left.shadows, refused, after))
+    set_query_tag(QUERY_TAG)
     try:
         rows, held = await _read(model)
     except Exception as e:  # noqa: BLE001 — an unread count must not fail the worker's pass
@@ -163,22 +190,42 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         pass_context.note_failure(e, "copy count")
         log.warning("copy count: not read: %s", error_summary(e))
         return {}
-    counted_at = time.monotonic()
-    _due = counted_at + COUNT_SECONDS
+    _due = time.monotonic() + COUNT_SECONDS
     outcome = await _write(model, rows, held, refused)
-    # Until the fill ends: a pass stopped inside it comes back for the shadows it left.
-    _due = time.monotonic() + COUNT_RETRY_SECONDS
+    shadows = {key: n for key, n in rows.items() if naming.is_shadow(key[1])}
+    return dict(outcome + await _fill(model, shadows, refused, after))
+
+
+async def _fill(
+    model: str,
+    shadows: dict[tuple[str, str], int],
+    refused: Collection[str],
+    after: build.AfterPass,
+) -> Counter[str]:
+    """The fill of the counted `shadows` (`shadow_copy.fill`), with no statement begun past
+    the pass's budget less the upkeep's end (`vector_ivf_maintenance.UPKEEP_SECONDS`), or
+    past `FILL_LEAST_SECONDS` from its own start where that is later. They are kept for a
+    fill after `COUNT_RETRY_SECONDS` until one ends with none waiting or left unfilled: a
+    pass stopped inside it raises before it ends."""
+    global _left
+    if not shadows:
+        _left = None
+        return Counter()
+    begun = time.monotonic()
+    _left = _Left(model, shadows, begun + COUNT_RETRY_SECONDS)
+    deadline = max(
+        after.started + build.PASS_BUDGET_SECONDS - vector_ivf_maintenance.UPKEEP_SECONDS,
+        begun + FILL_LEAST_SECONDS,
+    )
     try:
-        shadows = await shadow_copy.fill(
-            model, rows, refused, started=after.started, between_counts_s=COUNT_SECONDS
-        )
+        filled = await shadow_copy.fill(model, shadows, refused, deadline=deadline)
     except Exception as e:  # noqa: BLE001 — an unread fill must not fail the worker's pass
         pass_context.note_failure(e, "shadow copy")
         log.warning("shadow copy: not filled: %s", error_summary(e))
-        return dict(outcome)
-    if not (shadows.waiting or shadows.pending):
-        _due = counted_at + COUNT_SECONDS
-    return dict(outcome + shadows.outcome)
+        return Counter()
+    if not (filled.waiting or filled.pending):
+        _left = None
+    return filled.outcome
 
 
 async def recount(model: str) -> dict[str, int]:

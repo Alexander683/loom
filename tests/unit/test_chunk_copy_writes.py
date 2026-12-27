@@ -295,17 +295,52 @@ async def test_the_shadow_gate_reads_the_fleet_through_its_cache(
 ) -> None:
     """Every write of a shadow's chunks asks the fleet's cache again, at the migration of
     the build that copies them, so a replica of an older build that comes back closes it
-    at the next period; a write of no shadow asks nothing."""
-    answers = [True, False]
+    at the next period; a fleet that cannot be read raises."""
+    answers: list[bool | None] = [True, False, None]
     asked: list[int] = []
 
-    async def fleet_at_cached(migration: int) -> bool:
+    async def fleet_state_cached(migration: int) -> bool | None:
         asked.append(migration)
         return answers.pop(0)
 
-    monkeypatch.setattr(chunk_writes.instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(chunk_writes.instances, "fleet_state_cached", fleet_state_cached)
     assert [await _REAL_SHADOW_COPIED() for _ in range(2)] == [True, False]
-    assert asked == [vector_copy.SHADOW_COPY_MIGRATION] * 2
+    with pytest.raises(RuntimeError):
+        await _REAL_SHADOW_COPIED()
+    assert asked == [vector_copy.SHADOW_COPY_MIGRATION] * 3
+
+
+async def test_a_shadow_write_while_the_fleet_is_unread_stores_nothing(
+    install: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow's chunk written with no copy row while its copy says filled would be
+    missing from every search of the copy, and only a beat of an older replica makes the
+    fill walk it again: while the fleet cannot be read, a batch, a move and a tag rewrite
+    into a shadow answer the copy's retryable 503 before anything is stored, and a write
+    of no shadow asks nothing."""
+
+    async def unread(migration: int) -> bool | None:
+        return None
+
+    monkeypatch.setattr(chunk_writes, "shadow_copied", _REAL_SHADOW_COPIED)
+    monkeypatch.setattr(chunk_writes.instances, "fleet_state_cached", unread)
+    move = chunks_repo.RevisionMove("doc://a", revision=3, upto_version=9, to_version=11, tags=[])
+    shadow = {**MOVE, "to_namespace": "docs~derived"}
+    for write in (
+        chunk_writes.insert_chunks([_chunk(), _chunk("docs~derived", idx=1)]),  # type: ignore[list-item]
+        chunk_writes.copy_revision("o", "docs~derived", "doc://a", **shadow),  # type: ignore[arg-type]
+        chunk_writes.copy_revisions("o", "docs~derived", [move]),
+    ):
+        ch = install(_CH())
+        with pytest.raises(BackendUnavailableError) as refused:
+            await write
+        assert refused.value.status_code == 503
+        assert str(refused.value) == vector_copy.COPY_NOT_WRITTEN
+        assert ch.writes() == []
+
+    ch = install(_CH())
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+    assert ch.writes() == [COPY, "loom.chunks"]
 
 
 async def test_a_failed_copy_insert_fails_the_write_before_anything_else(install: Any) -> None:

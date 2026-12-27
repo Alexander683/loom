@@ -1,14 +1,15 @@
 """The fill of the migration from which a document chunk's vector is stored once, in its
 copy (`prechecks.copy_backfill_complete`). A namespace that holds chunk vectors of a model
-the copies are for, and has no `ready` copy of that model, has the copy rows its chunks
-lack copied inside ClickHouse, an access mirror's and a derived shadow's too, a shadow's
-each in its chunk's label set, of the coded copy's width alone, under the decision settings and with lines of progress; a dry
-run copies nothing and reports, against a store from before the copy too. The runner
-calls it before the file, in a dry run too. On clickhouse-local against the real tables,
-the copy holds one row per chunk row no erasure stamped that carries a vector, a retired
-version's too, in the fresh tier, with the chunk's columns and vector, and a second run
-copies nothing more. Under the Postgres authority it reads the `ready` rows there, on a
-connection and a loop of its own, since boot runs it on its event loop's thread."""
+the copies are for, and has no `ready` copy of that model, has the copy rows its chunks lack
+copied inside ClickHouse, an access mirror's and a derived shadow's too, a shadow's each in
+its chunk's label set, of the coded copy's width alone, under the decision settings and with
+lines of progress; a dry run copies nothing and reports, against a store from before the
+copy too. The runner calls it before the file, in a dry run too. On clickhouse-local against
+the real tables, the copy holds one row per chunk row no erasure stamped that carries a
+vector, a retired version's too, in the fresh tier, with the chunk's columns and vector, and
+a second run copies nothing more. Under the Postgres authority it reads the `ready` rows
+there, on a connection and a loop of its own, since boot runs it on its event loop's
+thread."""
 
 from __future__ import annotations
 

@@ -20,24 +20,24 @@ Until then a search scans the shadow's chunks, which keep their vectors
   that row says `ready`: no state row is written under a shadow's name
   (`methods.state_address`). Each statement that writes copy rows records its start on
   the row first, which an erasure waits out (`saga_steps.wait_out_copy_fill`), with the
-  walk's place (`CURSOR`).
-- **Bounded.** The pass checks the worker's pass budget and its stop before each
-  statement. A shadow it leaves keeps its place on its row, and the next pass goes on from
-  it; the count comes back after `COUNT_RETRY_SECONDS` while a shadow is left unfilled
-  (`Filled.pending`), the budget's or a failed fill's, and after a stopped pass.
+  walk's place (`CURSOR`); a walk from the start records that start too
+  (`vi.STARTED_AT`), with its first statement or, with none, its mark.
+- **Bounded.** The pass checks its deadline and the worker's stop before each statement.
+  A shadow it leaves keeps its place on its row, and the next pass goes on from it; the
+  same shadows are filled again after `COUNT_RETRY_SECONDS` while one is left unfilled
+  (`Filled.pending`), the deadline's or a failed fill's, and after a stopped pass.
 - **Again.** A process below the migration writes a shadow's chunks with no copy row,
-  and so does a writer whose fleet read is kept from while one was live. Nothing runs
-  until that read has lapsed past the last beat of such a process (`Filled.waiting`).
-  Once one has beaten since this process's pass before (`instances.read_below`), or
-  within a count interval before its first, the row of every listed shadow is written
-  unfilled first, its place dropped, and only then is the beat taken as seen: each such
-  shadow's search scans its chunks until a fill from the start marks it again, and one
-  whose fill fails is tried again as any unfilled shadow.
+  and so does a writer whose fleet read is kept from while one was live, until the lag
+  past its last beat (`lag_ms`). Nothing runs until that lag has passed
+  (`Filled.waiting`). A shadow whose walk began less than the lag after such a beat, or
+  before it, may lack such a chunk (`stale`), whichever process looks and however long
+  after: its search scans its chunks, and the pass writes its row unfilled, its place
+  dropped, and walks it again from the start. One whose refill fails is tried again as
+  any unfilled shadow.
 - **Read.** A search reads a shadow through its copy, by its key ranges, where its
-  target's row says `ready` for the search's model and every live process runs the
-  migration (`filled`), and scans its chunks elsewhere. An embedding rebuild's
-  publication marks every shadow unfilled (`unmark`): the copy it publishes holds no
-  shadow's rows.
+  target's row says `ready` for the search's model and is not stale (`filled`), and scans
+  its chunks elsewhere. An embedding rebuild's publication marks every shadow unfilled
+  (`unmark`): the copy it publishes holds no shadow's rows.
 
 The statements run under the tag `vector.shadow.restamp`.
 """
@@ -57,7 +57,7 @@ from server.core.ch import get_client, query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
-from server.core.vectors.index import build, copy_fill, methods
+from server.core.vectors.index import copy_fill, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_copy
@@ -75,26 +75,25 @@ CURSOR: Final = "cursor"
 # The place a walk starts from.
 START: Final[copy_repo.Walk] = ("", -1)
 # The times the row keeps from the one before.
-_TIMES: Final = (vi.FILL_STARTED_AT, vi.READY_AT)
+_TIMES: Final = (vi.STARTED_AT, vi.FILL_STARTED_AT, vi.READY_AT)
 FILLED: Final = "shadow.filled"
 PENDING: Final = "shadow.pending"
 FAILED: Final = "shadow.failed"
 
-# When this process's last pass took a process below the migration as seen
-# (`time.monotonic()`), None before its first.
-_looked: float | None = None
+# The (target, model) of each org's shadows a search reads through the copy, as this
+# process last read them (`_readable`), with when (`time.monotonic()`).
+_gates: dict[str, tuple[float, frozenset[tuple[str, str]]]] = {}
 
 
 def reset() -> None:
     """Tests only."""
-    global _looked
-    _looked = None
+    _gates.clear()
 
 
 @dataclass
 class Filled:
     """What one pass did: its outcomes by name, whether it waited for a process below the
-    migration, and whether it left a shadow unfilled; either brings the count back
+    migration, and whether it left a shadow unfilled; either brings the fill back
     sooner."""
 
     outcome: Counter[str] = field(default_factory=Counter)
@@ -102,23 +101,73 @@ class Filled:
     pending: bool = False
 
 
+def lag_ms() -> int:
+    """How long after a process below the migration last beat a shadow's chunk may still
+    be written with no copy row: its live window, then a writer's fleet read kept from
+    before its end (`chunk_writes.shadow_copied`)."""
+    return int((instances.live_window_s() + instances.FLEET_CACHE_S) * 1000)
+
+
+def stale(row: Mapping[str, Any], below_ms: int) -> bool:
+    """Whether the copy of the shadow whose target's row is `row` may lack a chunk written
+    with no copy row: the newest beat of a process below the migration, `below_ms` old
+    (`instances.read_below`, read before the row), came less than `lag_ms` before the
+    start of the walk that filled the copy or fills it, or after; or the row records no
+    such start. A live process beat within the lag, so every row is stale while one is.
+    The row's own write stamped its mark or its walk's last statement, so the start's age
+    on the store's clock is the row's age plus the time between the two."""
+    detail = row["detail"]
+    began = vi.stamp_ms(detail.get(vi.STARTED_AT))
+    wrote = vi.stamp_ms(detail.get(vi.READY_AT if row["value"] == vi.READY else vi.FILL_STARTED_AT))
+    if began is None or wrote is None:
+        return True
+    return below_ms <= int(row["age_ms"]) + wrote - began + lag_ms()
+
+
 async def filled(
     org: str, values: index_state.SlotValues | None, targets: Iterable[str], *, model: str
 ) -> set[str]:
     """Those of `targets` whose shadow a search of `model` reads through its copy: its
-    row says `ready` in `values`, the org's slot values, for `model`, and every live
-    process runs the migration. None of them with unread values."""
+    row says `ready` in `values`, the org's slot values, and is readable for `model`
+    (`_readable`). None of them with unread values."""
     if values is None:
         return set()
     marked = {t for t in targets if values.get((t, SLOT), "") == vi.READY}
-    if marked:
-        vectors = await index_state.slot_vectors(DOCUMENT_INDEX, org) or {}
-        marked = {
-            t for t in marked if (v := vectors.get((t, SLOT))) is not None and v.model == model
-        }
-    if not marked or not await instances.fleet_at_cached(vector_copy.SHADOW_COPY_MIGRATION):
+    if not marked:
         return set()
-    return marked
+    readable = await _readable(org)
+    return {t for t in marked if (t, model) in readable}
+
+
+async def _readable(org: str) -> frozenset[tuple[str, str]]:
+    """The (target, model) of each shadow of `org` whose copy a search reads: its target's
+    row says `ready` for the model and is not `stale`. The beats are read first, as
+    `index_state.verified_states` reads them, so the time between the two reads never
+    makes a row look newer than a beat, and the answer is kept `vi.STATE_CACHE_SECONDS`.
+    None while either cannot be read, an answer that is not kept."""
+    now = time.monotonic()
+    hit = _gates.get(org)
+    if hit is not None and now - hit[0] < vi.STATE_CACHE_SECONDS:
+        return hit[1]
+    try:
+        below_ms, _live = await instances.read_below(
+            get_client(), vector_copy.SHADOW_COPY_MIGRATION
+        )
+        rows = await index_state.read_slots(DOCUMENT_INDEX, [SLOT], org=org)
+    except Exception as e:  # noqa: BLE001 — a search scans the shadows' chunks rather than fail
+        log.warning(
+            "shadow copy of %s: unread, its shadows are scanned: %s",
+            log_value(org),
+            error_summary(e),
+        )
+        return frozenset()
+    found = frozenset(
+        (str(r["namespace"]), str(r["detail"].get("model") or ""))
+        for r in rows
+        if r["value"] == vi.READY and not stale(r, below_ms)
+    )
+    _gates[org] = (now, found)
+    return found
 
 
 def place(row: Mapping[str, Any] | None, model: str) -> copy_repo.Walk | None:
@@ -138,31 +187,21 @@ async def fill(
     counted: Mapping[tuple[str, str], int],
     refused: Collection[str] | None,
     *,
-    started: float,
-    between_counts_s: float,
+    deadline: float,
 ) -> Filled:
     """The pass over the shadows of `counted`, the count's namespaces that hold live chunk
-    vectors of `model`, for the orgs that take work (module docstring). `started` is when
-    the worker's pass began, whose budget it shares, and `between_counts_s` the time
-    between two counts."""
-    global _looked
+    vectors of `model`, for the orgs that take work (module docstring). No statement
+    starts past `deadline` (`time.monotonic()`)."""
     shadows = sorted(key for key in counted if naming.is_shadow(key[1]))
     shadows = [(org, ns) for org, ns in shadows if org_registry.takes_work(org, refused)]
     out = Filled()
     if not shadows:
         return out
-    age_ms, live = await instances.read_below(get_client(), vector_copy.SHADOW_COPY_MIGRATION)
-    # How long after a process below the migration last beat a shadow's chunk may still be
-    # written with no copy row: its live window, then a writer's fleet read kept from
-    # before its end (`chunk_writes.shadow_copied`).
-    lag_s = instances.live_window_s() + instances.FLEET_CACHE_S
-    if live or age_ms <= lag_s * 1000:
+    below_ms, live = await instances.read_below(get_client(), vector_copy.SHADOW_COPY_MIGRATION)
+    if live or below_ms <= lag_ms():
         out.waiting = True
         out.outcome["shadow.waiting"] = len(shadows)
         return out
-    now = time.monotonic()
-    since_s = between_counts_s if _looked is None else now - _looked
-    again = age_ms <= (since_s + lag_s) * 1000
     held = {
         (str(r["org"]), str(r["namespace"])): r
         for r in await index_state.read_slots(DOCUMENT_INDEX, [SLOT])
@@ -170,19 +209,19 @@ async def fill(
     due: dict[tuple[str, str], copy_repo.Walk] = {}
     for org, shadow in shadows:
         row = held.get((org, naming.target_of(shadow)))
-        if again and row is not None and (row["value"] or CURSOR in row["detail"]):
+        if row is not None and _walked(row) and stale(row, below_ms):
+            # Its search scans its chunks from here, before the walk starts again.
             await _write(org, shadow, "", model=model)
             due[(org, shadow)] = START
         elif (at := place(row, model)) is not None:
             due[(org, shadow)] = at
-    _looked = now
     if not due:
         return out
     width = await copy_repo.copy_width()
 
     def spent() -> bool:
         pass_context.check_stop()
-        return time.monotonic() - started > build.PASS_BUDGET_SECONDS
+        return time.monotonic() > deadline
 
     with query_tag(QUERY_TAG):
         for (org, shadow), at in due.items():
@@ -203,14 +242,21 @@ async def fill_one(
 ) -> str:
     """Fill one shadow's copy from the walk's place `after` and re-stamp it, then mark its
     target's row `ready`; the outcome's name: `FILLED`, `PENDING` when `spent` says the
-    pass's budget is used up before a statement, or `FAILED`. Each statement's start is
-    recorded on the row first, unfilled, with the place it goes on from. A failure is the
+    pass's deadline is past before a statement, or `FAILED`. Each statement's start is
+    recorded on the row first, unfilled, with the place it goes on from, and a walk's
+    start with its first statement, or with the mark when it sends none. A failure is the
     shadow's alone, and leaves it unfilled: its search scans its chunks, and the next pass
     goes on from its place."""
     target = naming.target_of(shadow)
+    begins = after == START
+
+    def stamps(at: str) -> tuple[str, ...]:
+        return (at, vi.STARTED_AT) if begins else (at,)
 
     async def started() -> None:
-        await _write(org, shadow, "", model=model, at=after, stamp=vi.FILL_STARTED_AT)
+        nonlocal begins
+        await _write(org, shadow, "", model=model, at=after, stamp=stamps(vi.FILL_STARTED_AT))
+        begins = False
 
     copied = moved = 0
     try:
@@ -239,7 +285,7 @@ async def fill_one(
                     break
             else:
                 return PENDING
-        await _write(org, shadow, vi.READY, model=model, stamp=vi.READY_AT)
+        await _write(org, shadow, vi.READY, model=model, stamp=stamps(vi.READY_AT))
     except Exception as e:  # noqa: BLE001 — one shadow's fill must not cost the others theirs
         pass_context.note_failure(e, "shadow copy")
         log.warning(
@@ -265,7 +311,7 @@ async def unmark(*, actor: str, ch: _CHClient | None = None) -> None:
     embedding rebuild's publication, whose copy holds no shadow's rows. Each shadow's
     search scans its chunks until the next count fills it again."""
     for row in await index_state.read_slots(DOCUMENT_INDEX, [SLOT], ch=ch):
-        if row["value"] or CURSOR in row["detail"]:
+        if _walked(row):
             await index_state.write_slot(
                 DOCUMENT_INDEX,
                 str(row["org"]),
@@ -279,6 +325,11 @@ async def unmark(*, actor: str, ch: _CHClient | None = None) -> None:
             )
 
 
+def _walked(row: Mapping[str, Any]) -> bool:
+    """Whether a target's row says `ready` or keeps a walk's place."""
+    return bool(row["value"]) or CURSOR in row["detail"]
+
+
 async def _write(
     org: str,
     shadow: str,
@@ -286,10 +337,10 @@ async def _write(
     *,
     model: str,
     at: copy_repo.Walk | None = None,
-    stamp: str | None = None,
+    stamp: tuple[str, ...] = (),
 ) -> None:
     """Write the shadow's target's row of it: `value`, for `model`, with the walk's place
-    `at`, the times kept and the store's clock under `stamp`."""
+    `at`, the times kept and the store's clock under each key of `stamp`."""
     detail: dict[str, Any] = {"model": model}
     if at is not None:
         detail[CURSOR] = list(at)
@@ -301,6 +352,6 @@ async def _write(
         value,
         detail=json.dumps(detail, sort_keys=True),
         keep=_TIMES,
-        stamp=(stamp,) if stamp else (),
+        stamp=stamp,
         actor=DOCUMENT_INDEX.actor,
     )
