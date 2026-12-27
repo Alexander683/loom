@@ -6,8 +6,9 @@ record cannot be stored after the handler answered, the reply of a call that wri
 (`writes`) is served with its run marked incomplete: the call has written by then, and a
 refusal would have the client send the write again. Any other content call is a read, a
 new op and a dry run of an op listed here included: its reply is refused then, an audited
-read (`knowledge.synthesize`) and one at a higher role (`erasure.export`) too, since a
-resend writes no more than an audit row.
+read (`knowledge.synthesize`) and one at a higher role (`erasure.export`) too, since its
+resend makes none of a write's changes, though it may repeat model calls, upstream probes
+and its audit row.
 `tests/unit/test_run_reads_census.py` asks each content op that is not `read_only` to be
 listed here or named a read in `tests/unit/run_reads_census.json`.
 """
@@ -47,5 +48,6 @@ WRITES: Final = frozenset({
 def writes(op_name: str, input_obj: object) -> bool:
     """Whether a call of `op_name` sent with `input_obj` writes: an op of `WRITES` sent
     without `dry_run` true. A dry run makes none of the write's changes and answers what
-    the write would do, so it is a read: its resend makes none either."""
+    the write would do, so it is a read: its resend makes none either, though it may call
+    a model or probe an upstream again."""
     return op_name in WRITES and getattr(input_obj, "dry_run", False) is not True
