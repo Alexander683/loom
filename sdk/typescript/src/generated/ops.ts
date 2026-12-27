@@ -8200,6 +8200,7 @@ export interface ErasureStatusOutput {
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
   held_derived?: HeldDerived[] | null;
+  held_derived_total?: number | null;
   added_rows?: AddedOutcome[] | null;
   added_rows_total?: number | null;
   added_erased?: Record<string, number> | null;

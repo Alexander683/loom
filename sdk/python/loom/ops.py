@@ -21527,6 +21527,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
     held_derived: NotRequired[Optional[list["HeldDerived"]]]
+    held_derived_total: NotRequired[Optional[int]]
     added_rows: NotRequired[Optional[list["AddedOutcome"]]]
     added_rows_total: NotRequired[Optional[int]]
     added_erased: NotRequired[Optional[dict[str, int]]]

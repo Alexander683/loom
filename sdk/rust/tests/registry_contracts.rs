@@ -11786,6 +11786,11 @@ fn erasure_status() {
         "erasure.status:held_derived"
     );
     assert_eq!(
+        encoded["held_derived_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:held_derived_total"
+    );
+    assert_eq!(
         encoded["added_rows"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:added_rows"

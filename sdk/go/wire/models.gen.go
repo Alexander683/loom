@@ -9908,6 +9908,7 @@ type ErasureStatusOutput struct {
 	DerivedScrubbed               Optional[map[string]int64]       `json:"derived_scrubbed,omitempty"`
 	DerivedOutsideScope           Optional[int64]                  `json:"derived_outside_scope,omitempty"`
 	HeldDerived                   Optional[[]HeldDerived]          `json:"held_derived,omitempty"`
+	HeldDerivedTotal              Optional[int64]                  `json:"held_derived_total,omitempty"`
 	AddedRows                     Optional[[]AddedOutcome]         `json:"added_rows,omitempty"`
 	AddedRowsTotal                Optional[int64]                  `json:"added_rows_total,omitempty"`
 	AddedErased                   Optional[map[string]int64]       `json:"added_erased,omitempty"`
