@@ -34,6 +34,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 ## Put Loom to work
 
+- [Trim `AGENTS.md` or `CLAUDE.md` without losing a rule's source](prune-agents-md-without-losing-rules.md).
+  Audit a line by its `loom:` marker, and record a removal with `decline N` or `keep N`.
 - [Import chat history](import-chat-history.md). Copy an account export or a local
   session file onto the conversation plane, then search it.
 - [Use Loom with Claude Code auto memory or Codex memories](use-loom-with-native-memory.md).
