@@ -368,14 +368,16 @@ def _component(expr: Node, rest: str, delimiter: str) -> bool:
     return _code(body[-1]) == f"({component},{rest})"
 
 
-def _source(steps: list[Node], source: str, rest: str, branch: Node, literal: Node) -> bool:
+def parsed_components(
+    steps: list[Node], source: str, rest: str, literal: Node, branch: Node | None = None
+) -> bool:
     """Require each returned field to be a separate component of the parsed prefix."""
     if not steps or not rest.isidentifier() or not (field := _pair(steps[0], rest)):
         return False
     if not re.fullmatch(rf"\w+\({source}\)\??", _code(steps[0].child_by_field_name("value"))):
         return False
-    condition = _code(branch.child_by_field_name("condition"))
-    delimiter = condition[-3]
+    condition = _code(branch.child_by_field_name("condition")) if branch else ""
+    delimiter = condition[-3] if condition else ""
     seen = {field}
     for step in steps[1:]:
         expr = step.child_by_field_name("value")
@@ -464,7 +466,7 @@ def parsed_prefix(node: Node, source: str, owner: str) -> tuple[Node, str, str] 
         or not (branch := read.child_by_field_name("value"))
         or branch.type != "if_expression"
         or not (pair := _checked(branch, rest))
-        or not _source(steps, source, rest, branch, literal)
+        or not parsed_components(steps, source, rest, literal, branch)
     ):
         return None
     return literal, *pair
