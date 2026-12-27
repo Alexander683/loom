@@ -334,7 +334,7 @@ def texts(concept, prop):
 
 
 def slug(label):
-    return re.sub(r"\W+", "_", label.lower())[:200].strip("_")
+    return re.sub(r"\W+", "_", label.lower()).strip("_")[:200].rstrip("_")
 
 
 name, labels_of = {}, {}
@@ -370,7 +370,7 @@ loom ontology apply ontology.json --namespace billing --create-only --apply
 
 Cut the file down to the types agents name before the plan: extraction offers 20 types per input, and a scheme often holds hundreds of concepts, many of them topics or instances rather than types. A single broader concept becomes the parent type even when SKOS means a part or a topic by it, and agents read a parent type as "a kind of", so check each `parent_type` in `ontology.json` before the apply (the printed plan lists an added term without its fields; `--json` prints them).
 
-With `--create-only`, the plan refuses a row such as a type with more than three parent types above it, a type on a `skos:broader` cycle among the concepts the file adds (for naming a parent type not yet written), or a name or alias that folds to another term's name or alias (`policy` and `policies`, or a seed relation's name, such as `references`). A type whose parent type is refused is refused too. `--apply` then writes nothing; drop or rename what the row names, or pass `--skip-refused` to write the rows that are not refused, which leaves out each refused type and every type below it. Two concepts whose labels give one name make the file list that name twice, and the plan refuses the whole file.
+With `--create-only`, the plan refuses a row such as a type with more than three parent types above it, a type on a cycle of `parent_type`s among the concepts the file adds (for naming a parent type not yet written), or a name or alias that folds to another term's name or alias (`policy` and `policies`, or a seed relation's name, such as `references`). A type whose parent type is refused is refused too. `--apply` then writes nothing; drop or rename what the row names, or pass `--skip-refused` to write the rows that are not refused, which leaves out each refused type and every type below it. Two concepts whose labels give one name make the file list that name twice, and the plan refuses the whole file.
 
 ## Where to use it
 
