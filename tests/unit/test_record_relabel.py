@@ -1,14 +1,15 @@
 """The one-time relabel of the record heads under the Postgres authority
 (server/memory/workers/record_relabel.py, `records_boot.relabel_page`): the walk starts
 once no process below the record labels can still publish, starts again when one beats
-after it started, walks the heads page by page from the cursor its record holds, keeps the
-orgs whose heads it skipped and walks each alone once it takes work and holds no
-`record.publish` job enqueued before the walk started, drops one that is deleting, deleted
-or holds no head, marks the record passed when no org is left, and then reads nothing; a
-page sends again only the heads of its own that the projection shows at their version with
-other label columns than their writer's row, skips an org that takes no work or holds such
-a job, and holds at its cursor while the cell gate is shut. A ClickHouse restore to a point
-before the walk passed deletes its record. The statements run against both stores in
+after it started, walks the heads page by page from the cursor its record holds, keeps
+the orgs whose heads it skipped and walks each alone once it takes work and holds no
+`record.publish` job enqueued before the walk started, drops one that is deleting,
+deleted or holds no head, marks the record passed when no org is left, and then reads
+nothing; a page sends again only the heads of its own that the projection shows at their
+version with other label columns than their writer's row or than the label the head
+stores, skips an org that takes no work or holds such a job, and holds at its cursor
+while the cell gate is shut. A ClickHouse restore to a point before the walk passed
+deletes its record. The statements run against both stores in
 tests/integration/test_records_writers_pg.py."""
 
 from __future__ import annotations
@@ -203,6 +204,30 @@ async def test_a_process_below_the_labels_that_beats_after_the_walk_started_rest
         "passed",
     ]
     assert state.reads == [(START, None)]
+
+
+async def test_a_beat_below_the_labels_before_the_walk_is_marked_passed_restarts_it(
+    walk: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process below the record labels that beats after the pass that reads the last head
+    started, or after a pass on another process deleted the walk's record, leaves the walk
+    unpassed: the pass checks once more before it marks the walk passed, and deletes the
+    record instead."""
+    state = walk([_page(0, None)])
+    state.cursor, state.now = _cursor(K1), SINCE + timedelta(hours=1)
+    state.below_ms = 3_600_001
+    read_page = state.page
+
+    async def page(after: list[str], refused: Any, **kw: Any) -> Any:
+        state.below_ms = 60_000  # an older build beats while the page runs
+        return await read_page(after, refused, **kw)
+
+    monkeypatch.setattr(records_boot, "relabel_page", page)
+    out = await record_relabel.run_pass()
+    assert out == {"heads": 3, "sent": 0, "skipped": 0, "restarted": 1}
+    assert state.records == [_cursor(None), "forgotten"]
+    assert state.calls.count("below") == 2 and record_relabel._passed is False
+    assert "waiting" in await record_relabel.run_pass()
 
 
 async def test_an_org_holding_a_job_older_than_the_walk_holds_back_itself_alone(

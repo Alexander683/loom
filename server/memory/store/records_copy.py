@@ -282,8 +282,9 @@ async def head_keys_since(after: datetime) -> list[tuple[str, str, str, str]]:
 
 # The cursor before every head of `heads_page`: no record id is the nil UUID.
 HEADS_START: Final = ("", "", str(UUID(int=0)))
-# Heads per page of the one-time relabel (`records_boot.relabel_page`): one Postgres read,
-# then for each namespace the page holds two more and one ClickHouse read.
+# Heads per page of the one-time relabel (`records_boot.relabel_page`): a Postgres read of
+# the heads and one of their orgs' older jobs, then for each namespace the page holds two
+# more and one ClickHouse read.
 RELABEL_PAGE = 1000  # not a setting: a one-time walk's page
 
 

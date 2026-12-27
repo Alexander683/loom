@@ -167,13 +167,11 @@ async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> t
             part = pairs[start : start + _RECONCILE_KEYS]
             heads = await records_copy.heads_of_keys(org, namespace, part)
             active, newest = await records_copy.projection_of_keys(org, namespace, part, ch=ch)
-            stale, closing, relabelled = _repairs(heads, active, newest)
+            stale, closing, due = _repairs(heads, active, newest)
             if not apply:
-                sent, closed = sent + len(stale) + len(relabelled), closed + len(closing)
-            elif stale or closing or relabelled:
-                raised, shut = await records_copy.republish(
-                    org, namespace, stale, closing, relabelled
-                )
+                sent, closed = sent + len(stale) + len(due), closed + len(closing)
+            elif stale or closing or due:
+                raised, shut = await records_copy.republish(org, namespace, stale, closing, due)
                 sent, closed = sent + raised, closed + shut
     return sent, closed
 

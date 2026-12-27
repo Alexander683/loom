@@ -1,29 +1,30 @@
 """The record relabel worker: under the Postgres authority, sends each record head again
-once whose projection carries another label than its writer's row (docs/architecture/labels.md).
+once whose projection carries another label than its writer's row or than the label the
+head stores (docs/architecture/labels.md).
 
-A version published before the build that labels record versions carries the defaults,
-and one published before its writer's row took or lost a removal carries the label it had
-then; the reads of the projection that do not check the head judge the record by them
-(labels.md, "Every rewrite carries them"). The walk starts once no process below
+A version published before the build that labels record versions carries the defaults, and
+one published before its writer's row took or lost a removal carries the label it had then;
+the reads of the projection that do not check the head judge the record by them (labels.md,
+"Every rewrite carries them"). The walk starts once no process below
 `records_boot.RECORD_LABELS_MIGRATION` can still publish: the newest beat of one, which
 `instances.read_below` keeps after the process is gone, is older than a live window and the
 shutdown drain. A publisher below it would send a relabelled row again with the defaults,
 and a job it enqueued carries none. The pass that starts it records the time on Postgres's
 clock (`since`), and a later pass that finds a beat of such a process after that time
 deletes the walk's record, so the walk starts again from the first head once no such
-process can still publish. Each pass reads pages of heads in (org, namespace, record id)
-order from the cursor of the walk's record in `loom.mode_step_passes`
-(`records_boot.RELABEL_STEP`), sends again each head whose active version differs
-(`records_boot.relabel_page`), and records the cursor after each page, until too little of
-the pass is left for another. The heads of an org that takes no work, or that holds a
-`record.publish` job enqueued before `since`, are skipped and the org kept in the cursor;
-once the round has read its last head, each such org is walked alone once it takes work
-and holds no such job, or dropped once it is deleting, deleted or holds no head
-(`records_boot.next_round`). The pass that finds no org left marks the record passed, and
-from then on a pass reads nothing. A restarted pass goes on from the recorded cursor, and
-a page read twice sends only a head whose row still differs, so a page that fails in a way
-a retry may pass is read once more while the pass has room. A shut cell gate holds the
-walk where it is.
+process can still publish; the pass that would mark the walk passed checks once more. Each
+pass reads pages of heads in (org, namespace, record id) order from the cursor of the
+walk's record in `loom.mode_step_passes` (`records_boot.RELABEL_STEP`), sends again each
+head whose active version differs (`records_boot.relabel_page`), and records the cursor
+after each page, until too little of the pass is left for another. The heads of an org that
+takes no work, or that holds a `record.publish` job enqueued before `since`, are skipped
+and the org kept in the cursor; once the round has read its last head, each such org is
+walked alone once it takes work and holds no such job, or dropped once it is deleting,
+deleted or holds no head (`records_boot.next_round`). The pass that finds no org left marks
+the record passed, and from then on a pass reads nothing. A restarted pass goes on from the
+recorded cursor, and a page read twice sends only a head whose row still differs, so a page
+that fails in a way a retry may pass is read once more while the pass has room. A shut cell
+gate holds the walk where it is.
 """
 
 from __future__ import annotations
@@ -44,9 +45,9 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 WORKER: Final = "record_relabel"
-# A page starts only with this much of the pass left: a Postgres read, then two more, a
-# ClickHouse read and a transaction for each namespace of its `records_copy.RELABEL_PAGE`
-# heads.
+# A page starts only with this much of the pass left: a Postgres read of its heads and one
+# of their orgs' older jobs, then two more, a ClickHouse read and a transaction for each
+# namespace of its `records_copy.RELABEL_PAGE` heads.
 # not a setting: room for one page, which the page's size bounds
 _PAGE_ROOM_S: Final = 60.0
 
@@ -78,27 +79,43 @@ async def _walk(stored: dict[str, Any] | None) -> dict[str, Any]:
     while the cell gate is open (`_rounds`). It starts once no process below the record
     labels can still publish (`_older_build_margin_s` after its newest beat), and its
     record is deleted, so that it starts again, once such a process beat after it started."""
-    labels = records_boot.RECORD_LABELS_MIGRATION
-    age_ms, _live = await instances.read_below(get_client(), labels)
     if stored is None:
+        age_ms = await _below_age_ms()
         if age_ms / 1000 <= _older_build_margin_s():
             return {"waiting": "a process may publish record versions without their label"}
         cursor = await _started()
     else:
         cursor = records_boot.RelabelCursor(**stored)
-        # The clock is read after the age, so the beat's time comes out late, never early.
-        if await records_copy.clock() - timedelta(milliseconds=age_ms) > cursor.started:
-            await mode_steps.forget(records_boot.RELABEL_STEP)
-            log.warning(
-                "record relabel: a process below migration %d beat after the walk started; "
-                "the walk starts again from the first head",
-                labels,
-            )
+        if await _restarted(cursor):
             return {"restarted": 1}
     refused = await org_registry.work_refused()
     if refused is None:
         return {"waiting": "cell_gate"}
     return await _rounds(cursor, refused)
+
+
+async def _below_age_ms() -> int:
+    """The milliseconds since the newest beat of a process below the record labels, kept
+    for good (`instances.read_below`)."""
+    age_ms, _live = await instances.read_below(get_client(), records_boot.RECORD_LABELS_MIGRATION)
+    return age_ms
+
+
+async def _restarted(cursor: records_boot.RelabelCursor) -> bool:
+    """Whether a process below the record labels beat after the walk of `cursor` started,
+    its record then deleted so that the walk starts again from the first head. The beat is
+    kept, so every later check, on any process, finds it too."""
+    age_ms = await _below_age_ms()
+    # The clock is read after the age, so the beat's time comes out late, never early.
+    if await records_copy.clock() - timedelta(milliseconds=age_ms) <= cursor.started:
+        return False
+    await mode_steps.forget(records_boot.RELABEL_STEP)
+    log.warning(
+        "record relabel: a process below migration %d beat after the walk started; "
+        "the walk starts again from the first head",
+        records_boot.RECORD_LABELS_MIGRATION,
+    )
+    return True
 
 
 def _older_build_margin_s() -> float:
@@ -129,6 +146,10 @@ async def _rounds(cursor: records_boot.RelabelCursor, refused: list[str]) -> dic
         if cursor.after is None:
             following = await records_boot.next_round(cursor, refused)
             if following is None:
+                # A pass that started before such a beat, or a deposed leader's, would
+                # otherwise mark passed a walk another pass restarted.
+                if await _restarted(cursor):
+                    return {**done, "restarted": 1}
                 await mode_steps.mark_passed(records_boot.RELABEL_STEP)
                 _passed = True
                 log.info("record relabel: every head read; %d sent again this pass", done["sent"])

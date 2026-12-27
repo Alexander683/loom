@@ -2242,10 +2242,13 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     ),
     "server.core.mode_steps.advance": (
         "a deposed pass's cursor sets the record relabel back at most: the pages read again "
-        "send only a head whose projection row still differs from its writer's row"
+        "send only a head whose projection row still differs from its writer's row or its "
+        "stored label"
     ),
     "server.core.mode_steps.mark_passed": (
-        "only a pass that read every head writes it, and every such pass writes the same"
+        "only a pass that read every head and then finds no beat below the record labels "
+        "after the walk started writes it; the beat stays, so a pass after a restart deletes "
+        "the row instead"
     ),
     "server.core.mode_steps.forget": (
         "(a) `loom reconcile` sends it too; a deposed pass's delete starts the record relabel "
