@@ -119,8 +119,8 @@ class FigureOut(BaseModel):
     value: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
-    # `pass`; `fail`, below the gate; `too_few`, over fewer than 30 items, which never
-    # alerts; `not_measured`, a people figure no review can correct yet, which never alerts.
+    # `pass`; `fail`, below the gate; `too_few`, over fewer than 30 items, none included,
+    # which never alerts. No figure of a report reads `not_measured`.
     state: Literal["pass", "fail", "too_few", "not_measured"] = "too_few"
 
 

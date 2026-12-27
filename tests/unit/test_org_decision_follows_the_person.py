@@ -809,12 +809,16 @@ async def test_a_link_writes_no_revocation(
 
 # ---- where the decision is asked --------------------------------------------------
 
-# The functions that ask the decision for a token (`refuses_auth`): authentication, in
-# the token's own org, and the one gate that asks the org a call names.
+# The functions that ask the decision for a token (`refuses_auth`): authentication's
+# check past the token, in the org its caller passes, and the one gate that asks the org a
+# call names.
 _ASKS_FOR_A_TOKEN = {
-    ("server/auth/jwt.py", "authenticate_token"),
+    ("server/auth/jwt.py", "check_admitted"),
     ("server/auth/authz.py", "_check_provisioning"),
 }
+# The callers of `check_admitted` that pass it an org: authentication alone, with its
+# fallback for a token of no one org. Every other caller asks the token's own org.
+_PASSES_AN_ORG = {("server/auth/jwt.py", "authenticate_token")}
 # The functions that ask it for a subject (`refuses_subject`) outside the decision's own
 # modules: each asks the account's own org, with the address the caller verified.
 _ASKS_FOR_A_SUBJECT = {
@@ -840,7 +844,7 @@ _BUILDS_A_DECISION = {
 _OWN_MODULES = ("server/auth/scim.py", "server/auth/scim_people.py")
 
 
-_ASKED = ("refuses_auth", "refuses_subject", "_Decision")
+_ASKED = ("refuses_auth", "refuses_subject", "_Decision", "check_admitted")
 
 
 def _calls() -> dict[str, list[tuple[str, str, ast.Call]]]:
@@ -869,12 +873,25 @@ def _calls() -> dict[str, list[tuple[str, str, ast.Call]]]:
 
 def test_another_org_is_asked_about_a_token_in_one_place() -> None:
     """Fails when a new caller asks the decision of another org by a name: a call of
-    `refuses_auth` outside authentication and the provisioning gate, a call of
-    `refuses_subject` outside the listed own-org callers or one that passes a token's
-    org or issue time, a decision built elsewhere, or `refuses_auth` not passing the
-    token's org and issue time."""
+    `refuses_auth` outside authentication's `check_admitted` and the provisioning gate,
+    one there that passes an org other than its caller's, a call of `check_admitted` that
+    passes an org outside authentication or one other than its fallback for a token of no
+    one org, a call of `refuses_subject` outside the listed own-org callers or one that
+    passes a token's org or issue time, a decision built elsewhere, or `refuses_auth` not
+    passing the token's org and issue time."""
     calls = _calls()
     assert {(f, fn) for f, fn, _ in calls["refuses_auth"]} == _ASKS_FOR_A_TOKEN
+    admitting = [c for f, fn, c in calls["refuses_auth"] if fn == "check_admitted"]
+    assert {(k.arg, ast.unparse(k.value)) for c in admitting for k in c.keywords} <= {
+        ("org", "org")
+    }
+    assert not [c for c in admitting if c.args[1:]]
+    passing = [(f, fn, c) for f, fn, c in calls["check_admitted"] if c.args[1:] or c.keywords]
+    assert {(f, fn) for f, fn, _ in passing} == _PASSES_AN_ORG
+    fallback = "fallback_org if auth.org in ('', '*') else None"
+    assert [[(k.arg, ast.unparse(k.value)) for k in c.keywords] for _, _, c in passing] == [
+        [("org", fallback)]
+    ]
     subject_calls = calls["refuses_subject"]
     outside = [(f, fn, c) for f, fn, c in subject_calls if f not in _OWN_MODULES]
     assert {(f, fn) for f, fn, _ in outside} == _ASKS_FOR_A_SUBJECT
