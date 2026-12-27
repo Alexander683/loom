@@ -10,9 +10,11 @@ dict by its values). A string imported from another module counts for the tables
 itself, never for those of the names it holds, so an imported tuple of statement names
 reads nothing. A module-level constant built of calls that each name a table
 (`table="loom.documents"`) reads each one, as the statements its functions build from it
-do. A function reads a field of a parameter annotated with a class of its module
-(`copy: Copy`, `copy.dead_keys`) as the strings each module-level instance
-(`FACTS = Copy(dead_keys=...)`) gives that field. A function also reads the tables of each statement builder it calls (a function
+do. A function reads a field of a parameter annotated with a bare class name of its
+module (`copy: Copy`, `copy.dead_keys`) as the strings each module-level instance
+(`FACTS = Copy(dead_keys=...)`) gives that field by keyword; a field given by a name or by
+position, or a parameter annotated otherwise (`Copy | None`, `mod.Copy`, `"Copy"`), is not
+followed. A function also reads the tables of each statement builder it calls (a function
 `analyse` is told builds a statement around the condition its caller hands it), so a
 caller that hands a builder the plain namespace term is a read without the condition. A
 function is guarded when it calls a `label_scope` condition (`where`, `where_pg`, `terms`,
