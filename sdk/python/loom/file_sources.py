@@ -21,6 +21,7 @@ from loom.file_annotations import bound_request, field_bounds
 from loom.file_branches import copy_setting, returned_copies
 from loom.file_defaults import Interface, default_paths, default_request, read_interfaces
 from loom.file_delegation import Evidence, delegated_error, error_operations
+from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -36,7 +37,9 @@ from loom.file_selection import (
     _root,
     repository_path,
 )
+from loom.file_slices import slice_request, slice_sites
 from loom.file_topics import Topic
+from loom.file_traversals import walk_request, walks
 from loom.file_validators import Validation, validation_paths, validator_checks
 from loom.pointers import (
     _DEFINITION_SOURCE,
@@ -340,12 +343,30 @@ def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, .
     return None
 
 
+def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
+    if (
+        len(query) > 256
+        or " before " not in query
+        or not (request := slice_request(query))
+        or _ordered_anchors(query)
+        or not _question(query.replace(" before testing ", " before matching "))
+    ):
+        return None
+    value, part, prefix = request
+    primary, *contrast = _CONTRAST.split(prefix)
+    if len(contrast) > 1:
+        return None
+    return _digest(value + "." + part), set(_terms(primary)), set(_terms(" ".join(contrast)))
+
+
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     return bool(_locations(query, paths[:1])) and (
         _source_query(query) is not None
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
+        or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
         or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
+        or (_slice_query(query) is not None and all(p.endswith(".go") for p in paths))
         or (escape_request(query) is not None and any(p.endswith(".java") for p in paths))
         or bound_request(query, catalog) is not None
     )
@@ -358,6 +379,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         _can_use_single(query, paths, catalog)
         or delegated_error(catalog, query) is not None
         or bool(validation_paths(catalog, query))
+        or can_trace(catalog, query, paths)
     )
 
 
@@ -487,6 +509,17 @@ def _limit_terms(catalog: FileCatalog, sources: Mapping[str, str]) -> _LimitInde
     return MappingProxyType({k: frozenset(v) for k, v in limits.items()})
 
 
+def _slice_terms(
+    catalog: FileCatalog, sources: Mapping[str, str], unique: frozenset[bytes]
+) -> Mapping[bytes, str]:
+    slices: dict[bytes, str] = {}
+    for value, part, path in slice_sites(catalog, sources):
+        marker = _digest(value + "." + part)
+        # Distinguish an ambiguous slice from an unrelated source question.
+        slices[marker] = "" if marker in slices or unique.isdisjoint(_terms(part)) else path
+    return MappingProxyType(slices)
+
+
 def source_catalog(
     catalog: FileCatalog, sources: Mapping[str, str], expected_commit: str
 ) -> SourceCatalog | None:
@@ -521,6 +554,7 @@ def source_catalog(
         sites[site.path].append(site)
     orders: dict[OrderSite, frozenset[bytes]] = {}
     scripts: dict[str, str] = {}
+    java: dict[str, str] = {}
     for module in catalog._modules:
         source = sources[module.path]
         doc = _document(module, source, names[module.path], _TOTAL_TERMS - total, memo)
@@ -531,8 +565,10 @@ def source_catalog(
             for site, operands in order_operands(source, sites[module.path]):
                 orders[site] = frozenset(_terms(operands))
         verified[module.path] = source
-        if catalog._links and module.path.endswith(".go"):
+        if module.path.endswith(".go"):
             scripts[module.path] = source
+        if module.path.endswith(".java"):
+            java[module.path] = source
         if module.path in pending:
             lines = source.split("\n")
             for name, item in pending[module.path]:
@@ -566,6 +602,9 @@ def source_catalog(
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _validators=MappingProxyType(validators),
+        _slices=_slice_terms(catalog, verified, unique),
+        _traces=MappingProxyType(java_routes(catalog, java, _digest)),
+        _walks=MappingProxyType(walks(catalog, scripts)),
     )
 
 
@@ -714,7 +753,7 @@ class DeferredSources:
         pending.set_result(result)
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Read for a local match. A pair inferred from search needs a live preview."""
+        """Read locally for a single file or a supported handoff."""
         if self._local is not None:
             return self._local.shortlist(query, expected_commit=expected_commit)
         if type(query) is not str or expected_commit != self._catalog.commit:
@@ -761,7 +800,10 @@ class SourceCatalog:
     _escapes: Mapping[bytes, EscapeSite | None] = field(repr=False)
 
     _copies: Mapping[bytes, str] = field(repr=False)
+    _slices: Mapping[bytes, str] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
+    _walks: Mapping[bytes, str] = field(repr=False)
+    _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
@@ -1049,6 +1091,8 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
+        if self._traces and (trace := trace_request(self.catalog, query)):
+            return _locations(query, trace.paths(self._traces, _digest))
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()
@@ -1062,9 +1106,33 @@ class SourceCatalog:
             return _locations(query, (path,)) if path else ()
         if key := bound_request(query, self.catalog):
             return _locations(query, (self._bounds[key],)) if key in self._bounds else ()
+        if self._slices and (cut := _slice_query(query)) and cut[0] in self._slices:
+            marker, context, contrast = cut
+            if not (chosen := self._slices[marker]):
+                return ()
+            positions = next(d.positions for d in self._documents if d.path == chosen)
+            if not context.issubset(positions) or (
+                contrast
+                and (
+                    contrast.isdisjoint(positions)
+                    or any(w in self._weights and w not in positions for w in contrast)
+                )
+            ):
+                return ()
+            return _locations(query, (chosen,))
         if request := _source_query(query):
-            if paths := self._single(query, request):
-                return paths
+            paths = self._single(query, request)
+        # A comment cannot break a tie between two Go walks. Keep other languages' answers.
+        if (
+            self._walks
+            and (not paths or paths[0].endswith(".go"))
+            and (walk := walk_request(query))
+        ):
+            target = self._walks.get(walk)
+            if target is not None:
+                return _locations(query, (target,)) if target else ()
+        if paths:
+            return paths
         if order := _ordering(query, self.catalog):
             site, operands = order
             if site in self._orders and all(
