@@ -13,7 +13,7 @@ derived shadow (`vi.copy_set_id`), so a reader's sets are key ranges of the copy
 A shadow's copy is complete only once its fill has run (`server/knowledge/app/
 shadow_copy.py`): no build before `SHADOW_COPY_MIGRATION` writes a shadow's copy rows. So
 a shadow keeps its chunks' vectors (`drops_vector`), and a read of a vector by its key
-takes a shadow's from its chunks (`complete`).
+and a copy of a shadow's chunks take a shadow's from its chunks (`complete`).
 
 Pure: no I/O.
 """
@@ -127,7 +127,8 @@ def keyed_copy_sql(columns: str, pick: str, *, namespace: str, addresses: str) -
     """A ClickHouse SELECT of `columns` over the copy rows of the chunk rows `pick`
     selects, one row a key: what a statement that copies chunks' vectors into another
     table reads them from, since a chunk of a namespace that drops its vector
-    (`drops_vector`) has it only there. `pick` is a SELECT on `loom.chunks` of the
+    (`drops_vector`) has it only there. A derived shadow's are read from its chunks
+    instead (`own_vectors_sql`). `pick` is a SELECT on `loom.chunks` of the
     chunks' `embedding_model`, `embedding_dim`, `source_uri`, `chunk_idx` and
     `doc_version` and whatever else `columns` names of them as `k.<column>`; the copy
     row's columns are `c.<column>`. The copy is read in the namespace `namespace` (a
@@ -142,6 +143,18 @@ def keyed_copy_sql(columns: str, pick: str, *, namespace: str, addresses: str) -
         f"WHERE c.org = {{org:String}} AND c.namespace = {namespace} AND {addresses} "
         "AND length(c.embedding) = k.embedding_dim "
         "LIMIT 1 BY c.source_uri, c.chunk_idx, c.doc_version"
+    )
+
+
+def own_vectors_sql(columns: str, pick: str) -> str:
+    """`keyed_copy_sql` for a copy out of a derived shadow, whose copy may lack a chunk
+    (`complete`) and whose chunks keep their vectors (`drops_vector`): a ClickHouse
+    SELECT of `columns` over the chunk rows `pick` selects that hold a whole vector, one
+    row a key. `pick` is `keyed_copy_sql`'s, with the chunks' `embed_input_sha256` and
+    `embedding` as well, and every column is `k.<column>`."""
+    return (
+        f"SELECT {columns} FROM ({pick}) AS k WHERE length(k.embedding) = k.embedding_dim "
+        "LIMIT 1 BY k.source_uri, k.chunk_idx, k.doc_version"
     )
 
 

@@ -174,8 +174,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return w
 
 
-async def _fill(w: _World, counted: dict[tuple[str, str], int], refused: Any = ()) -> Any:
-    """One pass, begun now, with its budget."""
+async def _fill(w: _World, counted: set[tuple[str, str]], refused: Any = ()) -> Any:
+    """One pass over the counted shadows, begun now, with its budget."""
     return await shadow_copy.fill(MODEL, counted, list(refused), deadline=w.now + _BUDGET_S)
 
 
@@ -289,7 +289,7 @@ async def test_each_unmarked_shadow_is_filled_then_restamped_then_marked(world: 
     """Each statement's start is recorded on the target's row before it is sent, with the
     walk's place, the row staying unmarked, the walk's start with its first statement, and
     the row says `ready` once the re-stamp is done."""
-    counted = {("o", "docs"): 3, ("o", DOCS): 2, ("held", NOTES): 1}
+    counted = {("o", DOCS), ("held", NOTES)}
     done = await _fill(world, counted, ["held"])
     assert dict(done.outcome) == {"shadow.filled": 1}
     assert not done.waiting and not done.pending
@@ -310,7 +310,7 @@ async def test_a_walk_with_no_statement_records_its_start_with_its_mark(
 
     monkeypatch.setattr(shadow_copy.copy_repo, "shadow_fill_upto", no_range)
     monkeypatch.setattr(shadow_copy.copy_repo, "restamp_shadow", nothing)
-    assert dict((await _fill(world, {("o", DOCS): 2})).outcome) == {"shadow.filled": 1}
+    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {"shadow.filled": 1}
     assert world.events == [("row", "docs", vi.READY, None, (vi.READY_AT, vi.STARTED_AT))]
 
 
@@ -324,7 +324,7 @@ async def test_nothing_is_filled_while_a_writer_may_still_skip_a_shadows_copy(
     with no copy row."""
     world.below_live = live
     world.beat(age_s)
-    done = await _fill(world, {("o", DOCS): 2})
+    done = await _fill(world, {("o", DOCS)})
     assert done.waiting and dict(done.outcome) == {"shadow.waiting": 1}
     assert world.events == []
 
@@ -336,12 +336,12 @@ async def test_a_stale_shadow_is_walked_again_from_the_start(world: _World) -> N
     which no such beat makes stale."""
     world.ready("o", "docs", began_ago_s=600)
     world.beat(300)
-    assert dict((await _fill(world, {("o", DOCS): 2})).outcome) == {"shadow.filled": 1}
+    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {"shadow.filled": 1}
     assert world.events == _walked("docs", DOCS)
 
     world.events.clear()
     world.now += 60
-    assert dict((await _fill(world, {("o", DOCS): 2})).outcome) == {}
+    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {}
     assert world.events == []
 
 
@@ -355,7 +355,7 @@ async def test_a_restarted_process_refills_no_shadow_an_older_beat_left_whole(
     world.beat(600 + LAG_S + 1)
     for _ in range(2):
         ttl_cache.clear_all()
-        assert dict((await _fill(world, {("o", DOCS): 2})).outcome) == {}
+        assert dict((await _fill(world, {("o", DOCS)})).outcome) == {}
     assert world.events == []
 
 
@@ -366,7 +366,7 @@ async def test_a_failed_refill_is_tried_again_at_the_next_pass(world: _World) ->
     world.ready("o", "docs", began_ago_s=600)
     world.beat(300)
     world.failing = {DOCS}
-    done = await _fill(world, {("o", DOCS): 2})
+    done = await _fill(world, {("o", DOCS)})
     assert dict(done.outcome) == {"shadow.failed": 1} and done.pending
     assert world.events == []
     values = index_state.SlotValues({("docs", methods.SHADOW_COPY_SLOT): vi.READY})
@@ -375,7 +375,7 @@ async def test_a_failed_refill_is_tried_again_at_the_next_pass(world: _World) ->
     world.failing.clear()
     world.events.clear()
     world.now += 900
-    assert dict((await _fill(world, {("o", DOCS): 2})).outcome) == {"shadow.filled": 1}
+    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {"shadow.filled": 1}
     assert world.events == _walked("docs", DOCS)
 
 
@@ -386,7 +386,7 @@ async def test_a_pass_stops_at_its_deadline_and_the_next_goes_on_from_the_place(
     its row, the start of the last statement it sent, and is left unfilled, and the next
     pass goes on from that place, its walk's start kept."""
     world.spend_at = 2  # the walk's last statement passes it, before the re-stamp
-    done = await _fill(world, {("o", DOCS): 2, ("o", NOTES): 2})
+    done = await _fill(world, {("o", DOCS), ("o", NOTES)})
     assert dict(done.outcome) == {"shadow.pending": 2} and done.pending
     assert world.events == [
         _started("docs", shadow_copy.START, begins=True),
@@ -402,7 +402,7 @@ async def test_a_pass_stops_at_its_deadline_and_the_next_goes_on_from_the_place(
     world.spend_at = None
     world.events.clear()
     world.now += 900
-    done = await _fill(world, {("o", DOCS): 2})
+    done = await _fill(world, {("o", DOCS)})
     assert dict(done.outcome) == {"shadow.filled": 1} and not done.pending
     assert world.events == _walked("docs", DOCS, start=_UPTO[0])
     assert world.rows[("o", "docs")]["detail"][vi.STARTED_AT] == began
@@ -412,11 +412,11 @@ async def test_a_beat_during_an_unfinished_walk_starts_it_over(world: _World) ->
     """A process below the migration that beat after a walk began may have written a
     chunk behind its place with no copy row: the walk starts over rather than going on."""
     world.spend_at = 1
-    await _fill(world, {("o", DOCS): 2})
+    await _fill(world, {("o", DOCS)})
     world.events.clear()
     world.now += 900
     world.beat(800)  # after the walk began, and gone since
-    assert dict((await _fill(world, {("o", DOCS): 2})).outcome) == {"shadow.filled": 1}
+    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {"shadow.filled": 1}
     assert world.events == _walked("docs", DOCS)
 
 
@@ -425,13 +425,13 @@ async def test_a_stopped_pass_stops_the_fill(
 ) -> None:
     monkeypatch.setattr(pass_context, "stop_requested", lambda: True)
     with pytest.raises(pass_context.PassStopped):
-        await _fill(world, {("o", DOCS): 2})
+        await _fill(world, {("o", DOCS)})
     assert world.events == []
 
 
 async def test_one_shadows_failed_fill_costs_no_other_its_fill(world: _World) -> None:
     world.failing = {DOCS}
-    done = await _fill(world, {("o", DOCS): 2, ("o", NOTES): 2})
+    done = await _fill(world, {("o", DOCS), ("o", NOTES)})
     assert dict(done.outcome) == {"shadow.failed": 1, "shadow.filled": 1} and done.pending
     assert _marked("docs") not in world.events
     assert world.events[-1] == _marked("notes")
@@ -439,7 +439,7 @@ async def test_one_shadows_failed_fill_costs_no_other_its_fill(world: _World) ->
 
 async def test_a_pass_with_no_shadow_reads_nothing(world: _World) -> None:
     world.below_live = True  # would wait, were a shadow counted
-    done = await _fill(world, {("o", "docs"): 3})
+    done = await _fill(world, set())
     assert dict(done.outcome) == {} and not done.waiting
 
 

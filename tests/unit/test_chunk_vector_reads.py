@@ -6,7 +6,7 @@ every namespace but a derived shadow from `loom.chunk_ivf`, and a readable shado
 vectors, which its copy may lack until a fill copies them, from its chunks beside the copy.
 Every statement this guard lists is such a read, an access mirror's read, a copy of a
 revision's vectors from the copy rows of the chunk rows it picks, into the copy or the
-index, the clear pass's count of the vectors the chunks still hold, the upgrade's fill of
+index, or out of a derived shadow from those chunk rows, the clear pass's count of the vectors the chunks still hold, the upgrade's fill of
 the copy rows a namespace's chunks lack, which completes before migration 441 is applied,
 or the fill of those a derived shadow's chunks lack. The guard finds every string of the
 server, an f-string's text with each placeholder as `{}`, that names `FROM loom.chunks` and
@@ -50,6 +50,10 @@ _INDEX_FILL = (
     "an INSERT ... SELECT that copies vectors into the index from the copy rows of the chunk "
     "rows it picks: it copies no chunk an erasure stamped, a stamp the copy rows do not carry"
 )
+_SHADOW_MOVE = (
+    "an INSERT ... SELECT that copies a revision's vectors out of a derived shadow, into the "
+    "copy or the index, from the chunk rows it picks: the shadow's copy may lack them"
+)
 _CLEAR = (
     "the clear pass's count, a partition at a time, of the chunk rows that still carry a "
     "vector their copy holds: it reads no vector's values"
@@ -92,9 +96,17 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_RELABELLED"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISIONS"): _COPY_MOVE,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FROM_SHADOW"): _SHADOW_MOVE,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED_FROM_SHADOW"): _SHADOW_MOVE,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_RELABELLED_FROM_SHADOW"): (
+        _SHADOW_MOVE
+    ),
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISIONS_FROM_SHADOW"): _SHADOW_MOVE,
     ("server/knowledge/store/vector_index.py", "COPY_REVISION"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "COPY_REVISION_SHOWN"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "COPY_REVISIONS"): _INDEX_FILL,
+    ("server/knowledge/store/vector_index.py", "COPY_REVISION_FROM_SHADOW"): _SHADOW_MOVE,
+    ("server/knowledge/store/vector_index.py", "COPY_REVISION_SHOWN_FROM_SHADOW"): _SHADOW_MOVE,
     ("server/knowledge/store/vector_index.py", "FILL_VERSIONS"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "FILL_VERSIONS_UNEXPIRED"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "FILL"): _INDEX_FILL,

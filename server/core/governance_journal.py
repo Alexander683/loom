@@ -769,7 +769,7 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "moves a derived shadow's coded-copy rows that no writer stamped into their "
             "chunk's label set, each deleted row written first under that set; deletes "
-            "the copy rows the fill wrote of a chunk deleted while it ran"
+            "the copy rows the fill or re-stamp wrote of a chunk deleted while it ran"
         ),
     ),
     # An access mirror's sets (`mirror_access_sets`): a stored list's re-stamp and a sync

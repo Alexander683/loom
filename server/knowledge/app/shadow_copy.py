@@ -187,16 +187,15 @@ def place(row: Mapping[str, Any] | None, model: str) -> copy_repo.Walk | None:
 
 async def fill(
     model: str,
-    counted: Mapping[tuple[str, str], int],
+    counted: Collection[tuple[str, str]],
     refused: Collection[str] | None,
     *,
     deadline: float,
 ) -> Filled:
-    """The pass over the shadows of `counted`, the count's namespaces that hold live chunk
-    vectors of `model`, for the orgs that take work (module docstring). No statement
-    starts past `deadline` (`time.monotonic()`)."""
-    shadows = sorted(key for key in counted if naming.is_shadow(key[1]))
-    shadows = [(org, ns) for org, ns in shadows if org_registry.takes_work(org, refused)]
+    """The pass over `counted`, the (org, shadow) of each shadow the count found holding
+    live chunk vectors of `model`, for the orgs that take work (module docstring). No
+    statement starts past `deadline` (`time.monotonic()`)."""
+    shadows = [(org, ns) for org, ns in sorted(counted) if org_registry.takes_work(org, refused)]
     out = Filled()
     if not shadows:
         return out

@@ -9,7 +9,8 @@ batch, a copy statement that takes a stub's row or another pick than the chunk c
 chunk stored without its vector before every replica runs the build that reads none, a
 mirror's or a shadow's chunk stored without its vector, a shadow's chunk with no copy
 row or one outside its label set once every replica copies them, one with a copy row
-while an older replica may serve, and a write that empties the vectors of its caller's
+while an older replica may serve, a copy out of a shadow that reads its vectors from the
+shadow's copy, which may lack them, and a write that empties the vectors of its caller's
 rows. CH-free; tests/unit/test_vector_copy_rows.py checks the rows a batch takes.
 """
 
@@ -33,6 +34,7 @@ from server.knowledge.app import chunk_writes, ivf_routers
 from server.knowledge.domain import vector_copy
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import vector_copy as vector_copy_repo
+from server.knowledge.store import vector_index as vector_index_repo
 
 # Each test's chunk writes insert their copy rows on the client it installs.
 pytestmark = pytest.mark.copy_rows
@@ -269,6 +271,46 @@ async def test_a_shadows_chunks_take_copy_rows_in_their_label_sets(
     ]
 
 
+async def test_a_copy_out_of_a_shadow_takes_each_vector_from_its_chunk(
+    install: Any, shadows_copied: Any
+) -> None:
+    """A shadow's copy holds a chunk only once a write or the fill copied it, and its
+    chunks keep their vectors, so every copy out of a shadow takes them from its chunks:
+    a declassified document's move to its target, whose method is `hnsw`, writes its copy
+    rows and index rows from them, as do a re-flag and a tag rewrite in the shadow. A copy
+    out of any other namespace reads its copy."""
+    shadows_copied(True)
+    ch = install(_CH([_method("docs")]))
+    shadow = "docs~derived"
+    target = {**MOVE, "to_namespace": "docs"}
+    assert await chunk_writes.copy_revision("o", shadow, "doc://a", **target, labels=(0, []))  # type: ignore[arg-type]
+    [(sql, params, _)] = ch.statements(COPY)
+    assert sql == vector_copy_repo.COPY_REVISION_RELABELLED_FROM_SHADOW
+    assert (params["ns"], params["to_ns"], params["l_set"]) == (shadow, "docs", 0)
+    [(index_sql, index_params, _)] = ch.statements("loom.chunk_vectors")
+    assert index_sql == vector_index_repo.COPY_REVISION_FROM_SHADOW
+    assert (index_params["ns"], index_params["to_ns"]) == (shadow, "docs")
+
+    flags = chunks_repo.ChunkFlags(idx=(0,), reason=("",), passage=("",), hidden=(0,))
+    move = chunks_repo.RevisionMove("doc://a", revision=3, upto_version=9, to_version=11, tags=[])
+    in_place = {**MOVE, "to_namespace": shadow}
+    ch = install(_CH())
+    assert await chunk_writes.copy_revision("o", shadow, "doc://a", **in_place)  # type: ignore[arg-type]
+    assert await chunk_writes.copy_revision("o", shadow, "doc://a", **in_place, flags=flags)  # type: ignore[arg-type]
+    assert await chunk_writes.copy_revisions("o", shadow, [move])
+    assert [sql for sql, _, _ in ch.statements(COPY)] == [
+        vector_copy_repo.COPY_REVISION_FROM_SHADOW,
+        vector_copy_repo.COPY_REVISION_FLAGGED_FROM_SHADOW,
+        vector_copy_repo.COPY_REVISIONS_FROM_SHADOW,
+    ]
+
+    ch = install(_CH([_method("docs")]))
+    assert await chunk_writes.copy_revision("o", "src", "doc://a", **target, labels=(0, []))  # type: ignore[arg-type]
+    assert [sql for sql, _, _ in ch.statements(COPY)] == [vector_copy_repo.COPY_REVISION_RELABELLED]
+    [(index_sql, _, _)] = ch.statements("loom.chunk_vectors")
+    assert index_sql == vector_index_repo.COPY_REVISION
+
+
 async def test_a_shadows_chunks_take_no_copy_row_while_an_older_replica_serves(
     install: Any, shadows_copied: Any
 ) -> None:
@@ -491,6 +533,39 @@ def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
         )
         assert ("{l_set:UInt64}, {l_removed:Array(String)}" in sql) is (
             sql == vector_copy_repo.COPY_REVISION_RELABELLED
+        )
+
+
+def test_the_copy_statements_out_of_a_shadow_read_each_chunks_own_vector() -> None:
+    """Each copy out of a derived shadow reads the chunk rows its copy out of another
+    namespace reads, each with its own whole vector and digest, one row a key, and reads
+    no copy row. Into the shadow a row takes the label set it writes, and into another
+    namespace set 0."""
+    statements = {
+        vector_copy_repo.COPY_REVISION_FROM_SHADOW: vector_copy_repo.COPY_REVISION,
+        vector_copy_repo.COPY_REVISION_FLAGGED_FROM_SHADOW: vector_copy_repo.COPY_REVISION_FLAGGED,
+        vector_copy_repo.COPY_REVISION_RELABELLED_FROM_SHADOW: (
+            vector_copy_repo.COPY_REVISION_RELABELLED
+        ),
+        vector_copy_repo.COPY_REVISIONS_FROM_SHADOW: vector_copy_repo.COPY_REVISIONS,
+    }
+    for sql, keyed in statements.items():
+        columns, selected = sql.split(" SELECT ", 1)
+        assert columns == keyed.split(" SELECT ", 1)[0]
+        target = "{ns:String}" if keyed == vector_copy_repo.COPY_REVISIONS else "{to_ns:String}"
+        label = "{l_set:UInt64}" if "{l_set:UInt64}" in keyed else "k.label_set_id"
+        set_id = vi.copy_set_id_sql(target, label=label, other="0")
+        assert f", k.embedding_model, {set_id}, 0, 0, " in selected
+        assert ", k.embed_input_sha256, k.embedding, " in selected
+        assert "loom.chunk_ivf AS c" not in sql and "c." not in selected.split(" FROM ")[0]
+        pick = keyed.split(" INNER JOIN (", 1)[1].split(") AS k ON ", 1)[0]
+        assert (
+            pick.replace(", reach_removed, ", ", reach_removed, embed_input_sha256, embedding, ")
+            in sql
+        )
+        assert sql.endswith(
+            ") AS k WHERE length(k.embedding) = k.embedding_dim "
+            "LIMIT 1 BY k.source_uri, k.chunk_idx, k.doc_version"
         )
 
 

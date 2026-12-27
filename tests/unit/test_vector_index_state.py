@@ -515,10 +515,13 @@ def test_the_index_columns_are_listed_once() -> None:
     assert repo._COPIED == ", ".join(stamped)
     copies = (repo.FILL_VERSIONS, repo.FILL_VERSIONS_UNEXPIRED)
     given = (repo.COPY_REVISION, repo.COPY_REVISION_SHOWN, repo.COPY_REVISIONS)
-    for statement in (*copies, *given):
+    from_shadow = (repo.COPY_REVISION_FROM_SHADOW, repo.COPY_REVISION_SHOWN_FROM_SHADOW)
+    for statement in (*copies, *given, *from_shadow):
         assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
     for statement in given:
         assert f"c.embedding, {repo._GIVEN} FROM loom.chunk_ivf AS c " in statement
+    for statement in from_shadow:
+        assert f"k.embedding, {repo._GIVEN} FROM (SELECT " in statement
 
 
 @needs_clickhouse

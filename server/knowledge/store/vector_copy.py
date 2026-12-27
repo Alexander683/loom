@@ -17,7 +17,9 @@ waits for, delete the copy rows they wrote of a chunk deleted while they ran.
 A copy of chunk rows writes their copy rows inside ClickHouse, under the key the chunk
 copy gives them: no vector passes through the process. The pick, the hidden flag and the
 label columns are the chunk rows' own, and the vector is their copy rows' (a chunk stores
-none of its own once its copy holds it).
+none of its own once its copy holds it), but out of a derived shadow, whose copy may lack
+a chunk and whose chunks keep their vectors (`vector_copy.complete`): there it is the
+chunk rows' own.
 """
 
 from __future__ import annotations
@@ -55,7 +57,12 @@ from server.core.vectors.index.domain import COPY_NAMESPACES, copy_set_id_sql
 from server.core.vectors.index.domain import FILL_SECONDS as FILL_SECONDS
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
-from server.knowledge.domain.vector_copy import COPY_COLUMNS, keyed_copy_sql
+from server.knowledge.domain.vector_copy import (
+    COPY_COLUMNS,
+    complete,
+    keyed_copy_sql,
+    own_vectors_sql,
+)
 from server.knowledge.store.chunks import (
     FLAGGED_HIDDEN,
     LISTED,
@@ -95,6 +102,32 @@ _PICKED = (
 )
 
 
+def _copy_columns(namespace: str, version: str, set_id: str, labels: str, row: str) -> str:
+    """The columns of a revision's copy row: those of the chunk row `k`, but its
+    namespace, version, set and label columns (`namespace`, `version`, `set_id` and
+    `labels`, SQL expressions), its hidden flag `k.flag`, and its digest and vector, those
+    of `row`; `cid` and `band` are 0."""
+    return (
+        f"k.org, {namespace}, k.embedding_model, {set_id}, 0, 0, k.source_uri, k.chunk_idx, "
+        f"{version}, k.flag, k.agent, k.user_id, k.session_id, {labels}, "
+        f"{row}.embed_input_sha256, {row}.embedding, {_STAMPS}"
+    )
+
+
+def _revision_pick(hidden: str, pick: str, vector: str = "") -> str:
+    """The chunk rows of `{ns:String}` that `pick` selects and that carry a width, each
+    with `_PICKED`, the columns `vector` names and its hidden flag `hidden` as `flag`. A
+    stub (`embedding_dim` 0) holds no vector and gets no copy row."""
+    return (
+        f"SELECT {_PICKED}{vector}, {hidden} AS flag FROM loom.chunks "
+        f"WHERE org = {{org:String}} AND {pick} AND embedding_dim > 0"
+    )
+
+
+_LABEL = "k.label_set_id"
+_LABELS = "k.label_set_id, k.reach_removed"
+
+
 def _revision_copy(
     *,
     namespace: str,
@@ -102,22 +135,41 @@ def _revision_copy(
     hidden: str,
     pick: str,
     addresses: str,
-    set_id: str,
-    labels: str = "k.label_set_id, k.reach_removed",
+    kept: str,
+    label: str = _LABEL,
+    labels: str = _LABELS,
 ) -> str:
     """The copy rows of the chunk rows of `{ns:String}` that `pick` selects, their vectors
-    read from their own copy rows at `addresses` (`vector_copy.keyed_copy_sql`). A stub
-    (`embedding_dim` 0) holds no vector and gets none. `namespace`, `version`, `hidden`,
-    `set_id` and `labels` are the SQL expressions of the copied row's own; `cid` and
-    `band` are 0."""
+    read from their own copy rows at `addresses` (`vector_copy.keyed_copy_sql`).
+    `namespace`, `version`, `hidden` and `labels` are the SQL expressions of the copied
+    row's own. Its set is `label` in a derived shadow (`copy_set_id_sql`), else `kept`, an
+    expression over the copy row `c` it reads."""
+    set_id = copy_set_id_sql(namespace, label=label, other=kept)
     return _INSERT + keyed_copy_sql(
-        f"k.org, {namespace}, k.embedding_model, {set_id}, 0, 0, k.source_uri, k.chunk_idx, "
-        f"{version}, k.flag, k.agent, k.user_id, k.session_id, {labels}, "
-        f"c.embed_input_sha256, c.embedding, {_STAMPS}",
-        f"SELECT {_PICKED}, {hidden} AS flag FROM loom.chunks "
-        f"WHERE org = {{org:String}} AND {pick} AND embedding_dim > 0",
+        _copy_columns(namespace, version, set_id, labels, "c"),
+        _revision_pick(hidden, pick),
         namespace="{ns:String}",
         addresses=addresses,
+    )
+
+
+def _shadow_revision_copy(
+    *,
+    namespace: str,
+    version: str,
+    hidden: str,
+    pick: str,
+    label: str = _LABEL,
+    labels: str = _LABELS,
+) -> str:
+    """`_revision_copy` out of a derived shadow, whose copy may lack a chunk
+    (`vector_copy.complete`): each vector is its chunk row's own, which a shadow keeps
+    (`vector_copy.own_vectors_sql`). Its set is `label` in a shadow, else 0: the copy is
+    into another namespace."""
+    set_id = copy_set_id_sql(namespace, label=label, other="0")
+    return _INSERT + own_vectors_sql(
+        _copy_columns(namespace, version, set_id, labels, "k"),
+        _revision_pick(hidden, pick, ", embed_input_sha256, embedding"),
     )
 
 
@@ -126,41 +178,40 @@ def _revision_copy(
 # and of a relabel's, whose label columns are the bound label's. A copy into a derived
 # shadow takes the label set it writes (`copy_set_id_sql`); any other copy within its
 # namespace keeps its access set, and one into another namespace takes set 0, which a
-# mirror's audit stamps.
-_REVISION = {
+# mirror's audit stamps. Each comes twice: out of a namespace whose copy holds every
+# chunk, and out of a derived shadow (`_FROM_SHADOW`).
+_TO = {
     "namespace": "{to_ns:String}",
     "version": "{to_v:UInt64}",
     "pick": f"source_uri = {{uri:String}} AND {REVISION_PICK}",
-    "addresses": "c.source_uri = {uri:String}",
 }
-_KEPT_SET = "if({to_ns:String} = {ns:String}, c.set_id, 0)"
-COPY_REVISION: Final = _revision_copy(
-    **_REVISION,
-    hidden="hidden",
-    set_id=copy_set_id_sql("{to_ns:String}", label="k.label_set_id", other=_KEPT_SET),
-)
-COPY_REVISION_FLAGGED: Final = _revision_copy(
-    **_REVISION,
-    hidden=FLAGGED_HIDDEN,
-    set_id=copy_set_id_sql("{to_ns:String}", label="k.label_set_id", other=_KEPT_SET),
-)
-COPY_REVISION_RELABELLED: Final = _revision_copy(
-    **_REVISION,
-    hidden="hidden",
-    set_id=copy_set_id_sql("{to_ns:String}", label="{l_set:UInt64}", other=_KEPT_SET),
-    labels="{l_set:UInt64}, {l_removed:Array(String)}",
+_KEYED = {
+    "addresses": "c.source_uri = {uri:String}",
+    "kept": "if({to_ns:String} = {ns:String}, c.set_id, 0)",
+}
+_RELABEL = {"label": "{l_set:UInt64}", "labels": "{l_set:UInt64}, {l_removed:Array(String)}"}
+COPY_REVISION: Final = _revision_copy(**_TO, **_KEYED, hidden="hidden")
+COPY_REVISION_FLAGGED: Final = _revision_copy(**_TO, **_KEYED, hidden=FLAGGED_HIDDEN)
+COPY_REVISION_RELABELLED: Final = _revision_copy(**_TO, **_KEYED, **_RELABEL, hidden="hidden")
+COPY_REVISION_FROM_SHADOW: Final = _shadow_revision_copy(**_TO, hidden="hidden")
+COPY_REVISION_FLAGGED_FROM_SHADOW: Final = _shadow_revision_copy(**_TO, hidden=FLAGGED_HIDDEN)
+COPY_REVISION_RELABELLED_FROM_SHADOW: Final = _shadow_revision_copy(
+    **_TO, **_RELABEL, hidden="hidden"
 )
 
 # The copy rows of the chunks `chunks.copy_revisions` copies, in place, each at its
-# document's new version and in its access set, or in a derived shadow its label set.
+# document's new version and in its access set, or in a derived shadow its label set,
+# and their vectors, out of a shadow, from its chunks.
+_IN_PLACE = {
+    "namespace": "{ns:String}",
+    "version": "{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, k.source_uri)]",
+    "hidden": "hidden",
+    "pick": f"namespace = {{ns:String}} AND {MOVED_SQL}",
+}
 COPY_REVISIONS: Final = _revision_copy(
-    namespace="{ns:String}",
-    version="{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, k.source_uri)]",
-    hidden="hidden",
-    pick=f"namespace = {{ns:String}} AND {MOVED_SQL}",
-    addresses="c.source_uri IN {uris:Array(String)}",
-    set_id=copy_set_id_sql("{ns:String}", label="k.label_set_id", other="c.set_id"),
+    **_IN_PLACE, addresses="c.source_uri IN {uris:Array(String)}", kept="c.set_id"
 )
+COPY_REVISIONS_FROM_SHADOW: Final = _shadow_revision_copy(**_IN_PLACE)
 
 
 async def insert_copy_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
@@ -186,7 +237,7 @@ async def copy_revision_rows(
     """The copy rows of the chunks `chunks.copy_revision` copies into `to_namespace` at
     `to_version`, with the target's retention `stamp` and the copies' `created_at`:
     re-flagged with `flags`, or relabelled with `labels` (a label set id and removal
-    entries), as the chunks are."""
+    entries), as the chunks are. Out of a derived shadow, each vector is its chunk's."""
     if flags is not None and labels is not None:
         raise ValueError("a revision copy re-flags or relabels, not both")
     params = revision_params(
@@ -201,10 +252,14 @@ async def copy_revision_rows(
         created_at=created_at,
         flags=flags,
     )
-    statement = COPY_REVISION if flags is None else COPY_REVISION_FLAGGED
+    keyed = complete(namespace)
     if labels is not None:
-        statement = COPY_REVISION_RELABELLED
+        statement = COPY_REVISION_RELABELLED if keyed else COPY_REVISION_RELABELLED_FROM_SHADOW
         params |= {"l_set": labels[0], "l_removed": list(labels[1])}
+    elif flags is not None:
+        statement = COPY_REVISION_FLAGGED if keyed else COPY_REVISION_FLAGGED_FROM_SHADOW
+    else:
+        statement = COPY_REVISION if keyed else COPY_REVISION_FROM_SHADOW
     await (ch or _default_client()).execute(
         statement, params=params, settings=committed_insert_settings()
     )
@@ -220,11 +275,13 @@ async def copy_revisions_rows(
     ch: _CHClient | None = None,
 ) -> None:
     """The copy rows of the chunks `chunks.copy_revisions` copies, with its `stamp` and
-    `created_at`: one statement for every list of moves one set of parameters carries."""
+    `created_at`: one statement for every list of moves one set of parameters carries.
+    In a derived shadow, each vector is its chunk's."""
     client = ch or _default_client()
+    statement = COPY_REVISIONS if complete(namespace) else COPY_REVISIONS_FROM_SHADOW
     for part in moves_parts(moves):
         await client.execute(
-            COPY_REVISIONS,
+            statement,
             params=moves_revision_params(org, namespace, part, stamp, created_at),
             settings=committed_insert_settings(),
         )

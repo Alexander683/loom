@@ -625,9 +625,9 @@ async def _cut_scan(
     their copies by key ranges with `copied`, else by a scan of their chunks, which keep
     their own vectors."""
     where, params = await cut_where(q, shadows_only=shadows_only, targets_only=not shadows_only)
-    if copied:
-        copy_scope, keyed = await _copy_where(q, params, shadows_only=True)
-        ranked_copies = await _nearest_in_copy(
+    if copied or not shadows_only:
+        copy_scope, keyed = await _copy_where(q, params, shadows_only=copied)
+        in_copy = _nearest_in_copy(
             where,
             params,
             copy_scope=copy_scope,
@@ -636,22 +636,10 @@ async def _cut_scan(
             exact=exact,
             ch=ch,
         )
-        return [cut_hit(r, float(r["distance"])) for r in ranked_copies]
-    if not shadows_only:
-        copy_scope, keyed = await _copy_where(q, params)
+        if copied:
+            return [cut_hit(r, float(r["distance"])) for r in await in_copy]
         # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
-        reads: tuple[Awaitable[Any], ...] = (
-            _nearest_in_copy(
-                where,
-                params,
-                copy_scope=copy_scope,
-                keyed=keyed,
-                limit=int(q.top_k),
-                exact=exact,
-                ch=ch,
-            ),
-            _shadow_scan(q, ch, _cut_scan),
-        )
+        reads: tuple[Awaitable[Any], ...] = (in_copy, _shadow_scan(q, ch, _cut_scan))
         ranked: list[dict[str, Any]]
         shadows: list[ChunkHit]
         ranked, shadows = await gather_or_cancel(*reads)

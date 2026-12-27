@@ -2407,9 +2407,10 @@ derived shadow) stores an empty `embedding` beside its `embedding_dim`, and a co
 chunks takes the vectors of its copy and index rows from the copy rows of the chunks it
 copies (`vector_copy.keyed_copy_sql`). An access mirror's chunks keep their vectors for
 its per-item read, and a derived shadow's for its scans, since its copy holds every
-chunk only once filled. A fresh install creates `chunks.embedding` plain; on one still
-coded, the empty array is padded to the coded width once a probe or a refused insert
-read it (`placeholders.PAD_WHEN_CODED`), and
+chunk only once filled; a copy out of a shadow takes them from its chunks
+(`vector_copy.own_vectors_sql`). A fresh install creates `chunks.embedding` plain; on
+one still coded, the empty array is padded to the coded width once a probe or a refused
+insert read it (`placeholders.PAD_WHEN_CODED`), and
 `scripts/ops/vector_codec_rebuild.py --plain` rebuilds the column plain.
 
 **The clear pass.** The rows written before migration 441 keep their vectors until the
@@ -2528,7 +2529,8 @@ read of the copy fails that read, as a failed statement on `chunks` does ([failu
 recovery](failure-and-recovery.md#known-limits)). An access mirror's per-item read ranks
 its chunks' own vectors. The copies of a revision's vectors into the copy or the index
 read them from the copy rows of the chunk rows they pick (`vector_copy.keyed_copy_sql`),
-joined at the chunk's own width; the index's fill takes no chunk an erasure stamped, a
+joined at the chunk's own width, and out of a derived shadow from those chunk rows
+(`vector_copy.own_vectors_sql`); the index's fill takes no chunk an erasure stamped, a
 stamp the copy rows do not carry. The clear pass's count reads only the arrays' sizes
 (`notEmpty(embedding)`, which ClickHouse reads from their offsets).
 `tests/unit/test_chunk_vector_reads.py` lists each statement that names the column, one

@@ -2,9 +2,10 @@
 operations served in this process: `knowledge.vector_search_set` and
 `knowledge.vector_search_status` (`server/knowledge/app/vector_search_option.py`), the
 status's existence read of the namespace and its shadow (`methods.classes_present`), a
-document search that reads a shadow by its own method (`search._shadow_parts`), and one
+document search that reads a shadow by its own method (`search._shadow_parts`), one
 that reads a filled shadow from the coded copy by the reader's label sets
-(`server/knowledge/app/shadow_copy.py`).
+(`server/knowledge/app/shadow_copy.py`), and a declassified document's move out of a
+shadow (`chunk_writes.copy_revision`).
 
 A defect these fail on: a set of a graph or clusters on the scope, of a class no shadow
 holds rows of, or of memory's scope, that answers anything but its refusal or writes a
@@ -15,8 +16,9 @@ shadow; and a document search that serves none of a shadow's chunks to a reader 
 namespace they came from once the shadow's method differs from its target's, or serves
 them to a reader of the target alone; a shadow's copy row outside its chunk's label set,
 a filled shadow read other than by the key ranges of set 0 and the reader's label sets,
-and a row an older writer left in set 0 that is not served before the re-stamp, or not
-moved into its label set by it.
+a row an older writer left in set 0 that is not served before the re-stamp, or not
+moved into its label set by it; and a move out of a shadow whose copy lacks a chunk
+that leaves the target with no copy row of it.
 
 Skips without LOOM_CH_HOST.
 """
@@ -41,9 +43,10 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
-from server.knowledge.app import shadow_copy
+from server.knowledge.app import chunk_writes, shadow_copy
 from server.knowledge.domain.vector_copy import COPY_COLUMNS
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import vector_copy as copy_repo
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
@@ -390,3 +393,49 @@ async def test_a_shadows_set_0_rows_are_served_before_the_restamp_and_stamped_af
     assert await _shadow_copy_rows(s) == stamped
     assert await _served_to(s, both)
     assert not await _served_to(s, alone)
+
+
+async def test_a_move_out_of_an_unfilled_shadow_copies_each_chunks_vector(
+    served: Served,
+) -> None:
+    """A shadow's copy may lack a chunk until its fill, as one an older writer stored
+    does: a declassified document's move out of such a shadow takes each copy row's
+    vector from the shadow's chunk, so the target holds a copy row, in set 0, for every
+    chunk the move copies."""
+    s = served
+    await _labelled_page(s)
+    client = ch.get_client()
+    shadow = s.c + SHADOW
+    await client.execute(
+        "DELETE FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": s.org, "ns": shadow},
+        settings={"lightweight_deletes_sync": 2},
+    )
+    live = await documents_repo.get_one(s.org, shadow, DOC, own_write=True)
+    assert live is not None
+    version = documents_repo.version_past(live.version)
+    assert await chunk_writes.copy_revision(
+        s.org,
+        shadow,
+        DOC,
+        revision=live.revision,
+        upto_version=live.version,
+        to_namespace=s.c,
+        to_version=version,
+        to_revision=live.revision,
+        labels=(0, []),
+    )
+    chunks = await client.query_one(
+        "SELECT count() AS n FROM loom.chunks WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND source_uri = {uri:String} AND embedding_dim > 0",
+        {"org": s.org, "ns": shadow, "uri": DOC},
+    )
+    copied = await client.query_one(
+        "SELECT count() AS n, countIf(set_id = 0 AND label_set_id = 0) AS unlabelled"
+        " FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND source_uri = {uri:String} AND doc_version = {v:UInt64} AND L2Norm(embedding) > 0",
+        {"org": s.org, "ns": s.c, "uri": DOC, "v": version},
+    )
+    assert chunks is not None and copied is not None
+    assert int(chunks["n"]) > 0
+    assert int(copied["n"]) == int(copied["unlabelled"]) == int(chunks["n"]), (chunks, copied)

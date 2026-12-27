@@ -27,10 +27,10 @@ after the count instead, and its row is its target's (`shadow_copy`).
   publication counts the new model's rows at once (`recount`), for at most
   `provider_rebuild_backend.RECOUNT_SECONDS` while writers are drained; the daily count
   writes any row it left.
-- **Upgrade.** Before that migration, `loom doctor` counts the namespaces whose row
-  says `ready` (`census`), the copies a previous build's back-fill completed, until the
-  ledger records the migration (`copies_whole`). The migration's runner copies what the
-  others lack and leaves the `ready` copies as they are
+- **Upgrade.** Before that migration, `loom doctor` counts the namespaces but derived
+  shadows whose row says `ready` (`census`), the copies a previous build's back-fill
+  completed, until the ledger records the migration (`copies_whole`). The migration's
+  runner copies what the others lack and leaves the `ready` copies as they are
   (`server/core/schema/prechecks.py`); the first count after it writes their rows.
 - **Erasure.** A user erasure deletes the centroids an earlier build's back-fill trained
   and no read serves, for the namespaces it reaches (`trained_namespaces`): they may be
@@ -116,7 +116,7 @@ class _Left:
     of them is due (`time.monotonic()`)."""
 
     model: str
-    shadows: dict[tuple[str, str], int]
+    shadows: frozenset[tuple[str, str]]
     due: float
 
 
@@ -192,13 +192,13 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         return {}
     _due = time.monotonic() + COUNT_SECONDS
     outcome = await _write(model, rows, held, refused)
-    shadows = {key: n for key, n in rows.items() if naming.is_shadow(key[1])}
+    shadows = frozenset(key for key in rows if naming.is_shadow(key[1]))
     return dict(outcome + await _fill(model, shadows, refused, after))
 
 
 async def _fill(
     model: str,
-    shadows: dict[tuple[str, str], int],
+    shadows: frozenset[tuple[str, str]],
     refused: Collection[str],
     after: build.AfterPass,
 ) -> Counter[str]:
@@ -291,9 +291,12 @@ async def copies_whole(*, ch: Any = None) -> bool:
 async def census(model: str, *, ch: Any = None) -> tuple[int, int]:
     """Of the namespaces that hold live chunk vectors of `model` (`vi.COPY_NAMESPACES`),
     how many have a `ready` copy row of `model`, and how many there are, read now: the
-    `loom doctor` line before the migration whose runner copies what the others lack."""
+    `loom doctor` line before the migration whose runner copies what the others lack. A
+    derived shadow is not counted: it keeps its chunks' vectors through that migration,
+    and its fill's row is its target's (`shadow_copy`)."""
     client = ch or get_client()
-    names = await copy_repo.copy_namespaces(model=model, ch=client)
+    counted = await copy_repo.copy_namespaces(model=model, ch=client)
+    names = [key for key in counted if not naming.is_shadow(key[1])]
     rows = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT], ch=client)
     ready = {
         (str(r["org"]), str(r["namespace"]))

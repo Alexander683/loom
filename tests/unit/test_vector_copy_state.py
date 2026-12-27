@@ -10,7 +10,8 @@ says the count; a key
 of the row lost to the count other than a walk's; the ready time stamped again on a
 row that was already ready; one namespace's failed write costing the others theirs; rows
 written one after another, or all at once; a count read every pass, or a failed read
-retried every pass or failing the worker's pass.
+retried every pass or failing the worker's pass; a shadow counted by the census, which
+never finds it ready.
 """
 
 from __future__ import annotations
@@ -310,6 +311,20 @@ async def test_a_count_writes_a_bounded_number_of_rows_at_once(
     assert await copy_state.recount(MODEL) == {"copy.counted": len(world.counts)}
     assert most[0] == copy_state.WRITES_AT_ONCE
     assert sorted(ns for _, ns, _, _ in world.written) == sorted(n for _, n in world.counts)
+
+
+async def test_the_census_counts_the_ready_copies_of_every_namespace_but_a_shadow(
+    world: _World,
+) -> None:
+    """A shadow keeps its chunks' vectors through the migration the census comes before,
+    and its fill's row is its target's, so the census counts no shadow."""
+    world.counts[("o", shadow_of("docs"))] = 4
+    world.rows = [{"org": "o", "namespace": "docs", "value": vi.READY, "detail": {"model": MODEL}}]
+    assert await copy_state.census(MODEL, ch=object()) == (1, 2)
+    world.rows.append(
+        {"org": "o", "namespace": "notes", "value": vi.READY, "detail": {"model": MODEL}}
+    )
+    assert await copy_state.census(MODEL, ch=object()) == (2, 2)
 
 
 class _Ledger:
