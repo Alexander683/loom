@@ -1483,15 +1483,15 @@ of it would; a batch with no such entry, or one that ends before it, makes none.
 The call decides the whole batch before it writes: one keyed read of the copies at the
 entries' addresses, the exclusion list and the card's tags once, each entry's access
 list, a text's payload before its fields and a document type's bytes after them, a
-document type extracted only when no other writer holds its address and a new copy finds
-the source under its cap, as for a `put` of the original, or when the keep-out read may
-retire a copy of the batch and leave it room, one read of the person erasures' keep-out
-entries, one screen of every text, and then, entry by entry, the address another writer
-holds, the source's cap (each new copy of the call counted, the turn's access probe
-never, as for `put`), the `unchanged` rule and the entry's label. A copy a person
-erasure's keep-out holds is retired when the keep-out entries are read, as a `put`
-retires it before its screen, and stays retired when an earlier entry then ends the
-batch: its entry answers `not_attempted`, and `unchanged` when the worker sends it
+document type extracted once no other writer holds its address and the source's cap
+admits its copy, or may once the keep-out read retires a copy of the batch (a `put` of
+the original checks both before its extraction), one read of the person erasures'
+keep-out entries, one screen of every text, and then, entry by entry, the address
+another writer holds, the source's cap (each new copy of the call counted, the turn's
+access probe never, as for `put`), the `unchanged` rule and the entry's label. A copy
+a person erasure's keep-out holds is retired when the keep-out entries are read, as a
+`put` retires it before its screen, and stays retired when an earlier entry then ends
+the batch: its entry answers `not_attempted`, and `unchanged` when the worker sends it
 again. The call holds its texts until its write, and inflating a text costs it the same
 whether or not it is written, so the texts of its entries, inflated or extracted, an
 entry's answered without a write (such as `unchanged` or `too_large`) included, hold at
@@ -5633,7 +5633,8 @@ deployment's operator creates and installs:
   `repositories` (how many answer), `private_repositories` (none private, `Attested`,
   or `attention` naming each private one no attestation covers), `issues` (how many the
   sample's first page listed) and `mode`, the mode the source reads at as its kind's
-  proven words and its terms allow, `index` for a read-only installation. Each line is
+  proven words and its terms allow and, on a check, the terms and rung its card holds,
+  `index` for a read-only installation. Each line is
   `passed`, `refused` or `attention` with a short detail that names no key, token,
   title or issue text. A refusal carries the lines it reached in its `detail.checks`.
   One a step refuses ends at the refused line: `permissions` for `permission_refused`
@@ -6034,9 +6035,9 @@ deployment's operator creates and installs:
   and the copy is served as stored. A read costs the lookup, and the comment query when
   the text is read; the installation's token is minted at most once every 30 minutes for
   each org and credential in a process, concurrent reads that find none joining one
-  mint, and kept only in its memory, and a refused credential drops the token it
-  refused, so the next read mints the token again and checks the permissions again.
-  Nothing is written. A build with no `github` reader answers `no_binding`.
+  mint, and kept only in its memory. A refused credential drops the token it refused,
+  so the next read mints the token again and checks the permissions again. Nothing is
+  written. A build with no `github` reader answers `no_binding`.
 - **Private repositories.** A private repository's audience is its collaborators, which a
   namespace's readers are not, so it is read only on a person's statement that they are
   its intended audience: the person-only kind option `private_repositories_attested`. An
