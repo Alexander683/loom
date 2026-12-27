@@ -3241,7 +3241,6 @@
 70480e11dd5a	SELECT count() AS n FROM loom.document_marks WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND version < toUnixTimestamp64Nano({cut:DateTime64(?)}) AND NOT ((namespace, source_uri) IN (
 706cd1f21ce7	DELETE FROM loom.knowledge_source_changes WHERE org = {org:String} AND namespace IN {namespaces:Array(String)} SETTINGS lightweight_deletes_sync = ?
 706f2912b152	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, value, ? AS value_truncated, confidence, version, pinned, pinned_by, char_limit, created_at, updated_at, expires_
-708c673bb045	SELECT source_uri, version, revision, tags, actor, toString(author_kind) AS author_kind, ingested_at, superseded_at IS NOT NULL AS gone, ? AS searchable, JSONExtractString(metadata, ?) AS source_revis
 70942011fb20	SELECT source_uri, argMin(cause, changed_at) AS cause FROM loom.document_removals FINAL WHERE org = {org:String} AND namespace = {ns:String} AND address_sha256 IN {hashes:Array(String)} AND state = ?
 709ae7ec3cd5	WITH reversals AS ( SELECT erasure_id, count() AS n FROM loom.erasure_reversals FINAL WHERE org = {org:String} GROUP BY erasure_id ) SELECT e.id AS id, e.scope_type AS scope_type, e.fence_value AS sco
 70aa033c0f9a	SELECT count() AS n FROM loom.memory WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}
@@ -4044,6 +4043,7 @@
 8d5072da5ea2	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 8d5e5827cc26	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 8d68c09f7774	DELETE FROM loom.code_run_links WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync = ?
+8d6c87e3505d	SELECT source_uri, version, revision, tags, actor, toString(author_kind) AS author_kind, ingested_at, superseded_at IS NOT NULL AS gone, ? AS searchable, JSONExtractString(metadata, ?) AS source_revis
 8d6d2dd9f645	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 8d6ff39dd360	ALTER TABLE loom.entity_pairs DELETE WHERE (org = {org:String} AND ((namespace, left_address) IN {ends:Array(Tuple(String, String))}) AND namespace IN {reach:Array(String)}) AND ({erasure_mutation_tag
 8d71b43b9e4c	SELECT arrayConcat((SELECT groupUniqArray(memory_key) FROM loom.memory WHERE org = {org:String} AND user_id = {uid:String}), (SELECT groupUniqArray(memory_key) FROM (SELECT namespace, agent, user_id,
@@ -4238,6 +4238,7 @@
 94a6b13ca2e7	SELECT count() AS n FROM loom.shared WHERE org = {org:String} AND (arrayExists(x -> splitByChar(?, x)[?] = {uid:String}, promoted_from) OR hasAny(promoted_from, (SELECT groupUniqArray(concat({org:Stri
 94a853966856	ALTER TABLE loom.entity_edge_rows DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 94b37e1f9567	SELECT namespace, row_key, erasure_id, kind, basis, label_set_id, person_sha256, runs_sha256, recorded_at, removed_by, per_item, mirror_line FROM loom.speaker_outside_rows FINAL WHERE org = {org:Strin
+94bb5cb010a6	SELECT source_uri, version, revision, tags, actor, toString(author_kind) AS author_kind, ingested_at, superseded_at IS NOT NULL AS gone, ((source_uri, (?, version)) IN (SELECT source_uri, arrayJoin(if
 94bdfdab88af	SELECT agent, user_id, memory_key, argMax(reinforcement_count, version) AS reinforcement_count, argMax(last_reinforced_at, version) AS last_reinforced_at, toString(argMax(memory_id, version)) AS mid F
 94e1e4a50c69	SELECT agent, user_id, session_id, memory_key, memory_type, value FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}
 94e9dfe34093	ALTER TABLE loom.label_removals DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
@@ -4250,7 +4251,6 @@
 952236e20db3	SELECT source_uri, version, superseded_at, revision, title, tags, metadata, label_set_id, reach_removed FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN
 95313799dfed	SELECT DISTINCT toString(memory_id) AS mid FROM loom.memory FINAL WHERE org = {org:String} AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL AND NOT startsWith(memory_key, ?)
 954fbcb6c9cb	SELECT tag, count() AS rows FROM (SELECT arrayJoin(tags) AS tag FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND tombstoned_at IS NULL AN
-955b5c34275a	SELECT source_uri, version, revision, tags, actor, toString(author_kind) AS author_kind, ingested_at, superseded_at IS NOT NULL AS gone, ((source_uri, (?, version)) IN (SELECT source_uri, arrayJoin(if
 9568a0ca0e47	ALTER TABLE loom.conversation_threads DELETE WHERE (org = {org:String} AND user_id = {uid:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 9570613c0b21	SELECT org AS key, sum(upstream_cost_usd) AS total_cost_usd, count() AS total_calls, uniqExact(operation) AS ops_distinct , uniqExact(namespace) AS namespaces_distinct FROM (SELECT raw.ts AS ts, raw.o
 9576cbff5104	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi

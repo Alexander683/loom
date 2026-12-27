@@ -14,9 +14,9 @@ derived again over that span rather than at once. A change of window applies to 
 copy from its own derivation, so a shorter one never makes a copy due or expire later.
 
 A rolling source is mined for decisions only once an admin turns mining on for it
-(`sources.mines`). Before it mines a copy, the sync worker records the copy's revision and
-derivation time (`MINED_KEY`, `record_mined`), and the governance pass stamps each
-decision edge citing that revision once it is due (`decision_due`), so the decision
+(`mining.mines`). Before it mines a copy, the decision mining worker records the copy's
+revision and derivation time (`MINED_KEY`, `record_mined`), and the governance pass stamps
+each decision edge citing that revision once it is due (`decision_due`), so the decision
 cascade has purged the decision, confirmed or not, before the copy's window ends.
 
 The governance pass removes every copy, retired copy and older version that reached its
@@ -97,8 +97,8 @@ DECISIONS_DONE_KEY: Final = "rolling_decisions_done"
 DECISIONS_HELD_KEY: Final = "rolling_decisions_held"
 DECISIONS_AFTER_KEY: Final = "rolling_decisions_after"
 REMOVED_DONE_KEY: Final = "rolling_removed_done"
-# The copy revisions the sync worker mined, a document map: address -> [[first revision,
-# last revision, derived at], ...], oldest first (`record_mined`).
+# The copy revisions the decision mining worker mined, a document map: address -> [[first
+# revision, last revision, derived at], ...], oldest first (`record_mined`).
 MINED_KEY: Final = "rolling_mined"
 # Once every live process keeps no confirmed decision under a provider's terms, when the
 # latest stamping that reads every edge citing the source began (ISO UTC; '' none in the

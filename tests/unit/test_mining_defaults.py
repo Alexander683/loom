@@ -1,11 +1,11 @@
 """A new source's decision mining default: the origin of each kind and declared shape, the
 switch an add or a first assignment stores with none sent (on only for an origin
-`knowledge_mine_decisions_default_origins` lists), the answer's `applied` entry naming the
-setting, the reason stored with the source's mining options, a later assignment with none
-sent keeping the stored switch and one that sends it storing it as an admin's, and the
-mining options an add sends: stored beside the reason once every process mines within
-them, and refused before any probe for a source never mined or a field both sent and
-reset."""
+`knowledge_mine_decisions_default_origins` lists, and never for a rolling source), the
+answer's `applied` entry naming the setting or the rolling reason, the reason stored with
+the source's mining options, a later assignment with none sent keeping the stored switch
+and one that sends it storing it as an admin's, and the mining options an add sends:
+stored beside the reason once every process mines within them, and refused before any
+probe for a source never mined or a field both sent and reset."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.mining_defaults import (
     ORIGIN_LISTED,
     ORIGIN_NOT_LISTED,
+    ROLLING,
     SET_BY_ADMIN,
     Choice,
     choose,
@@ -38,7 +39,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import Settings, settings
 from tests.unit.test_assigned_source import _assign, _refusal
 from tests.unit.test_assigned_source import registry as registry  # the fixture
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import ATTESTED, NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 SETTING = "knowledge_mine_decisions_default_origins"
@@ -80,6 +81,19 @@ def test_a_sent_switch_is_stored_as_sent_and_none_takes_the_origin_s_default() -
     )
     # A source whose documents are never mined takes no default and no reason.
     assert choose("meeting", None, refused=True, listed=("meeting",)) == Choice(False, "")
+
+
+def test_a_rolling_source_defaults_off_even_for_a_listed_origin_and_an_admin_turns_it_on() -> None:
+    listed = ("document",)
+    assert choose("document", None, refused=False, listed=listed, rolling=True) == Choice(
+        False, ROLLING, defaulted=True
+    )
+    assert choose("document", True, refused=False, listed=(), rolling=True) == Choice(
+        True, SET_BY_ADMIN
+    )
+    assert shown_reason(ROLLING, False) == ROLLING
+    assert shown_reason(ROLLING, True) == SET_BY_ADMIN
+    assert stored_reason(json.dumps({"default_reason": ROLLING})) == ROLLING
 
 
 def test_a_default_reason_the_switch_no_longer_has_reads_as_set_by_an_admin() -> None:
@@ -239,14 +253,23 @@ def test_mining_options_for_a_source_never_mined_are_refused_before_any_probe(
     assert fake.probes == [] and fake.rows == {}
 
 
-def test_a_rolling_source_takes_no_default_and_no_reason(
+def test_a_rolling_source_s_add_defaults_off_despite_its_listed_origin_and_says_why(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     written = _controls_written(monkeypatch)
     monkeypatch.setattr(settings, SETTING, "document")
     out = asyncio.run(app.handle_knowledge_source_add(_add()))
-    assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is False
-    assert out.applied == [] and out.mining_origin == "" and written == []
+    row = fake.rows[(ORG, NS, "design-decks")]
+    assert (row.mine_decisions, row.mining_enabled_at) == (False, "")
+    [taken] = out.applied
+    assert (taken.field, taken.requested, taken.served) == ("mine_decisions", None, False)
+    assert (taken.setting, taken.reason) == (None, ROLLING)
+    assert out.mining_origin == "document"
+    [controls] = written
+    assert json.loads(controls.mining_json) == {"default_reason": ROLLING}
+    # A Drive source an org admin attested the terms of is not rolling: its origin decides.
+    attested = app._add_mining(_add(), "gdrive", ATTESTED, mirrored=False)
+    assert attested == (Choice(True, ORIGIN_LISTED, defaulted=True), True)
 
 
 def _assigned_controls(monkeypatch: pytest.MonkeyPatch, registry: Any) -> dict[str, Any]:

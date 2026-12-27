@@ -7,10 +7,12 @@ chat kind's as `chat`, a tracker's as `issue` and any other native kind's as `do
 a source assigned to a worker subject (a mapped, table or push source included) as its
 declared shape names, a mail source's as `email`. A new source mines by default only when
 its origin is one the deployment lists (`knowledge_mine_decisions_default_origins`): the
-origins whose decision quality check passed. A switch sent with the add or the
-assignment is stored as sent, and a source whose documents are never mined takes no
-default. The reason is stored with the source's mining options, so the source card and
-`loom knowledge source inspect` say why the switch holds.
+origins whose decision quality check passed. A rolling source (`rolling.rolling_of`)
+defaults off whatever its origin: its decisions are removed with its window, so turning it
+on is an admin's act. A switch sent with the add or the assignment is stored as sent, and
+a source whose documents are never mined takes no default. The reason is stored with the
+source's mining options, so the source card and `loom knowledge source inspect` say why
+the switch holds.
 """
 
 from __future__ import annotations
@@ -23,11 +25,13 @@ from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.source_controls import mining_options
 from server.knowledge.domain.sources import CHAT_KIND, WORKER_KIND
 
-# Why a source's switch holds: its origin is listed (on) or not (off), or an admin set it.
+# Why a source's switch holds: its origin is listed (on) or not (off), it is rolling (off),
+# or an admin set it.
 ORIGIN_LISTED: Final = "origin_listed"
 ORIGIN_NOT_LISTED: Final = "origin_not_listed"
+ROLLING: Final = "rolling"
 SET_BY_ADMIN: Final = "set_by_admin"
-DEFAULT_REASONS: Final = (ORIGIN_LISTED, ORIGIN_NOT_LISTED, SET_BY_ADMIN)
+DEFAULT_REASONS: Final = (ORIGIN_LISTED, ORIGIN_NOT_LISTED, ROLLING, SET_BY_ADMIN)
 # The key of a source's mining options (`Controls.mining_json`) the reason is stored under.
 REASON_KEY: Final = "default_reason"
 # The setting that lists the origins mined by default, as an answer's `applied` names it.
@@ -62,14 +66,23 @@ class Choice:
     defaulted: bool = False
 
 
-def choose(origin: str, sent: bool | None, *, refused: bool, listed: Collection[str]) -> Choice:
+def choose(
+    origin: str,
+    sent: bool | None,
+    *,
+    refused: bool,
+    listed: Collection[str],
+    rolling: bool = False,
+) -> Choice:
     """The switch a new source of `origin` stores: `sent` as sent, set by an admin; with
-    none sent, off for a source whose documents are never mined (`refused`), and else on
-    exactly when `listed` holds its origin."""
+    none sent, off for a source whose documents are never mined (`refused`), off for a
+    `rolling` source, and else on exactly when `listed` holds its origin."""
     if sent is not None:
         return Choice(sent, SET_BY_ADMIN)
     if refused:
         return Choice(False, "")
+    if rolling:
+        return Choice(False, ROLLING, defaulted=True)
     on = origin in listed
     return Choice(on, ORIGIN_LISTED if on else ORIGIN_NOT_LISTED, defaulted=True)
 
@@ -91,6 +104,6 @@ def shown_reason(reason: str, on: bool) -> str:
     """Why a source's switch holds, from its stored `reason`: a default whose value the
     switch no longer has was changed by an admin since, on a native source, whose switch
     lives apart from the reason."""
-    if (reason == ORIGIN_LISTED and not on) or (reason == ORIGIN_NOT_LISTED and on):
+    if (reason == ORIGIN_LISTED and not on) or (reason in (ORIGIN_NOT_LISTED, ROLLING) and on):
         return SET_BY_ADMIN
     return reason

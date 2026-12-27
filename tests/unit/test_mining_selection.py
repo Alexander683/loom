@@ -24,7 +24,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import sources as app
 from server.knowledge.domain import mining, slack
 from server.knowledge.domain.source_controls import MiningOptions, merge_mining
-from server.knowledge.domain.sources import KnowledgeSource, copy_tag
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, copy_tag
 from tests.unit.test_decision_mining_pass import NS as HOME
 from tests.unit.test_decision_mining_pass import ORG as MINED_ORG
 from tests.unit.test_decision_mining_pass import _known, _World
@@ -320,10 +320,11 @@ def test_mining_options_wait_for_every_process(
 def test_a_source_that_never_mines_takes_no_mining_options(
     fake: _Store, governed: _Governed
 ) -> None:
-    rolling = dataclasses.replace(_native(fake), kind_options={})
-    fake.rows[(ORG, NS, rolling.name)] = rolling
+    # Kept in the namespace's mirror: shown to no reader of the namespace as a whole.
+    mirrored = dataclasses.replace(_native(fake), access=MIRRORED_ACCESS)
+    fake.rows[(ORG, NS, mirrored.name)] = mirrored
     with pytest.raises(BadConfigError):
-        _set(rolling, mining={"daily_budget_usd": 5})
+        _set(mirrored, mining={"daily_budget_usd": 5})
 
 
 def test_an_assigned_source_sets_its_switch_and_options_together(

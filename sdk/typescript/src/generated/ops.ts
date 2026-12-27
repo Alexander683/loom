@@ -15117,6 +15117,8 @@ export interface KnowledgeSourceMiningView {
   quiet_period_default?: boolean;
   /** Why the source's documents are never mined; left out when they may be. */
   not_mined?: string;
+  /** Whether the source keeps its copies for a limited window, with which its mined decisions, confirmed or not, are removed unless an org admin attests the terms; l */
+  rolling?: boolean;
 }
 
 export interface KnowledgeSourceMiningSelected {

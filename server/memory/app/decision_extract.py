@@ -664,11 +664,11 @@ async def extract_document(
     pass is not stopped and it holds the source's lease); each such unit runs whole, held
     in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
     source (`document_reads.rolling_window`) is refused before any chunk read or model
-    call, a dry run too, unless `rolling_ok`: only the sync worker's leg, which records
-    each mined revision so its decisions are purged with the copy's window, mines one. So
-    is a Slack copy whose channel's members were not told that a model reads it
-    (`slack_sources.copy_mining_hold`), unless `notice_checked`: the sync worker's leg left
-    such copies out already."""
+    call, a dry run too, unless `rolling_ok`: only the decision mining worker, which
+    records each mined revision so its decisions are purged with the copy's window, mines
+    one. So is a Slack copy whose channel's members were not told that a model reads it
+    (`slack_sources.copy_mining_hold`), unless `notice_checked`: the decision mining
+    worker left such copies out already."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import document_chunks, ordinary_get, rolling_window
     from server.knowledge.app.slack_sources import copy_mining_hold
@@ -694,7 +694,7 @@ async def extract_document(
             report.error = (
                 f"{source_uri!r} is a copy of the rolling source "
                 f"{str(meta.get('source_name') or '')!r}: a rolling source's copies are mined "
-                "only by the sync worker, which tracks each mined revision's window"
+                "only by the decision mining worker, which tracks each mined revision's window"
             )
             return report
         if not notice_checked and (

@@ -71,6 +71,9 @@ LAST_WAIT_S: Final = 1800  # not a setting: a backfill lag may take hours
 # Why a row waits in state `queued`: its source spent its daily budget, or the budget is 0.
 QUEUED_SPENT: Final = "budget"
 QUEUED_PAUSED: Final = "paused"
+# Why a rolling source's row waits: its copy's decisions would come due at once, so it
+# waits for the copy to be derived again or removed.
+ROLLING_WINDOW: Final = "window"
 # Why a row is skipped by its source's mining options.
 NOT_SELECTED: Final = "not_selected"
 EXCLUDED: Final = "excluded"

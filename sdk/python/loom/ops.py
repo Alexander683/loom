@@ -30136,6 +30136,7 @@ class KnowledgeSourceMiningView(TypedDict, total=False):
     quiet_period_s: NotRequired[int]
     quiet_period_default: NotRequired[bool]
     not_mined: NotRequired[str]
+    rolling: NotRequired[bool]
 
 
 class KnowledgeSourceMiningSelected(TypedDict, total=False):

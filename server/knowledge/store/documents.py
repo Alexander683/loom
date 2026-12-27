@@ -3169,6 +3169,8 @@ class MiningHead(TypedDict):
     source_kind: str
     source_created_at: str
     source_modified_at: str
+    # When a rolling source's copy was derived (ISO UTC).
+    derived_at: str
 
 
 _MINING_META = ", ".join(
@@ -3181,6 +3183,7 @@ _MINING_META = ", ".join(
         "source_kind",
         "source_created_at",
         "source_modified_at",
+        "derived_at",
     )
 )
 

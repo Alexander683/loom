@@ -78988,6 +78988,8 @@ pub struct KnowledgeSourceMiningView {
     pub quiet_period_default: bool,
     #[serde(default = "default_knowledge_source_mining_view_not_mined")]
     pub not_mined: String,
+    #[serde(default = "default_knowledge_source_mining_view_rolling")]
+    pub rolling: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80814,6 +80816,8 @@ pub struct KnowledgeSourceListOutputKnowledgeSourceMiningView {
         default = "default_knowledge_source_list_output_knowledge_source_mining_view_not_mined"
     )]
     pub not_mined: String,
+    #[serde(default = "default_knowledge_source_list_output_knowledge_source_mining_view_rolling")]
+    pub rolling: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177503,6 +177507,9 @@ fn default_knowledge_source_mining_view_quiet_period_default() -> bool {
 fn default_knowledge_source_mining_view_not_mined() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_mining_view_rolling() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_mining() -> Option<KnowledgeSourceMiningView> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -178461,6 +178468,9 @@ fn default_knowledge_source_list_output_knowledge_source_mining_view_quiet_perio
 }
 fn default_knowledge_source_list_output_knowledge_source_mining_view_not_mined() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_list_output_knowledge_source_mining_view_rolling() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_entry_mining(
 ) -> Option<KnowledgeSourceListOutputKnowledgeSourceMiningView> {

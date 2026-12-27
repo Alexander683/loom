@@ -7,7 +7,8 @@ one statement each for the sources of the page that mine; a source whose switch 
 waits for nothing and spends nothing. The counts are read once every live process runs the
 decision mining worker (DECISION_MINING_MIGRATION), before which an older process mines in
 its sync pass and none of them is kept. A source whose documents are never mined is served
-why, and nothing else.
+why, and nothing else; a rolling source says so (`rolling`), since its decisions are
+removed with its window.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceMiningView,
 )
 from server.knowledge.app.mining_budget import utc_day
-from server.knowledge.domain import mining, mining_defaults
+from server.knowledge.domain import mining, mining_defaults, rolling
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.source_controls import MiningOptions, quiet_period_s
 from server.knowledge.domain.sources import KnowledgeSource
@@ -95,6 +96,7 @@ async def views(
             discovering=sid in starting,
             quiet_period_s=quiet_period_s(raw, settings.knowledge_mining_quiet_period_seconds),
             quiet_period_default=options.quiet_period_s is None,
+            rolling=rolling.rolling_of(src) is not None,
         )
     return out
 

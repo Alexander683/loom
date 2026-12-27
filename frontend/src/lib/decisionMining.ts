@@ -14,8 +14,8 @@ export interface MiningView {
   mine_decisions: boolean;
   /** What the source's documents are mined as: meeting, chat, email, issue or document. */
   origin: string;
-  /** origin_listed, origin_not_listed, set_by_admin, or "" for a source stored before the
-   *  reason was kept. */
+  /** origin_listed, origin_not_listed, rolling, set_by_admin, or "" for a source stored
+   *  before the reason was kept. */
   default_reason: string;
   select: { field: string; values: MiningValue[] }[];
   exclude: { facet: string; values: string[] }[];
@@ -34,6 +34,9 @@ export interface MiningView {
   quiet_period_default: boolean;
   /** Why the source's documents are never mined; absent when they may be. */
   not_mined?: string;
+  /** The source keeps its copies for a limited window, and its decisions go with them
+   *  unless an org admin attests the terms; absent when it does not. */
+  rolling?: boolean;
 }
 
 /** The options a namespace admin sets: a field sent replaces the stored one, and one named
@@ -49,8 +52,15 @@ const REASONS: Readonly<Record<string, (origin: string) => string>> = {
   origin_listed: (origin) => `On by default: ${origin} sources pass the decision quality check.`,
   origin_not_listed: (origin) =>
     `Off by default: ${origin} sources are not mined until their decision quality check passes.`,
+  rolling: () =>
+    "Off by default: this source keeps copies for a limited window, and decisions mined from it are removed with them.",
   set_by_admin: () => "Set by an admin.",
 };
+
+/** What turning mining on for a rolling source asks first. */
+export const ROLLING_MINING_WARNING =
+  "Decisions from this source are deleted when its window ends, confirmed or not, unless an org admin attests the terms.";
+export const ROLLING_MINING_QUESTION = "Turn on decision mining?";
 
 export const MINING_DISCOVERING =
   "Starting: finding the source's documents. Mining starts once all are found, newest first.";
@@ -174,6 +184,9 @@ export function miningChoiceBody(choice: MiningChoice): { mine_decisions?: boole
 export function miningAppliedLine(answer: { applied?: AppliedOption[] | null; mining_origin?: string }): string {
   const taken = (answer.applied ?? []).find((a) => a.field === "mine_decisions");
   if (!taken) return "";
+  if (taken.reason === "rolling") {
+    return "Decision mining: off by default for a source that keeps copies for a limited window";
+  }
   const origin = answer.mining_origin || "these";
   return taken.served === true
     ? `Decision mining: on by default for ${origin} sources, whose decision quality check passed`

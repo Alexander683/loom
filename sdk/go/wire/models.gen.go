@@ -15121,6 +15121,7 @@ type KnowledgeSourceMiningView struct {
 	QuietPeriodS       *int64                           `json:"quiet_period_s,omitempty"`
 	QuietPeriodDefault *bool                            `json:"quiet_period_default,omitempty"`
 	NotMined           *string                          `json:"not_mined,omitempty"`
+	Rolling            *bool                            `json:"rolling,omitempty"`
 }
 
 // KnowledgeSourceMissingScope is a model used by Loom operations.

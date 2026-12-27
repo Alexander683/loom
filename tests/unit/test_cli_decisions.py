@@ -407,16 +407,16 @@ def test_extract_refuses_a_copy_of_a_rolling_source(
 ) -> None:
     """Fails when `loom decisions extract` mines a copy of a rolling source in a dry run,
     with --apply or into a repository: it records no revision the window can track, so a
-    decision would outlive the copy; only the sync worker mines one. A copy written before
-    the stamp existed is a Drive copy of a default source, refused the same. Nothing is
-    read past the document's head."""
+    decision would outlive the copy; only the decision mining worker mines one. A copy
+    written before the stamp existed is a Drive copy of a default source, refused the same.
+    Nothing is read past the document's head."""
     from server.knowledge.domain.sources import KnowledgeSource
 
     plans = KnowledgeSource(ORG, "docs", "plans", "gdrive", "id-plans")
     code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, *extra, source=plans)
     assert code == 1 and chunk_reads == []
     assert "copy of the rolling source 'plans'" in err
-    assert "mined only by the sync worker" in err
+    assert "mined only by the decision mining worker" in err
 
 
 SLACK_COPY = "slack://T0ACME01/C0DESIGN1/1765700000.000100"

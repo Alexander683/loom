@@ -3,6 +3,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { type KnowledgeSourceUpdateChanges, updateKnowledgeSource } from "../../api/knowledgeSources";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { Alert, SectionHeading } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import {
@@ -15,6 +16,8 @@ import {
   miningSelection,
   type MiningOptionsChange,
   type MiningView,
+  ROLLING_MINING_QUESTION,
+  ROLLING_MINING_WARNING,
 } from "../../lib/decisionMining";
 import { humanizeError } from "../../lib/errorWords";
 import {
@@ -83,6 +86,7 @@ type Field = "switch" | "budget" | "quiet";
  * nothing else. A server a release behind that names a field in `ignored_args` stored
  * nothing of it, which is shown as not applied. A switch change that rewrote a chat
  * source's notice shows the notice to post again, with the channels left waiting for it.
+ * Turning a rolling source on asks first, since its decisions go with its window.
  */
 export function DecisionMining({
   org,
@@ -188,6 +192,21 @@ function MiningBlock({
     }
   };
   const setOptions = (field: Field, mining: MiningOptionsChange) => send(field, { mining }, ["mining"]);
+  const setSwitch = async (on: boolean) => {
+    if (
+      on &&
+      view.rolling === true &&
+      !(await confirmAction({
+        title: ROLLING_MINING_QUESTION,
+        message: ROLLING_MINING_WARNING,
+        confirmLabel: "Turn on",
+        cancelLabel: "Cancel",
+      }))
+    ) {
+      return;
+    }
+    await send("switch", { mine_decisions: on }, ["mine_decisions"]);
+  };
 
   const on = held ?? view.mine_decisions === true;
   const reason = miningReason(view);
@@ -202,7 +221,7 @@ function MiningBlock({
             label={MINE_DECISIONS_LABEL}
             checked={on}
             disabled={busy !== null}
-            onCheckedChange={(checked) => void send("switch", { mine_decisions: checked === true }, ["mine_decisions"])}
+            onCheckedChange={(checked) => void setSwitch(checked === true)}
             aria-describedby={`${id}switch-help`}
           />
           <p id={`${id}switch-help`} className="mt-1 text-xs text-text-muted">

@@ -2408,8 +2408,9 @@ class KnowledgeSourceSync(BaseModel):
     # documents wait: not_searchable (their chunks are not searchable yet),
     # pending_notice or no_entry (a chat channel's members were not told that a model
     # reads it), over_cap, switched_off, switch_unread, no_model or held; or why documents
-    # are queued: budget (the source's daily mining budget is spent) or paused (it is 0).
-    # '' when none.
+    # are queued: budget (the source's daily mining budget is spent) or paused (it is 0);
+    # or window (a rolling source's copy whose decisions would come due at once waits to be
+    # derived again). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -3927,7 +3928,8 @@ class KnowledgeSourceMiningView(BaseModel):
     # What its documents are mined as: meeting, chat, email, issue or document.
     origin: str = ""
     # Why the switch holds: origin_listed (on by default for its origin), origin_not_listed
-    # (off by default), set_by_admin, or '' for a source added before the reason was kept.
+    # (off by default), rolling (off by default: its decisions are removed with its
+    # window), set_by_admin, or '' for a source added before the reason was kept.
     default_reason: str = ""
     # The containers mined, by field; [] mines every one.
     select: list[KnowledgeSourceMiningSelected] = Field(default_factory=list)
@@ -3955,6 +3957,13 @@ class KnowledgeSourceMiningView(BaseModel):
         default="",
         exclude_if=lambda value: not value,
         description="Why the source's documents are never mined; left out when they may be.",
+    )
+    rolling: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description="Whether the source keeps its copies for a limited window, with which "
+        "its mined decisions, confirmed or not, are removed unless an org admin attests the "
+        "terms; left out when it does not.",
     )
 
 

@@ -28,6 +28,7 @@ from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     copy_tag,
+    turn_lease_name,
 )
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import source_controls as controls_store
@@ -52,6 +53,7 @@ _META = (
     "source_kind",
     "source_created_at",
     "source_modified_at",
+    "derived_at",
 )
 
 
@@ -190,6 +192,9 @@ class _World:
         self.over_cap: set[tuple[str, str]] = set()
         self.answer: Any = None  # a report, a callable making one, or an exception
         self.mined: list[tuple[str, str, Any]] = []
+        # Each run's `rolling_ok`, and every lease taken, by name.
+        self.rolling_ok: list[bool] = []
+        self.leased: list[str] = []
         self.scans: list[dict[str, Any]] = []
         self.pages: list[tuple[str, str]] = []
         self.cost_rows: list[dict[str, Any]] = []
@@ -298,6 +303,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def lease(name: str, **_: Any) -> AsyncIterator[Any]:
         if name in w.busy:
             raise leases.LeaseBusy(name)
+        w.leased.append(name)
         yield SimpleNamespace(held=True)
 
     class _Cursor:
@@ -364,6 +370,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def extract(org: str, ns: str, uri: str, **kw: Any) -> ExtractReport:
         assert kw["notice_checked"] and kw["may_write"]() and not kw["dry_run"]
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
+        w.rolling_ok.append(kw["rolling_ok"])
         w.running += 1
         w.most = max(w.most, w.running)
         try:
@@ -623,6 +630,99 @@ def test_a_document_is_mined_as_the_source_s_work(world: _World) -> None:
     assert (row.state, row.mined_revision, row.tries) == ("mined", "r1", 0)
     assert row.mined_at is not None and row.spent_usd >= 0
     assert (result.mined, result.failed) == (1, 0)
+
+
+# --- Rolling sources ---
+
+TURN_LEASE = turn_lease_name(ORG, NS, "decks")
+
+
+def _rolling(world: _World) -> None:
+    """The world's source as a rolling one (28 days) an admin turned mining on for, whose
+    clock started 30 days ago."""
+    world.sources = [_drive(kind_options={"rolling_days": 28}, mining_enabled_at=NOW.isoformat())]
+    since = (NOW - timedelta(days=30)).replace(microsecond=0).isoformat()
+    world.states["decks"] = {"state_value": "v", "detail": json.dumps({"rolling_since": since})}
+
+
+def _mined_ranges(world: _World) -> dict[str, Any]:
+    return dict(json.loads(world.states["decks"]["detail"]).get("rolling_mined") or {})
+
+
+def test_a_rolling_copy_is_mined_under_the_turn_lease_once_its_revision_is_recorded(
+    world: _World,
+) -> None:
+    """Fails when a rolling source's copy is mined without its turn lease, before its
+    revision and derivation time are in the sync state's mined ranges (which the sweep
+    stamps its decisions by), or with the extractor's rolling refusal on."""
+    _rolling(world)
+    _known(world)
+    derived = (NOW - timedelta(days=1)).replace(microsecond=0)
+    world.write("u1", derived_at=derived.isoformat())
+    recorded: list[bool] = []
+
+    def answer(uri: str) -> ExtractReport:
+        recorded.append(uri in _mined_ranges(world))
+        return ExtractReport(uri, False)
+
+    world.answer = answer
+    world.leased.clear()
+    world.run()
+    assert world.uris_mined() == ["u1"] and recorded == [True] and world.rolling_ok == [True]
+    assert TURN_LEASE in world.leased
+    revision = world.docs[(NS, "u1")]["revision"]
+    assert _mined_ranges(world) == {"u1": [[revision, revision, derived.isoformat()]]}
+    assert json.loads(world.states["decks"]["detail"])["rolling_since"]
+    assert world.table.of("u1").state == "mined"
+
+
+def test_a_rolling_copy_whose_decisions_would_come_due_at_once_waits_to_be_derived_again(
+    world: _World,
+) -> None:
+    """Fails when a copy whose decisions the sweep would stamp at once is mined (one
+    derived 26 days ago, and one with no derivation time, counted from the clock's start),
+    is settled for good, so that its copy derived again at the same revision is never
+    mined, or records a range."""
+    _rolling(world)
+    _known(world)
+    world.write("old", derived_at=(NOW - timedelta(days=26)).isoformat())
+    world.write("legacy")
+    result = world.run()
+    assert world.mined == [] and result.waiting == 2 and _mined_ranges(world) == {}
+    for uri in ("old", "legacy"):
+        row = world.table.of(uri)
+        assert (row.state, row.reason, row.tries) == ("waiting", mining.ROLLING_WINDOW, 0)
+    # Derived again at the same revision: mined once its wait is over.
+    world.write("old", derived_at=NOW.isoformat())
+    row = world.table.of("old")
+    world.table.rows[(ORG, DECKS, NS, "old")] = dataclasses.replace(row, ripe_at=NOW)
+    world.run()
+    assert world.uris_mined() == ["old"] and list(_mined_ranges(world)) == ["old"]
+
+
+def test_a_rolling_source_whose_turn_lease_is_busy_is_left_to_a_later_pass(
+    world: _World,
+) -> None:
+    _rolling(world)
+    _known(world)
+    world.write("u1", derived_at=NOW.isoformat())
+    world.busy.add(TURN_LEASE)
+    world.run()
+    assert world.mined == [] and world.table.of("u1").state == "pending"
+    world.busy.clear()
+    world.run()
+    assert world.uris_mined() == ["u1"]
+
+
+def test_a_source_that_is_not_rolling_takes_no_turn_lease_and_records_no_range(
+    world: _World,
+) -> None:
+    _known(world)
+    world.write("u1", derived_at=NOW.isoformat())
+    world.leased.clear()
+    world.run()
+    assert world.uris_mined() == ["u1"] and world.rolling_ok == [False]
+    assert TURN_LEASE not in world.leased and "decks" not in world.states
 
 
 def test_a_document_not_searchable_yet_waits_with_no_try_and_backs_off(world: _World) -> None:

@@ -5469,9 +5469,9 @@ def _add_mining(
     """The switch a new shared source of `kind` with its parsed kind `options` stores
     (`mining_defaults.choose`), and whether the source mines, as a Slack add's notice names
     it and its first sync state records it: the switch as sent, else the default for its
-    origin, and off with no default for a source whose documents are never mined, one kept
-    in the mirror (`mirrored`). Before any probe, a source never mined refuses mining
-    options (BAD_CONFIG)."""
+    origin, off for a rolling source, and off with no default for a source whose documents
+    are never mined, one kept in the mirror (`mirrored`). Before any probe, a source never
+    mined refuses mining options (BAD_CONFIG)."""
     why = mining.NOT_SHOWN_TO_ALL if mirrored else ""
     if why and input.mining is not None:
         raise BadConfigError(why, reason="mine_decisions")
@@ -5480,15 +5480,26 @@ def _add_mining(
         input.mine_decisions,
         refused=bool(why),
         listed=settings.knowledge_mine_decisions_default_origin_set(),
+        rolling=rolling.window_of(kind, options) is not None,
     )
     return choice, choice.on and not why
 
 
 def _mining_applied(choice: mining_defaults.Choice) -> list[Applied]:
     """An answer's `applied` for the switch a new source took: its default, when the call
-    sent none and the server chose it."""
+    sent none and the server chose it; a rolling source's names no setting, which did not
+    decide it."""
     if not choice.defaulted:
         return []
+    if choice.reason == mining_defaults.ROLLING:
+        return [
+            Applied(
+                field="mine_decisions",
+                requested=None,
+                served=False,
+                reason=mining_defaults.ROLLING,
+            )
+        ]
     return [
         Applied(
             field="mine_decisions",

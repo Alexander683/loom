@@ -34,17 +34,27 @@ queued, and the next UTC day's passes choose the queued rows with the pending on
 said first: nothing is dropped. The cap and the org's holds are checked first, and leave
 the rows waiting as before. Each pass publishes how many sources have a document queued
 for a spent budget longer than `knowledge_mining_queue_alert_days`.
+
+Rolling sources. A rolling source (`rolling.rolling_of`) is mined under its turn lease
+too, which its sync turns and the governance pass's sweep hold, so no turn derives a copy
+again and no sweep rewrites the mined ranges while it mines. Before a copy is mined its
+revision and derivation time are recorded in the source's sync state
+(`rolling.MINED_KEY`), and the sweep stamps the decisions citing that revision when it
+comes due (`rolling.decision_due`), confirmed or not, before the copy's window ends. A
+copy whose decisions would come due at once waits (`window`) until a turn derives it
+again or the sweep removes it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import itertools
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -52,22 +62,24 @@ from typing import TYPE_CHECKING, Any
 from server.code.app.anchor_reads import Cursor
 from server.core import instances, leases, org_registry, source_context
 from server.core.ch import sequential_reads
-from server.core.datetimes import as_aware_utc, utc_now
-from server.core.errors import LLMDisabledError
+from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
+from server.core.errors import LLMDisabledError, OverloadedError
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
 from server.knowledge.app.mining_budget import TurnBudget, open_budgets
 from server.knowledge.app.source_sync import SourceTally, as_source
-from server.knowledge.domain import failures, mining
+from server.knowledge.domain import failures, mining, rolling
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.sources import (
     CHAT_KIND,
     SYNC_WORKER_ACTOR,
+    TURN_LEASE_TTL_S,
     KnowledgeSource,
     copy_tag,
     is_assigned,
     json_object,
     served,
+    turn_lease_name,
 )
 from server.knowledge.store import decision_mining as store
 from server.knowledge.store import discussion_turns, document_facets, documents, mining_spend
@@ -128,6 +140,11 @@ class Mining:
     @property
     def sid(self) -> str:
         return self.src.source_id
+
+    @property
+    def window(self) -> rolling.Rolling | None:
+        """The source's rolling window; None for a source that is not rolling."""
+        return rolling.rolling_of(self.src)
 
     @property
     def budget_usd(self) -> float:
@@ -431,8 +448,8 @@ async def _backfill(m: Mining, after: str, homes: _Homes, result: MiningPassResu
 async def _import_mined(m: Mining) -> None:
     """Record as mined each revision a native source's sync state records as mined
     (`mined`, address -> revision), for each document with no row yet, then clear that
-    map and the failed tries beside it under the namespace's sources lease: the one write
-    of the worker that takes it."""
+    map and the failed tries beside it under the namespace's sources lease, which a
+    rolling copy's mined range also takes (`_rolling_ready`)."""
     from server.knowledge.app import sources as source_ops  # it imports the sync
 
     src = m.src
@@ -711,26 +728,33 @@ async def _mine_source(
     clock: PassClock,
     result: MiningPassResult,
 ) -> None:
-    """Mine one source's chosen rows in order under its lease, as the source's work
-    (`as_source`: its tenant's model calls, the sync's writer actor, which wrote the
-    decisions mined before); a busy lease leaves them to the process that holds it, and
-    the rows a stop leaves are chosen again. A spent budget queues the source's ripe rows
-    (`_queue`)."""
+    """Mine one source's chosen rows in order under its lease, and a rolling source's
+    under its turn lease too (`_rolling_turn`), as the source's work (`as_source`: its
+    tenant's model calls, the sync's writer actor, which wrote the decisions mined
+    before); a busy lease leaves them to the process that holds it, and the rows a stop
+    leaves are chosen again. A spent budget queues the source's ripe rows (`_queue`)."""
     src = turn.m.src
     if _HELD.left((src.org, src.namespace)) > 0:
         await _wait_all(src.org, rows, "held", result)
         return
     try:
-        async with leases.cluster_lease(
-            lease_name(src.org, src.source_id), ttl_s=MINING_LEASE_TTL_S
-        ) as lease:
+        async with (
+            leases.cluster_lease(
+                lease_name(src.org, src.source_id), ttl_s=MINING_LEASE_TTL_S
+            ) as lease,
+            _rolling_turn(turn.m) as turn_lease,
+        ):
             with (
                 as_source(src, WORKER),
                 source_context.for_source(src.source_id, operation=f"worker.{WORKER}"),
             ):
+                if turn_lease is not None:
+                    # A turn may have derived a copy again before the lease was taken.
+                    heads = {**heads, **await _heads(src.org, rows)}
 
                 def may_write() -> bool:
-                    return lease.held and not pass_context.stop_requested()
+                    held = lease.held and (turn_lease is None or turn_lease.held)
+                    return held and not pass_context.stop_requested()
 
                 for n, row in enumerate(rows):
                     if result.stop or not clock.time_for_one():
@@ -770,12 +794,21 @@ async def _mine_row(
     revision = mining.mined_revision(head)
     if (why := await _not_now(turn, row, head, revision, result)) is not None:
         return why
+    window = turn.m.window
+    if window is not None and (why := await _rolling_ready(src, window, head)):
+        if why != mining.ROLLING_WINDOW:
+            return why
+        result.waiting += 1
+        await _settle(org, row, _waited(row, revision, why))
+        return ""
     pass_context.check_stop()
     read_s = clock.read_deadline - time.monotonic()
     spend = _Spend()
     try:
         report = await asyncio.create_task(
-            _mine_one(src, row.source_uri, clock.read_deadline, may_write, spend)
+            _mine_one(
+                src, row.source_uri, clock.read_deadline, may_write, spend, window is not None
+            )
         )
     except LLMDisabledError:
         await _record(turn.budget, spend, None)
@@ -876,6 +909,69 @@ async def _not_now(
 _HOLD_REASONS = {"notice": "pending_notice", "no_entry": "no_entry"}
 
 
+@contextlib.asynccontextmanager
+async def _rolling_turn(m: Mining) -> AsyncIterator[leases.Lease | None]:
+    """A rolling source's turn lease (LeaseBusy while a turn or a sweep holds it), which
+    its sync turns and the governance pass's sweep hold: while the worker holds it no turn
+    derives a copy again, so the revision recorded for a copy is the one its decisions
+    cite, and no sweep rewrites the mined ranges from an older read. None for any other
+    source."""
+    src = m.src
+    if m.window is None:
+        yield None
+        return
+    async with leases.cluster_lease(
+        turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
+    ) as lease:
+        yield lease
+
+
+async def _rolling_ready(src: KnowledgeSource, window: rolling.Rolling, head: MiningHead) -> str:
+    """'' once the copy `head` of the rolling source `src` may be mined, its revision
+    recorded with its derivation time (`rolling.record_mined`) in the source's sync state,
+    read again under the namespace's sources lease as every write of it is: the sweep then
+    stamps the decisions mined from it by that range, before the copy's window ends.
+    `mining.ROLLING_WINDOW` for a copy whose decisions would come due at once
+    (`rolling.decision_due` of its `rolling.mined_at`, from the clock's start), which waits
+    for a turn to derive it again or for the sweep to remove it; '-' when the source is
+    gone or its sources lease is busy, which leaves its rows to a later pass."""
+    from server.knowledge.app import sources as source_ops  # it imports the sync
+
+    uri = head["source_uri"]
+    try:
+        async with source_ops.sources_lease(src.org, src.namespace):
+            with sequential_reads():
+                if await source_ops.current_native_source(src) is None:
+                    return "-"
+                states = await source_store.read_states(
+                    src.org, src.namespace, {src.name: src.source_id}, maps=True
+                )
+            current = states.get(src.name) or {}
+            detail = json_object(current.get("detail", ""))
+            since = parse_iso_aware(detail.get(rolling.SINCE_KEY))
+            at = rolling.mined_at(parse_iso_aware(head["derived_at"]), since)
+            if at is None or rolling.decision_due(at, window) <= utc_now():
+                return mining.ROLLING_WINDOW
+            stored = detail.get(rolling.MINED_KEY)
+            mined = dict(stored) if isinstance(stored, dict) else {}
+            ranges = rolling.mined_ranges(mined.get(uri))
+            more = rolling.record_mined(ranges, head["revision"], at)
+            if more == ranges:
+                return ""
+            detail[rolling.MINED_KEY] = mined | {uri: rolling.stored_ranges(more)}
+            await source_store.write_state(
+                src.org,
+                src.namespace,
+                src.name,
+                source_id=src.source_id,
+                state_value=current.get("state_value", ""),
+                detail=detail,
+            )
+    except OverloadedError:
+        return "-"
+    return ""
+
+
 def counts_as_try(report: ExtractReport) -> bool:
     """Whether the run failed in a way a later run may not: it could not run, a window
     or a retire step was refused or lost, or a write was refused for a reason of the
@@ -928,10 +1024,12 @@ async def _mine_one(
     read_deadline: float,
     may_write: Callable[[], bool],
     spend: _Spend,
+    rolling_ok: bool = False,
 ) -> ExtractReport:
     """`extract_document` on one document, its spend billed to the source's namespace,
-    which the cap reads, and kept in `spend`, whether the run ends or raises. Run as its
-    own task, so the cost accumulator it binds leaves the pass's own as it was. Once its
+    which the cap reads, and kept in `spend`, whether the run ends or raises; `rolling_ok`
+    for a rolling source's copy, whose revision `_rolling_ready` recorded. Run as its own
+    task, so the cost accumulator it binds leaves the pass's own as it was. Once its
     writes finished, the decisions it recorded from a held document that quote a person a
     speaker erasure keeps out go (`speaker_saga.after_mined`): memory is not held."""
     from server.core.background import TaskSet
@@ -953,6 +1051,7 @@ async def _mine_one(
             writes=writes,
             # `_mine_row` left out the documents the channels' notices hold back.
             notice_checked=True,
+            rolling_ok=rolling_ok,
         )
     finally:
         try:
