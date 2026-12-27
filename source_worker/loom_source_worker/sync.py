@@ -1465,7 +1465,7 @@ class _Turn(_Paced):
             self._mailbox_evidence = await self._mailboxes(reader)
             if self._mail_terms and isinstance(reader, ReadsMailboxMembers):
                 self._members = reader.mailbox_members()
-                self._members_read_at = datetime.now(UTC).isoformat()
+                self._members_read_at = _utc_now().isoformat()
         return await self._sync(reader)
 
     async def _mailboxes(self, reader: SourceReader) -> list[dict[str, Any]] | None:

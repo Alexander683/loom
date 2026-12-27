@@ -1565,6 +1565,10 @@ def is_assigned(src: KnowledgeSource) -> bool:
     )
 
 
+# The `AccessRefused` reason of a list past the deployment's entry cap.
+TOO_MANY_ENTRIES: Final = "too_many_entries"
+
+
 class AccessRefused(ValueError):
     """A write's access list does not fit its source, for `reason`: `absent` (a mirrored
     source's write with no list), `too_many_entries` and `checked_at` (a list it cannot
@@ -2775,6 +2779,7 @@ __all__ = [
     "SYNC_WORKER_ACTOR",
     "TERMS_ATTESTATION_MIGRATION",
     "TIER_MIGRATION",
+    "TOO_MANY_ENTRIES",
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
