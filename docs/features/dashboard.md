@@ -2937,11 +2937,20 @@ the tooltip says whether it was created or last changed then), linking to its pa
 source in a new tab when it has an https link, else to the document in the Library (in
 place for the header's namespace, otherwise loading the Library on the namespace it was read
 in), a help citation found in the build's
-docs linking its section on the docs site, and any citation not found reading "not
-confirmed" with why, linking nowhere, and a label for the answer's
+docs linking its section on the docs site, a decision found in Loom reading as the line the
+server builds for it (where it came from, who said it and when, who decided it and who owns
+it, with "(unconfirmed)" after a person no one confirmed), linking to its quote at its source
+in a new tab when it has an https link, else opening in the drawer, and any citation not
+found reading "not confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. An answer that wrapped up before a hard budget says
-so next, "I stopped early; not checked: Searching memories." or, when no call was refused,
+such as a greeting or an abstention. An answer that cites two or more versions of one
+decision lists them after its sources under **Change history**, one line per version in
+the order they were said, each led by the number of the source row it rests on ("2.
+Version 1, superseded: …"); with two or more decisions, each list is named by the source
+its first version was said in. The chat app shows the same lines after its own numbers
+([sources and support lines](../architecture/chat-app.md#sources-and-support-lines)). An
+answer that wrapped up before a hard budget says so next, "I stopped early; not checked:
+Searching memories." or, when no call was refused,
 "I stopped early." ([wrap-up](../architecture/assistant.md#wrap-up)). An abstention lists,
 before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and

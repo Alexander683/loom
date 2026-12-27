@@ -110,6 +110,7 @@ async function answer(text: string, set?: SetRead) {
       NO_SCOPE,
       null,
       set ?? readHome(c.namespace),
+      [],
     );
     c.end();
   });
@@ -814,6 +815,7 @@ describe("the search's answer card", () => {
         NO_SCOPE,
         null,
         readHome(c.namespace),
+        [],
       );
       c.end();
     });
@@ -843,6 +845,7 @@ describe("the search's answer card", () => {
         NO_SCOPE,
         null,
         readHome(c.namespace),
+        [],
       );
       c.end();
     });
@@ -872,6 +875,7 @@ describe("the search's answer card", () => {
         NO_SCOPE,
         null,
         readHome(c.namespace),
+        [],
       );
     });
     // The check holds the answer's slot until its stream ends: no rows, so no link yet.
@@ -904,6 +908,7 @@ describe("the search's answer card", () => {
         null,
         // Nor does it say what it read of a set.
         { read: null, unread: 0 },
+        [],
       );
     });
     const text = screen.getByTestId("search-answer-text");

@@ -526,6 +526,7 @@ export function AssistantChat({
                             numbers={numbers}
                             idPrefix={rowPrefix}
                             namespace={namespace}
+                            history={t.decisionHistory}
                           />
                         )}
                         {/* What the answer's namespace set left unread, never named. */}
