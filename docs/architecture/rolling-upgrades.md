@@ -23103,9 +23103,9 @@ in ClickHouse as before.
      N-1 runs on N's schema with the constraint and meets it only on a deployment whose
      rows sit under a namespace `_org` of their own, which `loom doctor` names before the
      upgrade so that they move first (rule 943): a read N-1 serves from such a namespace
-     files its receipts in an insert the constraint refuses. ClickHouse checks a constraint on an
-     insert only, so the rows already stored, merges, and the erasure and retention
-     deletes of both builds run as before. A rollback keeps the constraint.
+     files its receipts in an insert the constraint refuses. ClickHouse checks a
+     constraint on an insert only, so the rows already stored, merges, and the erasure
+     and retention deletes of both builds run as before. A rollback keeps the constraint.
      `tests/unit/test_read_receipts.py`, `tests/unit/test_answer_feedback_schema.py` and
      `tests/unit/test_mirror_names_refused.py` check N's side; the mixed-version gate does
      not check this rule.
