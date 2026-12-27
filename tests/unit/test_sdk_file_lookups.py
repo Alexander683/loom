@@ -118,6 +118,11 @@ def test_lookup_can_be_direct_or_delegated_per_component():
         (_HELP,),
         query="Where does Archive.read_field choose between a property and mapping access?",
     )
+    _check(
+        (_HELP,),
+        query="Where does Archive.read_field fall back to an attribute if a mapping key is missing?",
+    )
+    _check((_HELP,), query=_PATH.replace("decide when to fall back", "determine the order"))
     _check((), source=_DIRECT)
 
 
@@ -125,6 +130,10 @@ def test_lookup_can_be_direct_or_delegated_per_component():
     "query",
     [
         _PATH.replace("Archive", "Panel"),
+        _PATH.replace("decide when to fall back", "first open a database connection"),
+        "Where does Archive.read_field first log a missing item or attribute?",
+        "Where does Archive.read_field fall back to mapping access when an attribute is missing?",
+        "Where does Archive.read_field pick the attribute first and fall back to an item?",
         _PATH.replace("Archive.read_field", "Archive.read_field and Other.read_field"),
         _PATH.replace("dictionary entry", "timestamp"),
         _PATH.replace("attribute", "function"),

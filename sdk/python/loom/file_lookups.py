@@ -20,9 +20,18 @@ _UNSUPPORTED = re.compile(
     r"unless|override|definition|defines?|also|then|instead|implementation|caller|callee)\b",
     re.I,
 )
-_ORDER = re.compile(
-    r"\b(?:first|order|priority|precedence|fallback|fall(?:s)? back|choose[sd]? between)\b"
+_KEY = (
+    r"(?:an? |the )?(?:mapping|dictionary|dict|item|subscription)(?: key| entry| access| lookup)?"
 )
+_ATTR = r"(?:an? |the )?(?:property|attribute)(?: access| lookup)?"
+_OPTIONS = rf"(?:{_ATTR} (?:or|and) {_KEY}|{_KEY} (?:or|and) {_ATTR})"
+_CHOICE = re.compile(
+    rf"(?:choose|decide|pick) between {_OPTIONS}|"
+    rf"(?:choose|decide|determine|check) (?:whether to (?:try|read|use) {_OPTIONS} first|"
+    r"(?:one|what) to (?:try|read|use) first|(?:the )?(?:order|precedence|priority)(?: of "
+    rf"{_OPTIONS})?|when to fall back)"
+)
+_FALLBACK = re.compile(rf"fall back to {_ATTR} (?:when|if) {_KEY} (?:fails|is missing|is absent)")
 _BUILTINS = {
     "getattr",
     "hasattr",
@@ -34,6 +43,17 @@ _BUILTINS = {
 }
 
 
+def _precedence(action: str, name: str) -> bool:
+    # A reported failure or the word "first" alone does not identify a lookup.
+    match = re.fullmatch(r"where does (?:it|#) (.+)", action.replace(name, "#").lower())
+    if not match:
+        return False
+    if _FALLBACK.fullmatch(match[1]):
+        return True
+    choice, _, other = match[1].partition(" and when to ")
+    return bool(_CHOICE.fullmatch(choice)) and other in ("", "fall back")
+
+
 def lookup_request(catalog: FileCatalog, query: str) -> tuple[Link, bool] | None:
     if not catalog._links or not (1 <= len(query) <= 256):
         return None
@@ -41,31 +61,15 @@ def lookup_request(catalog: FileCatalog, query: str) -> tuple[Link, bool] | None
     loc = location_request(re.sub(r"\bwhich to\b", "one to", query, flags=re.I))
     if (
         not loc
-        or not loc.action.lower().startswith(("where ", "which check ", "what check "))
         or _EXCLUSION.search(query)
         or _UNSUPPORTED.search(query)
-        or re.search(
-            r"\b(?:write|writes|delete|deletes|cache|caches|serializes|sets|assigns|stores|saves|logs|mutates|updates|rejects)\b",
-            loc.action,
-            re.I,
-        )
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)
         or not re.fullmatch(r"[a-zA-Z_. ,?'-]+", query)
-        or not _ORDER.search(loc.action.lower())
-        or re.search(
-            r"(?<!or )\b(?:property|attribute|mapping|item|dictionary|dict) first\b", query, re.I
-        )
-        or re.search(
-            r"\b(?:and|or) (?:also |then )?(?:show|find|return|write|log|"
-            r"explain|read|set|save|list|call|check)\b",
-            loc.action,
-            re.I,
-        )
     ):
         return None
     names = _ordered_anchors(query)
-    if len(names) != 1 or names[0].count(".") != 1:
+    if len(names) != 1 or names[0].count(".") != 1 or not _precedence(loc.action, names[0]):
         return None
     words = set(re.findall(r"[a-z]+", query.replace(names[0], "").lower()))
     if not (
