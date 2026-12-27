@@ -23198,7 +23198,7 @@ in ClickHouse as before.
      term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
      not show; the mixed-version gate does not check this rule.
 
-947. **Under the Postgres authority the record versions a write, a retirement, the first
+948. **Under the Postgres authority the record versions a write, a retirement, the first
      boot's copy and `loom reconcile` publish carry their label columns, and the record
      reads judge a record whose head stands by its writer's row** (no migration; a
      `record.publish` payload entry added). N's record write reads its writer's memory row
