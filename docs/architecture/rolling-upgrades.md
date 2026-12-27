@@ -23135,8 +23135,8 @@ in ClickHouse as before.
      rows hold in the source, writing none as the caller's content
      (`snapshot_restore_across`).
 
-944. **The tables that refuse a reserved name refuse `_org`**
-     (`471_reserved_names_org_layer.sql`): N replaces the CHECK constraint
+945. **The tables that refuse a reserved name refuse `_org`**
+     (`472_reserved_names_org_layer.sql`): N replaces the CHECK constraint
      `ordinary_namespaces_only` on `loom.read_receipts`, `loom.answer_feedback` and
      `loom.decision_strata` with one that refuses every reserved name of
      `naming.not_reserved_sql`, the org layer's `_org` as well as a mirror's, a code
