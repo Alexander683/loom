@@ -270,6 +270,64 @@ def _stored(fn: Node, helper: str, decls: dict[str, _Decl]) -> Iterator[tuple[st
                 yield name + " " + _child(literal, "type"), key
 
 
+def _from_parameters(fn: Node, call: Node, params: set[str], old: str) -> bool:
+    """A local alias of the stored value cannot supply the incoming value."""
+    args = call.child_by_field_name("arguments")
+    if not args or not _child(call, "function").isidentifier():
+        return False
+    used = set()
+    for name in _nodes(args, "identifier"):
+        parent = name.parent
+        if not parent:
+            return False
+        # A keyed struct literal has field names as well as argument values.
+        if (
+            parent.type == "literal_element"
+            and parent.parent
+            and parent.parent.child_by_field_name("key") == parent
+        ):
+            continue
+        if _text(name) in params:
+            used.add(_text(name))
+        elif (
+            _text(name) != old.partition(".")[0]
+            or parent.type != "selector_expression"
+            or old == _text(parent)
+            or old.startswith(_text(parent) + ".")
+        ):
+            return False
+    if not used:
+        return False
+    for step in _body(fn):
+        if step.end_byte > call.start_byte:
+            break
+        for param in used:
+            if _rebound(step, param) and not _preserves(step, param):
+                return False
+    return True
+
+
+def _preserves(step: Node, name: str) -> bool:
+    """A prefix on a string parameter leaves its original input in the comparison."""
+    found = False
+    for write in _nodes(
+        step, "var_spec", "range_clause", "assignment_statement", "short_var_declaration"
+    ):
+        if not _rebound(write, name):
+            continue
+        value = _items(write.child_by_field_name("right"))
+        if (
+            write.type != "assignment_statement"
+            or _child(write, "left") != name
+            or len(value) != 1
+            or _child(value[0], "operator") != "+"
+            or _child(value[0], "right") != name
+        ):
+            return False
+        found = True
+    return found
+
+
 def _separate(fn: Node, check: Node, new: str, old: str) -> bool:
     """An ordered comparison needs two distinct inputs at the call."""
     receiver = old.partition(".")[0]
@@ -296,16 +354,7 @@ def _separate(fn: Node, check: Node, new: str, old: str) -> bool:
             or new not in {_text(lhs) for lhs in _items(step.child_by_field_name("left"))}
             or len(values) != 1
             or values[0].type != "call_expression"
-            or any(
-                _text(n) == receiver
-                and (
-                    not n.parent
-                    or n.parent.type != "selector_expression"
-                    or old == _text(n.parent)
-                    or old.startswith(_text(n.parent) + ".")
-                )
-                for n in _nodes(values[0], "identifier")
-            )
+            or not _from_parameters(fn, values[0], declared, old)
         ):
             return False
         declared.add(new)

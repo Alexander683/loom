@@ -406,3 +406,21 @@ def test_an_enclosing_initializer_can_shadow_the_new_value():
 )
 def test_spelling_cannot_hide_a_negation(negative):
     _active(_ACTIVE, source=_COMPARE.replace("duplicate variable", negative))
+
+
+@pytest.mark.parametrize(
+    ("parameter", "prefix", "expected"),
+    [
+        ("raw []string", "", ("view.go", "support.go")),
+        ("", "raw := c.title; ", ()),
+        ("raw []string", "raw = c.title; ", ()),
+        ("", "first := c.title; raw := first; ", ()),
+        ("", "raw := clone(c.title); ", ()),
+    ],
+)
+def test_an_independent_call_uses_a_parameter_and_not_a_stored_value(parameter, prefix, expected):
+    caller = _LEFT.replace("SaveText(text []string)", f"SaveText({parameter})")
+    caller = caller.replace(
+        "if err :=", prefix + "text := append([]string(nil), raw...); if err :="
+    )
+    _active(_ACTIVE, expected, caller=caller)
