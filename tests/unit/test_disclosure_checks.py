@@ -256,7 +256,7 @@ def test_an_unread_right_refuses_as_the_servers(
 
 # Fails when a fact of the rights check that cannot be read answers as a right refused for
 # sure, the sources' controls read last among them: the check could not decide.
-@pytest.mark.parametrize("down", ["", "collections", "sources"])
+@pytest.mark.parametrize("down", ["", "collections", "declassify", "sources"])
 def test_a_rights_fact_that_cannot_be_read_answers_unread(
     monkeypatch: pytest.MonkeyPatch, down: str
 ) -> None:
@@ -277,7 +277,7 @@ def test_a_rights_fact_that_cannot_be_read_answers_unread(
 
     check = disclosure.item_check
     monkeypatch.setattr(check, "collections_of", fail if down == "collections" else owners)
-    monkeypatch.setattr(disclosure, "_declassifies", declassifies)
+    monkeypatch.setattr(disclosure, "_declassifies", fail if down == "declassify" else declassifies)
     monkeypatch.setattr(disclosure.namespace_labels, "items_admitted", admitted)
     monkeypatch.setattr(check, "sources_of", fail if down == "sources" else sources)
     held = asyncio.run(disclosure.may_disclose("acme", [P, Q], decision=True))

@@ -205,9 +205,10 @@ async def may_disclose(
     the target), every item's list admits the caller, and the item's source allows
     disclosure. Each fact is read once per request; with `decision` (a preview or a
     confirm, `decide`), as decision statements with sequential consistency, else (a row's
-    facts) as plain reads. False for no item; None when a read it makes itself fails (the
-    mirrors' collections, the sources' controls), which holds no right either. The
-    declassify reach and the list check mark the request themselves and answer False."""
+    facts) as plain reads. False for no item; None when a read fails (the mirrors'
+    collections, the declassify role's settings and groups, the items' sources and their
+    controls), which holds no right either. A grant the declassify reach cannot verify and
+    a list the item check cannot read mark the request themselves and answer False."""
     wanted = list(dict.fromkeys(items))
     if not wanted:
         return False
