@@ -293,7 +293,7 @@ def _static(method: Node, result: str, state: str = "") -> re.Match[str] | None:
 _RANGE = re.compile(
     r"int (?P<stop>\w+) = (?P<scan>\w+)\((?P<value>\w+), (?P<cursor>\w+)(?: \+ 1)?\); "
     r"int (?P<bound>\w+) = Math\.min\((?P=stop), (?P=cursor) \+ (?P<width>[1-9]\d{0,7})\); "
-    r"\w+ (?P<field>\w+) = \w+\((?P=value), (?P=cursor), (?P=bound)\);"
+    r"\w+ (?P<field>\w+) = (?P<take>\w+)\((?P=value), (?P=cursor), (?P=bound)\);"
 )
 
 
@@ -360,7 +360,82 @@ def _after_guards(method: Node, block: Node, read: re.Match[str]) -> list[Node]:
     return []
 
 
-def _assembled(method: Node, block: Node, read: re.Match[str], output: str) -> bool:
+def _written(node: Node) -> str:
+    if node.type == "assignment_expression":
+        return _text(node.child_by_field_name("left")).strip("() ")
+    if node.type == "update_expression":
+        return _text(_statements(node)[0]).strip("() ")
+    return ""
+
+
+def _consumes(node: Node, read: re.Match[str]) -> bool:
+    """Only a bounded read or a checked delimiter may advance an earlier field."""
+    value, cursor = read["value"], read["cursor"]
+    parent = node.parent
+    if not parent:
+        return False
+    if parent.type == "argument_list":
+        call = parent.parent
+        return bool(
+            call
+            and call.type == "method_invocation"
+            and _name(call) == read["take"]
+            and not call.child_by_field_name("object")
+            and re.fullmatch(
+                rf"\({value}, {cursor}(?: \+= 1)?, {cursor} \+= [1-9][0-9]*\)", _text(parent)
+            )
+        )
+    block = parent.parent
+    guard = block.parent if block else None
+    return bool(
+        guard
+        and guard.type == "if_statement"
+        and guard.child_by_field_name("consequence") == block
+        and _statements(block)[0] == parent
+        and _text(node) == f"{cursor} += 1"
+        and re.fullmatch(
+            rf"\(\w+\({value}, {cursor}, '.'\)\)", _text(guard.child_by_field_name("condition"))
+        )
+    )
+
+
+def _position(method: Node, read: re.Match[str], first: Node) -> str | None:
+    """Check the cursor's origin and return its optional write back to the same state."""
+    params = _statements(method.child_by_field_name("parameters"))
+    state = _name(params[1]) if len(params) == 2 else ""
+    cursor = read["cursor"]
+    setter = None
+    for node in _walk(method):
+        written = _written(node)
+        if state and written == state:
+            return None
+        if node.start_byte >= first.start_byte:
+            continue
+        if written == cursor and not _consumes(node, read):
+            return None
+        if node.type != "variable_declarator" or _name(node) != cursor:
+            continue
+        decl = node.parent
+        if (
+            setter is not None
+            or not decl
+            or not decl.parent
+            or decl.parent.end_byte < first.end_byte
+        ):
+            return None
+        if _text(decl) == f"int {cursor} = 0;":
+            setter = ""
+        elif state and (
+            getter := re.fullmatch(rf"int {cursor} = {state}\.(\w+)\(\);", _text(decl))
+        ):
+            suffix = getter[1].removeprefix("get")
+            setter = f"{state}.set{suffix}({cursor});" if suffix != getter[1] else ""
+        else:
+            return None
+    return setter
+
+
+def _assembled(method: Node, block: Node, read: re.Match[str], output: str, position: str) -> bool:
     """The final setter must use that component on the receiver whose result is returned."""
     tail = _after_guards(method, block, read)
     if len(tail) < 2 or not (end := re.fullmatch(r"return (\w+)\.get\w+\(\);", _text(tail[-1]))):
@@ -384,7 +459,9 @@ def _assembled(method: Node, block: Node, read: re.Match[str], output: str) -> b
         ):
             return False
     setter = tail[-2]
-    if len(tail) > 2 and re.fullmatch(rf"\w+\.set\w+\({cursor}\);", _text(setter)):
+    if len(tail) > 2 and position and _text(setter) == position:
+        if position.startswith(obj + "."):
+            return False
         setter = tail[-3]
     if not re.fullmatch(rf"{obj}\.set\w*\((?:[\w.]+, )?{output}\);", _text(setter)):
         return False
@@ -392,11 +469,10 @@ def _assembled(method: Node, block: Node, read: re.Match[str], output: str) -> b
         return False
     for step in tail:
         for n in _walk(step):
-            if n.type == "update_expression" and any(_text(x) == cursor for x in _statements(n)):
+            if _written(n) == cursor and not re.fullmatch(
+                rf"{cursor} \+= (?:[0-9]+|\w+\.length\(\))", _text(n)
+            ):
                 return False
-            if n.type == "assignment_expression" and _text(n.child_by_field_name("left")) == cursor:
-                if not re.fullmatch(rf"{cursor} \+= (?:[0-9]+|\w+\.length\(\))", _text(n)):
-                    return False
             if n.type != "identifier":
                 continue
             name = _text(n)
@@ -414,13 +490,11 @@ def _assembled(method: Node, block: Node, read: re.Match[str], output: str) -> b
 def _advanced(
     method: Node, block: Node, read: re.Match[str], steps: list[Node], start: int
 ) -> bool:
-    if block == method.child_by_field_name("body"):
-        params = _statements(method.child_by_field_name("parameters"))
-        state = _name(params[1]) if len(params) == 2 else ""
-        if start != 1 or not re.fullmatch(
-            rf"int {read['cursor']} = (?:0|{state}\.\w+\(\));", _text(steps[0])
-        ):
-            return False
+    if block == method.child_by_field_name("body") and start != 1:
+        return False
+    position = _position(method, read, steps[start])
+    if position is None:
+        return False
     steps = steps[start + 3 :]
     output = read["field"]
     if steps[0].type == "local_variable_declaration" and re.fullmatch(r"\w+ \w+;", _text(steps[0])):
@@ -432,7 +506,7 @@ def _advanced(
     if not steps or _text(steps[0]) != f"{read['cursor']} = {read['stop']};":
         return False
     if block != method.child_by_field_name("body"):
-        return len(steps) == 1 and _assembled(method, block, read, output)
+        return len(steps) == 1 and _assembled(method, block, read, output, position)
     result = _text(method.child_by_field_name("type"))
     return len(steps) == 2 and _text(steps[1]) in (
         f"return {output};",

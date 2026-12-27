@@ -448,6 +448,17 @@ def test_a_guarded_component_must_reach_the_returned_object() -> None:
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and local.shortlist(_WIDE, expected_commit=_HEAD) == (_CALLER, _HELPER)
     for before, after in (
+        ("int cursor = 0;", "int cursor = text.length();"),
+        ("int cursor = 0;", "int cursor = input.start();"),
+        ("int stop", "cursor = text.length(); int stop"),
+        ("int stop", "cursor += text.length(); int stop"),
+        ("int stop", "cursor += 8; int stop"),
+        ("int stop", "log(text, cursor, cursor += 8); int stop"),
+        ("int stop", "cursor++; int stop"),
+        ("int stop", "--cursor; int stop"),
+        ("if (text.length()", "cursor = text.length(); if (text.length()"),
+        ("return result", "result.setSize(cursor); return result"),
+        ("return result", "other.setSize(cursor); return result"),
         ("text.length() > cursor", "text.length() <= 4"),
         ("text.length() > cursor", "isEnabled()"),
         ("int cursor", "if (text.length() > 4) return recover(text); int cursor"),
@@ -466,3 +477,32 @@ def test_a_guarded_component_must_reach_the_returned_object() -> None:
         assert changed != texts
         local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
         assert local and not local.shortlist(_WIDE, expected_commit=_HEAD), after
+
+    wrapped = target.replace(
+        "    int cursor = 0;",
+        """    Position position = new Position(0);
+    Entry entry = Beacon2Decoder.extract(text, position);
+    return entry;
+  }
+  private static Entry extract(String text, Position state) {
+    int cursor = state.getOffset();
+    String header = take(text, cursor, cursor += 2);
+    if (matches(text, cursor, '|')) {
+      cursor += 1;
+    }""",
+    ).replace("return result.getEntry();", "state.setOffset(cursor); return result.getEntry();")
+    texts[_HELPER] = wrapped
+    index = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert index and index.shortlist(_WIDE, expected_commit=_HEAD) == (_CALLER, _HELPER)
+    for before, after in (
+        ("cursor += 1;", "cursor += 1; cursor += 1;"),
+        ("state.setOffset", "result.setSize"),
+        ("state.setOffset", "other.setOffset"),
+        ("state.setOffset", "state.setSize"),
+        ("state.getOffset()", "other.getOffset()"),
+        ("int stop", "state = other; int stop"),
+    ):
+        changed = {**texts, _HELPER: wrapped.replace(before, after)}
+        assert changed != texts
+        index = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
+        assert index and not index.shortlist(_WIDE, expected_commit=_HEAD), after
