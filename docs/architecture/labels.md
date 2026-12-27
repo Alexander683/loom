@@ -139,7 +139,7 @@ declassification, or a rewrite whose label kept none of the replaced row's) leav
 closed version as hidden as the version it closes, as a memory row's earlier versions keep
 their own labels; a removal the row has taken since is not added, since the version the
 close copies stays served without it. A head a build before Postgres migration
-`186_record_published_label.sql` wrote stores none, and its close takes the columns of its
+`187_record_published_label.sql` wrote stores none, and its close takes the columns of its
 writer's row as it is at the close. A restamp's head stores the columns of the version it
 rewrites, which its row carries, and a head the first boot copies those of the ClickHouse
 row it copies. A head `loom reconcile` sends again takes those of its writer's row, which
