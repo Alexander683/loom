@@ -729,3 +729,44 @@ def test_an_optional_collection_must_pass_the_linked_check(test, linked, expecte
     rule = "from collections.abc import Sequence\ndef allowed(items):\n    return " + test + "\n"
     sources = _NAMED | {_FILES[0]: left, "lib/rules.py": rule}
     _check(sources, _DUPLICATE, expected, links=_NAMED_LINKS + (((0, 1, 4, 0),) if linked else ()))
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which file contains the constructor and which contains the duplicate name exception?",
+        "Which contains the constructor and which contains the duplicate name exception?",
+    ],
+)
+def test_the_issue_name_cannot_override_two_requests_for_definitions(question):
+    catalog = _catalog(_NAMED, _NAMED_LINKS)
+    text = "outgoing.Deferred('item') raises DuplicateName. " + question
+    assert catalog.shortlist(text, expected_commit=_REV) == (_FILES[0], "lib/errors.py")
+
+
+@pytest.mark.parametrize("kind", ["Sequence", "Iterable", "Collection", "Sized"])
+def test_an_imported_type_could_already_cover_the_string_argument(kind):
+    left = _NAMED[_FILES[0]].replace(
+        "tag = self.tag",
+        f"from collections.abc import {kind}\n        tag = self.tag\n        if isinstance(tag, {kind}): return tag",
+    )
+    _check(_NAMED | {_FILES[0]: left}, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "kind,expected",
+    [
+        ("class Package: pass", _FILES),
+        ("Package = str", ()),
+        ("class Package: pass\nPackage = str", ()),
+        ("@replaced\nclass Package: pass", ()),
+        ("class Package(metaclass=Dynamic): pass", ()),
+    ],
+)
+def test_a_local_type_must_exclude_the_string_input(kind, expected):
+    left = _NAMED[_FILES[0]].replace(
+        "tag = self.tag",
+        "from lib.packing import Package\n        tag = self.tag\n        if isinstance(tag, Package): return tag",
+    )
+    right = _NAMED[_FILES[1]] + kind + "\n"
+    _check(_NAMED | {_FILES[0]: left, _FILES[1]: right}, _DUPLICATE, expected, links=_NAMED_LINKS)

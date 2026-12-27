@@ -222,6 +222,7 @@ def handoffs(
             tree = trees.get(path) or ast.parse(sources[path])
         except (ValueError, SyntaxError, OverflowError, RecursionError):
             return ()
+        conflicts.scope(path, tree)
         lines = sources[path].split("\n")
         declarations: list[tuple[ast.stmt, ast.ClassDef | None]] = [(n, None) for n in tree.body]
         for node, owner in declarations:

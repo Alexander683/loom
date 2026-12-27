@@ -56,11 +56,7 @@ def diagnostic_names(query: str) -> bool:
         and re.search(r"""\w+\.\w+\(['"]\w+['"]\)""", report)
         and re.search(r"\b(?:rais|throw|fail)\w* ", report)
         and not _ordered_anchors(rest)
-        and re.search(
-            r"\b(?:ambiguity|duplicate name|name conflict|by (?:its |a |the )?(?:name|string))\b",
-            rest,
-            re.I,
-        )
+        and (_LOOK.search(rest) or _CONFLICT.search(rest))
         and re.search(r"\band (?:where|which|how|what) ", rest, re.I)
         and re.search(r"\b(?:where|which|how) ", rest, re.I)
     )
@@ -164,6 +160,7 @@ class _Call(NamedTuple):
     function: str
     switch: str
     checks: tuple[tuple[str, str], ...]
+    types: tuple[str, ...]
 
 
 def _accepts_tuple(fn: ast.FunctionDef, tree: ast.Module) -> bool:
@@ -300,7 +297,7 @@ def _field(cls: ast.ClassDef, cache: str, checks: list[tuple[str, str]]) -> str:
     return name if stored else ""
 
 
-def _other_kind(test: ast.expr, var: str, classes: set[str]) -> bool:
+def _other_kind(test: ast.expr, var: str, imports: dict[str, str], required: list[str]) -> bool:
     """A string skips conversions for callable inputs, dictionaries and other classes."""
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
         test = test.values[0]
@@ -308,12 +305,17 @@ def _other_kind(test: ast.expr, var: str, classes: set[str]) -> bool:
         case ast.Call(ast.Name("callable"), [ast.Name(name)], []):
             return name == var
         case ast.Call(ast.Name("isinstance"), [ast.Name(name), ast.Name(kind)], []):
-            return name == var and (kind in {"dict", "type"} or kind in classes)
+            if name != var:
+                return False
+            if kind in imports:
+                required.append(imports[kind])
+                return True
+            return kind in {"dict", "type"}
     return False
 
 
 def _on_string(
-    fn: ast.FunctionDef, cls: ast.ClassDef, checks: list[tuple[str, str]]
+    fn: ast.FunctionDef, cls: ast.ClassDef, checks: list[tuple[str, str]], required: list[str]
 ) -> ast.Call | None:
     """Stay on the string path, without descending into arbitrary nested code."""
     steps = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
@@ -330,13 +332,15 @@ def _on_string(
         steps = cache.body
     if not (field := _field(cls, slot, checks)):
         return None
-    classes: set[str] = set()
+    imports: dict[str, str] = {}
     while steps and isinstance(steps[0], ast.ImportFrom):
-        classes.update(
-            e.name
-            for e in steps[0].names
-            if not e.asname and e.name.istitle() and e.name not in {"Str", "String"}
-        )
+        imp = steps[0]
+        if imp.level or not imp.module:
+            return None
+        for e in imp.names:
+            if e.asname or e.name in imports or e.name == "*":
+                return None
+            imports[e.name] = imp.module + "." + e.name
         steps = steps[1:]
     match steps:
         case [ast.Assign([ast.Name(local)], attr), *_] if _attr(attr) == field:
@@ -346,7 +350,7 @@ def _on_string(
     steps = steps[1:]
     while steps and isinstance(steps[0], ast.If):
         step = steps[0]
-        if _other_kind(step.test, local, classes):
+        if _other_kind(step.test, local, imports, required):
             steps = step.orelse or steps[1:]
             continue
         match step:
@@ -380,7 +384,8 @@ def _forwarded(fn: ast.FunctionDef, cls: ast.ClassDef, tree: ast.Module) -> _Cal
     ):
         return None
     checks: list[tuple[str, str]] = []
-    call = _on_string(fn, cls, checks)
+    required: list[str] = []
+    call = _on_string(fn, cls, checks, required)
     if (
         not call
         or not isinstance(call.func, ast.Attribute)
@@ -424,6 +429,7 @@ def _forwarded(fn: ast.FunctionDef, cls: ast.ClassDef, tree: ast.Module) -> _Cal
                         call.func.attr,
                         switch,
                         tuple(checks),
+                        tuple(required),
                     )
     return None
 
@@ -467,9 +473,36 @@ def _concrete(tree: ast.Module, fn: ast.FunctionDef, error: str) -> bool:
 class ConflictIndex:
     def __init__(self, catalog: FileCatalog) -> None:
         self._catalog = catalog
+        self._types: set[str] = set()
         self._tuple_checks: set[_Declaration] = set()
         self._calls: dict[_Declaration, _Call] = {}
         self._failures: dict[_Declaration, tuple[str, str]] = {}
+
+    def scope(self, path: str, tree: ast.Module) -> None:
+        """Only local concrete classes with ordinary instance checks can exclude a string."""
+        classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+        if not classes:
+            return
+        prefix = path[:-3].replace("/", ".").removeprefix("src.") + "."
+        bound = _bindings(tree)
+        for name, cls in classes.items():
+            if cls.decorator_list or cls.bases or bound[name] != 1:
+                continue
+            if cls.keywords:
+                if len(cls.keywords) != 1 or cls.keywords[0].arg != "metaclass":
+                    continue
+                meta = classes.get(_name(cls.keywords[0].value))
+                if (
+                    not meta
+                    or meta.decorator_list
+                    or meta.keywords
+                    or [_name(t) for t in meta.bases] not in (["type"], ["ABCMeta"])
+                    or _bindings(meta)["__instancecheck__"]
+                ):
+                    continue
+            if _bindings(cls)["__subclasshook__"]:
+                continue
+            self._types.add(prefix + name)
 
     def record(
         self, row: _Declaration, fn: ast.FunctionDef, tree: ast.Module, cls: ast.ClassDef | None
@@ -495,6 +528,10 @@ class ConflictIndex:
         if len(parts) != 3 or parts[0] != caller.path[:-3].replace("/", "."):
             return ()
         if call.package and call.package != parts[0].removeprefix("src.").rpartition(".")[0]:
+            return ()
+        if any(
+            name not in self._types or len(self._catalog._matches(name)) != 1 for name in call.types
+        ):
             return ()
         if call.checks:
             init = parts[0] + "::" + parts[1] + "::__init__"
