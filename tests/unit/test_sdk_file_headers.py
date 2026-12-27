@@ -386,3 +386,41 @@ def test_the_request_must_reach_the_method_check_unchanged(change):
     assert not _choose(
         "Which function sends the Retry-Window header for PUT requests?", writer=code, collect=""
     )
+
+
+_OUTGOING = """package feed
+import "net/http"
+
+func prepareRequest(r *http.Request) {
+    r.Header.Set("Retry-Window", "30")
+}
+"""
+
+
+def test_request_write_keeps_its_own_file_in_the_presence_of_a_response():
+    catalog, sources = _catalog(writer=_DIRECT, collect="", extra={"client.go": _OUTGOING})
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD)
+    assert local and lazy
+    query = "Which file sets the Retry-Window header in the request?"
+    for view in (local, lazy):
+        assert view.shortlist(query, expected_commit=_HEAD) == ("client.go",)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "to the outgoing request",
+        "in the request",
+        "on the client",
+        "in a request to the upstream server",
+        "for requests from the browser",
+    ],
+)
+def test_response_dispatch_does_not_intercept_request_intent(suffix):
+    from loom.file_headers import response_header
+
+    catalog, _ = _catalog(writer=_DIRECT, collect="", extra={"client.go": _OUTGOING})
+    assert not response_header(
+        "Which function adds the Retry-Window header " + suffix + "?", catalog
+    )

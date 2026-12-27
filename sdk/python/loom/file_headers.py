@@ -40,6 +40,17 @@ _OTHER = re.compile(
 )
 
 
+def _request_side(prose: str) -> bool:
+    # A method can qualify the requests that receive a response. Any other
+    # request or client reference may instead name a write to Request.Header.
+    rest = re.sub(
+        r"\b(?:on|for) " + _METHOD.pattern + r" requests?(?=[?.]?$)", "", prose, flags=re.I
+    )
+    return bool(
+        re.search(r"\b(?:requests?|clients?|outgoing|incoming|outbound|upstream)\b", rest, re.I)
+    )
+
+
 def response_header(query: str, catalog: FileCatalog) -> bool:
     """A filename cannot establish which handler sets a literal header."""
     return bool(
@@ -48,7 +59,8 @@ def response_header(query: str, catalog: FileCatalog) -> bool:
         and re.search(r"\bheader\b", query, re.I)
         and (name := _NAME.search(query))
         and (not name[0].islower() or re.search(r"\b(?:http|responses?)\b", query, re.I))
-        and _WRITE.search(_NAME.sub("field", query))
+        and _WRITE.search(prose := _NAME.sub("field", query))
+        and not _request_side(prose)
         and go_package(catalog)
     )
 
