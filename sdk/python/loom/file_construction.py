@@ -301,29 +301,47 @@ def _backed(catalog: FileCatalog, caller: _Unit, item: str, field: str) -> bool:
     return bool(constructors)
 
 
+def _rival(method: Node, field: str, views: set[str]) -> bool:
+    """A subclass can wrap the list without naming any list type in its source."""
+    result = method.child_by_field_name("type")
+    if not result or any(
+        t.type == "type_identifier" and (_text(t).endswith("List") or _text(t) in views)
+        for t in _walk(result)
+    ):
+        return True
+    # Unknown generic results may implement List. A direct iterator is a distinct operation.
+    if result.type == "generic_type":
+        return [_text(n) for n in _body(method)] != [f"return {field}.iterator();"]
+    for ref in _walk(method):
+        if ref.type != "identifier" or _text(ref) != field:
+            continue
+        use = ref.parent
+        if use and use.type == "field_access":
+            use = use.parent
+        # Reads and iteration do not pass the list itself to another wrapper.
+        if not use or use.type not in {"method_invocation", "enhanced_for_statement"}:
+            return True
+    return False
+
+
 def _view(
     catalog: FileCatalog, caller: _Unit, unit: _Unit, constructor: Node, views: set[str]
 ) -> Iterator[tuple[str, Construction]]:
     getters = [
         n
         for n in caller.members
-        if n.type == "method_declaration"
-        and not _statements(n.child_by_field_name("parameters"))
-        and (result := n.child_by_field_name("type"))
-        and any(
-            t.type == "type_identifier" and (_text(t).endswith("List") or _text(t) in views)
-            for t in _walk(result)
-        )
+        if n.type == "method_declaration" and not _statements(n.child_by_field_name("parameters"))
     ]
+    direct = [n for n in getters if _text(n.child_by_field_name("type")).startswith("List<")]
     if (
-        len(getters) != 1
-        or caller.method(catalog, _name(getters[0])) != getters[0]
+        len(direct) != 1
+        or caller.method(catalog, _name(direct[0])) != direct[0]
         or not _instance(constructor, "")
         or not {"java.util.ArrayList", "java.util.List"} <= caller.imports
         or not {"java.util.AbstractList", "java.util.ArrayList"} <= unit.imports
     ):
         return
-    method = getters[0]
+    method = direct[0]
     args = _created(method, unit.owner.name)
     item = re.fullmatch(r"List<(\w+)>", _text(method.child_by_field_name("type")))
     if (
@@ -332,6 +350,7 @@ def _view(
         or not item
         or not _instance(method, item[0])
         or not _backed(catalog, caller, item[1], args[0])
+        or any(_rival(n, args[0], views) for n in getters if n != method)
     ):
         return
     base = re.fullmatch(

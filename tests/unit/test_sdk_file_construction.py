@@ -391,3 +391,48 @@ def test_concrete_return_types_count_toward_view_ambiguity(
     assert eager and lazy
     for index in eager, lazy:
         assert index.shortlist(_INSERT, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize(
+    "result,body,expected",
+    [
+        ("SecondView<Parcel>", "return new SecondView<>(entries);", ()),
+        ("SecondView<Parcel>", "return new SecondView<>(new ArrayList<>());", ()),
+        ("SecondView", "return new SecondView<>((this.entries));", ()),
+        ("SecondView", "ArrayList<Parcel> data = entries; return new SecondView<>(data);", ()),
+        ("Iterator<Parcel>", "return entries.iterator();", (_OWNER, _WRAPPER)),
+        ("Parcel", "return entries.get(0);", (_OWNER, _WRAPPER)),
+    ],
+)
+def test_a_subclass_can_expose_a_second_view_without_declaring_a_list(
+    result: str, body: str, expected: tuple[str, ...]
+) -> None:
+    queue = _QUEUE.replace(
+        "import demo.io.CheckedView;",
+        "import demo.io.CheckedView;\nimport demo.io.SecondView;\nimport java.util.Iterator;",
+    ).replace(
+        "  public List<Parcel>",
+        f"  public {result} other() {{\n    {body}\n  }}\n  public List<Parcel>",
+    )
+    texts = {
+        **_TEXT,
+        _OWNER: queue,
+        "code/demo/io/SecondView.java": """package demo.io;
+import java.util.ArrayList;
+import java.util.Objects;
+public class SecondView<T> extends CheckedView<T> {
+  public SecondView(ArrayList<T> source) {
+    super(source);
+  }
+  public void add(int slot, T item) {
+    super.add(slot, Objects.requireNonNull(item));
+  }
+}
+""",
+    }
+    catalog = _catalog(texts)
+    eager = catalog.with_sources(texts, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda *_: texts, expected_commit=_HEAD)
+    assert eager and lazy
+    for index in eager, lazy:
+        assert index.shortlist(_INSERT, expected_commit=_HEAD) == expected
