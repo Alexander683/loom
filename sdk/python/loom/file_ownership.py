@@ -351,12 +351,23 @@ def _inline(mod: _Module, owner: str, condition: str, fields: dict[str, str]) ->
             and _code(steps[0]) == f"self.is_{guard[2]}()||self.is_inline()"
             and _inline(mod, owner, "self.is_inline()", fields)
         )
-    field = re.match(r"self\.(\w+)", _code(steps[0]))
+    test = steps[0]
+    field = re.match(r"self\.(\w+)", _code(test))
     if not field or field[1] not in fields:
         return False
-    if steps[0].type == "field_expression":
+    if test.type == "field_expression":
         return fields[field[1]] == "bool"
-    return _text(steps[0].child_by_field_name("operator")) in ("<", "<=", "==")
+    left = test.child_by_field_name("left")
+    right = test.child_by_field_name("right")
+    while right and right.type == "parenthesized_expression":
+        right = next(iter(_steps(right)), None)
+    if not left or not right or _code(left) == _code(right):
+        return False
+    op = _text(test.child_by_field_name("operator"))
+    if op == "!=":
+        # A nonzero tag bit distinguishes inline storage. A nonzero length does not.
+        return _code(right) == "0" and bool(re.fullmatch(r"self\.\w+&[a-zA-Z_]\w*", _code(left)))
+    return op in ("<", "<=", "==")
 
 
 def copy_site(catalog: FileCatalog, load: ModuleLoader | None) -> CopySite | None:

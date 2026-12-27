@@ -190,6 +190,26 @@ def test_inline_storage_uses_matching_guards_before_copy_and_release():
     assert not _check(_TEXTS, query)
 
 
+@pytest.mark.parametrize(
+    "predicate,expected",
+    [
+        ("self.used & INLINE_BIT != 0", (_POOL,)),
+        ("self.used & INLINE_BIT == INLINE_BIT", (_POOL,)),
+        ("self.used == self.used", ()),
+        ("self.used <= (self.used)", ()),
+        ("self.used & INLINE_BIT == self.used & INLINE_BIT", ()),
+        ("self.used != 0", ()),
+        ("self.used & INLINE_BIT != 1", ()),
+        ("self.used | INLINE_BIT != 0", ()),
+        ("self.unknown & INLINE_BIT != 0", ()),
+    ],
+)
+def test_inline_comparisons_distinguish_a_storage_tag_from_a_constant_result(predicate, expected):
+    source = "const INLINE_BIT: usize = 1 << (usize::BITS - 1);\n" + _conditional_storage()
+    query = _REQUEST.replace("queue label", "large queue label")
+    assert _check(_TEXTS | {_POOL: source.replace("self.used == 0", predicate)}, query) == expected
+
+
 _REPORT = "We're profiling a clone of a QueueTitle value. "
 _ASK = "Which method performs the allocation and the byte copy when the string cannot fit inline?"
 
