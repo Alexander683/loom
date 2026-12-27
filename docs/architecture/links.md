@@ -627,8 +627,8 @@ set; the reads that choose those keys are decision reads, and `[]` with `erase` 
 row the decision owns. One module calls the writer,
 `server/memory/app/decision_lineage_links.py`, on each lineage event of a mined decision
 ([lineage links](decision-lineage.md#lineage-links)): a test holds the list of modules
-that may call it and checks that only the link writer passes `lineage` to `normalise` or
-`plan`.
+that may call it and checks that only the link writer passes `lineage` to the registry's
+`normalise` or to its own `normalised`, `plan` or `_checked`.
 
 ## Writing links
 
@@ -1334,18 +1334,24 @@ namespace and name, the extractor id and version, and the link's key hashed (16 
 digits). A draw starts from 100 of the source's item addresses in hash order, read once an
 hour per source and replica: one read of the source's live documents, which took 20 to
 35 ms over 1,000,000 documents of one source in eleven parts on clickhouse-local, paid by
-the first draw of the hour. A round opens one arm for each sample still wanted, from the
-starts that have links left in turn: the first round from the start whose place is the
-number of samples the version holds, each later round past the last arm of the round
-before, so successive draws spread their samples over every start before one gives a
-second. Each arm reads up to four of the version's links past its position, in key order,
-past the samples already drawn (their ids bound once for every arm, in as many parameters
-as they fill), in one `UNION ALL` statement sorted by arm, then by key. An arm is read
-without FINAL, which would read its whole key range, so it stops once it holds its links:
-what it reads follows how densely the version asserts the namespace's links, not how many
-links the namespace holds. Where the version asserts most of them an arm reads
-about two granules of `item_links` in each part that holds its range; where it asserts one
-in a hundred, up to about thirteen; sparser links take more, read ahead on the statement's
+the first draw of the hour. A round opens an arm at each start that has links left, in
+turn, and no more arms than samples still wanted: the first round from the start whose
+place is the number of samples the version holds, each later round past the last arm of
+the round before, so successive draws spread their samples over every start before one
+gives a second. The samples still wanted are shared evenly over the round's arms, the
+first arms taking one more, so each arm's share is one while there are at least as many
+starts with links left as samples wanted, and a source with fewer starts can still give a
+call the count it asks. Each arm reads up to four of the version's links for each sample
+of the round's largest share (`PER_START`), past its position, in key order, past the
+samples already drawn (their ids bound once for every arm, in as many parameters as they
+fill), in one `UNION ALL` statement sorted by arm, then by key: a round's statement
+answers at most four links for each sample still wanted when the shares are equal, and
+fewer than eight when they differ. An arm is read without FINAL, which would read its
+whole key range, so it stops once it holds its links: what it reads follows how densely
+the version asserts the namespace's links, not how many links the namespace holds. Where
+the version asserts most of them an arm of four links reads about two granules of
+`item_links` in each part that holds its range; where it asserts one in a hundred, up to
+about thirteen; a larger share or sparser links take more, read ahead on the statement's
 threads, and the asserter's bloom filter skips the granules that hold none
 (`tests/unit/test_link_audits_index.py`). A keyed read of the found links' owners then
 keeps those whose newest version is live, as the write path reads them.
@@ -1358,12 +1364,12 @@ span counts characters in the stored title and body joined by a blank line, and 
 output is compared with the stored row as the write path stores it, its addresses in their
 stored form, its relation under its registered name and its ends swapped for an inverse
 spelling. The matching of a round's owners runs in one worker thread once their text
-passes 16,384 characters, as the derive's does. An arm keeps one sample a round and stops
-at it, and each link it examines before that moves it past the link, left out (an owner or
-end the caller cannot read, an end Loom does not store, a match no longer in the text), so
-a draw reads on for up to three rounds until it has the samples wanted, and the next draw
-reads on from there; an arm that reads to the end of the version's links is not read again
-until the positions expire. The positions are kept per replica, by owner namespace and
+passes 16,384 characters, as the derive's does. An arm keeps its share of the round's
+samples and stops at the last of them, and each link it examines moves it past the link,
+kept or left out (an owner or end the caller cannot read, an end Loom does not store, a
+match no longer in the text), so a draw reads on for up to three rounds (`DRAW_ROUNDS`)
+until it has the samples wanted, and the next draw reads on from there; an arm that reads
+to the end of the version's links is not read again until the positions expire. The positions are kept per replica, by owner namespace and
 asserter, for the hour from the draw that first moved them, however often later draws move
 them, so a link one admin's draw left out waits at most that hour for another admin. They
 move once the draw's samples are stored, so a failed insert leaves them where they were. A
@@ -1719,9 +1725,11 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   copy's mirror and suffixed address. Any other hit shows only its namespace and
   address, and its item is the first of the namespace's own document, its readable
   shadow's and each admitted source's copy that has a live head the reader may read,
-  the order `knowledge.get` of that address reads them in. A known copy is checked as
-  well, so every seed is an item the reader may read, whatever the search served at
-  its address. A hit stored nowhere carries nothing.
+  the order `knowledge.get` of that address reads them in. The first of those of every
+  hit is read first, in one head read per namespace, and the rest only of a hit it
+  leaves unplaced, so a hit whose own document the reader may read reads no mirror. A
+  known copy is checked as well, so every seed is an item the reader may read, whatever
+  the search served at its address. A hit stored nowhere carries nothing.
 - **Each hit as its own fetch.** A hit reads as `knowledge.get` on it does, in the
   namespace it is shown in: that namespace's relation registry resolves `relations` and
   renders each edge (`following`). A hit whose namespace lacks one of the names carries

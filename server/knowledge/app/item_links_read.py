@@ -2257,34 +2257,53 @@ class Expansion:
 _UNEXPANDED: Final = Expansion([])
 
 
-def _hit_candidates(scope: LinkScope, hit: HitAt) -> list[Address]:
+def _hit_candidates(
+    scope: LinkScope, hit: HitAt, sources: Mapping[str, Sequence[tuple[str, str]]]
+) -> list[Address]:
     """Where a hit's item may be stored: where the hit says, else the namespace's own
     document, then its readable shadow's, then the copy of each admitted source
-    registered there, the order `knowledge.get` of its address reads them in."""
+    registered there (`sources`: the (mirror, source id) of each by the namespace), the
+    order `knowledge.get` of its address reads them in."""
     if hit.stored is not None:
         return [hit.stored]
     shadow = naming.shadow_of(hit.namespace)
     shadows = [(shadow, hit.source_uri)] if shadow in scope.labels.shadows else []
     copies = [
         (mirror, hit.source_uri + mirror_uri_suffix(sid))
-        for (mirror, sid), registered in sorted(scope.plan.sources.items())
-        if registered == hit.namespace
+        for mirror, sid in sources.get(hit.namespace, ())
     ]
     return [(hit.namespace, hit.source_uri), *shadows, *copies]
+
+
+async def _readable_heads(
+    scope: LinkScope, wanted: Iterable[Address]
+) -> dict[Address, Admitted | None]:
+    """The admission of each of `wanted` with a live head the reader may read (`visible`),
+    in one head read per namespace."""
+    heads = await head_rows(scope.org, wanted)
+    return await visible(scope.org, scope, heads.values())
 
 
 async def _placed(
     scope: LinkScope, hits: Sequence[HitAt]
 ) -> tuple[list[Address | None], dict[Address, Admitted | None]]:
     """Where each hit's item is stored: the first of its candidates with a live head the
-    reader may read, in one head read per namespace, with the admission of each such
-    head (`visible`). A seed's own rows are read unchecked, so an item the reader may not
-    read is never one, whatever item the search served at its address. A hit is an item
-    the search drew, not one the caller named, so a mirrored copy is placed only where
-    search and listing show it to the reader. None for a hit placed nowhere."""
-    candidates = [_hit_candidates(scope, hit) for hit in hits]
-    heads = await head_rows(scope.org, {at for found in candidates for at in found})
-    seen = await visible(scope.org, scope, heads.values())
+    reader may read, with the admission of each such head (`visible`). The first
+    candidate of every hit is read first, and the others only of a hit it leaves
+    unplaced, so a hit whose own document the reader may read reads no mirror. A seed's
+    own rows are read unchecked, so an item the reader may not read is never one,
+    whatever item the search served at its address. A hit is an item the search drew,
+    not one the caller named, so a mirrored copy is placed only where search and listing
+    show it to the reader. None for a hit placed nowhere."""
+    sources: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for pair, registered in sorted(scope.plan.sources.items()):
+        sources[registered].append(pair)
+    candidates = [_hit_candidates(scope, hit, sources) for hit in hits]
+    first = {found[0] for found in candidates}
+    seen = await _readable_heads(scope, first)
+    rest = {at for found in candidates if found[0] not in seen for at in found[1:]} - first
+    if rest:
+        seen |= await _readable_heads(scope, rest)
     return [next((at for at in found if at in seen), None) for found in candidates], seen
 
 
