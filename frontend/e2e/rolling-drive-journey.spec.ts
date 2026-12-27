@@ -158,7 +158,11 @@ test("a rolling Drive source keeps no copy past its window, purges every copy wi
   await add.getByLabel(/^Name /).fill(NAME);
   await add.getByLabel(/^Service account key/).fill(KEY);
   await add.getByLabel("Content links (one per line)").fill(FOLDER);
-  await expect(add.getByText("Off: rolling sources are not mined")).toBeVisible();
+  // A rolling source's mining switch starts off, and says what turning it on purges.
+  await expect(add.getByRole("switch", { name: "Mine decisions from these documents" })).not.toBeChecked();
+  await expect(
+    add.getByText("On: decisions and what is derived from them are purged with the window, even when confirmed"),
+  ).toBeVisible();
   await add.getByRole("button", { name: "Check", exact: true }).click();
   await expect(add.getByRole("button", { name: "Add source", exact: true })).toBeEnabled();
   await add.getByRole("button", { name: "Add source", exact: true }).click();
@@ -179,7 +183,12 @@ test("a rolling Drive source keeps no copy past its window, purges every copy wi
     await expect(details.getByText("Its rolling window sets its mode.")).toBeVisible();
     await expect(valueOf(overview(details), "Terms")).toHaveText("Derived copies kept at most 30 days");
     await expect(valueOf(details.getByRole("region", { name: "Contract" }), "Terms")).toHaveText("bounded (30 days)");
-    await expect(valueOf(overview(details), "Decision mining")).toHaveText("Off: rolling sources are not mined");
+    await expect(valueOf(overview(details), "Decision mining")).toHaveText("Off");
+    await expect(
+      details.getByText(
+        "Off by default: this source keeps copies for a limited window, and decisions mined from it are removed with them.",
+      ),
+    ).toBeVisible();
   });
 
   // The oldest copy is younger than the window.

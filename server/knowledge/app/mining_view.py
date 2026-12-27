@@ -8,7 +8,8 @@ waits for nothing and spends nothing. The counts are read once every live proces
 decision mining worker (DECISION_MINING_MIGRATION), before which an older process mines in
 its sync pass and none of them is kept. A source whose documents are never mined is served
 why, and nothing else; a rolling source says so (`rolling`), since its decisions are
-removed with its window.
+removed with its window, and its switch reads on only once an admin turned it on
+(`mining.turned_on`).
 """
 
 from __future__ import annotations
@@ -67,13 +68,21 @@ async def views(
     for src, raw in minable:
         sid = src.source_id
         options = MiningOptions.parse(raw)
-        switch = mining.switch_of(src, raw)
+        turned_on = mining.turned_on(src, raw)
+        is_rolling = rolling.rolling_of(src) is not None
+        # A rolling source's switch stored on that no admin turned on is off for being
+        # rolling, whatever default stored it.
+        reason = (
+            mining_defaults.ROLLING
+            if not turned_on and mining.switch_of(src, raw)
+            else mining_defaults.stored_reason(raw)
+        )
         c = (counts or {}).get(sid) or mining_store.Counts()
         shown = names.get(src.name, {})
         out[src.name] = KnowledgeSourceMiningView(
-            mine_decisions=switch,
+            mine_decisions=turned_on,
             origin=mining_defaults.source_origin(src.kind, EMAIL_SHAPE if sid in mail else None),
-            default_reason=mining_defaults.shown_reason(mining_defaults.stored_reason(raw), switch),
+            default_reason=mining_defaults.shown_reason(reason, turned_on, rolling=is_rolling),
             select=[
                 KnowledgeSourceMiningSelected(
                     field=f,
@@ -96,7 +105,7 @@ async def views(
             discovering=sid in starting,
             quiet_period_s=quiet_period_s(raw, settings.knowledge_mining_quiet_period_seconds),
             quiet_period_default=options.quiet_period_s is None,
-            rolling=rolling.rolling_of(src) is not None,
+            rolling=is_rolling,
         )
     return out
 

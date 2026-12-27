@@ -3524,10 +3524,11 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "documents; false writes the documents and mines none. null takes the default for the "
         "source's origin, on only for an origin knowledge_mine_decisions_default_origins "
         "lists, reported in `applied`. A mirrored source takes no default and is not mined. A "
-        "rolling gdrive source is mined only when sent true: its decisions, confirmed or not, "
-        "and the rows derived from them are then purged with its rolling_days window, which "
-        "must be at least 4 days (BAD_CONFIG otherwise). A connected or crawl source is "
-        "mirrored and never mined.",
+        "rolling gdrive source defaults off whatever its origin, reported in `applied` with "
+        "reason rolling and no setting, and is mined only when sent true: its decisions, "
+        "confirmed or not, and the rows derived from them are then purged with its "
+        "rolling_days window, which must be at least 4 days (BAD_CONFIG otherwise). A "
+        "connected or crawl source is mirrored and never mined.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -3923,7 +3924,7 @@ class KnowledgeSourceMiningView(BaseModel):
     and how far its documents are; the one view the source card and `loom knowledge source
     inspect` print."""
 
-    # The source's switch.
+    # The source's switch; a rolling source's reads on only once an admin turned it on.
     mine_decisions: bool = False
     # What its documents are mined as: meeting, chat, email, issue or document.
     origin: str = ""
@@ -3961,9 +3962,8 @@ class KnowledgeSourceMiningView(BaseModel):
     rolling: bool = Field(
         default=False,
         exclude_if=lambda value: not value,
-        description="Whether the source keeps its copies for a limited window, with which "
-        "its mined decisions, confirmed or not, are removed unless an org admin attests the "
-        "terms; left out when it does not.",
+        description="Whether the source keeps its copies for a limited window, its decisions "
+        "going with them unless an org admin attests the terms; left out when it does not.",
     )
 
 

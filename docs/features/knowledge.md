@@ -429,10 +429,10 @@ operation.
   ([a page store's workspace](#a-page-stores-workspace)).
 - Mining a rolling Drive source (`mine_decisions: true` on `knowledge.source.add` and
   `.update`, answered as `mining_enabled_at` by `knowledge.source.list` and as
-  `mining.rolling` by `.inspect`): in the dashboard, the **Mine decisions from these
-  documents** switch of Add a source, whose line says that the decisions, confirmed or
-  not, and what is derived from them are purged with the window, and of the source
-  card's **Decision mining**, which asks before it turns mining on;
+  `mining.rolling` by `.list` and `.inspect`): in the dashboard, the **Mine decisions
+  from these documents** switch of Add a source, whose line says that the decisions,
+  confirmed or not, and what is derived from them are purged with the window, and of the
+  source card's **Decision mining**, which asks before it turns mining on;
   `loom knowledge source update --mining`, which warns before it sends and asks at a
   terminal; `loom call knowledge.source.update`; over MCP, through `loom_op`
   ([rolling Drive sources](#rolling-drive-sources)).
@@ -5587,26 +5587,30 @@ shared source in its namespace shows the three; a connected, crawl or mirrored s
 shows none. A rolling source is mined for decisions only once an admin turns mining on
 for it with an explicit `mine_decisions: true` on add or update, with a window of at
 least 4 days; an add that sends none stores false with reason `rolling`, whatever its
-origin, and the entry answers when mining was turned on as `mining_enabled_at`. Its
+origin, and the entry answers when mining was turned on as `mining_enabled_at`. A switch
+stored true with no such time, an older add's default or one its origin gave it while its
+terms were attested, mines nothing, and `mining.mine_decisions` reads false for it. Its
 decisions, confirmed, pinned or restored ones included, and the rows derived from them
 are then purged with the window: each decision before its copy is a day short of the
 window's end, and one mined before mining was turned on early in the window. A person's
-confirmation keeps none of them. The decision mining worker mines a rolling copy under
-the source's sync turn lease, after it recorded the copy's revision and when it was
-derived; a copy whose decisions would be purged at once (one derived more than the
-window less 54 hours ago) waits, with `extract_error` `window`, until a turn derives it
-again or the governance pass removes it. `loom decisions extract` refuses a copy of
-one: only the decision mining worker mines it. From the command line it is
-`loom knowledge source update --mining`, which first reads the source
-(`knowledge.source.inspect`'s `mining.rolling`) and, for a rolling source not mined
-yet, prints "Decisions from this source are deleted when its window ends, confirmed or
-not, unless an org admin attests the terms." before it sends; at a terminal it then
-asks "Turn on decision mining? [y/N]" and sends nothing on any answer but yes, and off
-a terminal it sends. `list` says so per source, and the source card's switch asks the
-same before it turns mining on. During a rolling upgrade turning mining on for a
-rolling source answers 503 `OVERLOADED` until every Loom process runs the build that
-keeps none of its decisions past the window (rule 927). A `memory.ask` over a Drive passage is never answered from the
-response cache and stores no precedent, and the curator drafts no answer from a Drive
+confirmation keeps none of them. Before the decision mining worker mines a rolling
+source's copies, it records each one's revision and when it was derived, in one write
+under the source's sync turn lease; a copy whose decisions would be purged at once (one
+derived more than the window less 54 hours ago) waits, with `extract_error` `window`,
+until a turn derives it again or the governance pass removes it. `loom decisions extract`
+refuses a copy of one: only the decision mining worker mines it. From the command line it
+is `loom knowledge source update --mining`, which first reads the source
+(`knowledge.source.inspect`'s `mining.rolling` and `mining.mine_decisions`) and, for a
+rolling source not mined yet, prints "Decisions from this source are deleted when its
+window ends, confirmed or not, unless an org admin attests the terms." before it sends;
+at a terminal it then asks "Turn on decision mining? [y/N]" and sends nothing on any
+answer but yes, and off a terminal it sends. The source card's switch asks the same
+before it turns mining on, and `loom knowledge source list` prints
+`<name>: mining on: decisions purged with the N-day window` for a source mining is on
+for. During a rolling upgrade turning mining on for a rolling source answers 503
+`OVERLOADED` until every Loom process runs the build that keeps none of its decisions
+past the window (rule 927). A `memory.ask` over a Drive passage is never answered from
+the response cache and stores no precedent, and the curator drafts no answer from a Drive
 copy. A connected or crawl Drive source takes the defaults, 28 days with re-derivation
 on, and no `kind_options`. From the command line it is
 `loom knowledge source update --rolling-days N` and

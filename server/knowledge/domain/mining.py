@@ -112,14 +112,21 @@ def switch_of(src: KnowledgeSource, mining_json: str) -> bool:
     return False
 
 
-def mines(src: KnowledgeSource, mining_json: str = "") -> bool:
-    """Whether the mining worker mines `src`'s documents: eligible, switched on, and when
-    rolling only once an admin turned mining on for it (`mining_enabled_at`).
-    `mining_json` is the source's stored mining options, which only an assigned source
-    reads."""
-    if not (eligible(src) and switch_of(src, mining_json)):
+def turned_on(src: KnowledgeSource, mining_json: str) -> bool:
+    """Whether mining is on for `src`: its switch (`switch_of`), and for a rolling source
+    only once an admin turned mining on for it (`mining_enabled_at`). A rolling source's
+    switch stored on without that time (an older add's default, or one its origin gave
+    it while its terms were attested) mines nothing."""
+    if not switch_of(src, mining_json):
         return False
     return rolling.rolling_of(src) is None or bool(src.mining_enabled_at)
+
+
+def mines(src: KnowledgeSource, mining_json: str = "") -> bool:
+    """Whether the mining worker mines `src`'s documents: eligible and turned on
+    (`turned_on`). `mining_json` is the source's stored mining options, which only an
+    assigned source reads."""
+    return eligible(src) and turned_on(src, mining_json)
 
 
 def origin_of_doc(md: Mapping[str, Any]) -> str:

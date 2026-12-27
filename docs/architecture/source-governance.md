@@ -319,14 +319,14 @@ rolling source is mined only once an admin turns mining on for it, and its decis
 confirmed or not, and the rows derived from them are purged with its window (below). A
 stored `mine_decisions` never turns mining on for one: an add that does not send it
 stores false, with reason `rolling` whatever the source's origin, and only an explicit
-`mine_decisions: true` on add or update mines it,
-which the server records as `mining_enabled_at`; `false` drops that time, and so does an
-update that leaves the source with no window (a terms attestation), so a later
-withdrawal leaves it unmined until an admin turns mining on again. The window
-must then be at least 4 days (`BAD_CONFIG`, reason `mine_decisions`, otherwise), so each
-decision's stamp falls well after its copy was derived. `loom decisions extract` still
-refuses a copy of a rolling source before any model call: only the decision mining
-worker, which records each mined revision, mines one. Nothing else is kept apart from a copy:
+`mine_decisions: true` on add or update mines it, which the server records as
+`mining_enabled_at`; `false` drops that time, and so does an update that leaves the
+source with no window (a terms attestation), so a later withdrawal leaves it unmined
+until an admin turns mining on again. The window must then be at least 4 days
+(`BAD_CONFIG`, reason `mine_decisions`, otherwise), so each decision's stamp falls well
+after its copy was derived. `loom decisions extract` still refuses a copy of a rolling
+source before any model call: only the decision mining worker, which records each mined
+revision, mines one. Nothing else is kept apart from a copy:
 a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
 or not, or one whose row was not read) skips the LLM response cache and stores no
 precedent, and the curator drafts no answer from such a copy (`rolling_source`). A query
@@ -352,19 +352,21 @@ names none); only erasing the namespace does.
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
 copy removed at the end of its window.
 
-**A rolling source's decisions.** The decision mining worker mines a rolling source's
-copies under the source's turn lease as well as its own, so no sync turn derives a copy
-again and no sweep rewrites the mined ranges while it mines; a turn or sweep holding the
-lease leaves the source's documents to a later pass. It mines a copy only while the
-decisions mined from it would come due later: a copy near its expire age, or one derived
-before the source began rolling, which counts from `rolling_since`, waits (`window`)
-until a turn derives it again or the sweep removes it. It reads the chosen copies again
-under the lease and, before it mines each one, records its revision and derivation time
-in `rolling_mined` under the namespace's sources lease, at most four revision ranges an
-address: past that the two oldest merge at the earlier time, so a revision comes due
-early, never late. The leg stamps the
-markable edges of the extractor's decisions in the source's namespace that cite its
-documents with the privacy cause `rolling_expired`, state and keeper unchanged
+**A rolling source's decisions.** Before the decision mining worker mines a rolling
+source's chosen copies, it takes the source's turn lease, reads the copies again and
+records each one's revision and derivation time in `rolling_mined`, in one write under
+the namespace's sources lease, then lets the lease go: no sweep, which rewrites the
+ranges from its own read under that lease, drops one, and a sync turn or sweep holding it
+leaves the source's documents to a later pass. A turn that derives a copy again before it
+is mined leaves its decisions citing a revision no range holds, which the leg stamps at
+once, and a revision recorded and then not mined adds nothing to stamp. It mines a copy
+only while the decisions mined from it would come due later: a copy near its expire age,
+or one derived before the source began rolling, which counts from `rolling_since`, waits
+(`window`) until a turn derives it again or the sweep removes it. An address keeps at
+most four revision ranges: past that the two oldest merge at the earlier time, so a
+revision comes due early, never late. The leg stamps the markable edges of the
+extractor's decisions in the source's namespace that cite its documents with the privacy
+cause `rolling_expired`, state and keeper unchanged
 ([decision lineage](decision-lineage.md)), each once the revision it cites is due: 30
 hours before the copy's expire age (`decision_due`: the decision cascade's forced sweep,
 the purge's bound and one sweep), so the cascade has deleted the decision and its vectors

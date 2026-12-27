@@ -192,9 +192,12 @@ class _World:
         self.over_cap: set[tuple[str, str]] = set()
         self.answer: Any = None  # a report, a callable making one, or an exception
         self.mined: list[tuple[str, str, Any]] = []
-        # Each run's `rolling_ok`, and every lease taken, by name.
+        # Each run's `rolling_ok`, every lease taken and those held now, by name, and the
+        # name of each sync state written.
         self.rolling_ok: list[bool] = []
         self.leased: list[str] = []
+        self.holding: set[str] = set()
+        self.state_writes: list[str] = []
         self.scans: list[dict[str, Any]] = []
         self.pages: list[tuple[str, str]] = []
         self.cost_rows: list[dict[str, Any]] = []
@@ -304,7 +307,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if name in w.busy:
             raise leases.LeaseBusy(name)
         w.leased.append(name)
-        yield SimpleNamespace(held=True)
+        w.holding.add(name)
+        try:
+            yield SimpleNamespace(held=True)
+        finally:
+            w.holding.discard(name)
 
     class _Cursor:
         def __init__(self, name: str) -> None:
@@ -350,6 +357,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return {n: dict(w.states[n]) for n in names if n in w.states}
 
     async def write_state(org: str, ns: str, name: str, **kw: Any) -> None:
+        w.state_writes.append(name)
         w.states[name] = {"state_value": kw["state_value"], "detail": json.dumps(kw["detail"])}
 
     @contextlib.asynccontextmanager
@@ -649,31 +657,37 @@ def _mined_ranges(world: _World) -> dict[str, Any]:
     return dict(json.loads(world.states["decks"]["detail"]).get("rolling_mined") or {})
 
 
-def test_a_rolling_copy_is_mined_under_the_turn_lease_once_its_revision_is_recorded(
+def test_a_rolling_source_s_copies_are_recorded_in_one_write_under_the_turn_lease_first(
     world: _World,
 ) -> None:
-    """Fails when a rolling source's copy is mined without its turn lease, before its
-    revision and derivation time are in the sync state's mined ranges (which the sweep
-    stamps its decisions by), or with the extractor's rolling refusal on."""
+    """Fails when a rolling source's copies are mined before their revisions and
+    derivation times are in the sync state's mined ranges (which the sweep stamps their
+    decisions by), recorded without the turn lease or in a write per copy, mined while the
+    turn lease is still held, which would keep the source's sync turns and sweep waiting,
+    or with the extractor's rolling refusal on."""
     _rolling(world)
     _known(world)
     derived = (NOW - timedelta(days=1)).replace(microsecond=0)
-    world.write("u1", derived_at=derived.isoformat())
-    recorded: list[bool] = []
+    for uri in ("u1", "u2"):
+        world.write(uri, derived_at=derived.isoformat())
+    seen: list[tuple[bool, bool]] = []
 
     def answer(uri: str) -> ExtractReport:
-        recorded.append(uri in _mined_ranges(world))
+        seen.append((uri in _mined_ranges(world), TURN_LEASE in world.holding))
         return ExtractReport(uri, False)
 
     world.answer = answer
     world.leased.clear()
     world.run()
-    assert world.uris_mined() == ["u1"] and recorded == [True] and world.rolling_ok == [True]
-    assert TURN_LEASE in world.leased
-    revision = world.docs[(NS, "u1")]["revision"]
-    assert _mined_ranges(world) == {"u1": [[revision, revision, derived.isoformat()]]}
+    assert sorted(world.uris_mined()) == ["u1", "u2"] and world.rolling_ok == [True, True]
+    assert seen == [(True, False), (True, False)]
+    assert TURN_LEASE in world.leased and world.state_writes == ["decks"]
+    revisions = {uri: world.docs[(NS, uri)]["revision"] for uri in ("u1", "u2")}
+    assert _mined_ranges(world) == {
+        uri: [[rev, rev, derived.isoformat()]] for uri, rev in revisions.items()
+    }
     assert json.loads(world.states["decks"]["detail"])["rolling_since"]
-    assert world.table.of("u1").state == "mined"
+    assert {world.table.of(uri).state for uri in ("u1", "u2")} == {"mined"}
 
 
 def test_a_rolling_copy_whose_decisions_would_come_due_at_once_waits_to_be_derived_again(
@@ -717,11 +731,15 @@ def test_a_rolling_source_whose_turn_lease_is_busy_is_left_to_a_later_pass(
 def test_a_source_that_is_not_rolling_takes_no_turn_lease_and_records_no_range(
     world: _World,
 ) -> None:
+    """Fails when a source with a terms attestation, not rolling, takes the turn lease,
+    records a range, or has its copy stamped while the source was rolling refused by the
+    extractor, which judges by the copy: the worker alone records ranges, and judges by
+    the source whether one is needed."""
     _known(world)
-    world.write("u1", derived_at=NOW.isoformat())
+    world.write("u1", derived_at=NOW.isoformat(), source_terms="rolling")
     world.leased.clear()
     world.run()
-    assert world.uris_mined() == ["u1"] and world.rolling_ok == [False]
+    assert world.uris_mined() == ["u1"] and world.rolling_ok == [True]
     assert TURN_LEASE not in world.leased and "decks" not in world.states
 
 

@@ -200,7 +200,6 @@ function MiningBlock({
         title: ROLLING_MINING_QUESTION,
         message: ROLLING_MINING_WARNING,
         confirmLabel: "Turn on",
-        cancelLabel: "Cancel",
       }))
     ) {
       return;

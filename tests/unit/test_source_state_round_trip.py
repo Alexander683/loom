@@ -57,6 +57,8 @@ CARRIES: dict[tuple[str, str, int], str] = {
     ("knowledge/app/decision_mining.py", "_import_mined", 0): "a native source's first "
     "decision mining backfill, dropping the mined map it took from the detail read again "
     "under the lease",
+    ("knowledge/app/decision_mining.py", "_rolling_ready", 0): "a rolling source's mined "
+    "ranges, set on the detail read again under the lease",
     ("knowledge/app/rolling_sweep.py", "_write_state", 0): "a rolling sweep's keys, merged "
     "into the detail read under the lease",
     ("knowledge/app/slack_sources.py", "write_own", 0): "a member-access slack source's "
