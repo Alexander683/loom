@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
+from urllib.parse import unquote_plus
 
 from loom.file_intent import location_request
 from loom.file_options import (
@@ -72,7 +73,7 @@ def _example(report: str) -> _Sample | None:
         or any(map(_BAD_ESCAPE.search, values[1:]))
     ):
         return None
-    return _Sample(samples[0], keys[0], values[1])
+    return _Sample(samples[0], keys[0], unquote_plus(values[1]))
 
 
 def _registration(context: str, sample: _Sample, catalog: FileCatalog) -> tuple[str, int] | None:
@@ -85,8 +86,11 @@ def _registration(context: str, sample: _Sample, catalog: FileCatalog) -> tuple[
         # can consume arguments. A separate parenthetical phrase is prose.
         prose = context if not call else context[: call.start()] + call[1] + context[call.end() :]
         names = _ordered_anchors(prose)
+        if len(names) != 1 or (call and names[0] != call[1]):
+            return None
+        words = re.findall(r"\w+", prose.replace(names[0], "").lower())
         prose = re.sub(r" \([a-zA-Z]+(?: [a-zA-Z]+)+\)", "", prose)
-        if len(names) != 1 or re.search(r'[()"=]', prose) or (call and names[0] != call[1]):
+        if any(map(_IGNORED.fullmatch, words)) or re.search(r'[()"=]', prose):
             return None
         return names[0], (2 if call[3] else 1) if call else 0
     before = context[: call.start()].strip(" `")

@@ -361,6 +361,39 @@ def _transform(step: ast.stmt, source: str, result: str) -> bool:
     return False
 
 
+def _per_item(step: ast.stmt, fn: ast.FunctionDef, record: str) -> bool:
+    """A collection branch may reenter the same method in single-item mode."""
+    match step:
+        case ast.If(
+            ast.BoolOp(
+                ast.And(),
+                [
+                    ast.Name(mode),
+                    ast.Compare(ast.Name(test), [ast.IsNot()], [ast.Constant(None)]),
+                ],
+            ),
+            [
+                ast.Return(
+                    ast.ListComp(
+                        ast.Call(
+                            method, [ast.Name(item)], [ast.keyword(flag, ast.Constant(False))]
+                        ),
+                        [ast.comprehension(ast.Name(target), ast.Name(source), [], 0)],
+                    )
+                )
+            ],
+            [],
+        ):
+            return (
+                _attr(method) == fn.name
+                and item == target
+                and source == test == record
+                and mode == flag
+                and any(p.arg == mode for p in fn.args.kwonlyargs)
+            )
+    return False
+
+
 def _returned_member(fn: ast.FunctionDef, accessor: str, arity: int) -> str:
     """Follow only the statement that supplies the return value."""
     if not isinstance(fn.body[-1], ast.Return) or len(fn.args.args) < 2:
@@ -421,9 +454,16 @@ def _operations(
         ]
         if len(rows) != 1 or not _member(tree, cls, rows[0]):
             continue
+        record = fn.args.args[1].arg
+        if any(
+            any(isinstance(n, (ast.Return, ast.Raise)) for n in ast.walk(step))
+            and not _per_item(step, fn, record)
+            for step in fn.body[:-1]
+        ):
+            continue
         bindings = _bindings(fn)
         if (
-            bindings["self"] == bindings[fn.args.args[1].arg] == 1
+            bindings["self"] == bindings[record] == 1
             and not bindings[target]
             and not bindings[accessor]
             and not bindings[accessor.partition("_")[2]]

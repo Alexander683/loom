@@ -419,6 +419,30 @@ def test_concrete_call_must_agree_with_the_parameter_and_registered_mode():
     )
 
 
+@pytest.mark.parametrize("verb", ["skips", "ignores", "dropped", "discards"])
+def test_a_qualified_call_cannot_override_the_reported_exclusion(verb):
+    query = _EXAMPLE.replace("calls Scores", f"{verb} Board.Scores")
+    _check(query, public=_PAIRS, internal=_PACKED, extra=_OTHER, read=False)
+
+
+def test_parenthetical_exclusions_are_not_incidental_prose():
+    query = _REPORT.replace("Board.Scores", 'Board.Scores("id") (is skipped)') + _ACTION
+    _check(query, read=False)
+
+
+def test_compare_the_first_decoded_value_to_the_literal_once():
+    query = _REPORT.replace("Board.Scores", 'Board.Scores("id", "17")') + _ACTION
+    for value in ("%31%37", "1%37"):
+        _check(
+            query.replace("id=17", "id=" + value),
+            public=_PAIRS,
+            internal=_PACKED,
+            answer=("reading.go",),
+        )
+    for value in ("%31%38", "%31%3x", "%2531%2537", "%31+%37"):
+        _check(query.replace("id=17", "id=" + value), public=_PAIRS, internal=_PACKED, read=False)
+
+
 @pytest.mark.parametrize(
     "change",
     [

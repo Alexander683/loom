@@ -216,6 +216,43 @@ def test_guarded_transforms_keep_the_input_and_the_result():
         _check((), query=_EXAMPLE, wrapper=wrapper.replace(before, after))
 
 
+def test_only_recursive_per_item_dispatch_can_precede_the_lookup():
+    wrapper = _DELEGATE.replace(
+        "def entries(self, record):",
+        """def entries(self, record, *, batch=False):
+        if batch and record is not None:
+            return [self.entries(row, batch=False) for row in record]""",
+    )
+    _check((_HELP,), query=_EXAMPLE, wrapper=wrapper)
+    for before, after in [
+        ("self.entries(row", "self.unrelated(row"),
+        ("self.entries(row", "other.entries(row"),
+        ("for row in record", "for row in other"),
+        ("row, batch=False", "row, batch=True"),
+        ("if batch and", 'if "." in record.field and'),
+    ]:
+        _check((), query=_EXAMPLE, wrapper=wrapper.replace(before, after))
+
+
+@pytest.mark.parametrize(
+    "wrapper,before",
+    [
+        (_EXPORT, "return self.read_field"),
+        (_DELEGATE, "result = self.entries"),
+        (_DELEGATE, "output = {}"),
+    ],
+)
+def test_an_earlier_exit_can_divert_the_dotted_path(wrapper, before):
+    for exit_step in ("return record.nested()", "raise ValueError()"):
+        _check(
+            (),
+            query=_EXAMPLE,
+            wrapper=wrapper.replace(
+                before, f'if "." in record.field: {exit_step}\n        {before}'
+            ),
+        )
+
+
 @pytest.mark.parametrize(
     "change",
     [
