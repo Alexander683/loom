@@ -41,8 +41,9 @@ _LOOKUP = re.compile(
     rf"(?:i|we) {_READ} {_OWNER}'s ({_NOUN}) (?:from|through|via|in) (?:the|its) parent"
 )
 _PARENT = re.compile(rf"the parent {_READ} {_OWNER}'s ({_NOUN})")
-_SHARES = re.compile(rf"{_OWNER} shares ({_NOUN}) with (?:its|the) parent")
-_USES = re.compile(rf"{_OWNER} uses (?:the same|(?:the |its )?(parent|source)'s) ({_NOUN})")
+_SHARES = re.compile(rf"{_OWNER} shares (?:the |its |an? )?({_NOUN}) with (?:its|the) parent")
+_POSSESSIVE = re.compile(rf"{_OWNER} (?:uses|shares) (?:the |its )?(parent|source)'s ({_NOUN})")
+_SAME = re.compile(rf"{_OWNER} uses the same ({_NOUN})(?: as (?:its|the) (parent|source))?")
 _STORE = re.compile(r"is (?:an? |the )?([a-z]+) (?:attached|stored|added|registered|appended)")
 _LINK = re.compile(
     r"is (?:the|that|this) (?:link|connection|association) (?:set up|established|made|created)"
@@ -116,8 +117,10 @@ def _forwarded(report: str, fields: str) -> tuple[str, str, str] | None:
     shared, contrast, own = report.partition(" but has its own ")
     if contrast and own.removeprefix("list of ") not in fields.split(" and "):
         return None
-    if use := _USES.fullmatch(shared):
-        return use[1], use[2] or "", use[3]
+    if use := _POSSESSIVE.fullmatch(shared):
+        return use[1], use[2], use[3]
+    if same := _SAME.fullmatch(shared):
+        return same[1], same[3] or "", same[2]
     for pattern in (_SHARES, _LOOKUP, _PARENT):
         if match := pattern.fullmatch(shared):
             return match[1], "parent", match[2]
@@ -413,7 +416,16 @@ def _overwritten(fn: Node, check: Node, new: str, old: str) -> bool:
 
 
 def _writes_input(step: Node, new: str, old: str) -> bool:
-    for write in _nodes(step, "assignment_statement"):
+    for write in _nodes(step, "assignment_statement", "call_expression"):
+        if write.type == "call_expression":
+            if _child(write, "function") in ("clear", "copy", "delete", "append"):
+                args = _items(write.child_by_field_name("arguments"))
+                if args and any(
+                    _text(n) in (new, old)
+                    for n in _nodes(args[0], "identifier", "selector_expression")
+                ):
+                    return True
+            continue
         for lhs in _items(write.child_by_field_name("left")):
             dest = _text(lhs)
             if (
@@ -549,12 +561,15 @@ def _effect(fn: Node, terms: _Terms) -> tuple[str, str] | None:
         return "report", _diagnostic(fn, steps[0], terms)
     verbs = _spelling(_child(fn, "name"))
     src, dest = _child(steps[0], "right"), _child(steps[0], "left")
+    result = _child(fn, "result")
     if (
         not verbs
         or steps[0].type != "short_var_declaration"
         or not dest.isidentifier()
         or not src.isidentifier()
-        or _child(fn, "parameters") != f"({src} {_child(fn, 'result')})"
+        # Assigning a pointer would overwrite the input at the first allocation.
+        or not result.isidentifier()
+        or _child(fn, "parameters") != f"({src} {result})"
         or _text(steps[-1]) != "return " + dest
         or _rebound(fn, verbs[0], "make", "len")
         or any(

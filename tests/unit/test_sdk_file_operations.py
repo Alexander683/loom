@@ -279,6 +279,31 @@ def test_qualifier_has_to_agree_with_the_copied_field():
     assert not local.shortlist(_STORE.replace("keys", "key events"), expected_commit=_SHA)
 
 
+@pytest.mark.parametrize(
+    "sharing",
+    (
+        "shares the palette with its parent",
+        "shares its parent’s palette",
+        "uses the same palette as its parent",
+    ),
+)
+def test_parent_ownership_can_be_stated_before_or_after_the_shared_field(sharing):
+    catalog, texts = _catalog()
+    query = _STORE.replace("uses the same palette", sharing)
+    for client in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert client and client.shortlist(query, expected_commit=_SHA) == tuple(texts)
+        assert client.shortlist(
+            query.replace("its columns", "the parent's columns"), expected_commit=_SHA
+        ) == tuple(texts)
+        assert not client.shortlist(query.replace("parent", "sibling"), expected_commit=_SHA)
+        assert not client.shortlist(
+            query.replace("its columns", "the source's columns"), expected_commit=_SHA
+        )
+
+
 _SHARED = _LEFT.replace("palette", "namedColors")
 _COPIED = _RIGHT.replace("keys", "keyBindings")
 _LOOKUP = (
@@ -356,6 +381,13 @@ def test_a_shared_field_cannot_supply_the_subject_of_a_copy(query):
         {"right": _COPIED.replace("len(in.keyBindings)", "len(in.columns)")},
         {"right": _COPIED.replace("out := in", "out := in; if reset { in = Layout{} }")},
         {"right": _COPIED.replace("out := in", "out := in; in.columns = in.keyBindings")},
+        {
+            "left": _SHARED.replace("layout Layout", "layout *Layout"),
+            "right": _COPIED.replace("(in Layout) Layout", "(in *Layout) *Layout"),
+        },
+        {"right": _COPIED.replace("out := in", "out := in; clear(in.columns)")},
+        {"right": _COPIED.replace("out := in", "out := in; copy(in.columns, in.keyBindings)")},
+        {"right": _COPIED.replace("out := in", "out := in; if reset { clear((in.columns)) }")},
         {"right": _COPIED.replace("out := in", "out := in; if reset { return in }")},
         {
             "right": _COPIED.replace(
