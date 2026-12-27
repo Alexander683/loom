@@ -106,14 +106,7 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 from .. import budget, issue_thread
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
-from .._syntax import (
-    MAX_METADATA_BYTES,
-    ProfileRefused,
-    canonical,
-    loads_once,
-    utf8_size,
-    visible_ascii,
-)
+from .._syntax import ProfileRefused, canonical, loads_once, utf8_size, visible_ascii
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..issue_thread import DEFAULT_EVENT_FIELDS, EVENT_FIELDS_MAX, EventField, Shape
 from ..objects import (
@@ -1259,10 +1252,10 @@ def _participants(row: dict[str, Any]) -> tuple[tuple[str, str], ...] | None:
 
 def _objects(value: object) -> list[dict[str, Any]]:
     """A thread column's comments or changes: the objects of its JSON array, none for
-    NULL or '', each link a copy may not store (`_link`, or one past the put's 2,048
-    characters) sent as none. Text that is no JSON array of objects refuses with
-    `shape_column_invalid`; a link of another type is left for the server's format to
-    refuse."""
+    NULL or '', each link a copy may not store (`_link`, or one past the put's
+    `issue_thread.MAX_LINK_CHARS`) sent as none. Text that is no JSON array of objects
+    refuses with `shape_column_invalid`; a link of another type is left for the server's
+    format to refuse."""
     if value is None or value == "":
         return []
     try:
@@ -1272,7 +1265,7 @@ def _objects(value: object) -> list[dict[str, Any]]:
     if not isinstance(found, list) or not all(isinstance(one, dict) for one in found):
         raise ReaderError("shape_column_invalid")
     return [
-        {**one, "url": _link(url) if len(url) <= MAX_METADATA_BYTES else ""}
+        {**one, "url": _link(url) if len(url) <= issue_thread.MAX_LINK_CHARS else ""}
         if isinstance(url := one.get("url"), str)
         else one
         for one in found

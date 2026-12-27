@@ -252,9 +252,11 @@ slices, unions and scripts are refused, so reading a path evaluates nothing the 
 wrote. A JSON path reaches nothing through an absent member or `null`, and a member of
 another type where the path goes on refuses with `protocol`. `[*]` reads every member of
 an array, as `$.labels[*].name` reads the names of an issue's labels as its tags. Only
-the paths that read a list of strings, `tags_path`, `access_emails_path`,
-`access_groups_path` and `access_domains_path`, may hold it; the budget refuses `[*]` in
-every other path, since each reads one value.
+the paths that read a list may hold it: those of a list of strings, `tags_path`,
+`access_emails_path`, `access_groups_path` and `access_domains_path`, and those of an
+issue thread's lists, `fetch.thread.labels_path` and the `items_path` of its
+`comments` and `events` ([an issue thread](#an-issue-thread)). The budget refuses `[*]`
+in every other path, since each reads one value.
 
 The mapped reader runs every key of the format. A host's channel calls tools only, so a
 host leaves out a mapping with an HTTP request, with the warning
@@ -568,7 +570,7 @@ document's creation time, else its modified time, and a link off `link_origins` 
 written empty. A title, an opening, a comment's time, a change's field or a kept
 change's time that is missing raises `shape_record_incomplete`, and a value of another
 type than its path reads `protocol`. Only `labels_path` and the two `items_path` read
-through `[*]` ([the three rules](#the-three-rules)). The keys and the record's format
+through `[*]` ([version 2](#version-2)). The keys and the record's format
 are in the [guide](../guides/document-worker-as-a-service.md#shapes).
 
 ## HTML conversion

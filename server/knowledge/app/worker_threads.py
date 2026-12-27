@@ -5,12 +5,13 @@ turn map: a turn for the body, for each comment and, under a History line, for e
 field change. Taken once every live process runs
 `issue_thread.ISSUE_THREAD_SHAPE_MIGRATION`: before that a put of a record is refused
 503 `rollout_incomplete`, and a put_batch entry of one answers `failed` with
-`OVERLOADED`, as an older build would store its JSON as text.
+`OVERLOADED`, as an older build refuses the record as invalid input and the worker
+would count its document failed.
 
 The record is read and composed only once the exclusion list, the access check and the
 source's controls let the document in, and is never stored, only the composed text and
-its turn map. The copy is written as a transcript put's is (`worker_originals`): after
-the speaker suppression (`discussion_writes.suppressed_for_write`) and a person
+its turn map. The copy is written as a transcript put's is
+(`worker_originals.write_discussion`): after the speaker suppression and a person
 erasure's keep-out read on the composed text, by `source_worker_turns.write_copy`.
 Nothing here logs a field of the record: a record the format refuses answers
 `invalid_format` with the path of its first refused field.
@@ -22,16 +23,13 @@ import asyncio
 import functools
 from datetime import datetime
 
-from server.core.errors import BackendUnavailableError
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
 )
-from server.knowledge.app import discussion_writes, worker_originals
 from server.knowledge.app import source_worker_turns as turns
-from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
+from server.knowledge.app import worker_originals
 from server.knowledge.domain import issue_thread
-from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
@@ -83,7 +81,7 @@ async def _admitted(
         thread = await composed(text)
     except issue_thread.RecordInvalid as e:
         return Answer(status="invalid_format", reason=e.location)
-    filled = upload_of(checked, thread)
+    filled = upload_of(checked, thread, input.document_id)
     copy = await worker_originals.copy_of(
         admitted, input, filled, ingested_format=issue_thread.FORMAT
     )
@@ -102,12 +100,13 @@ async def composed(text: str) -> issue_thread.Thread:
     return await asyncio.to_thread(compose)
 
 
-def upload_of(checked: turns.Upload, thread: issue_thread.Thread) -> turns.Upload:
+def upload_of(checked: turns.Upload, thread: issue_thread.Thread, document_id: str) -> turns.Upload:
     """`checked` with what the upload leaves empty taken from the record: the title (the
-    issue's number and title), when the issue was opened and who opened it, so the copy's
-    fields and the catalog's tags read them as a native issue's."""
+    issue's number and title, else `document_id`, as no copy is untitled), when the issue
+    was opened and who opened it, so the copy's fields and the catalog's tags read them as
+    a native issue's."""
     return checked._replace(
-        title=checked.title or clean_title(thread.title),
+        title=checked.title or clean_title(thread.title) or clean_title(document_id),
         created=checked.created or thread.opened_at.isoformat(),
         author=checked.author or thread.author,
     )
@@ -120,18 +119,14 @@ async def write(
     thread: issue_thread.Thread,
     declared: write_labels.Declared,
     now: datetime,
+    *,
+    op: str = turns.WORKER_PUT,
 ) -> Answer:
-    """The composed `thread` written as `copy`, the source's copy of `document_id`, with
-    its turn map: `too_large` past the live text bound, then, after the speaker
-    suppression (a rule that cannot be read answers 503, and the worker sends the
-    document again later), `unchanged` for a version a person erasure's keep-out holds,
-    then as `write_copy` answers."""
+    """The composed `thread` written by `op` as `copy`, the source's copy of
+    `document_id`, with its turn map, as `worker_originals.write_discussion` answers."""
     issue = thread.composed
     metrics.record_issue_events_folded(issue.events_folded)
-    if len(issue.text.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
-        return Answer(status="too_large")
     copy = copy._replace(metadata={**copy.metadata, ITEM_TYPE_KEY: issue_thread.FORMAT})
-    turn_map = issue.turn_map(topic=thread.topic, item_time=thread.updated_at)
     meta = ItemMeta(
         item_id=document_id,
         address=copy.uri,
@@ -140,25 +135,9 @@ async def write(
         title=copy.title,
         topic=thread.topic,
     )
+    turn_map = issue.turn_map(topic=thread.topic, item_time=thread.updated_at)
     item = DiscussionItem(meta, copy.title, issue.text, turn_map, {})
-    try:
-        suppressed = await discussion_writes.suppressed_for_write(turn.src, item)
-    except worker_originals.RULES_UNREAD_ERRORS as e:
-        raise BackendUnavailableError(worker_originals.RULES_UNREAD) from e
-    written = suppressed.result.item
-    address = assigned_uri(turn.src.source_id, document_id)
-    kept = await turns.keep_out(turn, address, copy.uri, copy.title, written.text)
-    if kept.held:
-        await turns.admitted(turn, copy.uri)
-        return Answer(status="unchanged", source_uri=copy.uri)
-    status = await turns.write_copy(
-        await turns.turn_writer(turn, declared, now),
-        copy._replace(text=written.text),
-        quoting=(address, kept.erased),
-        turn_map=written.turn_map,
-    )
-    if status == "stored":
-        await discussion_writes.after_written(turn.src, copy.uri, suppressed)
+    status = await worker_originals.write_discussion(turn, copy, item, declared, now, op=op)
     return Answer(status=status, source_uri=copy.uri if status in ("stored", "unchanged") else "")
 
 

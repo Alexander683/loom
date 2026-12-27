@@ -2979,7 +2979,8 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
 
         return await worker_originals.put(turn, input, declared, now)
     if input.mime_type == issue_thread.MEDIA_TYPE:
-        # An older build would store the record's JSON as text.
+        # An older build refuses the record as invalid input, so the worker would count
+        # its document failed.
         await machines.require_fleet_cached(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION)
         from server.knowledge.app import worker_threads  # it builds on this module
 
@@ -3426,10 +3427,11 @@ class Copy(NamedTuple):
 class CopyWriter(NamedTuple):
     """What a source's copy is written under: the source, the guard its storage writes
     run in, its secret policy, its bound on a copy's list (`assigned_bound_s`, 0 for a
-    namespace source), its copy cap, the time lists are judged at, its label and its
-    unfurl option (`unfurl_option`, None for none). A put's label is the declaration its
-    copy is labelled from, and its writer names its turn, whose access probe takes none of
-    the cap and whose record each outcome updates; a media job's is the label the put that
+    namespace source), its copy cap, the time lists are judged at, its label, its unfurl
+    option (`unfurl_option`, None for none) and the op that uploads it, which labels,
+    routes, counts and audits the copy. A put's label is the declaration its copy is
+    labelled from, and its writer names its turn, whose access probe takes none of the
+    cap and whose record each outcome updates; a media job's is the label the put that
     queued it computed (`upload_label`), and its writer names no turn."""
 
     src: KnowledgeSource
@@ -3441,11 +3443,14 @@ class CopyWriter(NamedTuple):
     label: LabelSet | write_labels.Declared
     turn: Turn | None = None
     unfurl: UnfurlConfig | None = None
+    op: str = WORKER_PUT
 
 
-async def turn_writer(turn: Turn, declared: write_labels.Declared, now: datetime) -> CopyWriter:
-    """The writer of a put's copy under `turn`, under the turn's commit guard and the
-    controls the turn read (`turn_controls`)."""
+async def turn_writer(
+    turn: Turn, declared: write_labels.Declared, now: datetime, *, op: str = WORKER_PUT
+) -> CopyWriter:
+    """The writer of a copy `op` uploads under `turn`, under the turn's commit guard and
+    the controls the turn read (`turn_controls`)."""
     controls = await turn_controls(turn)
     return CopyWriter(
         src=turn.src,
@@ -3457,6 +3462,7 @@ async def turn_writer(turn: Turn, declared: write_labels.Declared, now: datetime
         label=declared,
         turn=turn,
         unfurl=controls.unfurl,
+        op=op,
     )
 
 
@@ -3548,7 +3554,7 @@ async def write_copy(
     stored, unfurled = await unfurled_upload(w, copy, seen, quoting, hidden)
     label = w.label
     if not isinstance(label, LabelSet):
-        label = await upload_label(src.org, copy.home, label)
+        label = await upload_label(src.org, copy.home, label, op=w.op)
 
     async def record() -> None:
         await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
@@ -3574,7 +3580,7 @@ async def write_copy(
                 author=src.worker_subject,
                 commit_guard=w.guard,
                 duplicate_hints=False,  # no caller reads a sync write's answer
-                review_route=WORKER_PUT,
+                review_route=w.op,
                 embed_path="worker_put",
                 before_store=record,
                 screened=stored,
@@ -3602,10 +3608,10 @@ async def write_copy(
         raise
     if turn is not None:
         await admitted(turn, copy.uri)
-    write_labels.count_stored(WORKER_PUT, label)
+    write_labels.count_stored(w.op, label)
     # The address only by its hash: the audit log outlives the document.
     await audit.emit(
-        event_type=WORKER_PUT,
+        event_type=w.op,
         org=src.org,
         namespace=copy.home,
         actor=writer_actor() or "-",

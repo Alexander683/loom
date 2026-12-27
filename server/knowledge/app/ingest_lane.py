@@ -391,8 +391,8 @@ async def _write_planned(lane: _Lane, planned: list[Planned]) -> None:
 
 async def _write_thread(lane: _Lane, p: Planned, thread: issue_thread.Thread) -> None:
     """Entry `p`, an issue thread's record, written alone as a put writes one
-    (`worker_threads.write`), its copy's derive counted with the batch's; a failure ends
-    the batch at it."""
+    (`worker_threads.write`) but labelled, counted and audited under this op, its copy's
+    derive counted with the batch's; a failure ends the batch at it."""
     copy = turns.Copy(
         uri=p.uri,
         home=lane.home,
@@ -407,7 +407,13 @@ async def _write_thread(lane: _Lane, p: Planned, thread: issue_thread.Thread) ->
     try:
         with turns.derive_counted(lane.turn, lane.derive_counts):
             answer = await worker_threads.write(
-                lane.turn, copy, document_id, thread, p.declared, lane.now
+                lane.turn,
+                copy,
+                document_id,
+                thread,
+                p.declared,
+                lane.now,
+                op=turns.WORKER_PUT_BATCH,
             )
     except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
         lane.fail(p.place, failure)
@@ -430,7 +436,8 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     turns.refuse_revision_put(lane.turn, entry.document_id)
     shaped = entry.mime_type == issue_thread.MEDIA_TYPE
     if shaped:
-        # An older build would store the record's JSON as text.
+        # An older build refuses the record as invalid input, so the worker would count
+        # its document failed.
         await machines.require_fleet_cached(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION)
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
@@ -469,7 +476,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         fmt = observations.MIME_TYPES[entry.mime_type]
         if shaped:  # composed only once the entry is let in
             thread = await _thread_of(text)
-            upload = worker_threads.upload_of(upload, thread)
+            upload = worker_threads.upload_of(upload, thread, entry.document_id)
     else:
         if _holds_bytes(lane, lane.held.get(uri), entry, upload, permissions):
             lane.admitted.append(uri)

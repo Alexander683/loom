@@ -22,9 +22,10 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal, NamedTuple
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import AfterValidator, AwareDatetime, BeforeValidator, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.kinds.issues import (
     ComposedIssue,
     IgnoreLists,
@@ -43,7 +44,7 @@ FORMAT: Final = "issue_thread"
 # a record: a worker sends one only then.
 PUT_FEATURE: Final = "issue_thread_put"
 # schemas/migrations/467_issue_thread_shape_gate.sql: a put of a record is taken only
-# once every live process runs it, as an older build would store the record's JSON as text.
+# once every live process runs it, as an older build refuses the record as invalid input.
 ISSUE_THREAD_SHAPE_MIGRATION: Final = 467
 
 # The characters of each key a refusal's dotted path names: a key is the sender's.
@@ -75,8 +76,13 @@ _Url = Annotated[str, AfterValidator(_stored)]
 _Email = Annotated[str, AfterValidator(_address)]
 
 
-class _Record(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+class _Record(ClosedModel):
+    """An object of the record. Only a refusal's first error is read, so an object of
+    many unknown keys builds one error (`ClosedModel`), and a list stops at its first
+    refused item (`fail_fast`): a payload inflated to the live bound builds a few errors,
+    never one for each item."""
+
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
 
 class ThreadPerson(_Record):
@@ -125,8 +131,8 @@ class IssueThreadRecord(_Record):
     opened_at: AwareDatetime
     url: _Url = ""
     body: str = ""
-    comments: list[IssueThreadComment] = Field(default_factory=list)
-    events: list[IssueThreadEvent] = Field(default_factory=list)
+    comments: list[IssueThreadComment] = Field(default_factory=list, fail_fast=True)
+    events: list[IssueThreadEvent] = Field(default_factory=list, fail_fast=True)
 
 
 class RecordInvalid(ValueError):

@@ -715,22 +715,15 @@ async def test_a_batch_carries_at_most_its_bound_of_issue_threads() -> None:
     assert sizes == [2 * BATCH_THREADS - 1, 3] and result.written == 2 * BATCH_THREADS + 2
 
 
-async def test_an_issue_thread_is_withheld_from_a_server_that_composes_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_an_issue_thread_is_withheld_from_a_server_that_composes_none() -> None:
     """Fails when an issue thread is sent to a server whose claim does not list
-    `issue_thread_put`, is hashed or compressed for it, is not counted `withheld_n1`, or
-    goes unnamed, so a full session retires its copy."""
-    entry = push_module._entry
-    built: list[str] = []
-    monkeypatch.setattr(
-        push_module, "_entry", lambda doc, *sent: built.append(doc["id"]) or entry(doc, *sent)
-    )
+    `issue_thread_put`, is encoded for it (its record's lone surrogate would then raise),
+    is not counted `withheld_n1`, or goes unnamed, so a full session retires its copy."""
     fake = FakeTurn()
     fake.store(["eng-7"])
     agent = await _agent(fake)
     async with PushSession(agent, namespace="docs", source="issues", full=True) as push:
-        await push.put(_thread("eng-7"))
+        await push.put({**_thread("eng-7"), "thread": {**_RECORD, "title": "\ud800"}})
         await push.put(_doc("a"))
         result = await push.finish()
     assert [
@@ -739,7 +732,6 @@ async def test_an_issue_thread_is_withheld_from_a_server_that_composes_none(
         for e in b["entries"]
     ] == ["a"]
     assert "eng-7" in fake.copies and result.refused == {"withheld_n1": 1}
-    assert built == ["a"]
     done = fake.ops("knowledge.source.worker.commit")[-1]
     assert (done["counts"]["listed"], done["counts"]["withheld_n1"]) == (2, 1)
 
@@ -766,6 +758,25 @@ async def test_an_issue_thread_out_of_its_format_is_refused_before_it_is_sent(
     async with PushSession(agent, namespace="docs", source="issues") as push:
         with pytest.raises(ValueError):
             await push.put({**_thread("eng-7"), **wrong})  # type: ignore[typeddict-item]
+        result = await push.finish()
+    assert fake.ops("knowledge.source.worker.put_batch") == []
+    assert result.refused == {"validation_failed": 1}
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [{**_doc("a"), "text": "\ud800"}, {**_thread("a"), "thread": {**_RECORD, "title": "\ud800"}}],
+)
+async def test_a_text_utf8_cannot_encode_is_refused_and_counted(doc: PushDocument) -> None:
+    """Fails when a text or a thread's record holding a lone surrogate, named and counted
+    `listed`, raises other than ValueError or is not counted `validation_failed`, so the
+    commit counts a listed document no refusal explains."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        with pytest.raises(ValueError):
+            await push.put(doc)
         result = await push.finish()
     assert fake.ops("knowledge.source.worker.put_batch") == []
     assert result.refused == {"validation_failed": 1}

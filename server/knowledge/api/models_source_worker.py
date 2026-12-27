@@ -1254,10 +1254,11 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     its number, title, state, labels, author, body, comments and field changes), which
     the server composes as a native tracker's issue: head lines, the body, a turn per
     comment and, under a History line, a turn per field change. `text_sha256` is the
-    record's; a title of '' takes the issue's number and title, and an empty
-    `created_at` or `source_author` the record's. A record the format refuses answers
-    `invalid_format` with the first field it breaks as `reason`; before every live
-    process composes records, such a put is refused 503 `rollout_incomplete`."""
+    record's; a title of '' takes the issue's number and title (the document id when
+    it has neither), and an empty `created_at` or `source_author` the record's. A record
+    the format refuses answers `invalid_format` with the first field it breaks as
+    `reason`; before every live process composes records, such a put is refused 503
+    `rollout_incomplete`."""
 
     model_config = _PRIVATE
 

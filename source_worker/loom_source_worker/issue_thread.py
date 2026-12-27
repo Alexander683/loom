@@ -23,6 +23,9 @@ MEDIA_TYPE: Final = "application/vnd.loom.issue-thread+json"
 FEATURE: Final = "issue_thread_put"
 # The put status of a record the server's format refuses: its document fails under it.
 INVALID_FORMAT: Final = "invalid_format"
+# The put's bound on a link, in characters: the server's format refuses a record with a
+# longer one, so a reader sends such a link as none.
+MAX_LINK_CHARS: Final = 2048
 # The fields whose changes a record carries when the spec names none.
 DEFAULT_EVENT_FIELDS: Final = ("status", "resolution", "assignee")
 # The most fields a spec names, and the longest name.
@@ -52,6 +55,7 @@ __all__ = [
     "EVENT_FIELDS_MAX",
     "FEATURE",
     "INVALID_FORMAT",
+    "MAX_LINK_CHARS",
     "MEDIA_TYPE",
     "EventField",
     "Shape",

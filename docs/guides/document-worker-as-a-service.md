@@ -2051,9 +2051,9 @@ document is one issue sent as a record: its head fields, its body, its comments 
 field changes. Loom composes the record as it composes an issue of a code host or
 tracker source: the copy has a turn per comment and per field change, a History of at
 most `LOOM_KNOWLEDGE_ISSUE_EVENTS_MAX` changes, the issue's number and title as its title
-unless the document names one, and each person by name and email, so erasing a person
-reaches the turns they wrote. The worker and the SDKs compose nothing, so the copy does
-not depend on their release.
+(the document id when it has neither) unless the document names one, and each person by
+name and email, so erasing a person reaches the turns they wrote. The worker and the SDKs
+compose nothing, so the copy does not depend on their release.
 
 A record is sent only to a server whose claim answer lists `issue_thread_put`, which it
 lists once every live process composes records. Any other server is sent nothing of the

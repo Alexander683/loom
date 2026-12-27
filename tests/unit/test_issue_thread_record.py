@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.knowledge.domain import issue_thread
@@ -74,6 +75,29 @@ def test_a_refusal_names_each_key_of_its_path_cut() -> None:
     with pytest.raises(RecordInvalid) as refused:
         parse(_record(author={"k" * 5000: 1}))
     assert refused.value.location == "author." + "k" * 64
+
+
+@pytest.mark.parametrize(
+    ("fields", "where"),
+    [
+        ({"comments": [{}] * 100_000}, "comments.0.created_at"),
+        ({"events": [{"field": "status"}] * 100_000}, "events.0.at"),
+        ({"author": {f"k{n}": 1 for n in range(100_000)}}, "author"),
+    ],
+)
+def test_a_record_of_many_refused_items_or_keys_builds_a_few_errors(
+    fields: dict[str, Any], where: str
+) -> None:
+    """Fails when a record of many refused comments, changes or unknown keys builds an
+    error for each: only the first is read, and a few KB gzip-inflated to the live bound
+    would build a million on every put."""
+    text = _record(**fields)
+    with pytest.raises(pydantic.ValidationError) as built:
+        issue_thread.IssueThreadRecord.model_validate_json(text)
+    assert built.value.error_count() <= 2
+    with pytest.raises(RecordInvalid) as refused:
+        parse(text)
+    assert refused.value.location == where
 
 
 def test_a_value_the_upstream_holds_past_a_bound_is_cut_never_refused() -> None:

@@ -23,6 +23,7 @@ from server.knowledge.api.models_source_worker import (
 )
 from server.knowledge.app import discussion_writes
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, issue_thread
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.discussion import TurnMap
@@ -247,8 +248,8 @@ def test_a_record_before_every_process_composes_one_is_refused_and_writes_nothin
     world: ops._World, lane: ops._Library
 ) -> None:
     """Fails when a claim names the word before every live process composes a record, or
-    when a put or a batch entry of one is taken then: an older process would store the
-    record's JSON as text."""
+    when a put or a batch entry of one is taken then: an older process refuses the record
+    as invalid input, and the worker would count its document failed."""
     world.assign()
     claim = ops._claim()
     assert issue_thread.PUT_FEATURE not in claim.server_features
@@ -287,6 +288,38 @@ def test_a_batch_writes_a_thread_alone_in_its_place(
     thread = assigned_uri(src.source_id, "page-2")
     assert set(maps) == {thread} and len(maps[thread].turns) == 4
     assert lane.docs[thread]["title"] == "ENG-7 Export fails on large tables"
+
+
+def test_a_batch_s_thread_is_audited_under_the_batch_in_a_row_of_its_own(
+    world: ops._World, lane: ops._Library, maps: dict[str, TurnMap]
+) -> None:
+    """Fails when a thread a batch writes is audited as a `put`, a call the worker never
+    made, or leaves no row of its own beside the bulk write's, or names its address
+    other than by its hash."""
+    src = world.assign()
+    _open(world)
+    claim = ops._claim().claim
+    answer = batches._batch(claim, batches._entry("page-1"), _thread(document_id="page-2"))
+    assert [r.status for r in answer.results] == ["stored", "stored"]
+    thread = assigned_uri(src.source_id, "page-2")
+    (event, bulk), (thread_event, own) = [(a["event_type"], a["subject"]) for a in lane.audits]
+    assert (event, thread_event) == (batches.PUT_BATCH, batches.PUT_BATCH)
+    assert bulk["stored"] == 1 and own["source_id"] == src.source_id
+    assert own["address_sha256"] == address_sha256(thread)
+    assert thread not in json.dumps(lane.audits, default=str)
+
+
+def test_a_record_with_no_number_or_title_is_titled_by_its_document_id(
+    world: ops._World, library: ops._Library, maps: dict[str, TurnMap]
+) -> None:
+    """Fails when a record whose number and title are both empty, which the format takes,
+    gives an untitled copy: every other copy a worker writes is titled by its id at
+    least."""
+    src = world.assign()
+    _open(world)
+    answer = ops._put(ops._claim().claim, _thread({**RECORD, "number": "", "title": ""}))
+    assert answer.status == "stored"
+    assert library.docs[assigned_uri(src.source_id, "page-1")]["title"] == "page-1"
 
 
 def test_a_mirrored_source_writes_the_thread_into_the_mirror_with_its_list(

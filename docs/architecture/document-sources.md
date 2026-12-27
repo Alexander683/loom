@@ -1510,9 +1510,11 @@ answered refuses the call (409 `CLAIM_LOST`); after that it is the `failed` code
 entry it stopped at. The worker sends each call with an
 [idempotency key](../reference/http-api.md#idempotency) that names one batch of one
 turn, so a batch sent again answers what the first answered and writes nothing. One
-audit row records the call: the source, the number of copies stored, the writer rule,
-and by the hash of its address the label of each of the first 200 copies whose label is
-not computed from the writer's reads alone.
+audit row records each bulk write of the call: the source, the number of copies stored,
+the writer rule, and by the hash of its address the label of each of the first 200
+copies whose label is not computed from the writer's reads alone. An issue thread's copy
+is labelled, counted and audited under `put_batch` too, in a row of its own that holds
+what its `put`'s row would: the source, its address by its hash and its label.
 
 **How the worker batches.** The sync engine of the source worker, run as the
 `loom-source-sync` service and beside an account host (`host.run_once`), queues a turn's

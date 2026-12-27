@@ -17,10 +17,10 @@ put of a transcript in Loom's JSON form (`put_transcript`) is converted here too
 
 Every copy is written by `source_worker_turns.write_copy`, as a text put's is, with the
 pages its links point to quoted after its text under the source's unfurl option, and a
-transcript after the speaker suppression and the attribution opt-out
-(`discussion_writes.suppressed_for_write`). A transcript's copy keeps no original: the
-file holds the turns and the names the suppression and the opt-out took out. Nothing
-here logs an address, a name or a title: only ids and codes.
+transcript, as an issue thread's record (`worker_threads`), after the speaker
+suppression and the attribution opt-out (`write_discussion`). A transcript's copy keeps
+no original: the file holds the turns and the names the suppression and the opt-out took
+out. Nothing here logs an address, a name or a title: only ids and codes.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import asyncio
 import functools
 import logging
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.core import admission, instances
 from server.core.ch import own_write_reads, sequential_reads
@@ -78,7 +78,7 @@ Answer = KnowledgeSourceWorkerPutOutput
 # Why a transcript's put waits: a governance read its write needs did not answer, and a
 # transcript is never written without the namespace's speaker rules.
 RULES_UNREAD = "the namespace's speaker rules could not be read; send the document again later"
-RULES_UNREAD_ERRORS = (
+_RULES_UNREAD_ERRORS = (
     suppression.SuppressionUnreadable,
     attribution_optout.OptOutUnreadable,
     HoldsUnreadable,
@@ -161,7 +161,7 @@ async def _plan(
     if input.size_bytes > settings.knowledge_source_worker_max_original_bytes:
         return Answer(status="too_large", format=fmt)
     kind = kind_of(fmt)
-    placed = await place(
+    placed = await _placed(
         turn,
         input,
         checked,
@@ -176,7 +176,7 @@ async def _plan(
     return Plan(turn, copy, kind, fmt, options)
 
 
-async def place(
+async def _placed(
     turn: turns.Turn,
     input: KnowledgeSourceWorkerPutInput,
     checked: turns.Upload,
@@ -313,7 +313,7 @@ async def _refresh(
     sections = Sections.from_json(live.unfurl_json, live.content)
     own = sections.item_text(live.content) if sections is not None else live.content
     address = assigned_uri(src.source_id, input.document_id)
-    if (kept := await _keep_out(plan, address, own)).held:
+    if (kept := await _keep_out(turn, copy, address, own)).held:
         return _answer("unchanged", plan, source_uri=copy.uri)
     stored = json_object(live.metadata)
     reading = {key: stored[key] for key in turns.READING_KEYS if key in stored}
@@ -332,7 +332,7 @@ async def _refresh(
     return _written(plan, status)
 
 
-def _written(plan: Plan, status: turns.CopyStatus) -> Answer:
+def _written(plan: Plan, status: turns.CopyStatus | Literal["too_large"]) -> Answer:
     """A put's answer for what `write_copy` did."""
     uri = plan.copy.uri if status in ("stored", "unchanged") else ""
     return _answer(status, plan, source_uri=uri)
@@ -558,7 +558,7 @@ async def _extract_document(
     if len(rendered.content.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
         return _answer("too_large", plan)
     address = assigned_uri(src.source_id, input.document_id)
-    if (kept := await _keep_out(plan, address, rendered.content)).held:
+    if (kept := await _keep_out(plan.turn, copy, address, rendered.content)).held:
         return _answer("unchanged", plan, source_uri=copy.uri)
     hidden = hidden_text.HiddenMarks(rendered.spans, artifact.attrs.get("hidden_checked") is True)
     # How much of the file the text holds, as a sync's extracted copy records it, so a
@@ -587,12 +587,11 @@ async def _stored(plan: Plan, upload: dict[str, Any]) -> blobs.Stored | Answer:
     return _answer("upload_required", plan) if stored is None else stored
 
 
-async def _keep_out(plan: Plan, address: str, text: str) -> turns.KeepOut:
+async def _keep_out(turn: turns.Turn, copy: turns.Copy, address: str, text: str) -> turns.KeepOut:
     """A person erasure's keep-out read for this version under the copy's title, its
     document at the namespace address `address` (`turns.keep_out`, which retires a copy it
     holds): a put whose version it holds answers `unchanged` and its document leaves the
     turn's record, as a text put's does."""
-    turn, copy = plan.turn, plan.copy
     kept = await turns.keep_out(turn, address, copy.uri, copy.title, text)
     if kept.held:
         await turns.admitted(turn, copy.uri)
@@ -660,7 +659,7 @@ async def put_transcript(
     a payload the form refuses (the message names a path, never a value), `too_large`,
     `unchanged` for an address the exclusion list names, `access_missing`, then as
     `write_copy` answers."""
-    placed = await place(turn, input, checked, now, fmt="", ingested_format="transcript")
+    placed = await _placed(turn, input, checked, now, fmt="", ingested_format="transcript")
     if isinstance(placed, Answer):
         return placed
     turn, copy = placed
@@ -740,14 +739,10 @@ async def _write_converted(
     declared: write_labels.Declared,
     now: datetime,
 ) -> Answer:
-    """A converted transcript written as the copy: after the speaker suppression and the
-    attribution opt-out (`discussion_writes.suppressed_for_write`; a rule that cannot be
-    read answers 503 and the worker sends the document again later), with its turn map
-    and no original."""
+    """A converted transcript written as the copy, with its turn map and no original
+    (`write_discussion`)."""
     note_budget_shape("transcript")
-    turn, copy = plan.turn, plan.copy
-    if len(converted.text.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
-        return _answer("too_large", plan)
+    copy = plan.copy
     meta = ItemMeta(
         item_id=input.document_id,
         address=copy.uri,
@@ -757,36 +752,55 @@ async def _write_converted(
         starts_at=converted.turn_map.item_time,
     )
     item = DiscussionItem(meta, copy.title, converted.text, converted.turn_map, {})
+    return _written(plan, await write_discussion(plan.turn, copy, item, declared, now))
+
+
+async def write_discussion(
+    turn: turns.Turn,
+    copy: turns.Copy,
+    item: DiscussionItem,
+    declared: write_labels.Declared,
+    now: datetime,
+    *,
+    op: str = turns.WORKER_PUT,
+) -> turns.CopyStatus | Literal["too_large"]:
+    """`item`, a transcript or an issue thread with its turn map, written by `op` as
+    `copy`, the source's copy of the document `item` names: `too_large` past the live text
+    bound, then, after the speaker suppression and the attribution opt-out
+    (`discussion_writes.suppressed_for_write`; a rule that cannot be read answers 503 and
+    the worker sends the document again later), `unchanged` for a version a person
+    erasure's keep-out holds, then as `write_copy` answers."""
+    if len(item.text.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
+        return "too_large"
     try:
         suppressed = await discussion_writes.suppressed_for_write(turn.src, item)
-    except RULES_UNREAD_ERRORS as e:
+    except _RULES_UNREAD_ERRORS as e:
         raise BackendUnavailableError(RULES_UNREAD) from e
     written = suppressed.result.item
-    address = assigned_uri(turn.src.source_id, input.document_id)
-    if (kept := await _keep_out(plan, address, written.text)).held:
-        return _answer("unchanged", plan, source_uri=copy.uri)
+    address = assigned_uri(turn.src.source_id, item.meta.item_id)
+    if (kept := await _keep_out(turn, copy, address, written.text)).held:
+        return "unchanged"
     status = await turns.write_copy(
-        await turns.turn_writer(turn, declared, now),
+        await turns.turn_writer(turn, declared, now, op=op),
         copy._replace(text=written.text),
         quoting=(address, kept.erased),
         turn_map=written.turn_map,
     )
     if status == "stored":
         await discussion_writes.after_written(turn.src, copy.uri, suppressed)
-    return _written(plan, status)
+    return status
 
 
 __all__ = [
     "RULES_UNREAD",
-    "RULES_UNREAD_ERRORS",
     "Admitted",
     "Plan",
     "admit",
     "copy_of",
     "original_home",
-    "place",
     "probe",
     "put",
     "put_original",
     "put_transcript",
+    "write_discussion",
 ]

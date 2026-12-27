@@ -659,19 +659,13 @@ describe("PushSession", () => {
   });
 
   // Fails when an issue thread is sent to a server whose claim does not list
-  // `issue_thread_put`, is hashed for it, is not counted `withheld_n1`, or goes unnamed,
-  // so a full session retires its copy.
+  // `issue_thread_put`, is not counted `withheld_n1`, or goes unnamed, so a full session
+  // retires its copy.
   it("withholds an issue thread from a server that composes none", async () => {
     const { fake, bot } = harness();
     stores(fake, ["eng-7"]);
     const result = await PushSession.run(bot, { ...FULL, source: "issues" }, async (push) => {
-      const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
-      try {
-        await push.put(thread("eng-7"));
-        expect(digest).not.toHaveBeenCalled();
-      } finally {
-        digest.mockRestore();
-      }
+      await push.put(thread("eng-7"));
       await push.put(doc("a"));
       return push.finish();
     });

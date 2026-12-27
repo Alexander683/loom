@@ -120,10 +120,10 @@ class PushDocument(TypedDict, total=False):
 
     id: Required[str]
     title: Required[str]
-    text: str
+    text: NotRequired[str]
     revision: Required[str]
-    shape: Literal["issue_thread"]
-    thread: Mapping[str, Any]
+    shape: NotRequired[Literal["issue_thread"]]
+    thread: NotRequired[Mapping[str, Any]]
     link: NotRequired[str]
     mime_type: NotRequired[Literal["text/plain", "text/markdown"]]
     modified_at: NotRequired[str]
@@ -349,14 +349,14 @@ class PushSession:
     async def put(self, doc: PushDocument) -> None:
         """Send `doc` with this session; the session sends documents in batches. Raises
         ValueError for a document without an id, title, text or revision, with an unknown
-        media type or shape, or with tags past their bounds. One with a valid id is named
-        first and counted `refused["validation_failed"]`, so a full session keeps its
-        copy, as it keeps that of a document the server refuses. A field the server
-        refuses that put() does not check, such as an author past its length, counts the
-        same once the server answers, and the session goes on: a thread's record the
-        server's format refuses counts `refused["invalid_format"]`. An issue thread sent
-        to a server that composes none counts `refused["withheld_n1"]` and is sent
-        nothing."""
+        media type or shape, with tags past their bounds, or with a text or record that
+        UTF-8 cannot encode. One with a valid id is named first and counted
+        `refused["validation_failed"]`, so a full session keeps its copy, as it keeps that
+        of a document the server refuses. A field the server refuses that put() does not
+        check, such as an author past its length, counts the same once the server
+        answers, and the session goes on: a thread's record the server's format refuses
+        counts `refused["invalid_format"]`. An issue thread sent to a server that composes
+        none counts `refused["withheld_n1"]` and is sent nothing."""
         self._require_open()
         document_id = _document_id(doc)
         if document_id in self._stale_kept:
@@ -368,14 +368,14 @@ class PushSession:
             self._counts["listed"] += 1
         try:
             text, mime_type = _checked(doc)
-        except ValueError:
+            thread = mime_type == ISSUE_THREAD_MEDIA_TYPE
+            if thread and not self._threads:
+                self._refuse("withheld_n1")
+                return
+            entry = _entry(doc, text, mime_type)
+        except ValueError:  # UnicodeEncodeError included
             self._refuse("validation_failed")
             raise
-        thread = mime_type == ISSUE_THREAD_MEDIA_TYPE
-        if thread and not self._threads:
-            self._refuse("withheld_n1")
-            return
-        entry = _entry(doc, text, mime_type)
         chars = len(entry["payload"])
         if chars > BATCH_PAYLOAD_CHARS:
             # The server would refuse the whole call: the document alone is refused.
@@ -755,7 +755,8 @@ def _checked(doc: PushDocument) -> tuple[str, str]:
 
 def _entry(doc: PushDocument, text: str, mime_type: str) -> dict[str, Any]:
     """The put_batch entry of `doc`, which `_checked` passed with `text` and
-    `mime_type`."""
+    `mime_type`. Raises UnicodeEncodeError, a ValueError, for a text that UTF-8 cannot
+    encode, such as one holding a lone surrogate."""
     raw = text.encode()
     payload, encoding = text, "identity"
     if len(raw) > GZIP_ABOVE_BYTES:
