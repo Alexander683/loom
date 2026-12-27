@@ -19,8 +19,9 @@ copies and applies at once; one to `namespace` widens it, so the call confirms i
 the `preview_sha256` its preview answered (`_hash_of`). A new mail source is read per
 thread by its mailbox's delegates or members when `access` is left out, so it needs the
 namespace's mirror as any mirrored source does; one sent `access: namespace` widens that,
-so it is confirmed the same way (`_wide_mail_hash`). The subject's kind decides the
-place (`_require_place`). An agent's subject syncs only the agent's own
+so it is confirmed the same way (`_wide_mail_hash`), and so is a held source every reader
+of the namespace reads that the call makes a mail source (`_made_mail`). The subject's
+kind decides the place (`_require_place`). An agent's subject syncs only the agent's own
 namespace, and not while the agent has lent it to another agent (`grants.share_agent`
 refuses the other way round). Any other subject, a service account that runs a worker
 for a team, syncs only a namespace no workload trust made for an agent and that takes a
@@ -374,6 +375,8 @@ class _Request:
     identity_stream_sent: bool
     identity_kind_sent: bool
     contract: Mapping[str, Any]  # the contract fields sent, by name
+    # Whether the call sends `shape: email_thread`.
+    mail_shape: bool = False
     # A mail source sent with no `access`: a new one is read per thread, a held one keeps
     # its own.
     mail_default: bool = False
@@ -411,7 +414,9 @@ class _Plan:
     # The digest of the revision of the source's spec the assignment approves; '' for
     # none. `detail` is then the sync detail the approval leaves.
     approves: str = ""
-    # A new mail source every reader of the namespace reads: confirmed as a widening.
+    # A mail source every reader of the namespace reads that the call makes, new or a held
+    # namespace source whose card holds no mail fields yet (`_made_mail`): confirmed as a
+    # widening.
     wide_mail: bool = False
 
 
@@ -444,8 +449,9 @@ def _request(input: WorkerAssignFields) -> _Request:
     if input.reader == PUSH_READER:
         source_push_turns.validate_push_registration(input)
     config, items = _registration(input)
-    mail_default = input.access is None and input.shape == mail_rules.SHAPE
-    wide_mail = input.access == NAMESPACE_ACCESS and input.shape == mail_rules.SHAPE
+    mail_shape = input.shape == mail_rules.SHAPE
+    mail_default = input.access is None and mail_shape
+    wide_mail = input.access == NAMESPACE_ACCESS and mail_shape
     try:
         row = encode_assigned_source(
             org=input.org,
@@ -476,6 +482,7 @@ def _request(input: WorkerAssignFields) -> _Request:
         identity_stream_sent=input.identity_stream is not None,
         identity_kind_sent=input.identity_kind is not None,
         contract=catalog_admin.card_fields_sent(input, contract_admin.CONTRACT_FIELDS),
+        mail_shape=mail_shape,
         mail_default=mail_default,
         wide_mail=wide_mail,
     )
@@ -556,10 +563,23 @@ async def _planned(request: _Request) -> _Plan:
     plan = _Plan(
         request.name, changed or assigned, created=False, changed=changed is not None, switch=switch
     )
+    if request.mail_shape and switch is None and row.access == NAMESPACE_ACCESS:
+        plan = await _made_mail(plan, assigned)
     # `_change` refused a held row this build does not decode.
     if decode_assigned_source(assigned)[0].profile_digest != request.config.profile_digest:
         return await _approval(request, plan, assigned)
     return await _with_contract(request, plan, held=assigned)
+
+
+async def _made_mail(plan: _Plan, held: KnowledgeSource) -> _Plan:
+    """`plan` of a call that sends `shape` to `held`, a source every reader of the
+    namespace reads and keeps reading, with the card it holds: one whose card holds no
+    mail fields yet becomes a mail source every reader reads, which is confirmed as a new
+    one sent `access: namespace` is (`wide_mail`), since a new mail source is read per
+    thread. A source that is a mail source already keeps how it is read."""
+    card = await catalog_admin.stored_card(held)
+    made = mail_guard.stored_config(card["mail"] if card else "") is None
+    return dataclasses.replace(plan, card=card, wide_mail=made)
 
 
 async def _with_contract(
@@ -643,10 +663,11 @@ def _hash_of(held: KnowledgeSource, row: KnowledgeSource, grants: list[tuple[str
 def _wide_mail_hash(
     row: KnowledgeSource, mail: Mapping[str, Any], grants: list[tuple[str, str]]
 ) -> str:
-    """The `preview_sha256` of a new mail source every reader of the namespace reads, over
-    what its preview showed: the source's place, name, worker subject, spec digest and
-    access, the mailboxes (sorted) and sender fields of the call's mail fields `mail`, and
-    `grants`, as for a switch (`_hash_of`). A new source has no id or version yet."""
+    """The `preview_sha256` of a mail source every reader of the namespace reads that the
+    call makes (`_Plan.wide_mail`), over what its preview showed: the source's place,
+    name, worker subject, spec digest and access, the mailboxes (sorted) and sender fields
+    of the call's mail fields `mail`, and `grants`, as for a switch (`_hash_of`). It names
+    no id or version, which a new source has not yet."""
     config, _items = decode_assigned_source(row)
     mailboxes = {str(m).strip().lower() for m in mail.get("mailboxes") or ()}
     return widening.decision_hash(
@@ -668,9 +689,10 @@ def _wide_mail_hash(
 
 async def _require_confirmed(plan: _Plan, preview_sha256: str, mail: Mapping[str, Any]) -> None:
     """Refuse a widening sent without the `preview_sha256` of its preview, or with one
-    that no longer matches what the switch does now. A new mail source every reader of
-    the namespace reads is a widening too: its threads are otherwise read per thread, and
-    its hash binds the call's mail fields `mail`."""
+    that no longer matches what the switch does now. A mail source every reader of the
+    namespace reads that the call makes, new or held, is a widening too: a new one's
+    threads are otherwise read per thread, and its hash binds the call's mail fields
+    `mail`."""
     if plan.wide_mail:
         row = plan.row
         grants = (
@@ -971,8 +993,9 @@ async def _switch_preview(plan: _Plan, mail: Mapping[str, Any]) -> dict[str, Any
     copies the source holds where they live now and, of a mirrored source's, those whose
     list is past its bound; for a widening the live grants of the namespace and the
     `preview_sha256` that confirms it. {} for no switch. The counts are not in the hash.
-    A new mail source every reader of the namespace reads answers the grants and the hash
-    alone, over the call's mail fields `mail`: it holds no copy."""
+    A mail source every reader of the namespace reads that the call makes answers the
+    grants and the hash alone, over the call's mail fields `mail`: who reads the copies a
+    held one holds does not change."""
     if plan.wide_mail:
         grants = await direct_roles.namespace_grants(plan.row.org, plan.row.namespace)
         sha = _wide_mail_hash(plan.row, mail, grants)

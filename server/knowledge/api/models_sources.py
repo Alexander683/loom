@@ -5331,7 +5331,8 @@ class WorkerAssignFields(BaseModel):
         "through the namespace's mirror. Left out: `mirrored` for a new mail source "
         "(`shape: email_thread`), `namespace` for any other new source, and a held source "
         "keeps its own access and its permission_lag_bound_s. A new mail source sent "
-        "`namespace` needs `preview_sha256`.",
+        "`namespace`, and a held namespace source the call makes a mail source, need "
+        "`preview_sha256`.",
     )
     permission_lag_bound_s: int | None = Field(
         None,
@@ -5398,12 +5399,13 @@ class WorkerAssignFields(BaseModel):
         "",
         pattern=r"^([0-9a-f]{64})?$",
         description="Required when the call widens who reads the copies: a switch from "
-        "mirrored to namespace, or a new mail source sent `access: namespace`. The "
-        "preview_sha256 of knowledge.source.worker_assign_preview for the same call, which "
-        "holds while the source's version (of a held source), the access and the live grants "
-        "made on the namespace itself are unchanged, and of a new mail source its "
-        "worker_subject, profile_digest, mailboxes and sender fields. Ignored by the preview "
-        "and by any other call.",
+        "mirrored to namespace, a new mail source sent `access: namespace`, or a held "
+        "namespace source the call makes a mail source. The preview_sha256 of "
+        "knowledge.source.worker_assign_preview for the same call, which holds while the "
+        "source's version (of a switch), the access and the live grants made on the "
+        "namespace itself are unchanged, and of a mail source its worker_subject, "
+        "profile_digest, mailboxes and sender fields. Ignored by the preview and by any "
+        "other call.",
     )
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
@@ -5426,7 +5428,8 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, Audienc
     `access` is mirrored, each thread read by its mailbox's delegates or members
     (BAD_CONFIG `mirrored_sources_off` where mirrored sources are off); one sent
     `access: namespace` widens that, so it needs the `preview_sha256` of its preview as
-    a switch to `namespace` does. Another `access` switches a held source: its copies at
+    a switch to `namespace` does, and so does a held namespace source the call makes a
+    mail source. Another `access` switches a held source: its copies at
     the previous home are retired and its next turn, once they are gone, sends every
     document again to the new one. A switch to `mirrored` applies at once; a switch to
     `namespace` widens who reads the copies, so it needs the `preview_sha256` of
@@ -5554,8 +5557,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
     )
     readers: int = Field(
         0,
-        description="With a widening (a switch to namespace, or a new mail source sent "
-        "`access: namespace`): the live grants made on the namespace itself, whose "
+        description="With a widening (a switch to namespace, a new mail source sent "
+        "`access: namespace`, or a held namespace source the call makes a mail source): "
+        "the live grants made on the namespace itself, whose "
         "holders then read the copies; 0 otherwise. Readers by another path (a group's "
         "members, a grant on a collection the namespace sits under, a service account that "
         "inherits its creator's grants, a token's own claims) are not counted.",
@@ -5579,10 +5583,11 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
     )
     preview_sha256: str = Field(
         "",
-        description="With a widening (a switch to namespace, or a new mail source sent "
-        "`access: namespace`): send it with knowledge.source.worker_assign to confirm the "
-        "call; '' otherwise. It covers the source (its id and version once held; of a new "
-        "mail source, its worker subject, spec digest, mailboxes and sender fields), the "
+        description="With a widening (a switch to namespace, a new mail source sent "
+        "`access: namespace`, or a held namespace source the call makes a mail source): "
+        "send it with knowledge.source.worker_assign to confirm the call; '' otherwise. It "
+        "covers the source (its id and version for a switch; of a mail source, its worker "
+        "subject, spec digest, mailboxes and sender fields), the "
         "access it takes and the live grants made on the namespace itself (those `readers` "
         "counts), never the counts.",
     )

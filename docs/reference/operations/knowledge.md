@@ -2925,7 +2925,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `sender_exclusions` | `list[str] \| None` | `None` | Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. |
 | `automated_senders` | `Literal['include', 'exclude'] \| None` | `None` | Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody answered): `exclude` leaves it out and counts it. null keeps it (`exclude` for a new source). |
 | `attachment_names` | `Literal['on', 'off'] \| None` | `None` | List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). |
-| `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies: a switch from mirrored to namespace, or a new mail source sent `access: namespace`. |
+| `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies: a switch from mirrored to namespace, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source. |
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
 | `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
@@ -2981,7 +2981,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `sender_exclusions` | `list[str] \| None` | `None` | Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. |
 | `automated_senders` | `Literal['include', 'exclude'] \| None` | `None` | Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody answered): `exclude` leaves it out and counts it. null keeps it (`exclude` for a new source). |
 | `attachment_names` | `Literal['on', 'off'] \| None` | `None` | List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). |
-| `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies: a switch from mirrored to namespace, or a new mail source sent `access: namespace`. |
+| `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies: a switch from mirrored to namespace, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source. |
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
 | `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
@@ -3003,11 +3003,11 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `switch` | `Literal['', 'narrow', 'widen']` | How the assignment switches a held source's access: `narrow` (namespace to mirrored: the copies stop being shown to every reader at once, and each document is sent again with its list), `widen` (mirrored to namespace: every reader of the… |
 | `copies` | `int` | With a switch: the source's live copies now, where they live now. |
 | `access_stale` | `int` | With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. |
-| `readers` | `int` | With a widening (a switch to namespace, or a new mail source sent `access: namespace`): the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. |
+| `readers` | `int` | With a widening (a switch to namespace, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source): the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. |
 | `mail_terms_line` | `str \| None` | Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it; clients print it unchanged. |
 | `external_senders_effective` | `Literal['include', 'omit_bodies', 'exclude'] \| None` | Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outside_bodies: allow`. |
-| `preview_sha256` | `str` | With a widening (a switch to namespace, or a new mail source sent `access: namespace`): send it with knowledge.source.worker_assign to confirm the call; '' otherwise. |
+| `preview_sha256` | `str` | With a widening (a switch to namespace, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source): send it with knowledge.source.worker_assign to confirm the call; '' otherwise. |
 | `spec` | `WorkerSpecSummary \| None` | What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. |
 
 ## `knowledge.source.worker_capabilities`

@@ -46,9 +46,9 @@ copies withheld for a stale access list and documents not stored without one. `a
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
 `namespace` widens who reads the copies, and so does a new mail source sent `--access
-namespace` (one sent no `--access` is read per thread), so each needs `--preview-sha256`:
-sent without it, the command prints the preview and the command that confirms it, and
-exits 2.
+namespace` (one sent no `--access` is read per thread) or an assigned namespace source
+first given `--shape`, so each needs `--preview-sha256`: sent without it, the command
+prints the preview and the command that confirms it, and exits 2.
 `--identity-stream` turns on the identity turns that read the source's users and groups,
 and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
@@ -232,8 +232,9 @@ def _register_assign(ssub: Any) -> None:
         "the readers each upload's access list names. Left out: mirrored for a new mail "
         "source, namespace for any other new source, and an assigned source keeps its own "
         "access and bound. Another access switches the source: its copies are retired and "
-        "every document is sent again; a switch to namespace, and a new mail source sent "
-        "namespace, need --preview-sha256",
+        "every document is sent again; a switch to namespace, a new mail source sent "
+        "namespace, and an assigned namespace source first given --shape need "
+        "--preview-sha256",
     )
     p_assign.add_argument(
         "--permission-lag-bound-s",
@@ -280,8 +281,9 @@ def _register_assign(ssub: Any) -> None:
         "--preview-sha256",
         default="",
         metavar="HASH",
-        help="Confirms a switch to --access namespace, or a new mail source sent --access "
-        "namespace: the preview_sha256 its --dry-run printed. Without it the call is "
+        help="Confirms a switch to --access namespace, a new mail source sent --access "
+        "namespace, or an assigned namespace source first given --shape: the "
+        "preview_sha256 its --dry-run printed. Without it the call is "
         "refused, and its preview is printed with the command that confirms it",
     )
     p_assign.add_argument(
@@ -3595,15 +3597,16 @@ def _rule_line(out: Mapping[str, Any]) -> str:
 
 def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     """What a previewed widening or switch of a source's access does, as of the preview:
-    for a new mail source every reader of the namespace reads, that and the live grants
-    whose holders then read its threads; for a switch of a held source, which way, the
-    copies the source holds now, of a mirrored source's those whose list is past its
-    bound, and for a widening those live grants. None for an answer with neither."""
+    for a mail source the call makes one every reader of the namespace reads, new or
+    held, that and the live grants whose holders then read its threads; for a switch of a
+    held source, which way, the copies the source holds now, of a mirrored source's those
+    whose list is past its bound, and for a widening those live grants. None for an
+    answer with neither."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
     grants = f"Live grants on the namespace: {out.get('readers', 0)}."
-    if out.get("created") is True and out.get("preview_sha256"):
+    if not switch and out.get("preview_sha256"):
         return [
             f"This widens who reads the copies: every reader of {namespace} reads each "
             "thread, not only its mailbox's delegates or members, once you confirm.",

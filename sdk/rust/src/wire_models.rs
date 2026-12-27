@@ -61137,6 +61137,15 @@ pub struct LagBoundsView {
     pub deletion_s: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TermsViewOutsideBodies {
+    #[serde(rename = "allow")]
+    Allow,
+    #[serde(rename = "deny")]
+    Deny,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TermsView {
@@ -61146,7 +61155,7 @@ pub struct TermsView {
     #[serde(default = "default_terms_view_note")]
     pub note: String,
     #[serde(default = "default_terms_view_outside_bodies")]
-    pub outside_bodies: Option<String>,
+    pub outside_bodies: Option<TermsViewOutsideBodies>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174550,7 +174559,7 @@ fn default_terms_view_bounded_days() -> Option<Integer> {
 fn default_terms_view_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_terms_view_outside_bodies() -> Option<String> {
+fn default_terms_view_outside_bodies() -> Option<TermsViewOutsideBodies> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_contract_view_data_sets() -> Vec<DataSetView> {

@@ -10024,7 +10024,7 @@ export interface TermsView {
   storage: string;
   bounded_days?: number | null;
   note?: string;
-  outside_bodies?: string | null;
+  outside_bodies?: "allow" | "deny" | null;
 }
 
 export interface QualificationView {
@@ -17520,7 +17520,7 @@ export interface KnowledgeSourceWorkerAssignInput {
   automated_senders?: "include" | "exclude" | null;
   /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change reaches a stored thread when the  */
   attachment_names?: "on" | "off" | null;
-  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, or a new mail source sent `access: namespace`. The preview_sha256 of kn */
+  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, a new mail source sent `access: namespace`, or a held namespace source  */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
   modes?: Record<string, RungChoice | null> | null;
@@ -17608,7 +17608,7 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   automated_senders?: "include" | "exclude" | null;
   /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change reaches a stored thread when the  */
   attachment_names?: "on" | "off" | null;
-  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, or a new mail source sent `access: namespace`. The preview_sha256 of kn */
+  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, a new mail source sent `access: namespace`, or a held namespace source  */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
   modes?: Record<string, RungChoice | null> | null;
@@ -17660,7 +17660,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   copies?: number;
   /** With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. */
   access_stale?: number;
-  /** With a widening (a switch to namespace, or a new mail source sent `access: namespace`): the live grants made on the namespace itself, whose holders then read th */
+  /** With a widening (a switch to namespace, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source): the live grants ma */
   readers?: number;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
@@ -17668,7 +17668,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   mail_terms_line?: string | null;
   /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outs */
   external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
-  /** With a widening (a switch to namespace, or a new mail source sent `access: namespace`): send it with knowledge.source.worker_assign to confirm the call; '' othe */
+  /** With a widening (a switch to namespace, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source): send it with knowl */
   preview_sha256?: string;
   /** What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. Null when no source here h */
   spec?: WorkerSpecSummary | null;
