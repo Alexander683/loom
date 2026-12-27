@@ -1431,6 +1431,28 @@ def test_a_filename_example_cannot_hide_a_nested_function_or_an_incomplete_scope
     assert not local._check_preview(question, "org", "code-a", _preview(sources=sources))
 
 
+@pytest.mark.parametrize("label", ["FileName", "metadata.filename"])
+def test_a_filename_label_cannot_hide_a_named_declaration(label):
+    name = label.split(".")[-1]
+    sources = {**_SHIPMENT, "src/metadata.py": f"def {name}(): pass\n"}
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    question = _FILENAME_TRACE.replace("filename", label)
+    assert not local._check_preview(question, "org", "code-a", _preview(sources=sources))
+
+
+@pytest.mark.parametrize("label", ["filename", "file name"])
+@pytest.mark.parametrize(("caller", "expected"), [("write_name", ()), ("write_filename", _PAIR)])
+def test_a_filename_has_the_same_meaning_with_or_without_a_space(label, caller, expected):
+    sources = {**_SHIPMENT, _PAIR[0]: _SHIPMENT[_PAIR[0]].replace("write_invoice", caller)}
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    question = _FILENAME_TRACE.replace("filename", label)
+    assert local._check_preview(question, "org", "code-a", _preview(sources=sources)) == expected
+
+
 def test_a_filename_label_cannot_name_the_caller():
     sources = {
         **_SHIPMENT,

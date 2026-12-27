@@ -1186,7 +1186,7 @@ class _Pair(NamedTuple):
 
 
 _FILENAME = re.compile(
-    r"(?i:\b(?P<noun>file ?name) (?:ending (?:in|with)|like|such as) )"
+    r"(?<!\S)file ?name (?:ending (?:in|with)|like|such as) "
     r"(?P<value>[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z][a-z0-9]*)(?= |,|[.?]?$)"
 )
 
@@ -1222,7 +1222,7 @@ def _filename_context(
     left, right = parts
     callers, targets = left - right, right - left
     # A single matching word needs a caller that explicitly handles the named input.
-    subject = set(_terms(sample["noun"])) - right
+    subject = set(_terms("filename")) - right
     pairs = {
         frozenset((link.caller.path, link.target.path))
         for link in catalog._links
