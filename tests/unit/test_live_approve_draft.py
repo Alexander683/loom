@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import authz
+from server.auth import authz, fail_closed
 from server.core import leases, naming
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
@@ -525,6 +525,25 @@ async def test_a_reviewer_who_is_not_an_admin_is_answered_as_for_a_missing_draft
     monkeypatch.setattr(authz, "row_reach", viewer)
     with pytest.raises(NotFoundError):
         await proven.approve_draft("acme", "team", world.draft(), approved_sha256=_sha(world))
+    assert (len(world.store.rows), len(world.store.specs)) == written
+    assert world.checked == []
+
+
+async def test_an_admin_check_that_cannot_be_read_answers_as_for_a_missing_draft_and_marks(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _ready(world)
+    written = (len(world.store.rows), len(world.store.specs))
+    marked: list[bool] = []
+
+    async def unread(org: str, ns: str, role: Any = None) -> bool | None:
+        return None
+
+    monkeypatch.setattr(authz, "row_reach", unread)
+    monkeypatch.setattr(fail_closed, "note_answered_unverified", lambda: marked.append(True))
+    with pytest.raises(NotFoundError):
+        await proven.approve_draft("acme", "team", world.draft(), approved_sha256=_sha(world))
+    assert marked == [True]
     assert (len(world.store.rows), len(world.store.specs)) == written
     assert world.checked == []
 
