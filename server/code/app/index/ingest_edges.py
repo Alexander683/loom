@@ -317,7 +317,7 @@ async def _derive_edges(
             from server.code.domain.extract.lang_typescript_imports import drop_external_misses
 
             misses = drop_external_misses(pf, misses, set(pf.includes))
-        edges = await _language_pass_edges(repo, org, ns, pf, edges, name_table, chains)
+        edges = await _language_pass_edges(repo, org, ns, pf, edges, names)
         # A reference such as <Label/> can share a key with Label() on this line.
         if len(edges) > parser_count:
             edges = await off_loop(dedupe_edges, edges)
@@ -336,11 +336,10 @@ async def _language_pass_edges(
     org: str,
     ns: str,
     pf: ParsedFile,
-    edges: list[Any],
-    name_table: Any,
-    chains: Any,
-) -> list[Any]:
-    """The parser's edges with the file's language passes added (Java's pass rewrites them)."""
+    edges: list[Edge],
+    names: _EdgeNames,
+) -> list[Edge]:
+    """`edges` with the file's language passes added (Java's pass rewrites them)."""
     if pf.lang == SQL_LANG and _statement_records_on():
         edges.extend(await _sql_object_edges(repo, org, ns, pf))
     elif pf.lang == "python" and _py_islands_on():
@@ -349,7 +348,7 @@ async def _language_pass_edges(
         edges.extend(await _py_island_edges(repo, org, ns, pf))  # same path as Python's islands
     if pf.lang in TS_LANGS:
         edges.extend(await _ts_island_edges(repo, org, ns, pf))
-        edges.extend(await _ts_reference_edges(repo, org, ns, pf, chains))
+        edges.extend(await _ts_reference_edges(repo, org, ns, pf, names.chains))
         edges.extend(await _ts_barrel_edges(repo, org, ns, pf))
     if pf.lang == "prisma":
         from server.code.domain.extract.lang_prisma import prisma_edges
@@ -358,7 +357,7 @@ async def _language_pass_edges(
     if pf.lang in LANE_UNIT_LANGS:
         edges.extend(await _lane_site_edges(repo, org, ns, pf))
     if pf.lang == "java":
-        edges = await _java_edges(repo, org, ns, pf, edges, name_table)
+        edges = await _java_edges(repo, org, ns, pf, edges, names.calls)
     if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
         edges.extend(await _simple_lane_edges(repo, org, ns, pf))
     return edges
