@@ -1334,6 +1334,127 @@ def _preview(
     }
 
 
+_HANDOFF = "Which file handles dispatch for pending orders and which file saves a receipt?"
+_DELIVERY = {
+    _PAIR[0]: "def dispatch(order):\n    if order.pending:\n        return save_receipt(order)",
+    _PAIR[1]: "def save_receipt(order):\n    return storage.save(order.receipt)",
+    "src/notes.py": "# about this module",
+}
+
+
+def _delivery_preview() -> dict[str, Any]:
+    reply = _preview((_PAIR[0], "src/notes.py", _PAIR[1]), sources=_DELIVERY)
+    for row in reply["results"]:
+        lines = _DELIVERY[row["path"]].splitlines()
+        row["body"] = "".join(f"{i}\t{line}\n" for i, line in enumerate(lines, 1))
+        row["end_line"] = len(lines)
+    reply["results"][1].update(kind="other", symbol="")
+    return reply
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _HANDOFF,
+        "Trace dispatch. Which file handles pending orders and which implements the save of a receipt?",
+    ],
+)
+async def test_two_file_questions_can_follow_a_call_across_a_preamble(question):
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    catalog = _catalog(_DELIVERY, links=[[0, 1, 0, "calls"]])
+    read = Mock(return_value=_DELIVERY)
+    local = catalog.with_sources(_DELIVERY, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local and lazy
+    assert catalog.source_paths_for(question, expected_commit=_COMMIT)
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=_delivery_preview())
+    client = CodeClient(agent)
+    assert not (await client.file_selection(question, namespace="code-a")).shortlist
+    for source in (local, lazy):
+        read.assert_not_called()
+        result = await client.file_selection(question, namespace="code-a", sources=source)
+        assert result.shortlist == _PAIR
+        assert result.preview == _delivery_preview()
+    read.assert_called_once_with(_COMMIT, tuple(_DELIVERY))
+
+
+@pytest.mark.parametrize(
+    ("index", "update"),
+    [
+        (0, {"kind": "class"}),
+        (0, {"via": "vector"}),
+        (0, {"end_line": 4}),
+        (0, {"body": "1\tdef dispatch(order):\n"}),
+        (0, {"symbol": "src.other::dispatch"}),
+        (0, {"body": "1\tdef dispatch(order):\n2\t    # return save_receipt(order)\n"}),
+        (0, {"body": "1\tdef dispatch(order):\n2\t    print('save_receipt(order)')\n"}),
+        (1, {"kind": "function"}),
+        (1, {"symbol": "src.notes::other"}),
+        (2, {"via": "lexical"}),
+        (2, {"end_line": 3}),
+        (2, {"symbol": "src.worker::alternate"}),
+        (2, {"namespace": "code-b"}),
+    ],
+)
+async def test_unverified_calls_do_not_load_local_source(index, update):
+    from unittest.mock import Mock
+
+    catalog = _catalog(_DELIVERY, links=[[0, 1, 0, "calls"]])
+    preview = _delivery_preview()
+    preview["results"][index].update(update)
+    read = Mock(return_value=_DELIVERY)
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert lazy is not None
+    assert not await lazy._check_preview(_HANDOFF, "org", "code-a", preview)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("saves a receipt", "deletes a receipt"),
+        ("saves a receipt", "implements the save of an invoice"),
+        ("saves a receipt", "implements the save"),
+        ("saves a receipt", "saves an invoice"),
+        ("saves a receipt", "cannot save a receipt"),
+        ("saves a receipt", "never saves the receipt"),
+        ("saves a receipt", "saves a receipt and queues a message"),
+        ("saves a receipt", "omits the receipt"),
+        ("saves a receipt", "tests the receipt"),
+        ("which file saves", "which field stores"),
+        ("dispatch", "checkout"),
+        ("dispatch", "DispatchHandler"),
+        (" and ", " or "),
+    ],
+)
+def test_a_call_must_explain_both_requested_operations(old, new):
+    catalog = _catalog(_DELIVERY, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(_DELIVERY, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local._check_preview(
+        _HANDOFF.replace(old, new), "org", "code-a", _delivery_preview()
+    )
+
+
+def test_a_function_name_in_the_preview_cannot_replace_a_link_or_choose_between_owners():
+    for sources, links in [
+        (_DELIVERY, []),
+        (_DELIVERY | {"src/more.py": _DELIVERY[_PAIR[1]]}, [[0, 1, 0, "calls"]]),
+        (
+            _DELIVERY | {"src/more.py": "def save_receipt_again(): pass"},
+            [[0, 1, 0, "calls"], [0, 3, 0, "calls"]],
+        ),
+    ]:
+        local = _catalog(sources, links=links).with_sources(sources, expected_commit=_COMMIT)
+        assert local is not None
+        assert not local._check_preview(_HANDOFF, "org", "code-a", _delivery_preview())
+
+
 _FILENAME_TRACE = (
     "Trace a shipment filename ending in v2.v3-east-weekly.csv from the code that "
     "writes the invoice total to the code that sends a notification to the delivery queue."

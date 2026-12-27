@@ -44,7 +44,7 @@ from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallba
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
-from loom.file_intent import _COMMAND, Sentence, sentences
+from loom.file_intent import _COMMAND, Sentence, paired_locations, sentences
 from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -815,7 +815,11 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     # A live pair can use source even when a single-file hint cannot.
-    if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
+    if (
+        len(paths) >= 2
+        and (_stage_terms(query) or (catalog._links and _file_stages(query)))
+        and _locations(query, paths[:2])
+    ):
         return True
     return _can_use_local(query, paths, catalog)
 
@@ -1238,16 +1242,134 @@ def _filename_context(
     return (prose, parts) if pairs == {frozenset(paths)} else None
 
 
+class _FileStages(NamedTuple):
+    stages: tuple[set[bytes], set[bytes]]
+    action: str
+    operand: str
+
+
+def _file_stages(query: str) -> _FileStages | None:
+    """Two file questions, optionally introduced by the operation being traced."""
+    if len(query) > 256 or not re.fullmatch(r"[a-zA-Z ,.]+\??", query):
+        return None
+    parts = sentences(query)
+    if not 1 <= len(parts) <= 2 or _ordered_anchors(query):
+        return None
+    lead = ""
+    if len(parts) == 2:
+        if not re.fullmatch(r"(?:trace|follow) [a-z ]+", parts[0].text, re.I):
+            return None
+        lead = parts[0].text.partition(" ")[2]
+    pair = paired_locations(parts[-1].text)
+    if not pair or not pair.first.lower().startswith("which file "):
+        return None
+    second = re.fullmatch(
+        r"which (?:file )?(?!implements |class )([a-z]{3,})s (?:an? |the |its )([a-z]{4,})",
+        pair.second,
+        re.I,
+    ) or re.fullmatch(
+        r"which (?:file )?implements (?:an? |the )?([a-z]{4,}) of (?:an? |the |its )"
+        r"(?:[a-z]+ )?([a-z]{4,})(?:, including [a-z ]+)?",
+        pair.second,
+        re.I,
+    )
+    if (
+        not second
+        or _EXCLUSION.search(query)
+        or re.search(
+            r"\b(?:not|never|no|except|instead|skip\w*|exclud\w*|ignor\w*|"
+            r"avoid\w*|or|only|unless|nor|neither|before|after|if|when|without|omits?|cannot|asserts?|"
+            r"caller|callee|other|another|class|interface|definition|method|function)\b",
+            query,
+            re.I,
+        )
+    ):
+        return None
+    left = lead + " " + pair.first[len("which file ") :]
+    right = re.sub(r"^which (?:file )?(?:implements )?", "", pair.second, flags=re.I)
+    text = left + " " + right
+    if re.search(r"\b(?:and|which|where|how|why|what|who)\b", text, re.I):
+        return None
+    stages = _stage_terms(f"Where {left} and where {right}")
+    operation = set(_terms(second[1] + " " + second[2]))
+    if not stages or not operation or not operation.isdisjoint(stages[0]):
+        return None
+    return _FileStages(stages, second[1].lower(), second[2].lower())
+
+
+def _preview_call(catalog: FileCatalog, rows: list[Any], request: _FileStages) -> tuple[str, ...]:
+    """A file preamble may separate the two endpoints of an observed call."""
+    functions = [r for r in rows if r.get("kind") == "function"]
+    if (
+        len(functions) != 2
+        or functions[0] is not rows[0]
+        or any(r.get("kind") != "other" or r["symbol"] for r in rows if r.get("kind") != "function")
+    ):
+        return ()
+
+    def supports(name: str) -> bool:
+        words = [m[0].lower() for m in _WORD.finditer(name)]
+        return request.action in words and any(
+            word != request.action
+            and (
+                word == request.operand
+                or (
+                    len(word) >= 4
+                    and name.lower().endswith(word)
+                    and request.operand.startswith(word)
+                )
+            )
+            for word in words
+        )
+
+    left, right = request.stages
+    links = [
+        edge
+        for edge in catalog._links
+        if edge.kind == "calls"
+        and edge.caller.name.isidentifier()
+        and edge.target.name.isidentifier()
+        and (caller := set(_terms(edge.caller.name)))
+        and caller <= left - right
+        and supports(edge.target.name)
+    ]
+    if len(links) != 1:
+        return ()
+    edge = links[0]
+    for d, row in zip((edge.caller, edge.target), functions, strict=True):
+        if (
+            d.path != row["path"]
+            or d.qualified != row["symbol"]
+            or d.start != row["start_line"]
+            or d.end != row["end_line"]
+            or len(catalog._owners.get(d.name, ())) != 1
+        ):
+            return ()
+    call = re.compile(rf"\b{re.escape(edge.target.name)}\s*\(")
+    if not any(
+        (m := call.search(line)) and not re.search(r"""#|//|/\*|['"\x60]""", line[: m.start()])
+        for line in functions[0]["body"].splitlines()
+    ):
+        return ()
+    return edge.caller.path, edge.target.path
+
+
 def _pair_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
 ) -> _Pair | None:
     """Reject a pair using only the declarations and the existing live reply."""
-    if org != catalog.org or namespace != catalog.namespace or not (stages := _stage_terms(query)):
+    if org != catalog.org or namespace != catalog.namespace:
+        return None
+    explicit = _file_stages(query) if catalog._links else None
+    if not (stages := explicit.stages if explicit else _stage_terms(query)):
         return None
     files = _checked_files(namespace, preview)
     if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
         return None
-    paths = _locations(query, tuple(files)[:2])
+    candidates = (
+        _preview_call(catalog, preview["results"], explicit) if explicit else tuple(files)[:2]
+    )
+    paths = _locations(query, candidates)
     if not paths:
         return None
     if any(row.get("via") != "both" for row in preview["results"] if row["path"] in paths):

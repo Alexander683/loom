@@ -405,7 +405,12 @@ the branch ran.
 “Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
 This check handles plain prose. It skips calls and quoted expressions.
-The rankings must agree on the first two files. The live reply must match
+The rankings must agree on the first two files unless a question asks
+which file performs each of two operations. In that case an unnamed
+preamble can separate a caller and helper in the live preview. The SDK
+requires a cataloged call between both preview declarations and a
+matching call in the caller's opening lines. Both files must still lead
+the local source ranking. The live reply must match
 the catalog scope and commit. Both files need matching declarations and
 support for the two operations. If the same words appear in both files,
 a relevant link can distinguish the pair. A suggestion follows the live
