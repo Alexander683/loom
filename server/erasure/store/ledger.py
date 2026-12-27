@@ -404,10 +404,10 @@ async def unfinished_since(
 ) -> list[dict[str, Any]]:
     """The org's erasures that had not finished by `since_s` (ClickHouse clock, seconds):
     in progress, failed, or completed after `since_s - margin_s`, at most `limit` of
-    them; never a session saga, which deletes only raw turns that neither caller (the
-    answer cache, originals) reads. Each row has `erasure_id`, `scope_type`, `scope_value`
-    and `state`. Read with sequential consistency: a fence on it must see an erasure
-    another replica just registered."""
+    them; never a session saga, which deletes only raw turns that no caller (the answer
+    cache, originals, the answer record, the close of an answer report) reads. Each row has
+    `erasure_id`, `scope_type`, `scope_value` and `state`. Read with sequential
+    consistency: a fence on it must see an erasure another replica just registered."""
     ch = ch or _default_client()
     limit_clause = f"LIMIT {int(limit)}" if limit is not None else ""
     with sequential_reads():

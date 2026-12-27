@@ -7,11 +7,10 @@ namespace's history rules judge a close its admin check admitted there. A close 
 label with its `ts` and the next version (the round trip on clickhouse-local, and a newer
 label replacing it, is in test_answer_report_worklist.py), unless an erasure that deletes
 the label reached it since the close began. CH-free: the label read, the gates, the
-erasure fence and the insert are stubbed."""
+erasure ledger, the directory and the insert are stubbed."""
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -19,7 +18,7 @@ import pytest
 
 from server.assistant.api.models import AssistantFeedbackCloseInput
 from server.assistant.api.ops import assistant_feedback_close
-from server.assistant.app import feedback
+from server.assistant.app import answer_record, feedback
 from server.assistant.domain.feedback import EPOCH
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, machines
@@ -30,7 +29,7 @@ from server.core.errors import (
     NotFoundError,
     OverloadedError,
 )
-from server.knowledge.app import record_writes
+from server.erasure.app import ledger_reads
 from server.operations.base import Role
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
@@ -84,9 +83,12 @@ class World:
         self.read: list[tuple[str, str, str, int]] = []
         self.inserted: list[dict[str, Any]] = []
         self.fleet = True
-        # The namespaces an erasure reaching the label covers, and each fence asked.
+        # The namespaces and the users an unfinished erasure covers, each read of the
+        # erasure ledger, and each person whose spellings were read.
         self.erased: set[str] = set()
-        self.fenced: list[tuple[str, str, set[str]]] = []
+        self.erased_users: set[str] = set()
+        self.ledger: list[tuple[str, int]] = []
+        self.spelled: list[str] = []
 
         async def label_of(org: str, run_id: str, labeler: str, *, retention: int) -> Any:
             self.read.append((org, run_id, labeler, retention))
@@ -103,10 +105,17 @@ class World:
             self.reached.append(namespace)
             return self.reach.get(namespace, False)
 
-        async def refuse_erased(org: str, namespace: str, started_s: int, people: set[str]) -> None:
-            self.fenced.append((org, namespace, people))
-            if namespace in self.erased:
-                raise ErasureRunningError("an erasure reaching this record is running")
+        async def unfinished_since(
+            org: str, since_s: int, margin_s: int, *, limit: int | None = None
+        ) -> list[dict[str, Any]]:
+            self.ledger.append((org, since_s))
+            return [{"scope_type": "namespace", "scope_value": n} for n in sorted(self.erased)] + [
+                {"scope_type": "user_id", "scope_value": u} for u in sorted(self.erased_users)
+            ]
+
+        async def spellings(org: str, subject: str, **_: Any) -> list[str]:
+            self.spelled.append(subject)
+            return [subject]
 
         async def insert_rows(rows: list[dict[str, Any]]) -> None:
             self.inserted.extend(rows)
@@ -119,7 +128,8 @@ class World:
         monkeypatch.setattr(feedback_store, "insert_rows", insert_rows)
         monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
         monkeypatch.setattr(authz, "row_reach", row_reach)
-        monkeypatch.setattr(record_writes, "refuse_erased", refuse_erased)
+        monkeypatch.setattr(ledger_reads, "unfinished_since", unfinished_since)
+        monkeypatch.setattr(answer_record, "spellings", spellings)
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
         monkeypatch.setattr(settings, "answer_feedback_retention_days", RETENTION)
 
@@ -139,8 +149,9 @@ async def test_an_admin_who_reads_every_namespace_read_closes_the_report(world: 
     assert await world.close() is True
     assert world.read == [(ORG, RUN, LABELER, RETENTION)]
     assert sorted(world.reached) == sorted([HOME, READ])
-    # Every namespace whose erasure deletes the label, and its labeler, fence the copy.
-    assert world.fenced == [(ORG, HOME, {LABELER}), (ORG, READ, {LABELER})]
+    # One read of the erasure ledger fences the copy; with no user erasure open, no
+    # directory read.
+    assert [org for org, _ in world.ledger] == [ORG] and world.spelled == []
     (row,) = world.inserted
     # The label as stored, with its ts, closed now at the next version.
     assert {k: v for k, v in row.items() if k not in ("closed_at", "version")} == {
@@ -169,7 +180,7 @@ async def test_an_admin_who_cannot_read_the_note_is_refused_whatever_its_state(
     assert refused.value.extra.get("reason") == "note_unreadable"
     assert refused.value.status_code == 403
     assert not any(name in str(refused.value) for name in (HOME, READ, OTHER))
-    assert world.fenced == [] and world.inserted == []
+    assert world.ledger == [] and world.inserted == []
 
 
 @pytest.mark.parametrize("unverified", [HOME, READ], ids=["home", "a namespace read"])
@@ -184,7 +195,7 @@ async def test_a_reach_that_could_not_be_verified_refuses_with_a_retry(
         await world.close()
     assert refused.value.status_code == 503
     assert HOME not in str(refused.value) and READ not in str(refused.value)
-    assert world.fenced == [] and world.inserted == []
+    assert world.ledger == [] and world.inserted == []
 
 
 @pytest.mark.parametrize("case", ["not admin", "missing", "other org"])
@@ -238,7 +249,7 @@ async def test_a_label_that_waits_as_no_report_is_not_closed(
 ) -> None:
     world.label = label
     assert await world.close() is False
-    assert world.fenced == [] and world.inserted == []
+    assert world.ledger == [] and world.inserted == []
 
 
 async def test_a_fleet_below_the_tables_migration_refuses_before_the_label_is_read(
@@ -251,29 +262,17 @@ async def test_a_fleet_below_the_tables_migration_refuses_before_the_label_is_re
     assert world.read == [] and world.inserted == []
 
 
-async def test_the_erasure_checks_run_at_once_within_their_bound(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a close reads the erasure ledger for one namespace after another, which
-    an answer that read many namespaces turns into as many round trips in a row, or when
-    it reads it for more namespaces at once than its bound."""
+async def test_one_ledger_read_fences_every_namespace_the_answer_read(world: World) -> None:
+    """Fails when a close reads the erasure ledger once for each namespace whose erasure
+    deletes the label, which an answer that read many namespaces turns into as many round
+    trips inside the op's budget."""
     many = [f"team-{i}" for i in range(20)]
     world.label = _label(namespaces_read=[HOME, *many])
     world.reach |= dict.fromkeys(many, True)
-    running, most = 0, 0
-
-    async def refuse_erased(org: str, namespace: str, started_s: int, people: set[str]) -> None:
-        nonlocal running, most
-        running += 1
-        most = max(most, running)
-        await asyncio.sleep(0)
-        running -= 1
-        world.fenced.append((org, namespace, people))
-
-    monkeypatch.setattr(record_writes, "refuse_erased", refuse_erased)
-    assert await world.close() is True
-    assert most == feedback._ERASURE_CHECKS_AT_ONCE
-    assert sorted(namespace for _, namespace, _ in world.fenced) == sorted([HOME, *many])
+    world.erased = {many[-1]}
+    with pytest.raises(ErasureRunningError):
+        await world.close()
+    assert len(world.ledger) == 1 and world.inserted == []
 
 
 @pytest.mark.parametrize("erased", [HOME, READ], ids=["home", "a namespace read"])
@@ -281,13 +280,32 @@ async def test_an_erasure_that_deletes_the_label_refuses_its_copy(
     world: World, erased: str
 ) -> None:
     """The copy keeps the label's note and `ts`, which a census counts: written after an
-    erasure deleted the label, it would bring both back. A user erasure of the labeler is
-    the fence's own case (`record_writes.refuse_erased`)."""
+    erasure deleted the label, it would bring both back."""
     world.erased = {erased}
     with pytest.raises(ErasureRunningError) as refused:
         await world.close()
     assert refused.value.status_code == 409
     assert world.inserted == []
+
+
+@pytest.mark.parametrize(
+    ("user", "refused"),
+    [(LABELER.upper(), True), ("bo@example.com", False)],
+    ids=["the labeler", "another person"],
+)
+async def test_only_a_user_erasure_of_the_labeler_refuses_the_copy(
+    world: World, user: str, refused: bool
+) -> None:
+    """A user erasure deletes the label only when it names the labeler, under any of their
+    spellings: another person's leaves the close alone."""
+    world.erased_users = {user}
+    if refused:
+        with pytest.raises(ErasureRunningError):
+            await world.close()
+    else:
+        assert await world.close() is True
+    assert len(world.inserted) == int(not refused)
+    assert world.spelled == [LABELER]
 
 
 def test_the_op_is_an_admins_row_scoped_write_kept_off_mcp() -> None:

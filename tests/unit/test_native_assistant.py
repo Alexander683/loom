@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from server.assistant.api.models import AskOptions
-from server.assistant.app import agent, evidence, runtime, service, tools
+from server.assistant.app import agent, evidence, ledger_facts, runtime, service, tools
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history, instructions
@@ -1943,9 +1943,13 @@ def _trailed(
     return answer, bag, ticks
 
 
+# The ledger columns of the trail's figures.
+TRAIL_COLUMNS = tuple(f"out_{key}" for key in TRAIL_KEYS)
+
+
 def _trail(bag: request_work.RequestWork) -> dict[str, str]:
     """The trail figures the bag puts on the answer's ledger row."""
-    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_KEYS}
+    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_COLUMNS}
 
 
 def test_a_verified_answer_writes_its_trail(offline, monkeypatch):
@@ -1989,7 +1993,24 @@ def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch)
         monkeypatch, "The policy is weekly [memory:unread@v1].", mirrored=True
     )
     assert answer.mirrored and answer.support == "unsupported"
-    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+    assert _trail(bag) == {} and ticks == []
+
+
+def test_no_ledger_fact_takes_a_trail_figures_name(offline, monkeypatch):
+    """Fails when an answer's ledger fact is named as a trail figure: both ride the bag's
+    facts, so the one written last would replace the other on the row."""
+    answer, _, _ = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
+    facts = ledger_facts.facts(
+        answer.state,
+        searched=answer.searched,
+        coverage=answer.coverage,
+        completion=answer.completion,
+        turn_key_checked=True,
+        turn_key_state="claimed",
+        answer_set=AnswerSet("ns", ("ns",)),
+        audience="self",
+    )
+    assert facts and not set(facts) & set(TRAIL_KEYS)
 
 
 def test_an_abstention_is_on_the_trail(offline, monkeypatch):
@@ -2027,7 +2048,7 @@ def test_the_row_of_a_request_that_fails_after_the_checks_keeps_the_trail(offlin
         )
     (row,) = rows
     assert (row.success, row.error_code) == (False, "HTTP_499")
-    assert {k: row.args[k] for k in TRAIL_KEYS} == _trail(bag)
+    assert {k: row.args[k] for k in TRAIL_COLUMNS} == _trail(bag)
     assert row.args["out_check_failed"] == "true"
 
 
@@ -2037,7 +2058,7 @@ def test_an_answer_that_fails_before_its_checks_has_no_trail(offline, monkeypatc
     request = httpx.Request("POST", "https://provider.invalid/v1/responses")
     with request_work.bind(bag):
         _provider_failure(monkeypatch, httpx.ConnectError("refused", request=request))
-    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+    assert _trail(bag) == {} and ticks == []
 
 
 def test_a_trail_that_cannot_be_noted_never_fails_the_answer(offline, monkeypatch, caplog):

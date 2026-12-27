@@ -1132,18 +1132,21 @@ async def _ended(
         # The slot goes back before the answer's end goes out, so the next question never
         # finds it held; a whole answer's response gives it back with its turn key.
         ticket.release()
+    # The answer completed with its turn key: its completion and cost status are kept
+    # before anything goes out, so a stream cancelled from here on, while the record is
+    # written say, still leaves both on its ledger row.
+    answer.completion = done
+    metrics.record_assistant_cost_status(done.cost_status)
     for chart in answer.charts:
         yield _event("loom.chart", answer.run_id, chart=chart.model_dump())
     yield checked
     recorded = await _record(ticket, answer)
-    done = done.model_copy(
+    answer.completion = done = done.model_copy(
         update={
             "feedback_recorded": recorded,
             "feedback_note_chars": settings.answer_feedback_note_chars if recorded else 0,
         }
     )
-    answer.completion = done
-    metrics.record_assistant_cost_status(done.cost_status)
     log.debug(
         "assistant answer done run=%s status=%s cost=%s",
         answer.run_id,
@@ -1254,11 +1257,12 @@ def _note_trail(text: str, answer: Answer) -> None:
     try:
         abstained = is_abstention(text)
         failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
-        request_work.note_answer_trail(
-            trail.trail_args(
-                text, support=answer.support, abstained=abstained, check_failed=failed_check
+        if (work := request_work.current()) is not None:
+            work.answer_facts.update(
+                trail.trail_args(
+                    text, support=answer.support, abstained=abstained, check_failed=failed_check
+                )
             )
-        )
         metrics.record_answer_support(
             grade=answer.support, check_failed=failed_check, abstain=abstained
         )

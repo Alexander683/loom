@@ -30,7 +30,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, get_args
@@ -47,7 +47,7 @@ from server.assistant.api.models import (
     AssistantFeedbackSubmitOutput,
     EffectiveLabel,
 )
-from server.assistant.app import answer_judge, runtime
+from server.assistant.app import answer_judge, answer_record, runtime
 from server.assistant.domain.feedback import (
     EPOCH,
     LIST_WINDOW_DAYS,
@@ -68,23 +68,23 @@ from server.auth.context import current_auth, process_caller
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind
 from server.core import ch, request_work
-from server.core.background import bounded_gather
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    ErasureRunningError,
     NotFoundError,
     ValidationError,
 )
 from server.core.principals import USER, principal_id
 from server.identity.app.policy_gate import gate_row
-from server.knowledge.app import record_writes, reports
+from server.knowledge.app import reports
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
 from server.memory.domain.worklist import ANSWER_REPORT, Caller, Entry
-from server.observability import degradations, metrics
+from server.observability import metrics
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 from server.settings import settings
@@ -99,8 +99,6 @@ type _Answer = tuple[Mapping[str, Any], list[CitedItem]]
 CLOSE_NOTE_UNREADABLE: Final = (
     "only an admin who reads every namespace this answer read can close its report"
 )
-# A close reads the erasure ledger once for each namespace whose erasure deletes the label.
-_ERASURE_CHECKS_AT_ONCE: Final = 8  # not a setting: one call's fan-out
 # The budget shape of a submit that files review drafts (`OP_SHAPE_BUDGETS_P99_MS`).
 DRAFTS_SHAPE: Final = "drafts"
 
@@ -182,7 +180,7 @@ async def _in_audience(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -
     own = frozenset((f"{USER}{labeler.key}", f"{USER}{auth.subject}"))
     try:
         held = own | frozenset(await sharing.principals(auth, record.org))
-    except Exception as e:  # noqa: BLE001 — an unread audience admits nobody, never fails open
+    except Exception as e:  # noqa: BLE001 — unread grant subjects admit only the caller's own names
         log.warning("answer audience not read: %s", type(e).__name__)
         return audience_admits(record.audience, own) or None
     return audience_admits(record.audience, held)
@@ -288,7 +286,8 @@ async def handle_assistant_feedback_submit(
     await feedback_store.insert_rows([row])
     metrics.record_answer_feedback(label=input.label, labeler_kind=labeler.kind)
     drafts = 0
-    # Only a submit that files drafts is held to their shape's budget.
+    # A person's wrong with items to file drafts on pays their checks and reads, so it is
+    # held to the drafts shape's budget, even when every item is skipped.
     if (
         labeler.kind == "person"
         and input.label == "wrong"
@@ -339,7 +338,8 @@ async def handle_assistant_feedback_close(
     # A run's labels copy the answer's namespaces read.
     read = [str(n) for n in row["namespaces_read"]]
     reach = await _reach_of(input.org, read)
-    if not note_visible(admin_of_home=True, reach=reach, namespaces_read=read):
+    readable = {n for n, reads in reach.items() if reads}
+    if not note_visible(readable=readable, namespaces_read=read):
         if False in reach.values():
             raise AuthInsufficientError(CLOSE_NOTE_UNREADABLE, reason="note_unreadable")
         # No namespace refused the caller: a grant that could not be read withholds the
@@ -356,16 +356,16 @@ async def handle_assistant_feedback_close(
         return AssistantFeedbackCloseOutput(closed=False)
     # The copy keeps the label's note and its `ts`, which a user erasure's census counts.
     # An erasure of the labeler, of the home namespace or of a namespace the answer read
-    # deletes the label: one that reached it since it was read refuses the copy, so a close
-    # never writes back what an erasure removed.
-    people = {str(row["labeler"]), str(row["user_id"])}
-    await bounded_gather(
-        _ERASURE_CHECKS_AT_ONCE,
-        (
-            record_writes.refuse_erased(input.org, namespace, started_s, people)
-            for namespace in dict.fromkeys((str(row["namespace"]), *read))
-        ),
+    # deletes the label: one recorded before this check that was unfinished when the label
+    # was read, or finished since, refuses the copy. The check and the insert share no
+    # fence with the eraser, so one recorded in between can leave the copy behind; its
+    # residue census counts the copy and re-opens the step that deletes it.
+    people = answer_record.people_named(
+        user_id=str(row["user_id"]), actor=str(row["actor"]), labeler=str(row["labeler"])
     )
+    home = str(row["namespace"])
+    if await answer_record.erasure_may_have_passed(input.org, (home, *read), people, started_s):
+        raise ErasureRunningError("an erasure reaching this label is running; retry after it")
     await feedback_store.insert_rows([feedback_store.closed_row(row)])
     return AssistantFeedbackCloseOutput(closed=True)
 
@@ -421,8 +421,6 @@ async def handle_assistant_feedback_list(
         raise ValidationError("since must be before until", reason="window_empty")
     scope = ("assistant.feedback.list", input.org, input.namespace)
     after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
-    # Noting anything turns off the gate's own record of the namespace it addressed.
-    request_work.note_served(input.namespace)
     runs = await feedback_store.page_runs(
         input.org,
         input.namespace,
@@ -459,15 +457,15 @@ async def handle_assistant_feedback_list(
     names = {c.namespace for _, cited in answers.values() for c in cited}
     if input.include_notes:
         names.update(str(n) for row in rows for n in row["namespaces_read"])
-    reach = await _reach_of(input.org, names)
+    readable = set(
+        await authz.readable_among(input.org, names, unverified="answer_reach_unverified")
+    )
     items: list[AnswerFeedbackItem] = []
     for p in page:
         run_id = str(p["run_id"])
-        item = _item(p, by_run.get(run_id, []), answers.get(run_id), reach, input)
+        item = _item(p, by_run.get(run_id, []), answers.get(run_id), readable, input)
         if item is not None:
             items.append(item)
-    if None in reach.values():
-        degradations.partial("identity", "answer_reach_unverified")
     next_cursor = ""
     if len(runs) > input.limit:
         next_cursor = encode_bound_cursor(scope, page[-1]["answered_at"], str(page[-1]["run_id"]))
@@ -476,8 +474,8 @@ async def handle_assistant_feedback_list(
 
 async def _reach_of(org: str, names: Iterable[str]) -> dict[str, bool | None]:
     """Whether the caller reads each of `names` as a viewer now, by the request's gate:
-    None where the check could not be verified. One cached check per distinct name, all
-    at once."""
+    None where the check could not be verified, which a close answers apart from a
+    refusal. One cached check per distinct name, all at once."""
     distinct = sorted(set(names))
     verdicts = await asyncio.gather(*(authz.row_reach(org, n, Role.VIEWER) for n in distinct))
     return dict(zip(distinct, verdicts, strict=True))
@@ -516,11 +514,11 @@ def _cited(value: Any) -> CitedItem:
 
 
 def _cited_items(
-    citations: Sequence[CitedItem], reach: Mapping[str, bool | None]
+    citations: Sequence[CitedItem], readable: Collection[str]
 ) -> tuple[list[AnswerCitedItem], int]:
     """The answer's cited items the caller may see, one per item version in citation
     order, and how many others it cited: an item shows only in a namespace the caller
-    reads (`reach` True), and is noted as served from it. A token that reads below the
+    reads (`readable`), and is noted as served from it. A token that reads below the
     whole namespace, or one bound to an audience, never gets here: the gate refuses it
     (`gates.read_scope`)."""
     shown: list[AnswerCitedItem] = []
@@ -528,7 +526,7 @@ def _cited_items(
     for kind, namespace, key, version in dict.fromkeys(
         (c.kind, c.namespace, c.item_key, c.version) for c in citations
     ):
-        if reach.get(namespace) is not True:
+        if namespace not in readable:
             hidden += 1
         else:
             request_work.note_served(namespace)
@@ -540,7 +538,7 @@ def _item(
     page_row: Mapping[str, Any],
     rows: Sequence[Mapping[str, Any]],
     answer: _Answer | None,
-    reach: Mapping[str, bool | None],
+    readable: Collection[str],
     input: AssistantFeedbackListInput,
 ) -> AnswerFeedbackItem | None:
     """One run of the page from its page row, its rows and its `answer`; None when the
@@ -563,10 +561,8 @@ def _item(
         return None
     answer_row, citations = answer or (labelled[0][0], [])
     read = [str(n) for n in answer_row["namespaces_read"]]
-    cited, hidden = _cited_items(citations, reach)
-    shows = input.include_notes and note_visible(
-        admin_of_home=True, reach=reach, namespaces_read=read
-    )
+    cited, hidden = _cited_items(citations, readable)
+    shows = input.include_notes and note_visible(readable=readable, namespaces_read=read)
     if shows and any(label.note for _, label in labelled):
         for namespace in read:
             request_work.note_served(namespace)

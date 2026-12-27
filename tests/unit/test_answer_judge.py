@@ -168,13 +168,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.reads.append((org, run_id))
         if w.answer_rows:
             return w.answer_rows.pop(0)
-        return {"answer_sha256": HASH, "ts": STORED_TS, "retention_days": STORED_RETENTION}
+        return {
+            "answered_at": ANSWERED,
+            "ts": STORED_TS,
+            "namespace": HOME,
+            "run_id": run_id,
+            "answer_sha256": HASH,
+            "namespaces_read": [HOME, READ],
+            "user_id": ASKER,
+            "retention_days": STORED_RETENTION,
+        }
 
     async def insert_rows(rows: list[dict[str, Any]]) -> None:
         w.order.append("insert")
         w.rows.extend(rows)
 
-    async def unfinished_since(org: str, since_s: int, margin_s: int) -> list[dict[str, Any]]:
+    async def unfinished_since(org: str, since_s: int, margin_s: int, **_: Any) -> list[Any]:
         return []  # no erasure passed the answer, so its record is written
 
     def client_for(model: str) -> FakeJudge:

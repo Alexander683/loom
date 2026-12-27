@@ -11093,7 +11093,7 @@ class ClarificationChoice(TypedDict, total=False):
 
 
 class AssistantCompletion(TypedDict, total=False):
-    "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and"
+    "How an answer ran, and whether its run takes a label."
 
     cost_usd: Required[Optional[float]]
     cost_status: Required[Literal["reported", "estimated", "unknown"]]

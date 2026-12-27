@@ -22078,15 +22078,18 @@ in ClickHouse as before.
 904. **A namespace's decision sample** (`loom.decision_strata`, migration
      `451_decision_strata.sql`; `DECISION_STRATA_MIGRATION`): N-1's erasure saga and
      privacy purge have no step for the table. So `knowledge.suites.decision_sample`
-     answers `draw` and `close` with 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
-     `retry_after_s` 30), before any statement and writing nothing, until
-     `machines.fleet_at` says every live process runs migration 451; `get` only reads and
-     answers throughout. N-1 serves no such op and answers `UNKNOWN_OP`. A row expires by
-     its TTL 180 days after its task's draw. Before a rollback, delete the table's rows,
-     then delete again once every N process has exited and the send bound
+     answers `draw`, `close` and `report` with 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30), before any statement and writing
+     nothing, until `machines.fleet_at` says every live process runs migration 451; `get`
+     only reads and answers throughout. `knowledge.suites.decision_label` answers every action
+     the same until then, since each can write the table through its recheck of the
+     caller's sets. N-1 serves neither op and answers `UNKNOWN_OP`. A row expires by its
+     TTL 180 days after its task's draw. Before a rollback, delete the table's rows, then
+     delete again once every N process has exited and the send bound
      (`rmt_carry.send_bound_s`) has passed since the last one exited
      ([decision strata](../features/memory/decision-strata.md)).
-     `tests/unit/test_decision_strata_draw.py` checks the gate; the mixed-version gate
+     `tests/unit/test_decision_strata_draw.py`, `tests/unit/test_decision_strata_report.py`
+     and `tests/unit/test_decision_strata_label.py` check the gate; the mixed-version gate
      does not.
 
 905. **A procedure read names the class its text is read by** (no migration; one response

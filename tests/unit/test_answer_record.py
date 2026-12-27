@@ -120,22 +120,31 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 
 class Ledger:
     """The erasure ledger as the record reads it: the erasures unfinished since the answer
-    was asked (none until a test adds one), and each second it was asked for."""
+    was asked (none until a test adds one), and each second it was asked for; and the
+    directory, which gives each person their own spelling alone."""
 
     def __init__(self) -> None:
         self.unfinished: list[dict[str, Any]] = []
         self.since: list[int] = []
+        self.spelled: list[str] = []
 
-    async def unfinished_since(self, org: str, since_s: int, margin_s: int) -> list[dict[str, Any]]:
+    async def unfinished_since(
+        self, org: str, since_s: int, margin_s: int, *, limit: int | None = None
+    ) -> list[dict[str, Any]]:
         assert (org, margin_s) == (ORG, ledger_reads.LEDGER_CLOCK_MARGIN_S)
         self.since.append(since_s)
-        return self.unfinished
+        return self.unfinished[:limit]
+
+    async def spellings(self, org: str, subject: str, **_: Any) -> list[str]:
+        self.spelled.append(subject)
+        return [subject]
 
 
 @pytest.fixture(autouse=True)
 def ledger(monkeypatch: pytest.MonkeyPatch) -> Ledger:
     fake = Ledger()
     monkeypatch.setattr(ledger_reads, "unfinished_since", fake.unfinished_since)
+    monkeypatch.setattr(answer_record, "spellings", fake.spellings)
     return fake
 
 
@@ -253,9 +262,9 @@ async def test_a_citation_outside_the_reads_writes_nothing(
     [
         ("namespace", READ),
         ("namespace_list", json.dumps({"namespaces": ["archive", READ]})),
-        ("user_id", "bo@example.com"),
+        ("user_id", "Ada@Example.com"),
     ],
-    ids=["read-namespace", "namespace-list", "user"],
+    ids=["read-namespace", "namespace-list", "asker"],
 )
 async def test_an_erasure_that_may_have_passed_the_answer_leaves_it_unrecorded(
     ch: RecordingCH, fleet: list[bool], ledger: Ledger, scope_type: str, scope_value: str
@@ -268,6 +277,40 @@ async def test_an_erasure_that_may_have_passed_the_answer_leaves_it_unrecorded(
         event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S
     )
     assert ch.inserted(feedback_store.TABLE) == [] and ledger.since == [ASKED_S]
+
+
+async def test_a_user_erasure_counts_only_for_a_person_the_row_names(
+    ch: RecordingCH, fleet: list[bool], ledger: Ledger
+) -> None:
+    """Fails when an unfinished erasure of any user in the org leaves every answer
+    unrecorded: the user step deletes only the rows that name its user (the asker, the
+    writer or a `user:` audience), so another person's erasure cannot pass this one."""
+    ledger.unfinished.append({"scope_type": "user_id", "scope_value": "bo@example.com"})
+    event = answer_record.finished_answer(_ticket(), _answer())
+    assert await answer_record.record_answer(
+        event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S
+    )
+    # The asker by their folded person and by their token's subject.
+    assert sorted(ledger.spelled) == ["ada", "ada@example.com"]
+    for_bo = _ticket(answer_set=AnswerSet(HOME, (HOME, READ), audience="user:bo@example.com"))
+    event = answer_record.finished_answer(for_bo, _answer())
+    assert not await answer_record.record_answer(
+        event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S
+    )
+    assert len(ch.inserted(feedback_store.TABLE)) == 1
+
+
+async def test_a_full_page_of_unfinished_erasures_leaves_the_answer_unrecorded(
+    ch: RecordingCH, fleet: list[bool], ledger: Ledger
+) -> None:
+    ledger.unfinished.extend(
+        {"scope_type": "namespace", "scope_value": f"archive-{i}"} for i in range(200)
+    )
+    event = answer_record.finished_answer(_ticket(), _answer())
+    assert not await answer_record.record_answer(
+        event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S
+    )
+    assert ch.inserted(feedback_store.TABLE) == []
 
 
 async def test_an_erasure_that_reaches_none_of_the_reads_leaves_the_record_alone(
@@ -391,6 +434,37 @@ async def test_loom_done_says_whether_the_run_takes_a_label_however_the_record_w
     assert (done["feedback_recorded"], done["feedback_note_chars"]) == (recorded, note_chars)
     assert answer.completion is not None and answer.completion.feedback_recorded is recorded
     assert len(ch.inserted(feedback_store.TABLE)) == int(recorded) and len(lost) == failures
+
+
+@pytest.mark.usefixtures("checks")
+async def test_a_stream_cancelled_while_the_record_is_written_keeps_its_completion(
+    ch: RecordingCH, fleet: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a client that leaves once `loom.citations` arrived, its stream cancelled
+    while the record is written, leaves the answer with no completion: its ledger row would
+    lose the cost status and outcome, and `loom.assistant.cost_status` would miss it."""
+    monkeypatch.setattr(feedback_store, "insert_rows", _slow)
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_assistant_cost_status", counted.append)
+    ticket, answer = _ticket(), _answer()
+    await runtime._verify(ticket, answer, require_quotes=False)
+    checked = runtime._citations_event(answer, held=False)
+    sent: list[bytes] = []
+
+    async def read() -> None:
+        async for chunk in runtime._ended(ticket, answer, checked, progress=True):
+            sent.append(chunk)
+
+    reading = asyncio.create_task(read())
+    for _ in range(1000):
+        if b"loom.citations" in b"".join(sent):
+            break
+        await asyncio.sleep(0)
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+    assert sent == [checked]
+    assert answer.completion is not None and counted == [answer.completion.cost_status]
 
 
 def _recorded_answer() -> runtime.Answer:
