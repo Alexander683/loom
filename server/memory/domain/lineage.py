@@ -28,6 +28,9 @@ from server.memory.domain.provenance import cli_actor
 EXTRACTOR_AGENT: Final = "loom-decisions"
 # The writer identity (agent, user_id, session_id) of every row the extractor writes.
 EXTRACTOR_WRITER: Final = (EXTRACTOR_AGENT, "-", "-")
+# The extractor's rows, as a statement's condition on a bare identity: team rows of its
+# one identity.
+EXTRACTOR_ROWS_SQL: Final = f"agent = '{EXTRACTOR_AGENT}' AND user_id = '-' AND session_id = '-'"
 # The actor read-back of merged pull request descriptions writes as.
 PR_DECISIONS_ACTOR: Final = "worker:code-pr-decisions"
 # The actors whose versions never freeze a row (frozen rule 3): the sync worker, the
@@ -95,7 +98,6 @@ REMOVAL_CAUSES: Final = (
 # The frozen reason of a row a person restored while one of its documents is gone (R7).
 RESTORED: Final = "restored"
 KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
-CASCADE_ACTIONS: Final = ("retired", "deleted", "kept", "restored")
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
 ERASURE_CAUSE: Final = "erasure"

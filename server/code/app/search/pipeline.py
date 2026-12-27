@@ -92,6 +92,8 @@ async def search(
     delivered_ranges: list[CodeDeliveredRange] | None = None,
     rerank_endpoint: str = "",
     allow_source_pick: bool = False,
+    omit_pick_cause: bool = False,
+    page_offset: int = 0,
     embedder: Any = None,
     abstain_threshold: float = 0.30,
     noise_floor: float = 0.22,
@@ -165,6 +167,13 @@ async def search(
         repo = await preview_index.prepare(repo, org, ns, model)
     plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
     preview = bodies == "preview" and sort_by == "score" and not min_fan_in and plain
+    # Resolve an empty default before the scans so paths can omit source and ranking agrees.
+    if (
+        bodies == "paths"
+        and not rerank_endpoint
+        and not settings.code_search_rerank_default.strip()
+    ):
+        rerank_endpoint = "none"
     await _gather_legs(
         repo,
         org,
@@ -255,8 +264,9 @@ async def search(
         if preview:
             set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
         section_tokens = await _serve_page(repo, org, ns, st, ranked, **page)
-        # Explain only the picks the page kept.
-        await _cause_stage(as_sent, ranked, st)
+        # A later page needs the picked order but discards the first page's explanation.
+        if not page_offset:
+            await _cause_stage(as_sent, ranked, st, omit=omit_pick_cause)
     _explain_score(
         st,
         fusion_kind=fusion_kind,

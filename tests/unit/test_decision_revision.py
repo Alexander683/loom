@@ -61,6 +61,8 @@ class _Reads:
         self.ordinal_scopes: list[bool] = []
         self.restamps: list[dict[str, Any]] = []
         self.closed: list[Any] = []
+        # The removals each closed record was written with.
+        self.closed_removals: list[tuple[str, ...]] = []
         # The (event type, subject) of each audit row, and each row move asked for.
         self.audits: list[tuple[str, Any]] = []
         self.moves: list[str] = []
@@ -80,8 +82,9 @@ class _Reads:
             self.restamps.append(dict(changes))
             return 0 if self.moved else len(changes)
 
-        async def closed(inp: Any) -> str:
+        async def closed(inp: Any, removals: Any = ()) -> str:
             self.closed.append(inp)
+            self.closed_removals.append(tuple(removals))
             return "rid-closed"
 
         async def nothing(*a: Any, **kw: Any) -> None:
@@ -203,7 +206,7 @@ async def test_a_history_version_keeps_the_ordinal_and_is_stitched_by_said_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
-    row = SimpleNamespace(org="o", namespace="ns", memory_key=KEY, memory_id=MID, tags=[])
+    row = _decision_row()
     writer = WriterRecord(*ME, reads_record("v3"), _at(3))
     inp = DecisionRecordInput(
         org="o",
@@ -237,11 +240,35 @@ async def test_a_history_version_over_a_moved_version_before_it_writes_nothing(
     overlap, and a placement read again would write the history version twice."""
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.moved = True
-    row = SimpleNamespace(org="o", namespace="ns", memory_key=KEY, memory_id=MID, tags=[])
+    row = _decision_row()
     writer = WriterRecord(*ME, reads_record("v3"), _at(3))
     with pytest.raises(PreconditionFailedError):
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert len(reads.restamps) == 1 and reads.closed == []
+
+
+def _decision_row(reach_removed: tuple[str, ...] = ()) -> SimpleNamespace:
+    return SimpleNamespace(
+        org="o",
+        namespace="ns",
+        memory_key=KEY,
+        memory_id=MID,
+        tags=[],
+        reach_removed=list(reach_removed),
+    )
+
+
+async def test_a_history_version_carries_the_removals_of_the_decisions_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version said before the current one is stored without the removals the
+    decision's row carries: its record holds the decision's category and scenario, which a
+    record read would then serve to a reader the removals leave out."""
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3))
+    row = _decision_row(reach_removed=("h#1:hr",))
+    await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
+    assert reads.closed_removals == [("h#1:hr",)]
 
 
 def reads_record(rid: str) -> str:
@@ -380,6 +407,23 @@ async def test_a_moved_row_keeps_the_names_its_new_text_keeps(
     assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
 
 
+async def test_a_row_a_failed_write_left_on_a_retired_version_loses_its_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the settle that finishes a move an earlier settle's row write left
+    undone (v2 already tombstoned, v1 already active) takes the names to drop from the
+    active record rather than from what the row states: the row keeps a name only the
+    retired version's text wrote."""
+    from server.memory.domain.decision_statement import memory_value
+
+    _Reads(monkeypatch, [_held("v1", 1, "active")], ordinal=2)
+    v2 = memory_value(json.loads(reads_record("v2")))
+    writes = _row_writes(monkeypatch, _row(v2, ["hash join memory", "v2", "acme"]))
+    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    (w,) = writes
+    assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
+
+
 async def test_a_history_version_the_blacklist_refuses_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -387,7 +431,7 @@ async def test_a_history_version_the_blacklist_refuses_writes_nothing(
     `memory.record.query` about a time inside its interval would serve it."""
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.blacklisted = {"half the limit"}
-    row = SimpleNamespace(org="o", namespace="ns", memory_key=KEY, memory_id=MID, tags=[])
+    row = _decision_row()
     writer = WriterRecord(*ME, reads_record("v3"), _at(3))
     with pytest.raises(HTTPException) as refused:
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
@@ -594,6 +638,34 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
     # The owner's tag leaves the extractor's row, and nothing is deleted.
     assert cleared == [["decision:owner:pk-dana"]]
     assert steps == []
+
+
+async def test_a_kept_version_with_a_live_source_loses_its_source_gone_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a plan that keeps a version a live source supports leaves its
+    `source_gone` mark, or takes it off by a scrub, which loses its record-time history."""
+    from server.memory.app import decision_purge
+
+    held = [_with(_held("v1", 1, to=2), source_gone=True), _held("v2", 2, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    _purge_steps(monkeypatch, reads)
+    restamps = _kept_restamps(monkeypatch)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v1", "keep", True, frozen="pinned", source_back=True),
+            VersionStep("v2", "keep", True),
+        ),
+        current="v2",
+        move_row=False,
+        scrub=(),
+        proposals=(),
+    )
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    ((changes, kw),) = restamps
+    assert kw == {"scrub": False, "conflict_keys": None}
+    unmarked = {k: v for k, v in json.loads(held[0].record_json).items() if k != "source_gone"}
+    assert list(changes) == ["v1"] and changes["v1"].record_json == unmarked
 
 
 async def test_an_emptied_due_date_takes_every_conflict_row_naming_its_record(
