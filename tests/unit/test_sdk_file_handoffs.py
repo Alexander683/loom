@@ -647,8 +647,9 @@ def test_a_replaced_lookup_is_no_longer_the_linked_call(path, extra):
     _check(_NAMED | {path: _NAMED[path] + extra + "\n"}, _DUPLICATE, (), links=_NAMED_LINKS)
 
 
-def test_the_mentioned_class_and_exception_can_be_the_requested_files():
-    question = "outgoing.Deferred('item') raises DuplicateName. Which files contain the constructor and exception?"
+@pytest.mark.parametrize("kind", ["exception", "duplicate name exception", "name conflict error"])
+def test_the_mentioned_class_and_exception_can_be_the_requested_files(kind):
+    question = f"outgoing.Deferred('item') raises DuplicateName. Which files contain the constructor and the {kind}?"
     catalog = _catalog(_NAMED, _NAMED_LINKS)
     read = Mock(return_value=_NAMED)
     for client in (
@@ -685,3 +686,46 @@ def test_a_lookup_requires_a_constructible_owner_and_a_direct_raise(before, afte
         p: t.replace(before, after) for p, t in _NAMED.items() if not p.startswith("examples/")
     }
     _check(sources, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "extra,expected",
+    [
+        ("if scope is None: raise TypeError()", ()),
+        ("if scope is not None: raise TypeError()", _FILES),
+        ("if scope is None and valid: raise TypeError()", ()),
+        ("if not helper.accepts(scope): raise TypeError()", ()),
+    ],
+)
+def test_a_default_choice_must_allow_initialization(extra, expected):
+    left = _NAMED[_FILES[0]].replace(
+        "def __init__(self, tag):", "def __init__(self, tag, *, scope=None):\n        " + extra
+    )
+    _check(_NAMED | {_FILES[0]: left}, _DUPLICATE, expected, links=_NAMED_LINKS)
+
+
+def test_a_constructor_cannot_set_a_read_only_property():
+    body = _NAMED[_FILES[0]] + "    @property\n    def tag(self): return 'other'\n"
+    _check(_NAMED | {_FILES[0]: body}, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "test,linked,expected",
+    [
+        ("isinstance(items,tuple)", True, _FILES),
+        ("isinstance(items,Sequence) and not isinstance(items,(str,bytes))", True, _FILES),
+        ("isinstance(items,Sequence) and not isinstance(items,(str,bytes))", False, ()),
+        ("isinstance(items,Sequence) and not isinstance(items, (tuple,bytes))", True, ()),
+        ("isinstance(items, str)", True, ()),
+        ("not isinstance(items,tuple)", True, ()),
+        ("isinstance(items,tuple) and len(items)>0", True, ()),
+    ],
+)
+def test_an_optional_collection_must_pass_the_linked_check(test, linked, expected):
+    left = "from . import rules\n" + _NAMED[_FILES[0]].replace(
+        "def __init__(self, tag):",
+        "def __init__(self, tag, *, names=()):\n        if not rules.allowed(names): raise ValueError()\n        self.names = names",
+    )
+    rule = "from collections.abc import Sequence\ndef allowed(items):\n    return " + test + "\n"
+    sources = _NAMED | {_FILES[0]: left, "lib/rules.py": rule}
+    _check(sources, _DUPLICATE, expected, links=_NAMED_LINKS + (((0, 1, 4, 0),) if linked else ()))

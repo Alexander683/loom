@@ -61,7 +61,7 @@ def diagnostic_names(query: str) -> bool:
             rest,
             re.I,
         )
-        and " and " in rest.lower()
+        and re.search(r"\band (?:where|which|how|what) ", rest, re.I)
         and re.search(r"\b(?:where|which|how) ", rest, re.I)
     )
 
@@ -163,9 +163,81 @@ class _Call(NamedTuple):
     module: str
     function: str
     switch: str
+    checks: tuple[tuple[str, str], ...]
 
 
-def _field(cls: ast.ClassDef, cache: str) -> str:
+def _accepts_tuple(fn: ast.FunctionDef, tree: ast.Module) -> bool:
+    """Recognize sequence predicates that accept an empty tuple."""
+    if fn.decorator_list or len(fn.args.args) != 1 or fn.args.posonlyargs or fn.args.kwonlyargs:
+        return False
+    steps = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+    match steps:
+        case [ast.Return(test)]:
+            pass
+        case _:
+            return False
+    arg = fn.args.args[0].arg
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        match test.values:
+            case [
+                first,
+                ast.UnaryOp(
+                    ast.Not(),
+                    ast.Call(ast.Name("isinstance"), [ast.Name(key), ast.Tuple(types)], []),
+                ),
+            ] if key == arg:
+                if any(_name(t) not in {"str", "bytes"} for t in types):
+                    return False
+                test = first
+            case _:
+                return False
+    match test:
+        case ast.Call(ast.Name("isinstance"), [ast.Name(check), ast.Name(kind)], []) if (
+            check == arg
+        ):
+            bound = _bindings(tree)
+            if (
+                bound[fn.name] != 1
+                or bound["*"]
+                or arg in {kind, "isinstance", "str", "bytes"}
+                or any(bound[x] for x in ("isinstance", "tuple", "str", "bytes"))
+            ):
+                return False
+            return kind == "tuple" or (
+                bound[kind] == 1
+                and kind == "Sequence"
+                and any(
+                    isinstance(s, ast.ImportFrom)
+                    and s.module == "collections.abc"
+                    and not s.level
+                    and any(n.name == kind and not n.asname for n in s.names)
+                    for s in tree.body
+                )
+            )
+    return False
+
+
+def _optional_check(
+    test: ast.expr, defaults: dict[str, ast.expr | None], checks: list[tuple[str, str]]
+) -> bool:
+    """Require a false guard for the actual default used by the one-argument call."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        test = test.values[0]
+    match test:
+        case ast.Compare(ast.Name(name), [ast.IsNot()], [ast.Constant(None)]):
+            default = defaults.get(name)
+            return isinstance(default, ast.Constant) and default.value is None
+        case ast.UnaryOp(
+            ast.Not(), ast.Call(ast.Attribute(ast.Name(module), pred), [ast.Name(key)], [])
+        ):
+            default = defaults.get(key)
+            if isinstance(default, ast.Tuple) and not default.elts:
+                checks.append((module, pred))
+                return True
+    return False
+
+
+def _field(cls: ast.ClassDef, cache: str, checks: list[tuple[str, str]]) -> str:
     """The one-argument constructor must store its input unchanged."""
     constructors = [f for f in cls.body if isinstance(f, ast.FunctionDef) and f.name == "__init__"]
     if len(constructors) != 1 or constructors[0].decorator_list:
@@ -198,7 +270,16 @@ def _field(cls: ast.ClassDef, cache: str) -> str:
         or any(isinstance(step, (ast.Return, ast.Yield, ast.YieldFrom)) for step in ast.walk(fn))
     ):
         return ""
-    optional = {a.arg for a in args.kwonlyargs}
+    if _bindings(cls)[name] or (cache and _bindings(cls)[cache]):
+        return ""
+    rebound = {
+        n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
+    }
+    optional = {
+        a.arg: v
+        for a, v in zip(args.kwonlyargs, args.kw_defaults, strict=True)
+        if a.arg not in rebound
+    }
     stored = False
     for stmt in fn.body:
         match stmt:
@@ -206,8 +287,7 @@ def _field(cls: ast.ClassDef, cache: str) -> str:
                 stored = True
             case ast.If(test, [ast.Raise()], []):
                 # The checks of optional arguments must not reject the supplied string.
-                names = {n.id for n in ast.walk(test) if isinstance(n, ast.Name)}
-                if name in names or names.isdisjoint(optional):
+                if not _optional_check(test, optional, checks):
                     return ""
             case ast.Expr(ast.Constant(str())):
                 continue
@@ -232,7 +312,9 @@ def _other_kind(test: ast.expr, var: str, classes: set[str]) -> bool:
     return False
 
 
-def _on_string(fn: ast.FunctionDef, cls: ast.ClassDef) -> ast.Call | None:
+def _on_string(
+    fn: ast.FunctionDef, cls: ast.ClassDef, checks: list[tuple[str, str]]
+) -> ast.Call | None:
     """Stay on the string path, without descending into arbitrary nested code."""
     steps = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
     slot = ""
@@ -246,7 +328,7 @@ def _on_string(fn: ast.FunctionDef, cls: ast.ClassDef) -> ast.Call | None:
         ):
             return None
         steps = cache.body
-    if not (field := _field(cls, slot)):
+    if not (field := _field(cls, slot, checks)):
         return None
     classes: set[str] = set()
     while steps and isinstance(steps[0], ast.ImportFrom):
@@ -297,7 +379,8 @@ def _forwarded(fn: ast.FunctionDef, cls: ast.ClassDef, tree: ast.Module) -> _Cal
         or members["property"]
     ):
         return None
-    call = _on_string(fn, cls)
+    checks: list[tuple[str, str]] = []
+    call = _on_string(fn, cls, checks)
     if (
         not call
         or not isinstance(call.func, ast.Attribute)
@@ -334,7 +417,14 @@ def _forwarded(fn: ast.FunctionDef, cls: ast.ClassDef, tree: ast.Module) -> _Cal
                 if (entry.asname or entry.name) == alias:
                     if imp.level and imp.module:
                         return None
-                    return _Call(base.lower(), imp.module or "", entry.name, call.func.attr, switch)
+                    return _Call(
+                        base.lower(),
+                        imp.module or "",
+                        entry.name,
+                        call.func.attr,
+                        switch,
+                        tuple(checks),
+                    )
     return None
 
 
@@ -377,6 +467,7 @@ def _concrete(tree: ast.Module, fn: ast.FunctionDef, error: str) -> bool:
 class ConflictIndex:
     def __init__(self, catalog: FileCatalog) -> None:
         self._catalog = catalog
+        self._tuple_checks: set[_Declaration] = set()
         self._calls: dict[_Declaration, _Call] = {}
         self._failures: dict[_Declaration, tuple[str, str]] = {}
 
@@ -390,6 +481,8 @@ class ConflictIndex:
                 self._calls[row] = call
         elif (failure := _failure(fn)) and _concrete(tree, fn, failure[1]):
             self._failures[row] = failure
+        elif _accepts_tuple(fn, tree):
+            self._tuple_checks.add(row)
 
     def keys(self, caller: _Declaration, target: _Declaration) -> tuple[bytes, ...]:
         call = self._calls.get(caller)
@@ -403,6 +496,18 @@ class ConflictIndex:
             return ()
         if call.package and call.package != parts[0].removeprefix("src.").rpartition(".")[0]:
             return ()
+        if call.checks:
+            init = parts[0] + "::" + parts[1] + "::__init__"
+            guards = {
+                (edge.target.path.rpartition("/")[2].removesuffix(".py"), edge.target.name)
+                for edge in self._catalog._links
+                if edge.kind == "calls"
+                and edge.caller.qualified == init
+                and edge.target in self._tuple_checks
+                and edge.target.path.rpartition("/")[0] == caller.path.rpartition("/")[0]
+            }
+            if not guards.issuperset(call.checks):
+                return ()
         owner = parts[0].split(".")[-1] + "." + parts[1]
         if len(rows := self._catalog._matches(owner)) != 1 or rows[0].qualified != "::".join(
             parts[:2]
