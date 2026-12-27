@@ -928,7 +928,7 @@ Fields for every `person` op: [operations/person.md](operations/person.md).
 | [`person.alias_add`](operations/person.md#personalias_add) | Enter an email alias for a person, pending until the person proves it by signing in with it at the identity provider. | org_admin | idempotent | hidden | yes |
 | [`person.alias_confirm`](operations/person.md#personalias_confirm) | Start the proof of one of the caller's own pending aliases: the dashboard posts the answered ticket to the server's alias confirmation page, which asks the identity provider to sign in with the alias. | viewer | idempotent, no replay | hidden |  |
 | [`person.alias_remove`](operations/person.md#personalias_remove) | Remove a person's email alias; a list naming the address admits them no longer. | org_admin | idempotent | hidden | yes |
-| [`person.remove`](operations/person.md#personremove) | Remove a person from the org: their org admin row, tokens, sign-in sessions, the tokens they made, their connected accounts and grants end, their accounts are released, and their own namespaces are… | org_admin | idempotent, no replay | hidden | yes |
+| [`person.remove`](operations/person.md#personremove) | Remove a person from the org: their org admin row, tokens, sign-in sessions, the tokens they made, their connected accounts and grants end, their accounts are released, and their own namespaces are… | org_admin | write, no replay | hidden | yes |
 
 ### policy
 

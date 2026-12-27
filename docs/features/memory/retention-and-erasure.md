@@ -627,19 +627,21 @@ order:
    current time: until the release the person's password and single sign-on link still
    signed them in, and this ends a token they got that way after step 2. If this
    revocation fails, the call answers 503 naming the spellings: send it again, and if it
-   answers 404, a platform admin revokes them (`loom revoke-token --subject --org`).
+   answers 404, a platform admin revokes them (`loom revoke-token --subject --org`). When a
+   release failed too, that 503 also names the namespace to release.
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
-erasure read. A call that fails part-way is sent again and repeats each step harmlessly. A
-release that fails answers 503 naming the namespace. One cut off after it rewrote the row
-has not ended the tokens of the bots registered on the namespace, and a repeat no longer
-finds the namespace, or answers 404 once the person holds nothing. So send the removal
-again, and unless its answer lists the namespace in `released`, release it with
-`/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on the Users
-page). A person's own namespace that is restricted and holds no grant of the caller's is
-refused with 403 before any step: the org admin grants itself access to it, then removes
-the person.
+erasure read. A call that fails part-way is sent again and repeats each step harmlessly. The
+op is not idempotent, so its 503 is not `retryable` and the SDKs leave that resend to the
+caller, who reads the 503 first. A release that fails answers 503 naming the namespace. One
+cut off after it rewrote the row has not ended the tokens of the bots registered on the
+namespace, and a repeat no longer finds the namespace, or answers 404 once the person holds
+nothing. So send the removal again, and unless its answer lists the namespace in `released`,
+release it with `/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on
+the Users page). A person's own namespace that is restricted and holds no grant of the
+caller's is refused with 403 before any step: the org admin grants itself access to it, then
+removes the person.
 `dry_run: true` answers what the call would revoke and erase, with every count 0, and
 changes nothing; the dashboard lists those namespaces before it asks to confirm.
 

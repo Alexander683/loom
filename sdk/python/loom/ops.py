@@ -7143,7 +7143,7 @@ OPS: dict[str, OpSpec] = {
         "PersonRemoveInput",
         "PersonRemoveBody",
         "PersonRemoveOutput",
-        True,
+        False,
         "org_admin",
         "experimental",
         5000,

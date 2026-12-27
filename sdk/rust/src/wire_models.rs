@@ -1791,7 +1791,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("person.alias_add", true, false, &["org"], &[]),
     ("person.alias_remove", true, false, &["org"], &[]),
     ("person.alias_confirm", true, false, &["org"], &[]),
-    ("person.remove", true, false, &["org"], &[]),
+    ("person.remove", false, false, &["org"], &[]),
     ("delegation.consent_link", true, false, &["org"], &[]),
     ("delegation.grant", false, false, &[], &[]),
     ("delegation.list", true, true, &["org"], &[]),

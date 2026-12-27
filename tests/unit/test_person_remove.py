@@ -28,10 +28,13 @@ from server.core.errors import (
     NotFoundError,
     PreconditionFailedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.erasure.api.erasure import MemoriesWrittenLeft
 from server.erasure.app import handlers as erasure
 from server.erasure.app import namespace_purge, saga_steps
+from server.identity.api import ops_person
 from server.identity.api.models_person import PersonRemoveInput
 from server.identity.app import grants, org_admin_changes, person_remove
 from server.identity.store import grants as grants_repo
@@ -326,6 +329,72 @@ def test_a_last_revocation_that_fails_names_who_ends_the_tokens(steps, monkeypat
         _remove()
     assert "'kim', 'kim@acme.example' in org 'acme'" in e.value.message
     assert steps.names()[-1] == "release"
+
+
+def test_a_release_and_a_last_revocation_that_both_fail_name_both_steps(steps, monkeypatch) -> None:
+    """In a store outage the release of kim's account and the revocation after it fail
+    together: the one 503 names the account and the release that finishes it, and kim's
+    spellings and a platform admin's revocation. Fails when the revocation's 503 replaces
+    the release's, since a repeat answers 404 and nothing tells the org admin the bots'
+    tokens keep the account until a release ends them."""
+    fake = subject_revocation.revoke_spellings
+
+    async def release_claim(*, org: str, namespace: str, **_: Any) -> Any:
+        steps.calls.append(("release", namespace))
+        if namespace == "kim":
+            raise BackendUnavailableError("the release of acme/kim did not finish")
+        return object()
+
+    async def revoke_spellings(org: str, names: list[str], **kw: Any) -> Any:
+        if "release" in steps.names():
+            raise BackendUnavailableError("the revocation store is down")
+        return await fake(org, names, **kw)
+
+    monkeypatch.setattr(person_remove, "release_claim", release_claim)
+    monkeypatch.setattr(subject_revocation, "revoke_spellings", revoke_spellings)
+    with pytest.raises(BackendUnavailableError) as e:
+        _remove()
+    message = e.value.message
+    assert "release of 'kim' in org 'acme' did not finish" in message
+    assert "unless its answer names 'kim' among the namespaces it released" in message
+    assert "/v1/admin/claim_release" in message
+    assert "revokes 'kim', 'kim@acme.example' in org 'acme' with loom revoke-token" in message
+    assert steps.changes()[-1] == ("release", "kim")
+
+
+def test_a_release_that_fails_on_a_bug_logs_its_cause(steps, monkeypatch, caplog) -> None:
+    """A release that fails on an error that is no Loom error, a bug, still answers the 503
+    naming the release that finishes it, and the log keeps the cause with its traceback.
+    Fails when the cause is dropped, which leaves nothing to say why the release failed."""
+
+    async def release_claim(*, org: str, namespace: str, **_: Any) -> Any:
+        raise KeyError("owner_email")
+
+    monkeypatch.setattr(person_remove, "release_claim", release_claim)
+    with caplog.at_level("ERROR", logger=person_remove.__name__):
+        with pytest.raises(BackendUnavailableError, match="/v1/admin/claim_release"):
+            _remove()
+    (record,) = [r for r in caplog.records if "release of acme/personal-kim" in r.message]
+    assert record.exc_info is not None and record.exc_info[0] is KeyError
+
+
+def test_a_failed_release_goes_out_not_retryable(steps, monkeypatch) -> None:
+    """person.remove is not idempotent, so its release 503 goes out `retryable: false` and
+    no SDK resends it on its own. Fails when the op is declared idempotent: the SDKs resend
+    the 503, and the resend's 404, or its answer with nothing released, hides the 503 that
+    names `/v1/admin/claim_release`."""
+
+    async def release_claim(*, org: str, namespace: str, **_: Any) -> Any:
+        raise BackendUnavailableError("the release of acme/kim did not finish")
+
+    monkeypatch.setattr(person_remove, "release_claim", release_claim)
+    with pytest.raises(BackendUnavailableError) as e:
+        _remove()
+    (op,) = ops_person.OPERATIONS
+    detail = handler_failure_detail(e.value.to_detail(), e.value.status_code, op.idempotent)
+    body = classified(detail, e.value.status_code)
+    assert (body["code"], body["retryable"]) == ("BACKEND_UNAVAILABLE", False)
+    assert "/v1/admin/claim_release" in body["message"]
 
 
 def test_an_address_only_an_unverified_email_ties_reaches_no_one(steps: _Steps) -> None:

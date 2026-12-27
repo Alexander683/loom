@@ -6,6 +6,7 @@ the release: docs/features/memory/retention-and-erasure.md#removing-a-person."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from server.auth import aliases, authz, revocation, subject_revocation
@@ -21,6 +22,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name
+from server.core.logging_config import log_value
 from server.core.principals import SERVICE_ACCOUNT, USER, has_aliases, subject_refusal
 from server.erasure.app import handlers as erasure
 from server.erasure.app import namespace_purge
@@ -35,6 +37,8 @@ from server.identity.store import namespaces as namespaces_repo
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 _REASON = "person removed"
 
@@ -186,20 +190,23 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
             erased = await erasure.erase_user(org, person, requester=actor)
             out.erasure_ids.append(_completed(erased.erasure_id, erased.status))
         auth = current_auth()
+        unreleased: str | None = None  # the namespace whose release is under way
         try:
             for ns in own:
+                unreleased = ns
                 # Releasing revokes every grant on it: an act that administers its access.
                 await note_restricted_access(
                     auth, op="person.remove", org=org, namespace=ns, transport="op"
                 )
                 if await _release(org, ns, actor):
                     out.released.append(ns)
+            unreleased = None
         finally:
             if own:
                 # Until the release their password and single sign-on link still signed
                 # them in after the first cutoff: a cutoff taken now ends those tokens too.
                 # Taken when a release fails as well, since a retry may find no one.
-                done = await _revoke_after_release(org, names, actor)
+                done = await _revoke_after_release(org, names, actor, unreleased)
         # The last revocation counts what the first one ended too.
         out.sessions = sum(d.sessions for _, d in done)
         out.tokens = sum(d.tokens for _, d in done)
@@ -214,7 +221,7 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
 
 
 async def _release(org: str, namespace: str, actor: str) -> bool:
-    """Release `namespace` (`release_claim`): whether it had a row. A failure answers 503
+    """Release `namespace` (`release_claim`): whether it had a row. Any failure answers 503
     naming `/v1/admin/claim_release`: a release cut off after it rewrote the row has not
     ended the tokens of the bots registered on the namespace, and no repeat of the removal
     finds the namespace again, only a release of it."""
@@ -223,16 +230,36 @@ async def _release(org: str, namespace: str, actor: str) -> bool:
             org=org, namespace=namespace, reason=_REASON, actor_subject=actor
         )
     except Exception as e:  # re-raised as 503 naming how to finish the release
-        # The dashboard shows this message as it is, so it names no wire field.
+        # The 503 drops the cause, so the log keeps it.
+        log.exception(
+            "person.remove: the release of %s/%s failed", log_value(org), log_value(namespace)
+        )
         name = quoted_name(namespace)
         raise BackendUnavailableError(
             f"the release of {name} in org {quoted_name(org)} did not finish: send the "
-            f"removal again, and unless its answer names {name} among the namespaces it "
-            f"released, release {name} with /v1/admin/claim_release (the dashboard's Release "
-            "a namespace claim, on the Users page), or the tokens of its bots keep it until "
-            "they expire"
+            f"removal again, and {_finish_release(namespace)}"
         ) from e
     return released is not None
+
+
+# The dashboard shows the 503s these words go into as they are, so they name no wire field.
+def _finish_release(namespace: str) -> str:
+    """How the org admin finishes a release of `namespace` that failed."""
+    name = quoted_name(namespace)
+    return (
+        f"unless its answer names {name} among the namespaces it released, release {name} "
+        "with /v1/admin/claim_release (the dashboard's Release a namespace claim, on the "
+        "Users page), or the tokens of its bots keep it until they expire"
+    )
+
+
+def _finish_revocation(org: str, names: list[str]) -> str:
+    """How a platform admin ends the tokens of `names` when the last revocation failed."""
+    spellings = ", ".join(quoted_name(n) for n in names)
+    return (
+        f"if it answers 404, a platform admin revokes {spellings} in org {quoted_name(org)} "
+        "with loom revoke-token --subject --org"
+    )
 
 
 async def _revoke_up_to_now(
@@ -247,20 +274,34 @@ async def _revoke_up_to_now(
 
 
 async def _revoke_after_release(
-    org: str, names: list[str], actor: str
+    org: str, names: list[str], actor: str, unreleased: str | None
 ) -> list[tuple[str, subject_revocation.Revoked]]:
-    """`_revoke_up_to_now` once the release ran. A failure answers 503 naming a platform
-    admin's revocation: a person the release left holding nothing is found by no retry."""
+    """`_revoke_up_to_now` once the releases ran, or once the release of `unreleased`
+    failed. A failure answers 503 naming a platform admin's revocation, since a person the
+    release left holding nothing is found by no retry, and after a failed release the
+    release that finishes it too: this 503 replaces the release's."""
     try:
         return await _revoke_up_to_now(org, names, actor)
     except Exception as e:  # re-raised as 503 naming who ends the tokens
-        spellings = ", ".join(quoted_name(n) for n in names)
-        raise BackendUnavailableError(
-            "the revocation after the release did not finish, so a token the person got by "
-            "signing in after the first revocation may still work: send the removal again, "
-            f"and if it answers 404, a platform admin revokes {spellings} in org "
-            f"{quoted_name(org)} with loom revoke-token --subject --org"
-        ) from e
+        log.exception(
+            "person.remove: the revocation after the release in org %s failed", log_value(org)
+        )
+        lost = (
+            "so a token the person got by signing in after the first revocation may still "
+            "work: send the removal again"
+        )
+        if unreleased is None:
+            message = (
+                f"the revocation after the release did not finish, {lost}, and "
+                f"{_finish_revocation(org, names)}"
+            )
+        else:
+            message = (
+                f"the release of {quoted_name(unreleased)} in org {quoted_name(org)} did not "
+                f"finish, nor did the revocation after it, {lost}; "
+                f"{_finish_release(unreleased)}; and {_finish_revocation(org, names)}"
+            )
+        raise BackendUnavailableError(message) from e
 
 
 async def _refuse_unverified_ties(org: str, person: str, names: list[str]) -> None:

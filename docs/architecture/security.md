@@ -997,7 +997,9 @@ second revocation runs after a release that fails too: one that rewrote the acco
 the person holding nothing, and a retry answers 404 before it revokes anything. Nor does a
 retry finish that release, which ends the tokens of the bots registered on the namespace,
 so its 503 names the namespace: unless the retry's answer lists it in `released`, the org
-admin releases it with `/v1/admin/claim_release`.
+admin releases it with `/v1/admin/claim_release`. The 503 of the second revocation, when it
+fails as well, names the namespace too, and the op is not idempotent, so no SDK resends a
+503 and hides it behind the retry's answer.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an

@@ -62,7 +62,7 @@ Remove a person's email alias; a list naming the address admits them no longer.
 
 Remove a person from the org: their org admin row, tokens, sign-in sessions, the tokens they made, their connected accounts and grants end, their accounts are released, and their own namespaces are…
 
-`POST /v1/person.remove` · not served over MCP · role `org_admin` · idempotent, no replay · audited · experimental
+`POST /v1/person.remove` · not served over MCP · role `org_admin` · write, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
