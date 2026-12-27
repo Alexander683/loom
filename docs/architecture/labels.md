@@ -3421,8 +3421,11 @@ session that writes the row's target and may disclose its items; `disclosure_tar
 target it was computed for, set exactly when `can_disclose` is; and `can_share`, for the
 person of a kept row of their own in a target's shadow who writes the target, while its
 items are within `write_label_max_items`. A row carrying an audience person entry offers
-neither. The drawer offers Publish from `can_disclose`, never from `whoami.declassifies`,
-which keys on the label namespaces a per-item label does not carry.
+neither, and so does a row whose target's writer check cannot be read, which is still
+served whole and leaves the answer unmarked; that check refuses a preview or confirm as
+writer not held and marks the answer as the server's. The drawer offers Publish from
+`can_disclose`, never from `whoami.declassifies`, which keys on the label namespaces a
+per-item label does not carry.
 
 ## Erasure
 
