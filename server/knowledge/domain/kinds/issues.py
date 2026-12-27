@@ -64,6 +64,7 @@ class IssueComment:
     url: str  # the comment's own link; '' when the tracker gives none
     body: str
     hidden: bool  # hidden or minimized upstream: left out and counted
+    author_email: str = ""  # lower-cased; '' when the record names none
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +78,7 @@ class IssueEvent:
     at: datetime  # UTC
     url: str  # the event's own link; the issue's when the tracker has no event anchor
     event_id: str = ""  # the upstream id, for a stable order
+    actor_email: str = ""  # lower-cased; '' when the record names none
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +100,7 @@ class IssueRecord:
     number: str  # as the tracker shows it: "#12", "ENG-12"
     title: str
     url: str  # the issue's own link, which the body's turn cites
-    container_label: Literal["Repository", "Team"]
+    container_label: Literal["Repository", "Team", "Project"]
     container: str
     state: str  # as shown: "open", "closed (completed)"
     labels: tuple[str, ...]
@@ -113,6 +115,7 @@ class IssueRecord:
     # The history's event count; None: as many as `events`.
     events_total: int | None = None
     events_more: bool = False  # the count is a floor: a history past its read bound
+    author_email: str = ""  # lower-cased; '' when the record names none
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,27 +278,34 @@ def _head(record: IssueRecord) -> str:
     )
 
 
-def _writer(by: IssueComment | IssueEvent) -> tuple[str, str, bool]:
-    """Who wrote a comment or made a change: name, the tracker's id, and whether a bot."""
+def _writer(by: IssueComment | IssueEvent) -> tuple[str, str, str, bool]:
+    """Who wrote a comment or made a change: name, the tracker's id, the email, and whether
+    a bot."""
     if isinstance(by, IssueEvent):
-        return by.actor, by.actor_id, by.actor_non_human
-    return by.author, by.author_id, by.non_human
+        return by.actor, by.actor_id, by.actor_email, by.actor_non_human
+    return by.author, by.author_id, by.author_email, by.non_human
+
+
+def _key(user_id: str, email: str, name: str) -> str:
+    """The participant a writer is: by the tracker's id, else the email, else the name."""
+    return user_id or email or name
 
 
 def _participants(
     said: Sequence[IssueComment | IssueEvent], store_kind: str
 ) -> tuple[tuple[Participant, ...], dict[str, int]]:
-    """One participant per distinct author or actor of `said`, keyed by the tracker's id
-    or else the name, in the order they first write, with each key's index; each carries
-    `store_kind`, the source kind its id is an upstream author id of."""
+    """One participant per distinct author or actor of `said`, keyed by the tracker's id,
+    else the email, else the name, in the order they first write, with each key's index;
+    each carries its email and `store_kind`, the source kind its id is an upstream author
+    id of."""
     index: dict[str, int] = {}
     people: list[Participant] = []
     for by in said:
-        name, user_id, non_human = _writer(by)
-        key = user_id or name
+        name, user_id, email, non_human = _writer(by)
+        key = _key(user_id, email, name)
         if key and key not in index:
             index[key] = len(people)
-            people.append(Participant(name, "", user_id, non_human, store_kind))
+            people.append(Participant(name, email, user_id, non_human, store_kind))
     return tuple(people), index
 
 
@@ -303,12 +313,12 @@ def _turn(
     n: int, start: int, end: int, by: IssueComment | IssueEvent, index: Mapping[str, int]
 ) -> Turn:
     """The turn of a comment's or a change's block at [start, end) of the text."""
-    name, user_id, non_human = _writer(by)
+    name, user_id, email, non_human = _writer(by)
     event = isinstance(by, IssueEvent)
     return Turn(
         n,
         name,
-        index.get(user_id or name, -1),
+        index.get(_key(user_id, email, name), -1),
         None,
         None,
         by.at if isinstance(by, IssueEvent) else by.created_at,
@@ -367,6 +377,7 @@ def compose_issue(
         url=record.url,
         body=body,
         hidden=False,
+        author_email=record.author_email,
     )
     fixed: list[tuple[str, IssueComment | None]] = [(head, None)]
     if body.strip():

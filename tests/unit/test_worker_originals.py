@@ -223,7 +223,7 @@ def test_the_status_list_names_every_status_a_put_answers() -> None:
     no put answers: a worker that does not know a status fails its turn on it."""
     answered = set(get_args(turns.CopyStatus))
     app = Path(__file__).parents[2] / "server/knowledge/app"
-    for module in ("worker_originals.py", "source_worker_turns.py"):
+    for module in ("worker_originals.py", "source_worker_turns.py", "worker_threads.py"):
         for node in ast.walk(ast.parse((app / module).read_text())):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
                 continue

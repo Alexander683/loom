@@ -21,7 +21,13 @@ import pytest
 from loom import Agent, PushError, PushNotDue, PushResult, PushSession, PushTurnExpired
 from loom import push_session as push_module
 from loom.errors import NotAppliedError
-from loom.push_session import OBSERVATIONS_PER_COMMIT, PUSH_PROFILE_DIGEST, PushDocument
+from loom.push_session import (
+    ISSUE_THREAD_MEDIA_TYPE,
+    ISSUE_THREAD_PUT,
+    OBSERVATIONS_PER_COMMIT,
+    PUSH_PROFILE_DIGEST,
+    PushDocument,
+)
 
 
 class FakeTurn:
@@ -653,6 +659,92 @@ async def test_a_document_put_refuses_keeps_its_copy_in_a_full_session() -> None
     assert (result.written, result.retired, result.refused) == (1, 0, {"validation_failed": 1})
     done = fake.ops("knowledge.source.worker.commit")[-1]
     assert (done["counts"]["listed"], done["counts"]["failed"]) == (2, 1)
+
+
+_RECORD = {
+    "title": "Export fails",
+    "opened_at": "2026-03-01T09:00:00Z",
+    "number": "ENG-7",
+    "comments": [{"created_at": "2026-03-02T10:00:00Z", "body": "Reproduced."}],
+}
+
+
+def _thread(document_id: str) -> PushDocument:
+    return {
+        "id": document_id,
+        "title": "",
+        "revision": "r1",
+        "shape": "issue_thread",
+        "thread": _RECORD,
+    }
+
+
+async def test_an_issue_thread_goes_as_its_record_to_a_server_that_composes_it() -> None:
+    """Fails when an issue thread is sent other than as its record's one JSON spelling
+    under the record's media type, or a record the server's format refuses is counted
+    other than `invalid_format`."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT]
+    fake.put_batch = lambda ids: [
+        {"status": "invalid_format" if i == "bad" else "stored"} for i in ids
+    ]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="issues") as push:
+        await push.put(_thread("eng-7"))
+        await push.put({**_thread("bad"), "thread": {**_RECORD, "title": ""}})
+        result = await push.finish()
+    entry, _ = fake.ops("knowledge.source.worker.put_batch")[0]["entries"]
+    assert (entry["mime_type"], entry["title"]) == (ISSUE_THREAD_MEDIA_TYPE, "")
+    assert entry["payload"] == json.dumps(_RECORD, sort_keys=True, separators=(",", ":"))
+    assert (result.written, result.refused) == (1, {"invalid_format": 1})
+
+
+async def test_an_issue_thread_is_withheld_from_a_server_that_composes_none() -> None:
+    """Fails when an issue thread is sent to a server whose claim does not list
+    `issue_thread_put`, is not counted `withheld_n1`, or goes unnamed, so a full session
+    retires its copy."""
+    fake = FakeTurn()
+    fake.store(["eng-7"])
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="issues", full=True) as push:
+        await push.put(_thread("eng-7"))
+        await push.put(_doc("a"))
+        result = await push.finish()
+    assert [
+        e["document_id"]
+        for b in fake.ops("knowledge.source.worker.put_batch")
+        for e in b["entries"]
+    ] == ["a"]
+    assert "eng-7" in fake.copies and result.refused == {"withheld_n1": 1}
+    done = fake.ops("knowledge.source.worker.commit")[-1]
+    assert (done["counts"]["listed"], done["counts"]["withheld_n1"]) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"shape": "issue"},
+        {"text": "the issue"},
+        {"mime_type": "text/plain"},
+        {"thread": ["not", "a", "record"]},
+        {"thread": {**_RECORD, "score": float("nan")}},
+        {"thread": {**_RECORD, "at": datetime(2026, 3, 1, tzinfo=UTC)}},
+    ],
+)
+async def test_an_issue_thread_out_of_its_format_is_refused_before_it_is_sent(
+    wrong: dict[str, Any],
+) -> None:
+    """Fails when a thread with another shape, a text or media type of its own, or a
+    record that is no object of JSON values is sent, or not counted refused."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="issues") as push:
+        with pytest.raises(ValueError):
+            await push.put({**_thread("eng-7"), **wrong})  # type: ignore[typeddict-item]
+        result = await push.finish()
+    assert fake.ops("knowledge.source.worker.put_batch") == []
+    assert result.refused == {"validation_failed": 1}
 
 
 async def test_a_document_is_put_once_a_session() -> None:

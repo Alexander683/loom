@@ -1358,8 +1358,10 @@ checkpoint for such a document ([a held cursor](source-mapping.md#the-engines-tu
 which has the next turn start a minute later, and, when the turn failed, one error code.
 
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
-on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
-`text/markdown`), an optional `modified_at` (when the host last changed the document,
+on the host, a `title`, a `source_link`, a `mime_type` (`text/plain`,
+`text/markdown`, or an issue thread's record, `application/vnd.loom.issue-thread+json`,
+which Loom composes as a native tracker's issue:
+[shapes](../guides/document-worker-as-a-service.md#shapes)), an optional `modified_at` (when the host last changed the document,
 ISO 8601 with an offset), an optional `created_at` (when the host created it, in the
 same form) and `source_author` (who created it, a display name of at most 512
 characters), optional `tags` (at most 32, each 1 to 64 characters), the text as
@@ -1395,6 +1397,7 @@ by any tag. A copy keeps the tags of the upload that wrote it, so an upload answ
 | `over_cap`       | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                                                                                                        |
 | `over_budget`    | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                                                                                                   |
 | `access_missing` | A mirrored source's upload carries no access list, or one the server does not store (`reason`); nothing is written.                                                                                                                              |
+| `invalid_format` | The issue thread's record breaks its format; `reason` is the dotted path of the first key it refused. Nothing is written.                                                                                                                        |
 
 Loom decides `unchanged` from the stored row: the hash the row builder would write for
 the upload's title and text, and a copy that has live chunks. The hash is of the title

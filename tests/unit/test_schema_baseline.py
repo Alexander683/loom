@@ -569,6 +569,7 @@ def test_the_journal_files() -> None:
         "457_decision_lineage_links_gate.sql",
         "458_collection_per_item_limits.sql",
         "466_discussion_turn_kind.sql",
+        "467_issue_thread_shape_gate.sql",
     ]
 
 

@@ -1,0 +1,310 @@
+"""An issue thread a source worker sends as one record (`application/vnd.loom.issue-thread+json`)
+by put or in a put_batch: composed on the server as a native tracker's issue is, a turn
+per comment and per field change, once every live process runs the gate. The record a
+table reader builds from a row composes the copy the same record sent by hand does. The
+registry, the lease table and the documents are the worker ops' in memory."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core import ttl_cache
+from server.core.errors import LoomServerError, OverloadedError
+from server.knowledge.app import discussion_writes
+from server.knowledge.domain import access_list, issue_thread
+from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.sources import mirror_uri_suffix
+from tests.unit import test_source_worker_mirrored as mirrored
+from tests.unit import test_source_worker_ops as ops
+from tests.unit import test_source_worker_put_batch as batches
+from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
+from tests.unit.test_source_worker_ops import library as library  # the fixture
+from tests.unit.test_source_worker_ops import world as world  # the fixture
+from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
+
+_WORKER = Path(__file__).resolve().parents[2] / "source_worker"
+
+ANA = {"name": "Ana Ruiz", "email": "Ana.Ruiz@example.com", "non_human": False}
+BOT = {"name": "triage-bot", "email": "", "non_human": True}
+# One issue: its head, its body, a comment, a hidden comment and two field changes.
+RECORD: dict[str, Any] = {
+    "number": "ENG-7",
+    "title": "Export fails on large tables",
+    "state": "In progress",
+    "labels": ["export"],
+    "author": ANA,
+    "opened_at": "2026-02-01T09:00:00+00:00",
+    "url": "https://tracker.example.com/ENG-7",
+    "body": "The nightly export stops at 2 GB.",
+    "comments": [
+        {
+            "author": BOT,
+            "created_at": "2026-02-01T10:00:00+00:00",
+            "url": "https://tracker.example.com/ENG-7#c1",
+            "body": "Linked to the storage alert.",
+        },
+        {"author": ANA, "created_at": "2026-02-01T11:00:00+00:00", "body": "x", "hidden": True},
+    ],
+    "events": [
+        {
+            "field": "status",
+            "from": "Todo",
+            "to": "In progress",
+            "actor": ANA,
+            "at": "2026-02-02T08:00:00+00:00",
+        },
+        {
+            "field": "assignee",
+            "from": "",
+            "to": "Ben Ode",
+            "actor": BOT,
+            "at": "2026-02-02T09:00:00+00:00",
+            "id": "ev-2",
+        },
+    ],
+}
+
+
+def _thread(record: Any = None, document_id: str = "page-1", **fields: Any) -> dict[str, Any]:
+    """A put, or a batch entry, of `record` (RECORD by default) as its JSON text."""
+    text = record if isinstance(record, str) else json.dumps(RECORD if record is None else record)
+    return {
+        "document_id": document_id,
+        "revision": "r1",
+        "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "title": "",
+        "mime_type": issue_thread.MEDIA_TYPE,
+        "payload": text,
+        **fields,
+    }
+
+
+def _open(world: ops._World) -> None:
+    world.fleet.add(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION)
+    ttl_cache.clear_all()  # the fleet answer a process keeps
+
+
+@pytest.fixture
+def maps(monkeypatch: pytest.MonkeyPatch) -> dict[str, TurnMap]:
+    """Each turn map a write stored, by its copy's address."""
+    stored: dict[str, TurnMap] = {}
+
+    async def record_turn_map(row: Any, turn_map: Any) -> None:
+        stored[row["source_uri"]] = turn_map
+
+    monkeypatch.setattr(discussion_writes, "record_turn_map", record_turn_map)
+    return stored
+
+
+def test_a_record_is_composed_as_a_native_issue_with_a_turn_per_comment_and_change(
+    world: ops._World, library: ops._Library, maps: dict[str, TurnMap]
+) -> None:
+    """Fails when a worker's issue thread is stored as its JSON, or composed without a
+    turn for its body, each shown comment and each field change, or with a participant
+    keyed by anything but the email it names, or titled other than a native issue is."""
+    src = world.assign()
+    _open(world)
+    claim = ops._claim()
+    assert issue_thread.PUT_FEATURE in claim.server_features
+    answer = ops._put(claim.claim, _thread())
+    uri = assigned_uri(src.source_id, "page-1")
+    assert (answer.status, answer.source_uri) == ("stored", uri)
+    row = library.docs[uri]
+    assert row["title"] == "ENG-7 Export fails on large tables"
+    content = row["content"]
+    assert "The nightly export stops at 2 GB." in content and '"events"' not in content
+    assert "triage-bot commented at 2026-02-01T10:00:00Z:" in content
+    assert "History" in content and "Ana Ruiz changed status at" in content
+    assert "x" not in content.split("History")[0].split("storage alert.")[1]  # hidden
+    metadata = json.loads(row["metadata"])
+    assert metadata["source_item_type"] == "issue_thread"
+    assert metadata["ingested_format"] == "issue_thread"
+    assert metadata["source_author"] == "Ana Ruiz"
+    turn_map = maps[uri]
+    assert (turn_map.kind, turn_map.item_type) == ("chat", "issue_thread")
+    assert [t.speaker for t in turn_map.turns] == [
+        "Ana Ruiz",
+        "triage-bot",
+        "Ana Ruiz",
+        "triage-bot",
+    ]
+    people = {p.name: p for p in turn_map.participants}
+    assert people["Ana Ruiz"].email == "ana.ruiz@example.com"
+    assert people["Ana Ruiz"].store_id == "" and people["triage-bot"].non_human
+    # The same record again is the copy it is.
+    writes = library.writes
+    assert ops._put(claim.claim, _thread()).status == "unchanged"
+    assert library.writes == writes
+
+
+def _table_text(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The record a table reader builds of a row whose columns hold RECORD, its changes
+    column holding one more change, of a field the profile does not send."""
+    monkeypatch.syspath_prepend(str(_WORKER))
+    table = importlib.import_module("loom_source_worker.readers.table")
+    unsent = {
+        "field": "priority",
+        "from": "",
+        "to": "High",
+        "actor": BOT,
+        "at": "2026-02-03T00:00:00Z",
+    }
+    row = {
+        "thread_number": RECORD["number"],
+        "thread_state": RECORD["state"],
+        "thread_labels": RECORD["labels"],
+        "thread_author_email": ANA["email"],
+        "thread_comments": json.dumps(RECORD["comments"]),
+        "thread_events": json.dumps([*RECORD["events"], unsent]),
+    }
+    return table._thread_record(
+        row,
+        table._ThreadColumns(shape="issue_thread"),
+        RECORD["title"],
+        RECORD["body"],
+        RECORD["url"],
+        ANA["name"],
+        RECORD["opened_at"],
+    )
+
+
+def test_the_record_a_table_row_holds_composes_the_copy_the_same_record_does(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a table reader's record of a row with a changes column composes another
+    text, other turns or other metadata than the same thread sent as a record by hand,
+    or sends a change of a field its profile does not name."""
+    src = world.assign()
+    _open(world)
+    claim = ops._claim().claim
+    from_table = _table_text(monkeypatch)
+    assert '"priority"' not in from_table
+    by_hand = json.dumps(RECORD, indent=2, sort_keys=False)  # another spelling
+    assert ops._put(claim, _thread(from_table)).status == "stored"
+    assert ops._put(claim, _thread(by_hand, "page-2")).status == "stored"
+    rows = [library.docs[assigned_uri(src.source_id, d)] for d in ("page-1", "page-2")]
+    assert rows[0]["content"] == rows[1]["content"]
+
+    def own(row: dict[str, Any]) -> dict[str, Any]:
+        metadata = json.loads(row["metadata"])
+        return {k: v for k, v in metadata.items() if "page-" not in json.dumps(v)}
+
+    assert own(rows[0]) == own(rows[1])
+    turns = [maps[assigned_uri(src.source_id, d)].turns for d in ("page-1", "page-2")]
+    assert turns[0] == turns[1] and len(turns[0]) == 4
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"title": None}, "title"),
+        ({"opened_at": "2026-02-01T09:00:00"}, "opened_at"),
+        ({"url": "ftp://tracker.example.com/ENG-7"}, "url"),
+        ({"comments": [{"created_at": "2026-02-01T10:00:00Z", "body": 1}]}, "comments.0.body"),
+        (
+            {"events": [{"field": "status", "at": "2026-02-02T08:00:00Z", "by": "Ana"}]},
+            "events.0.by",
+        ),
+        ({"author": {"name": "Ana", "email": "not an address"}}, "author.email"),
+    ],
+)
+def test_a_record_the_format_refuses_answers_invalid_format_and_writes_nothing(
+    world: ops._World, library: ops._Library, change: dict[str, Any], reason: str
+) -> None:
+    """Fails when a record the format refuses is written, or answered without the path of
+    the field it breaks, or with a value of it."""
+    world.assign()
+    _open(world)
+    claim = ops._claim().claim
+    record = {k: v for k, v in {**RECORD, **change}.items() if v is not None}
+    answer = ops._put(claim, _thread(record))
+    assert (answer.status, answer.reason, library.writes) == ("invalid_format", reason, 0)
+    assert ops._put(claim, _thread("[1, 2]")).reason == "record"
+
+
+def test_a_record_before_every_process_composes_one_is_refused_and_writes_nothing(
+    world: ops._World, lane: ops._Library
+) -> None:
+    """Fails when a claim names the word before every live process composes a record, or
+    when a put or a batch entry of one is taken then: an older process would store the
+    record's JSON as text."""
+    world.assign()
+    claim = ops._claim()
+    assert issue_thread.PUT_FEATURE not in claim.server_features
+    with pytest.raises(OverloadedError) as refused:
+        ops._put(claim.claim, _thread())
+    assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+    answer = batches._batch(claim.claim, batches._entry("page-2"), _thread())
+    assert [(r.status, r.error_code) for r in answer.results] == [
+        ("stored", ""),
+        ("failed", OverloadedError.code),
+    ]
+    assert list(lane.docs) == [assigned_uri(world.rows["notes"].source_id, "page-2")]
+
+
+def test_a_batch_writes_a_thread_alone_in_its_place(
+    world: ops._World, lane: ops._Library, maps: dict[str, TurnMap]
+) -> None:
+    """Fails when a batch drops a thread's turn map, writes the entries after a thread
+    before it, or ends at a record the format refuses instead of answering it alone."""
+    src = world.assign()
+    _open(world)
+    claim = ops._claim().claim
+    answer = batches._batch(
+        claim,
+        batches._entry("page-1"),
+        _thread(document_id="page-2"),
+        _thread({**RECORD, "url": "mailto:ana"}, document_id="page-3"),
+        batches._entry("page-4"),
+    )
+    assert [(r.status, r.reason) for r in answer.results] == [
+        ("stored", ""),
+        ("stored", ""),
+        ("invalid_format", "url"),
+        ("stored", ""),
+    ]
+    thread = assigned_uri(src.source_id, "page-2")
+    assert set(maps) == {thread} and len(maps[thread].turns) == 4
+    assert lane.docs[thread]["title"] == "ENG-7 Export fails on large tables"
+
+
+def test_a_mirrored_source_writes_the_thread_into_the_mirror_with_its_list(
+    world: ops._World, library: ops._Library, maps: dict[str, TurnMap], mirror: Any
+) -> None:
+    """Fails when a mirrored source's issue thread lands outside the namespace's mirror or
+    without the list its put carried."""
+    src = mirrored._mirrored(world)
+    _open(world)
+    claim = ops._claim().claim
+    answer = ops._put(claim, _thread(access=mirrored._list()))
+    uri = assigned_uri(src.source_id, "page-1") + mirror_uri_suffix(src.source_id)
+    assert (answer.status, answer.source_uri) == ("stored", uri)
+    row = library.docs[uri]
+    assert row["namespace"] == mirrored.MIRROR
+    assert access_list.from_json(row["access_json"]).emails == ("ann@example.com",)
+    assert uri in maps
+
+
+def test_a_put_of_a_record_counts_the_links_and_facets_its_copy_left_out(
+    world: ops._World, library: ops._Library, maps: dict[str, TurnMap]
+) -> None:
+    """Fails when a thread's put answers other counts of its declared links than a text
+    put of the same links does."""
+    world.assign()
+    _open(world)
+    claim = ops._claim().claim
+    links = [{"relation": "cites", "target": "https://acme.example.com/a"}, {"relation": " "}]
+    answer = ops._put(claim, _thread(links=links))
+    assert (answer.status, answer.links_invalid) == ("stored", 1)
+    with pytest.raises(LoomServerError):
+        ops._put(claim, _thread(text_sha256="0" * 64))

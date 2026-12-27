@@ -171,6 +171,11 @@ turn's total so far as `dropped_elements`. It needs no feature word: a server th
 not read the field names it ignored, and the next commit to one that does carries the
 whole total.
 
+An issue thread's record (`issue_thread`) reaches only a server whose claim answer lists
+`issue_thread_put`; any other counts it `withheld_n1`, and so is a record the reader
+could not build, whose reason such a server would refuse. A record the server's format
+refuses (`invalid_format`) fails its document under that reason.
+
 A document a reader fetched as a file in an object store (`SyncDocument.original`)
 reaches only a server whose claim answer lists `originals`; any other counts it
 `withheld_n1` and is sent nothing of it. Its first put names the file without its bytes,
@@ -230,7 +235,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, get_args
 
-from . import field_profile
+from . import field_profile, issue_thread
 from .budget import Pacer, Step
 from .conformance import harness
 from .loom_client import (
@@ -355,6 +360,10 @@ CONSECUTIVE_TRANSIENT_MAX = 3
 FOLLOW_UP_FAILED = "follow_up_failed"
 # The reason of a document whose text is not UTF-8.
 INVALID_TEXT = "invalid_text"
+# The codes of an issue thread's record the reader could not build.
+_SHAPE_CODES: Final[frozenset[ReaderCode]] = frozenset(
+    {"shape_record_incomplete", "shape_column_invalid"}
+)
 # The fetch failures after which the reader's own removal check is asked about a copy:
 # an answer that holds no document, or says it is not there, is no removal by itself.
 _ASKS_REMOVED = frozenset({"protocol", "not_found"})
@@ -386,8 +395,8 @@ _COUNTS = (
     # Documents the reader sent nothing of: their list was read upstream longer ago than
     # the source's permission lag.
     "acl_stale",
-    # Documents with an access list, or a file, that were not sent to a server that
-    # stores neither.
+    # Documents with an access list, a file or an issue thread's record, that were not
+    # sent to a server that stores none of them.
     "withheld_n1",
     # The links and facet values of the turn's puts that were not kept with their copy:
     # the reader could not read them, or the server found them malformed; and the links
@@ -469,12 +478,15 @@ _TURN_ERRORS = frozenset(
 _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
 # Every reason a turn counts a failed document under (`_Turn._fail`): a code of a fetch
 # that costs its document and is no count of its own, a follow-up's failure, a text that
-# is not UTF-8 and a refusal of a put of that document alone.
+# is not UTF-8, an issue thread's record the server's format refused and a refusal of a
+# put of that document alone. A record's three reach only a server that lists
+# `issue_thread_put`.
 FAILED_REASONS: Final[frozenset[str]] = frozenset(
     {
         *(ONE_DOCUMENT | TRANSIENT) - _HELD_BACK - {"profile_refused"},
         FOLLOW_UP_FAILED,
         INVALID_TEXT,
+        issue_thread.INVALID_FORMAT,
         *(code.lower() for code in _ONE_PUT),
     }
 )
@@ -1177,6 +1189,8 @@ class _Turn(_Paced):
         self._dates = PUT_DATES in features
         # Whether the server takes a put of a file.
         self._originals = ORIGINALS in features
+        # Whether the server composes an issue thread's record.
+        self._threads = issue_thread.FEATURE in features
         # Whether the uploads go in batches: true until a server answers put_batch as an
         # op it does not serve, or the turn binds a reader of files.
         self._batching = PUT_BATCH in features
@@ -2083,6 +2097,10 @@ class _Turn(_Paced):
                 # Nothing of the record leaves: the copy it holds stays as it is.
                 self._profile_refused += 1
                 return "", moved
+            if e.code in _SHAPE_CODES and not self._threads:
+                # A server that composes no record takes no reason of one either.
+                counts["withheld_n1"] += 1
+                return "", moved
             # A follow-up's failure says nothing of the document itself.
             own = not e.follow_up
             if held and own and e.code in _ASKS_REMOVED and self._removes(REMOVAL_EVIDENCE):
@@ -2143,7 +2161,9 @@ class _Turn(_Paced):
             counts["unchanged"] += 1
             self._moved(retires, "unchanged")
             return
-        if document.access is not None and not self._lists:
+        if (document.access is not None and not self._lists) or (
+            document.mime_type == issue_thread.MEDIA_TYPE and not self._threads
+        ):
             counts["withheld_n1"] += 1
             return
         if unsent := self._count_unsent(held):
@@ -2300,7 +2320,10 @@ class _Turn(_Paced):
         `answer` says the server did not keep or the copy's derive did not store, and
         settle the copy it retires (`_moved`)."""
         counts = self._counts
-        self._count_put(status, _PUT_COUNTED)
+        if status == issue_thread.INVALID_FORMAT:
+            self._fail(issue_thread.INVALID_FORMAT)
+        else:
+            self._count_put(status, _PUT_COUNTED)
         for name, unread in zip(("links_invalid", "facets_invalid"), one.unread, strict=True):
             counts[name] += unread + _answered(answer.get(name))
         for name in ("links_capped", "facets_dropped"):
