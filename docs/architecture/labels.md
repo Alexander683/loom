@@ -126,9 +126,9 @@ added when it keeps the head's text ([working memory](#working-memory)).
 
 Under the Postgres authority every read of a record head judges it by its writer's memory
 row at the key (`pg_records._served`), and a record write's new record and field rows take
-the columns of its own writer's row, which the write reads with the head
-(`pg_records._WRITER_LABEL`), whichever op writes the record, with the removals the op
-names added. The head stores the columns its record was published with (`published_label`,
+the columns of its own writer's row, which the write reads after the head
+(`pg_records._WRITER_ROW`), whichever op writes the record, with the removals the op names
+added. The head stores the columns its record was published with (`published_label`,
 the object a `record.publish` entry carries beside the rows, `{}` for the defaults), which
 no read judges it by: the closed version a write publishes of the head it replaces, and
 the one a retirement publishes of each head it deletes, take them
@@ -140,7 +140,8 @@ closed version as hidden as the version it closes, as a memory row's earlier ver
 their own labels; a removal the row has taken since is not added, since the version the
 close copies stays served without it. A head a build before Postgres migration
 `187_record_published_label.sql` wrote stores none, and its close takes the columns of its
-writer's row as it is at the close. A restamp's head stores the columns of the version it
+writer's row as it is at the close, which a write and a retirement read with the head
+(`pg_records._WRITER_LABEL`). A restamp's head stores the columns of the version it
 rewrites, which its row carries, and a head the first boot copies those of the ClickHouse
 row it copies. A head `loom reconcile` sends again takes those of its writer's row, which
 it then stores: it is sent above the projection's newest version of the record when the

@@ -257,6 +257,7 @@ def _build(org: str, key: str, agent: str, schema: str = "decision") -> Any:
             "created_at": NOW,
             "updated_at": NOW,
             "tombstoned_at": None,
+            "source_class": "asserted",
         }
         return pg_records.Written(record, [], [])
 
