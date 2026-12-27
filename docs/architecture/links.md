@@ -627,8 +627,8 @@ set; the reads that choose those keys are decision reads, and `[]` with `erase` 
 row the decision owns. One module calls the writer,
 `server/memory/app/decision_lineage_links.py`, on each lineage event of a mined decision
 ([lineage links](decision-lineage.md#lineage-links)): a test holds the list of modules
-that may call it and checks that only the link writer passes `lineage` to `normalise` or
-`plan`.
+that may call it and checks that only the link writer passes `lineage` to the registry's
+`normalise` or to its own `normalised`, `plan` or `_checked`.
 
 ## Writing links
 
@@ -1707,9 +1707,11 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   copy's mirror and suffixed address. Any other hit shows only its namespace and
   address, and its item is the first of the namespace's own document, its readable
   shadow's and each admitted source's copy that has a live head the reader may read,
-  the order `knowledge.get` of that address reads them in. A known copy is checked as
-  well, so every seed is an item the reader may read, whatever the search served at
-  its address. A hit stored nowhere carries nothing.
+  the order `knowledge.get` of that address reads them in. The first of those of every
+  hit is read first, in one head read per namespace, and the rest only of a hit it
+  leaves unplaced, so a hit whose own document the reader may read reads no mirror. A
+  known copy is checked as well, so every seed is an item the reader may read, whatever
+  the search served at its address. A hit stored nowhere carries nothing.
 - **Each hit as its own fetch.** A hit reads as `knowledge.get` on it does, in the
   namespace it is shown in: that namespace's relation registry resolves `relations` and
   renders each edge (`following`). A hit whose namespace lacks one of the names carries
