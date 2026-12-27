@@ -669,7 +669,7 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
             isinstance(n, ast.Attribute)
             and (n.attr in members or n.attr == cls.name)
             and not isinstance(n.ctx, ast.Load)
-            for scope in (owner, cls)
+            for scope in (left, right)
             for n in ast.walk(scope)
         )
     ):
@@ -717,7 +717,9 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
     )
 
 
-def _sibling_import(site: _Site, trees: Mapping[str, ast.Module]) -> bool:
+def _sibling_import(
+    site: _Site, trees: Mapping[str, ast.Module], sources: Mapping[str, str]
+) -> bool:
     """A package export or a different import root can mask the sibling module."""
     path = site.link.target.path
     package, _, name = path[:-3].rpartition("/")
@@ -754,8 +756,15 @@ def _sibling_import(site: _Site, trees: Mapping[str, ast.Module]) -> bool:
             if stmt.level:
                 if stmt.level != 1 or stmt.module is not None:
                     return False
-            elif stmt.module != package.removeprefix("src/").replace("/", "."):
-                return False
+            else:
+                relative = package.removeprefix("src/")
+                if stmt.module != relative.replace("/", "."):
+                    return False
+                # Either the repository or its source directory could be the import root.
+                root_name = relative.split("/", 1)[0]
+                other = root_name if relative != package else "src/" + root_name
+                if other + ".py" in sources or any(p.startswith(other + "/") for p in sources):
+                    return False
     return True
 
 
@@ -778,7 +787,7 @@ def validator_checks(
     evidence = {
         site.link: proof
         for site in sites
-        if (not catalog._links_omitted or _sibling_import(site, trees))
+        if (not catalog._links_omitted or _sibling_import(site, trees, sources))
         and (proof := _proof(site, trees[site.owner.path], trees[site.check.path]))
     }
     return evidence, trees

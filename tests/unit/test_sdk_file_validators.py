@@ -998,6 +998,9 @@ def _without_section(
         sources[folder + "/__init__.py"] = package
     if extra:
         sources[folder + "/rules/__init__.py"] = extra
+    if mode == "collision":
+        sources["acme/__init__.py"] = ""
+        sources["acme/rules.py"] = "GroupCode = str"
     files = [_file(p, s) for p, s in sources.items()]
     for row in files:
         del row["links"]
@@ -1108,3 +1111,26 @@ def test_an_explicit_override_can_change_the_imported_constructor(statement):
     catalog, sources = _without_section(caller=_FORM + "\n" + statement + "\n")
     local = catalog.with_sources(sources, expected_commit=_SHA)
     assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "class Configure:\n    builtin.GroupCode = str",
+        "def install():\n    builtin.GroupCode = str\ninstall()",
+        "class Remove:\n    del builtin.GroupCode",
+        "class Update:\n    builtin.GroupCode.__call__ = alternative",
+        "def override():\n    builtin.GroupCode.FORMAT = other\noverride()",
+    ],
+)
+def test_a_nested_statement_can_replace_a_module_attribute(extra):
+    catalog, sources = _without_section(caller=_FORM + "\n" + extra + "\n")
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+def test_a_competing_package_blocks_only_the_absolute_import():
+    for caller, expected in ((_FORM, ()), (_FORM.replace("from acme", "from ."), _FILES)):
+        catalog, sources = _without_section(caller=caller, mode="collision")
+        local = catalog.with_sources(sources, expected_commit=_SHA)
+        assert local and local.shortlist(_QUERY, expected_commit=_SHA) == expected
