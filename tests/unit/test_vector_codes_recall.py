@@ -957,6 +957,37 @@ def test_the_copy_conflict_read_follows_the_conflict_candidates(
         assert not any(ln.startswith("not sent") for ln in out.splitlines())
 
 
+def test_with_the_indexes_switched_off_no_copy_read_is_probed(
+    capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At `vector_index_memory_budget_bytes` 0 the server scans in place of every memory
+    copy read (`budget.switched_off`): none is probed, so a copy whose codes would keep no
+    top hit fails no run, the run names each with the setting, and a run of one alone ends
+    NOT SENT."""
+    monkeypatch.setattr(
+        runtime_overrides, "load", _snapshot({"vector_index_memory_budget_bytes": 0})
+    )
+    unsent = {
+        name: f"not sent {name}: vector_index_memory_budget_bytes 0 turns every index off"
+        for name in _COPY_READS
+    }
+    for name in _COPY_READS:
+        ch = FakeCH()
+        counting(ch, _entry(name).table)
+        ch.coded = lambda exact, params: []  # a probe would keep none of the exact hits
+        rc, out = run(ch, "--read", name, capsys=capsys)
+        assert name not in lines(out) and not ch.probes(1), name
+        assert unsent[name] in out.splitlines(), name
+        assert rc == 0 and out.splitlines()[-1] == "verdict NOT SENT", name
+    ch = FakeCH()
+    for table in ("loom.memory_embeddings", "loom.memory_ivf", "loom.memory_chunk_ivf"):
+        counting(ch, table)
+    rc, out = run(ch, capsys=capsys)
+    assert [ln for ln in out.splitlines() if ln.startswith("not sent")] == list(unsent.values())
+    assert not set(_COPY_READS) & set(lines(out))
+    assert rc == 0 and out.splitlines()[-1].startswith("verdict PASS")
+
+
 def test_a_copy_read_counts_only_the_namespaces_its_copy_serves(capsys: Any) -> None:
     """A copy read's read sets are the namespaces whose memory method is `ivf` with the
     copy built; the conflict read's only those whose generation names centroids: a copy
