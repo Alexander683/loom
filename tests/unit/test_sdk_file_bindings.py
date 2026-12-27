@@ -33,8 +33,20 @@ _QUESTION = (
 )
 
 
-def _query(paths=(), *, q=_QUESTION, binder=_BIND, rule=_RULE, linked=True, stale="", reads=None):
+def _query(
+    paths=(),
+    *,
+    q=_QUESTION,
+    binder=_BIND,
+    rule=_RULE,
+    linked=True,
+    stale="",
+    reads=None,
+    extra=None,
+):
     src = dict(zip(_PATHS, (binder, rule), strict=True))
+    if extra:
+        src.update(extra)
     files: list[dict[str, Any]] = []
     for path, text in src.items():
         rows = []
@@ -170,3 +182,23 @@ def test_shadowing_the_consuming_method_or_replacing_the_callback_invalidates_th
         binder=_BIND.replace("\n    def pack", "\n        self._pack_method = other\n    def pack")
     )
     _query(binder=_BIND.replace("self._pack_method(data)", "self._pack_method"))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "rules.check = lambda x: x",
+        "Callback.bind_to_worker = lambda self, worker: None",
+        "Callback.pack = lambda self, x: x",
+        "del Callback.pack",
+        "setattr(Callback, 'pack', other)",
+        "delattr(rules, 'check')",
+        "setattr(Callback, name, other)",
+    ],
+)
+def test_replacing_a_method_or_check_invalidates_the_proof(change):
+    _query(binder=_BIND + "\n" + change + "\n")
+
+
+def test_a_sibling_package_can_shadow_the_imported_helper():
+    _query(extra={"lib/rules/__init__.py": "def check(x): return x\n"})

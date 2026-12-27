@@ -157,6 +157,26 @@ def _key(base: str, role: str) -> bytes:
     return sha256((base + "\0" + role).encode()).digest()
 
 
+def _replaced(tree: ast.Module, owner: ast.ClassDef, alias: str, helper: str) -> bool:
+    """An import and a declaration no longer identify a method after a patch."""
+    methods = {m.name for m in owner.body if isinstance(m, ast.FunctionDef)}
+    for node in ast.walk(tree):
+        match node:
+            case ast.Attribute(ast.Name(receiver), field, ast.Store() | ast.Del()):
+                pass
+            case ast.Call(ast.Name("setattr" | "delattr"), [ast.Name(receiver), key, *_]):
+                if receiver not in (owner.name, alias):
+                    continue
+                if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                    return True
+                field = key.value
+            case _:
+                continue
+        if (receiver == owner.name and field in methods) or (receiver == alias and field == helper):
+            return True
+    return False
+
+
 def _proof(
     catalog: FileCatalog, link: Link, left: ast.Module, right: ast.Module
 ) -> frozenset[bytes]:
@@ -176,6 +196,7 @@ def _proof(
         or not helper
         or (helper.lineno, helper.end_lineno) != (target.start, target.end)
         or not _checks(helper)
+        or _replaced(left, owner, alias, target.name)
     ):
         return frozenset()
     names = _bindings(right)
@@ -227,7 +248,8 @@ def binding_sites(
     return {
         e: proof
         for e in links
-        if (proof := _proof(catalog, e, trees[e.caller.path], trees[e.target.path]))
+        if e.target.path[:-3] + "/__init__.py" not in sources
+        and (proof := _proof(catalog, e, trees[e.caller.path], trees[e.target.path]))
     }
 
 
