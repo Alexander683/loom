@@ -24,6 +24,7 @@ from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_diagnostics import can_diagnose, diagnostic_paths, diagnostic_sites
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
+from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallbacks
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
@@ -637,6 +638,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or bool(validation_paths(catalog, query))
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
+        or can_retry(catalog, query, paths)
         or can_stage(catalog, query, paths)
         or can_diagnose(catalog, query)
         or can_check_integer(catalog, query)
@@ -917,6 +919,7 @@ def source_catalog(
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
+        _fallbacks=java_fallbacks(catalog, java, _digest),
         _walks=MappingProxyType(walks(catalog, scripts)),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
         _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
@@ -1137,6 +1140,7 @@ class SourceCatalog:
     _options: Mapping[bytes, OptionProof] = field(repr=False)
     _headers: Mapping[bytes, HeaderSite] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
+    _fallbacks: tuple[Fallback, ...] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
     _handoffs: tuple[Handoff, ...] = field(repr=False)
@@ -1452,6 +1456,8 @@ class SourceCatalog:
             return flow
         if self._traces and (trace := trace_request(self.catalog, query)):
             return _locations(query, trace.paths(self._traces, _digest))
+        if fallback := fallback_paths(self.catalog, query, self._fallbacks, _digest):
+            return fallback
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()
