@@ -23177,7 +23177,7 @@ in ClickHouse as before.
      `tests/unit/test_label_scope.py` check N's side; the mixed-version gate does not
      check this rule.
 
-931. **A cell a move touched, and a router that recorded a move or a retired cell, never
+947. **A cell a move touched, and a router that recorded a move or a retired cell, never
      runs a build before the moves' readers** (`org_move.READER_MIGRATION`, migration
      `466_org_move_readers.sql`, and router migrations `013_org_moves.sql` and
      `014_org_move_removal.sql`): a build before them reads every `loom.tenancy` row as
