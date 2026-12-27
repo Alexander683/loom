@@ -3363,12 +3363,13 @@ row. Both steps then refuse, in this order, each with nothing stored:
 | The confirm omits an item the preview named (confirm only)                                                              | 422 `disclosure_incomplete`, with how many        |
 
 The declassify role is the one of the collection the item's mirror mirrors, never the
-target's (`disclosure.may_disclose`, the one rights check). A right of that check that
-cannot be read refuses as one not held, and marks the answer as the server's. A source's
-`disclosure` control, set by a namespace admin with `knowledge.source.update` on a
-mirrored source, the only kind whose items carry lists, is `declassify_role` (the
-default) or `off`, which no holder overrides. No refusal names an item. The preview runs
-the checks too, so it counts a target's readers only for a caller who could confirm.
+target's (`disclosure.may_disclose`, the one rights check). A right of that check, or
+writer on the target, that cannot be read refuses as one not held, and marks the answer
+as the server's. A source's `disclosure` control, set by a namespace admin with
+`knowledge.source.update` on a mirrored source, the only kind whose items carry lists, is
+`declassify_role` (the default) or `off`, which no holder overrides. No refusal names an
+item. The preview runs the checks too, so it counts a target's readers only for a caller
+who could confirm.
 
 The confirm then writes:
 
@@ -3439,8 +3440,7 @@ target it was computed for, set exactly when `can_disclose` is; and `can_share`,
 person of a kept row of their own in a target's shadow who writes the target, while its
 items are within `write_label_max_items`. A row carrying an audience person entry offers
 neither, and so does a row whose target's writer check cannot be read, which is still
-served whole and leaves the answer unmarked; that check refuses a preview or confirm as
-writer not held and marks the answer as the server's. The drawer offers Publish from
+served whole; the writer check marks nothing there. The drawer offers Publish from
 `can_disclose`, never from `whoami.declassifies`, which keys on the label namespaces a
 per-item label does not carry.
 
