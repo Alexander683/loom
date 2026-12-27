@@ -183,9 +183,9 @@ apply the call, a plan holds a refused term (without --skip-refused) or an unres
 conflict, the term changed after it was read, no term has the name, or the listing
 could not read every code ref a code ref change sends back, a run without --apply
 included; 2 for a usage error. A run with nothing to do (`unhide` of a term not hidden,
-`follow` without a copy, `retire` of a retired term or `restore` of a live one, `accept`
-with nothing pending) says so on standard error and exits 0, so with --json standard
-output is empty.
+`follow` without a copy, `retire` or `restore` of the scope's own term already in that
+state, `accept` with nothing pending) says so on standard error and exits 0, so with
+--json standard output is empty.
 """
 
 from __future__ import annotations
@@ -1916,18 +1916,31 @@ def _inherited_refusal(
 ) -> _Stop | None:
     """How the command words a refusal of the action `body` sends over `term` as read,
     None to raise it as the server words it: a refusal that leaves nothing to do exits 0,
-    `hide` or `unhide` of the namespace's own term names its `retire` or `restore`, a
+    a `follow` of a hidden copy names the `unhide` it needs first, `hide` or `unhide` of
+    the namespace's own term names its `retire` or `restore`, a
     memory-facts change of a pending copy names the commands that accept or drop it (after
     the `unhide` of a hidden one), a term past the namespace's live terms names the limit,
     and a spelling one of its own terms holds is noted with that term's retire."""
     detail = e.detail or {}
     reason, name, namespace = str(detail.get("reason") or ""), str(body["name"]), agent.namespace
     words = {"name": _line(name), "namespace": _line(namespace)}
+    session = cli_output.session_words(args)
+    # The server refuses the follow of any hidden term as `not_copied`; a hidden copy still
+    # has one to drop once shown.
+    if reason == "not_copied" and term.get("hidden") and term.get("copy_of"):
+        kind, scope = ["--kind", str(body["kind"])], [*_where(agent), "--apply"]
+        unhide = ["loom", "ontology", "unhide", name, *kind]
+        follow = ["loom", "ontology", "follow", name, *kind]
+        return _Stop(
+            1,
+            f"{words['name']} is a hidden copy in {words['namespace']}; show it with "
+            f"`{cli_output.printed_command(unhide, session, scope)}`, then follow with "
+            f"`{cli_output.printed_command(follow, session, scope)}`",
+        )
     if (nothing := _INHERITED_NOTHING.get(reason)) is not None:
         return _Stop(0, nothing.format(**words))
     if full := _entries_max(detail, namespace):
         return _Stop(1, full)
-    session = cli_output.session_words(args)
     if reason == "not_inherited" and (verb := _OWN_TERM_COMMAND.get(str(body["action"]))):
         argv = ["loom", "ontology", verb, name, "--kind", str(body["kind"])]
         command = cli_output.printed_command(argv, session, [*_where(agent), "--apply"])

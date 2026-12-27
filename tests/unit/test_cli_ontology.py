@@ -1784,6 +1784,23 @@ def test_nothing_to_unhide_or_follow_exits_0(
     assert (code, out, err) == (0, "", f"loom ontology {command}: {said}\n")
 
 
+def test_follow_of_a_hidden_copy_names_its_unhide_first(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the follow of a hidden copy, which the server refuses as `not_copied`,
+    exits 0 saying there is no copy, though the copy comes back on unhide."""
+    server = wired(HIDDEN_COPY)
+    server.refusal = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": "not_copied"}})
+    code, out, err = _run(capsys, "follow", "caused_by")
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom ontology follow: caused_by is a hidden copy in billing; show it with `loom "
+        "ontology unhide caused_by --kind relation_verb --org acme --namespace billing "
+        "--apply`, then follow with `loom ontology follow caused_by --kind relation_verb "
+        "--org acme --namespace billing --apply`\n"
+    )
+
+
 @pytest.mark.parametrize("flag", ["--memory-facts", "--no-memory-facts", "--inherit-memory-facts"])
 def test_a_memory_facts_change_of_a_pending_copy_names_its_accept_and_follow(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], flag: str
