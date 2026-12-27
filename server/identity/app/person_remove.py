@@ -235,31 +235,15 @@ async def _release(org: str, namespace: str, actor: str) -> bool:
             "person.remove: the release of %s/%s failed", log_value(org), log_value(namespace)
         )
         name = quoted_name(namespace)
+        # The dashboard shows this message as it is, so it names no wire field.
         raise BackendUnavailableError(
             f"the release of {name} in org {quoted_name(org)} did not finish: send the "
-            f"removal again, and {_finish_release(namespace)}"
+            f"removal again, and unless its answer names {name} among the namespaces it "
+            f"released, release {name} with /v1/admin/claim_release (the dashboard's "
+            "Release a namespace claim, on the Users page), or the tokens of its bots keep "
+            "it until they expire"
         ) from e
     return released is not None
-
-
-# The dashboard shows the 503s these words go into as they are, so they name no wire field.
-def _finish_release(namespace: str) -> str:
-    """How the org admin finishes a release of `namespace` that failed."""
-    name = quoted_name(namespace)
-    return (
-        f"unless its answer names {name} among the namespaces it released, release {name} "
-        "with /v1/admin/claim_release (the dashboard's Release a namespace claim, on the "
-        "Users page), or the tokens of its bots keep it until they expire"
-    )
-
-
-def _finish_revocation(org: str, names: list[str]) -> str:
-    """How a platform admin ends the tokens of `names` when the last revocation failed."""
-    spellings = ", ".join(quoted_name(n) for n in names)
-    return (
-        f"if it answers 404, a platform admin revokes {spellings} in org {quoted_name(org)} "
-        "with loom revoke-token --subject --org"
-    )
 
 
 async def _revoke_up_to_now(
@@ -276,30 +260,36 @@ async def _revoke_up_to_now(
 async def _revoke_after_release(
     org: str, names: list[str], actor: str, unreleased: str | None
 ) -> list[tuple[str, subject_revocation.Revoked]]:
-    """`_revoke_up_to_now` once the releases ran, or once the release of `unreleased`
-    failed. A failure answers 503 naming a platform admin's revocation, since a person the
-    release left holding nothing is found by no retry, and after a failed release the
-    release that finishes it too: this 503 replaces the release's."""
+    """Revoke again after the releases. If this fails, answer one 503 that names the
+    revocation a platform admin runs and, when `unreleased` is set, the release the org
+    admin finishes."""
     try:
         return await _revoke_up_to_now(org, names, actor)
     except Exception as e:  # re-raised as 503 naming who ends the tokens
         log.exception(
             "person.remove: the revocation after the release in org %s failed", log_value(org)
         )
-        lost = (
-            "so a token the person got by signing in after the first revocation may still "
-            "work: send the removal again"
-        )
+        where = quoted_name(org)
+        spellings = ", ".join(quoted_name(n) for n in names)
+        # The dashboard shows these messages as they are, so they name no wire field.
         if unreleased is None:
             message = (
-                f"the revocation after the release did not finish, {lost}, and "
-                f"{_finish_revocation(org, names)}"
+                "the revocation after the release did not finish, so a token the person "
+                "got by signing in after the first revocation may still work: send the "
+                f"removal again, and if it answers 404, a platform admin revokes {spellings} "
+                f"in org {where} with loom revoke-token --subject --org"
             )
         else:
+            name = quoted_name(unreleased)
             message = (
-                f"the release of {quoted_name(unreleased)} in org {quoted_name(org)} did not "
-                f"finish, nor did the revocation after it, {lost}; "
-                f"{_finish_release(unreleased)}; and {_finish_revocation(org, names)}"
+                f"the release of {name} in org {where} did not finish, nor did the "
+                "revocation after it, so a token the person got by signing in after the "
+                "first revocation may still work: send the removal again; unless its answer "
+                f"names {name} among the namespaces it released, release {name} with "
+                "/v1/admin/claim_release (the dashboard's Release a namespace claim, on the "
+                "Users page), or the tokens of its bots keep it until they expire; and if it "
+                f"answers 404, a platform admin revokes {spellings} in org {where} with "
+                "loom revoke-token --subject --org"
             )
         raise BackendUnavailableError(message) from e
 

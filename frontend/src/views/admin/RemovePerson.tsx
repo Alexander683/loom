@@ -63,7 +63,8 @@ export function RemovePersonDialog({
     setError(null);
     previewRemoval(org, subject, eraseRows).then(
       (p) => live && setPlan(p),
-      (e) => live && setError(humanizeError(e)),
+      // A dry run changes nothing, so its 5xx is worded as a read's.
+      (e) => live && setError(humanizeError(e, { read: true })),
     );
     return () => {
       live = false;

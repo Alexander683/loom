@@ -5,8 +5,9 @@ same key, so an op whose answer must not be stored declares `replays=False`: a r
 runs it again. These are the writes whose answer carries an invite link, a consent's
 code, a token, a pending challenge, a source worker's work or budget share, a read under
 the caller's access now, the role an invitation's accepter holds now, other orgs' rows,
-or a status that asks the caller to retry, and three admin reads that are idempotent but
-keep no replay for the same reasons.
+erasure ids that a resend's new erasures leave stale, or a status that asks the caller
+to retry, and three admin reads that are idempotent but keep no replay for the same
+reasons.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ NO_REPLAY_WRITES = {
     "assistant.ask": "a read under the caller's access now",
     "instance.export": "other orgs' rows",
     "instance.import": "other orgs' rows",
+    "person.remove": "erasure ids that a resend's new erasures leave stale",
     "knowledge.source.worker_enroll": "a status that asks for a retry",
     "knowledge.source.worker_link": "a status that asks for a retry",
     "knowledge.source.worker_preview": "a status that asks for a retry",

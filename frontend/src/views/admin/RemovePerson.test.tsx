@@ -86,6 +86,22 @@ describe("RemovePersonAction", () => {
     expect(api.removePerson).not.toHaveBeenCalled();
   });
 
+  it("words a dry run's 503 as a read's: it saved nothing, so it says to try again", async () => {
+    api.previewRemoval.mockRejectedValue(
+      new ApiError({
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message: "the namespace store is down",
+        detail: { category: "dependency", retryable: false },
+      }),
+    );
+    render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
+    const dialog = await ask();
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Try again in a moment.");
+    expect(alert).not.toHaveTextContent("may have been saved");
+  });
+
   it("asks for the user id erasure too when it is ticked", async () => {
     api.previewRemoval.mockResolvedValue(plan());
     api.removePerson.mockResolvedValue(answer({ erasure_ids: ["e-own", "e-rows"] }));
