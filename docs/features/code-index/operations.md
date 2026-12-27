@@ -973,8 +973,9 @@ place. The next distinct file must contain a function whose name matches
 the second part of the question. Both searches must find the functions
 and the test in the same directory. All three must use the same extension.
 Loom can also recognize an abbreviated object in a Go helper name.
-It checks both indexed locations together. The caller must explain the
-object and call the helper on it. A comment alone cannot show a call.
+It checks both indexed locations together. A call to a package function
+must pass the requested object. When the argument also uses the short
+name, a comment immediately above the call must explain the operation.
 When the request has a deadline the test keeps its slot.
 
 A Python function that forwards a call to an earlier method can give up its slot.

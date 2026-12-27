@@ -433,6 +433,76 @@ async def test_an_example_cannot_substitute_for_an_actual_call(dispatch_page, st
     assert [u.path for u in result.units] == [u.path for u in units[:3]]
 
 
+@pytest.mark.parametrize("kind", ["method", "parameter", "local"])
+async def test_the_call_must_reach_a_package_function(dispatch_page, kind):
+    units, run = dispatch_page
+    units[3].symbol = "jobs::saveOrderAddr"
+    units[0].body = "func Dispatch(order Order) { saveOrderAddr(order.address) }"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    if kind == "method":
+        units[3].symbol = "jobs::Store::saveOrderAddr"
+        units[3].body = "func (s Store) saveOrderAddr(addr Address) { s.write(addr) }"
+    elif kind == "parameter":
+        units[
+            0
+        ].body = "func Dispatch(order Order, saveOrderAddr func(Address)) { saveOrderAddr(order.address) }"
+    else:
+        units[
+            0
+        ].body = "func Dispatch(order Order) { saveOrderAddr := other.save; saveOrderAddr(order.address) }"
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the order address?"
+    )
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    ("argument", "chosen"),
+    [("billingAddress", False), ("invoiceAddr", False), ("shippingAddress", True)],
+)
+async def test_the_qualifier_belongs_to_the_argument(dispatch_page, argument, chosen):
+    units, run = dispatch_page
+    units[0].symbol = "jobs::Order::Dispatch"
+    units[
+        0
+    ].body = (
+        f"func (o Order) Dispatch() {{ validate(o.shippingAddress); saveOrderAddr(o.{argument}) }}"
+    )
+    units[3].symbol = "jobs::saveOrderAddr"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the shipping address?"
+    )
+    assert [u.path for u in result.units] == [
+        units[i].path for i in ((0, 2, 3) if chosen else (0, 1, 2))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("note", "chosen"),
+    [
+        ("// Save the active order address.", True),
+        ("// Check the active order address.", False),
+        ("// Do not save the active order address.", False),
+        ("// Save the archived order address.", False),
+        ("// Save the active order address.\n    check(old)", False),
+    ],
+)
+async def test_a_short_argument_needs_an_adjacent_explanation(dispatch_page, note, chosen):
+    units, run = dispatch_page
+    units[0].symbol = "jobs::Order::Dispatch"
+    units[0].body = f"func (o Order) Dispatch() {{\n    {note}\n    saveOrderAddr(o.orderAddr)\n}}"
+    units[0].end_line = units[0].start_line + units[0].body.count("\n")
+    units[3].symbol = "jobs::saveOrderAddr"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the active address?"
+    )
+    assert [u.path for u in result.units] == [
+        units[i].path for i in ((0, 2, 3) if chosen else (0, 1, 2))
+    ]
+
+
 @pytest.mark.parametrize("valid", [True, False])
 async def test_abbreviated_helper_rechecks_only_the_two_indexed_locations(dispatch_page, valid):
     from server.code.app.search.state import CodeSearchResult

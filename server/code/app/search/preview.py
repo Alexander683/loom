@@ -299,15 +299,30 @@ async def _confirms_object(
     _, helper = _go_function(other)
     if not caller or not helper:
         return False
-    if not {pair.modifier, pair.operand} <= set(code_tokens(body)):
+    # An unqualified call cannot reach a method. A parameter or local binding
+    # with the same name can shadow a package function.
+    if (
+        not re.match(rf"func\s+{re.escape(name)}\s*\(", helper)
+        or len(re.findall(rf"\b{re.escape(name)}\b", caller)) != 1
+    ):
         return False
-    # A qualified call can belong to a different package.
     call = re.search(rf"(?<![\w.]){re.escape(name)}\s*\(\s*([\w.]+)\s*\)", caller)
     if not call or caller[: call.start()].rstrip().endswith("."):
         return False
-    argument = code_tokens(call[1].rsplit(".", 1)[-1])
-    if not argument or argument[-1] not in (tokens[2], pair.operand):
-        return False
+    # Match the object passed to this call. Other expressions in the caller
+    # can mention a different address, configuration or account.
+    argument = code_tokens(call[1])[-2:]
+    if argument != [pair.modifier, pair.operand]:
+        if argument != tokens[1:]:
+            return False
+        line = caller[: call.start()].count("\n")
+        lines = body.strip().split("\n")
+        if not line or not (note := lines[line - 1].strip()).startswith("//"):
+            return False
+        if _TRACE_EXCLUSION.search(note) or not {pair.action, pair.modifier, pair.operand} <= set(
+            code_tokens(note)
+        ):
+            return False
     target = set(code_tokens(helper))
     return all(
         w in target or w + "s" in target or (w.endswith("y") and w[:-1] + "ies" in target)
