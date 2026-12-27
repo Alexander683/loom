@@ -176,6 +176,8 @@ def test_uninvoked_nested_function_cannot_supply_the_call():
         "Please walk through shipment labels.",
         "A shipment contains fragile OR rare items.",
         "A fragile shipment needs labels with VAT.",
+        "A shipment doesn't contain fragile items.",
+        "Please inspect fragile shipment labels.",
         "A shipment has no fragile items.",
     ],
 )
@@ -205,12 +207,38 @@ def test_raising_in_an_unrelated_method_does_not_prove_a_constructor_refusal():
             "class Region:\n"
             "    def __init__(self, code):\n"
             "        self.code = code\n"
+            "        if code is None: raise ValueError('Missing code')\n"
             "    def dispose(self):\n"
             "        raise ValueError('Repeated delivery code')\n"
         ),
     }
     _check(
         sources,
-        _CREATION.replace("validates the delivery zone", "rejects the repeated delivery code"),
+        _CREATION.replace("the label", "the fragile label").replace(
+            "validates the delivery zone", "rejects the repeated delivery code"
+        ),
         (),
     )
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "Where does the shipment discard fragile labels",
+        "How does the shipment discard its fragile label",
+        "What about fragile shipment labels",
+    ],
+)
+def test_ambiguous_verb_or_unverified_operation_cannot_supply_a_step(step):
+    _check(_SOURCE, _CREATION.replace("Where does the shipment prepare the label", step), ())
+
+
+def test_coordinated_actions_need_source_on_both_sides():
+    _check(_SOURCE, _CREATION.replace("zone?", "zone and prints the receipt?"), ())
+    _check(_SOURCE, _CREATION.replace("zone?", "zone and checks the item?"), _FILES)
+    _check(_SOURCE, _CREATION.replace("zone?", "zone and checks the invoice?"), ())
+
+
+def test_a_mixed_checkout_does_not_trigger_a_python_only_read():
+    catalog = _catalog(_SOURCE | {"lib/notes.go": "\n"})
+    assert not catalog.source_paths_for(_CREATION, expected_commit=_REV)

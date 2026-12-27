@@ -634,7 +634,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_diagnose(catalog, query)
         or can_check_integer(catalog, query)
         or can_omit(catalog, query)
-        or can_pair(catalog, query, _terms)
+        or (all(p.endswith(".py") for p in paths) and can_pair(catalog, query, _terms))
     )
 
 

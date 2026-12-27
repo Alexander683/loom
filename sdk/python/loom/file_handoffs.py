@@ -32,23 +32,38 @@ _ACTION = re.compile(
 )
 
 
+class _Actions(NamedTuple):
+    verbs: _Words
+    objects: tuple[_Words, ...]
+
+
 class _Request(NamedTuple):
     report: _Words
     first: _Words
     second: _Words
-    first_verb: _Words
-    second_verb: _Words
+    left: _Actions
+    right: _Actions
 
 
-def _verb(step: str, terms: _Terms) -> _Words:
-    if match := _ACTION.match(step):
-        return frozenset(terms(match[1]))
-    # A question can put the actor before the verb.
-    if action := re.match(
-        r"where does (?:a|an|the) (?:[a-z]+ ){1,3}?([a-z]+) (?:a|an|the|its|their) ", step, re.I
-    ):
-        return frozenset(terms(action[1]))
-    return frozenset()
+def _actions(step: str, terms: _Terms) -> _Actions | None:
+    # When the actor precedes the operation, require a determiner to
+    # distinguish a multiword subject from the object.
+    main, *extra = re.split(r" and ", step, flags=re.I)
+    action = _ACTION.match(main) or re.match(
+        r"(?:where|how) does (?:a|an|the) (?:[a-z]+ ){1,3}?([a-z]+) (?:a|an|the|its|their) ",
+        main,
+        re.I,
+    )
+    if not action or not (required := set(terms(action[1]))):
+        return None
+    objects = []
+    for clause in extra:
+        verb = re.match(r"([a-z]+s) ", clause, re.I)
+        if not verb or not (operation := set(terms(verb[1]))):
+            return None
+        required.update(operation)
+        objects.append(frozenset(terms(clause[verb.end() :])))
+    return _Actions(frozenset(required), tuple(objects))
 
 
 def _request(query: str, terms: _Terms) -> _Request | None:
@@ -63,13 +78,16 @@ def _request(query: str, terms: _Terms) -> _Request | None:
             and (
                 parts[0].asked
                 or _COMMAND.match(parts[0].action)
-                or parts[0].words[0].lower() in {"inspect", "review", "compare", "check", "list"}
+                or parts[0].action.partition(" ")[0].lower()
+                in {"inspect", "review", "compare", "check", "list"}
                 or _FIRST.match(parts[0].action)
             )
         )
         or _EXCLUSION.search(query)
         or _OTHER.search(parts[-1].action)
-        or re.search(r"\b(?:not|never|no|or|except|without|unless|excluding)\b", query, re.I)
+        or re.search(
+            r"\b(?:not|cannot|never|no|or|except|without|unless|excluding)\b|n['’]t\b", query, re.I
+        )
         or _OTHER_INTENT.search(query)
         or re.search(r"\b[A-Z]{2,}\b", query)
         or _ordered_anchors(query)
@@ -83,7 +101,8 @@ def _request(query: str, terms: _Terms) -> _Request | None:
     report = frozenset(terms(parts[0].text)) if len(parts) == 2 else frozenset()
     if min(len(left), len(right)) < 2 or not left - right or not right - left:
         return None
-    return _Request(report, left, right, _verb(steps[0], terms), _verb(steps[1], terms))
+    a, b = _actions(steps[0], terms), _actions(steps[1], terms)
+    return _Request(report, left, right, a, b) if a and b else None
 
 
 def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
@@ -110,26 +129,31 @@ class Handoff(NamedTuple):
     target: _Span
 
 
+def _body(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    if not isinstance(node, ast.ClassDef):
+        return node
+    # Calling a class does not run its other methods or their error paths.
+    constructors = [
+        child
+        for child in node.body
+        if isinstance(child, ast.FunctionDef) and child.name == "__init__"
+    ]
+    return constructors[0] if len(constructors) == 1 else None
+
+
 def _inspect(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, terms: _Terms
+    node: ast.FunctionDef | ast.AsyncFunctionDef, terms: _Terms
 ) -> tuple[_Words, set[str]]:
     """Keep source words and call names local to catalog construction."""
     code = []
     calls = set()
-    # Only the constructor runs when a call targets a class. Nested definitions
-    # and default arguments do not establish calls in the requested body.
     pending: list[ast.AST] = list(node.body)
-    if isinstance(node, ast.ClassDef):
-        pending = [
-            s
-            for fn in node.body
-            if isinstance(fn, ast.FunctionDef) and fn.name == "__init__"
-            for s in fn.body
-        ]
     while pending:
         part = pending.pop()
         if isinstance(part, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
+            return frozenset(), set()
         pending.extend(ast.iter_child_nodes(part))
         if isinstance(part, ast.Name):
             code.append(part.id)
@@ -140,6 +164,13 @@ def _inspect(
             calls.add(part.func.attr if isinstance(part.func, ast.Attribute) else part.func.id)
         elif isinstance(part, ast.Raise):
             code.append("raise reject error")
+            if any(
+                isinstance(z, ast.Constant)
+                and isinstance(z.value, str)
+                and re.search(r"\bplease ", z.value, re.I)
+                for z in ast.walk(part)
+            ):
+                code.append("ask")
     return frozenset(terms(" ".join(code))), calls
 
 
@@ -171,13 +202,13 @@ def handoffs(
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             key = (path, node.lineno, node.end_lineno, node.name)
-            if key not in endpoints:
+            if key not in endpoints or not (body := _body(node)):
                 continue
-            snippet = "\n".join(lines[node.lineno - 1 : node.end_lineno])
+            snippet = "\n".join(lines[body.lineno - 1 : body.end_lineno])
             budget -= len(snippet)
             if budget < 0:
                 return ()
-            code, calls = _inspect(node, terms)
+            code, calls = _inspect(body, terms)
             spans[key] = (
                 _Span(path, frozenset(terms(node.name)), code, frozenset(terms(snippet))),
                 calls,
@@ -200,8 +231,11 @@ def _supports(a: _Span, b: _Span, req: _Request) -> bool:
     # The body must support each request, even if the name or a comment looks right.
     if a.code.isdisjoint(left - right) or b.code.isdisjoint(right - left):
         return False
-    if req.first_verb - (a.code | a.names) or req.second_verb - (b.code | b.names):
-        return False
+    for span, actions in ((a, req.left), (b, req.right)):
+        if actions.verbs - (span.code | span.names) or any(
+            span.text.isdisjoint(obj) for obj in actions.objects
+        ):
+            return False
     if len(first | second) < 6 or (a.names | b.names).isdisjoint(req.report | left | right):
         return False
     return not req.report or len(req.report & (a.text | b.text)) >= min(2, len(req.report))
