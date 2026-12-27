@@ -17,8 +17,9 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
-from loom.file_behaviors import Behavior, Branch, behavior_paths, behavior_request, branches
+from loom.file_behaviors import Behavior, BranchIndex, behavior_paths, behavior_request, branches
 from loom.file_branches import copy_setting, returned_copies
 from loom.file_defaults import Interface, default_paths, default_request, read_interfaces
 from loom.file_delegation import Evidence, delegated_error, error_operations
@@ -625,6 +626,7 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         return bool(_locations(query, paths[:1])) and can_emit(query)
     return bool(_locations(query, paths[:1])) and (
         _source_query(query, catalog) is not None
+        or absence_request(catalog, query) is not None
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
         or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
@@ -1154,7 +1156,7 @@ class SourceCatalog:
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _lookups: Mapping[Link, bool] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
-    _branches: tuple[Branch, ...] = field(repr=False)
+    _branches: BranchIndex = field(repr=False)
     _bounds: Mapping[bytes, str] = field(repr=False)
     _queries: Mapping[bytes, str] = field(repr=False)
     _escapes: Mapping[bytes, EscapeSite | None] = field(repr=False)
@@ -1445,7 +1447,7 @@ class SourceCatalog:
 
     def _confirm_request(self, query: str, request: _Pair | Behavior) -> tuple[str, ...]:
         if isinstance(request, Behavior):
-            return behavior_paths(query, request, self._branches)
+            return behavior_paths(query, request, self._branches.preview)
         paths, stages, anchors = request
         ranked = self._ranked(query)
         if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):
@@ -1498,6 +1500,9 @@ class SourceCatalog:
             return _locations(query, trace.paths(self._traces, _digest))
         if fallback := fallback_paths(self.catalog, query, self._fallbacks, _digest):
             return fallback
+        if self._branches.defaults and (absent := absence_request(self.catalog, query)):
+            chosen = self._branches.defaults.get(absent)
+            return _locations(query, (chosen,)) if chosen else ()
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()
