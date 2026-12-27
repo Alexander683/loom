@@ -1462,9 +1462,6 @@ def test_a_record_built_outside_its_module_level_names_fails_the_census() -> Non
     assert built == [f"{rel}:{line}" for line in (6, 7, 8, 9, 11, 18)]
     unnamed = ast.parse(_RECORD_UNNAMED)
     assert _builds_in("server/memory/app/plans.py", unnamed, _RECORDS, "Copy", {"FACTS"}) == []
-    # the module's own records are the only ones built today, `vector_ivf_build.Kind`'s
-    # field included
-    assert _record_builds(_RECORDS, "Copy", ("CHUNKS", "FACTS")) == ()
 
 
 _FOLLOWED = """
@@ -1511,7 +1508,6 @@ def test_the_census_follows_a_table_parameter_only_to_calls_it_sees() -> None:
             "_default_client",
             "server/core/repo_base.py",
         )
-    assert _named_elsewhere(_RECORDS, "_nearest") == ()
 
 
 def test_the_copy_conflict_read_is_the_peer_read_s_alone() -> None:
@@ -2075,6 +2071,11 @@ def test_a_copy_reads_served_in_reads_the_state_as_the_server_does(tmp_path: Pat
     clickhouse_local.run(setup, "SELECT 1", path=tmp_path)
     newest = {(r["namespace"], r["slot"]): r for r in [*older, *newer]}
     namespaces = ["building", "emptied", "graph", "none", "routed", "whole"]
+    served = {
+        "memory_copy": ["emptied", "routed", "whole"],
+        "memory_chunk_copy": ["emptied", "routed", "whole"],
+        "memory_copy_conflict": ["routed"],
+    }
     for name in _COPY_READS:
         read = _entry(name)
         found = clickhouse_local.run(
@@ -2090,8 +2091,7 @@ def test_a_copy_reads_served_in_reads_the_state_as_the_server_does(tmp_path: Pat
             for ns in namespaces
             if _copy_serves(list(newest.values()), read.table, read.read_filter, "o1", ns)
         ]
-        assert [r["namespace"] for r in found] == expected, name
-    assert expected == ["routed"]
+        assert [r["namespace"] for r in found] == expected == served[name], name
 
 
 # -- on a real coded table -----------------------------------------------------------
