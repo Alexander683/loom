@@ -417,7 +417,7 @@ def test_an_explicit_property_must_agree_with_the_measured_boundary(source, chan
     ],
 )
 def test_known_identifiers_keep_case_and_modifiers_in_source_questions(query, plain):
-    from loom.file_intent import source_command
+    from loom.file_selection import source_command
 
     assert source_command(query, {"readItem", "read_item", "HTTPWriter"}) == plain
 
@@ -452,7 +452,7 @@ def test_known_identifiers_keep_case_and_modifiers_in_source_questions(query, pl
     ],
 )
 def test_literals_expressions_and_unverified_spans_are_intact(text):
-    from loom.file_intent import source_command
+    from loom.file_selection import source_command
 
     assert source_command(text, {"readItem", "read_item", "Version", "version", "12"}) == text
 
@@ -474,7 +474,7 @@ def test_two_sentences_can_still_request_one_verified_handoff(separator):
 @pytest.mark.parametrize("second", ["How", "What", "Where", "Which"])
 @pytest.mark.parametrize("end", ["?", "."])
 def test_only_the_boundary_changes_in_a_paired_request(second, end):
-    from loom.file_intent import source_command
+    from loom.file_selection import source_command
 
     lead = 'My record has id="2.1". Show me both where the entry writes KeyID'
     assert (
@@ -505,13 +505,13 @@ def test_only_the_boundary_changes_in_a_paired_request(second, end):
     ],
 )
 def test_a_pair_must_have_two_complete_location_requests(text):
-    from loom.file_intent import source_command
+    from loom.file_selection import source_command
 
     assert source_command(text, set()) == text
 
 
 def test_an_embedded_infinitive_stays_with_its_verb():
-    from loom.file_intent import source_command
+    from loom.file_selection import source_command
 
     text = (
         "The key survives a restart. Where is the choice recorded? What decides how to restore it?"
@@ -520,3 +520,21 @@ def test_an_embedded_infinitive_stays_with_its_verb():
         source_command(text, set())
         == "The key survives a restart. Where is the choice recorded and what decides how to restore it?"
     )
+
+
+@pytest.mark.parametrize("links", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A shipment contains fragile items. Where does prepare_shipment prepare the label? Which functions call validate_zone?",
+        "A shipment contains fragile items. Where does prepare_shipment prepare the label? What calls validate_zone?",
+        "I am tracing prepare_shipment and validate_zone. Where is the single file? Which helper validates delivery?",
+    ],
+)
+def test_separate_constraints_still_apply_when_both_operations_are_named(text, links):
+    from tests.unit import test_sdk_file_handoffs as calls
+
+    edges = ((0, 0, 1, 0),) if links else ()
+    catalog = calls._catalog(calls._SOURCE, edges)
+    assert not catalog.shortlist(text, expected_commit=calls._REV)
+    calls._check(calls._SOURCE, text, (), links=edges)

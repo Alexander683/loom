@@ -44,7 +44,7 @@ from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallba
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
-from loom.file_intent import _COMMAND, Sentence, sentences, source_command
+from loom.file_intent import _COMMAND, Sentence, sentences
 from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -69,6 +69,7 @@ from loom.file_selection import (
     _ordered_anchors,
     _root,
     repository_path,
+    source_command,
 )
 from loom.file_sequences import sequence_paths, sequence_sites
 from loom.file_slices import SliceSite, conflicting_slice, slice_request, slice_sites

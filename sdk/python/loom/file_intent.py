@@ -94,10 +94,6 @@ def inline_names(query: str, owners: Collection[str]) -> str:
     return query.replace("`", "")
 
 
-def source_command(query: str, owners: Collection[str]) -> str:
-    return command_text(join_locations(inline_names(query, owners)))
-
-
 class Sentence(NamedTuple):
     """Retain spelling and word order, including the object of a negation."""
 
@@ -191,7 +187,7 @@ def paired_locations(query: str) -> LocationPair | None:
 _BOUNDARY = re.compile(r"(?:\? +(?:and +)?|; +|,? +and +)(where|which|how|what) +", re.ASCII | re.I)
 
 
-def join_locations(query: str) -> str:
+def pair_text(query: str) -> str:
     """Read two location questions under one report without changing either argument."""
     if len(query) > 256 or not ("?" in query[:-1] or ";" in query or "  " in query):
         return query
