@@ -37,7 +37,9 @@ def kind_of(fmt: str) -> ObjectKind:
 # Every status a put may answer. A worker that does not know one fails its turn on it, so
 # a worker sends an original only once the claim lists ORIGINALS, and only a put that
 # sent one is answered the six after `access_missing`; likewise an issue thread's record
-# only once it lists `issue_thread_put`, and only such a put is answered the last.
+# only once it lists `issue_thread_put`, and only such a put, or an email thread's, is
+# answered `invalid_format`; an email thread's only once it lists `email_thread_put`, and
+# only such a put is answered the last.
 PUT_STATUSES: Final = (
     "stored",
     "unchanged",
@@ -52,6 +54,7 @@ PUT_STATUSES: Final = (
     "extraction_failed",
     "extractor_unavailable",
     "invalid_format",
+    "mailbox_refused",
 )
 
 

@@ -22508,6 +22508,29 @@ in ClickHouse as before.
      sends no record and counts each `withheld_n1`.
      `tests/unit/test_source_worker_put_shapes.py` checks N's side; the mixed-version
      gate does not check this rule.
+923. **A worker or push source's email thread is composed only once every live build
+     composes it** (`468_email_thread_shape_gate.sql`, no statement). N-1 refuses the
+     record (`application/vnd.loom.email-thread+json`) as invalid input: its put model
+     refuses the media type with 422, and its `put_batch` input refuses a call that
+     carries one with 422 as for an issue thread's (rule 922). N lists `email_thread_put`
+     among a claim's `server_features` only once every live replica runs migration 468
+     (`instances.fleet_at_cached(EMAIL_THREAD_SHAPE_MIGRATION)`), and before then answers
+     a put of a record with 503 `OVERLOADED`, reason `rollout_incomplete`, and a
+     `put_batch` entry of one with `failed`, error code `OVERLOADED`. A worker or a push
+     session of N sends a record only to a claim that lists the word, and counts it
+     `withheld_n1` otherwise. The put status
+     `mailbox_refused` and the commit count of the same name are N's: N answers the
+     status only to a put of a record, which only a worker that read the word sends, and
+     N-1 ignores the count. A part past the first carries a `continues` link, a seed
+     relation of N: N writes one only behind the gate, and N-1's derive keeps a link of a
+     relation its registry does not name out of the store and counts it, so a copy N
+     wrote and N-1 derives again keeps its text and turns without the link. **Rollback**:
+     N-1 keeps each copy N composed, parts included, and retires a first part alone; N
+     retires the parts left once a listing reports the document gone or absent again, as
+     every part keeps the document's id. N-1's claim lists no `email_thread_put`, so the
+     worker sends no record and counts each `withheld_n1`.
+     `tests/unit/test_email_thread_put.py` checks N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 
