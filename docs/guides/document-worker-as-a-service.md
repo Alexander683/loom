@@ -2081,8 +2081,8 @@ record as JSON:
 
 A person is `name` (cut at 256 characters), `email` and `non_human`, a boolean for an
 account no person writes as; an `email` that is no address is left out, and the person
-is then known by name. Every key but the required ones may be left out, and no other key
-is taken. A record names no upstream user id: the sender drops the authors and fields it
+is then known by name. Every key but the required ones may be left out, and a head key
+left out or empty writes no line in the copy's head; no other key is taken. A record names no upstream user id: the sender drops the authors and fields it
 must not send before the record leaves it. A comment's or a change's `url` follows the
 issue's rule, and a change with none cites the issue's. The payload's bound holds the
 comments and the changes: the copy keeps the newest comments that fit the document's
@@ -2158,8 +2158,9 @@ comment's `created_path` and `body_path` are required, and so are a change's
 `[*]`. `event_fields` names the fields whose changes leave the worker, up to 32 and
 `status`, `resolution` and `assignee` by default: a change to any other field is not read
 further. An issue with no `opened_path` value opens at the document's creation time, else
-at its modified time. Every time is sent in UTC, and a link off the mapping's
-`link_origins` is sent empty.
+at its modified time. Every time is sent in UTC, a number or a boolean read for the
+number, a change's field, values or id is sent as its JSON text, and a link off the
+mapping's `link_origins`, or one the issue's link rule refuses, is sent empty.
 
 A fetched issue without its title or opening, a comment without its time, a change
 without its field or a kept change without its time is not sent: the turn counts it

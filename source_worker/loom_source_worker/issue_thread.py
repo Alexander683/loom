@@ -16,7 +16,7 @@ from typing import Annotated, Any, Final, Literal
 
 from pydantic import StringConstraints
 
-from ._syntax import canonical
+from ._syntax import canonical, put_link
 
 MEDIA_TYPE: Final = "application/vnd.loom.issue-thread+json"
 # The word of a claim answer's `server_features` that says the server composes a record.
@@ -37,6 +37,13 @@ EventField = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 def person(name: str, email: str, non_human: bool) -> dict[str, Any]:
     """Who wrote an issue, a comment or a change, as the record names them."""
     return {"name": name, "email": email, "non_human": non_human}
+
+
+def record_link(link: str) -> str:
+    """`link` when a record may carry it: one a copy may store (`put_link`), of at most
+    MAX_LINK_CHARS characters; else '', as the server's format refuses the whole record
+    over any other."""
+    return put_link(link) if len(link) <= MAX_LINK_CHARS else ""
 
 
 def kept_events(events: Iterable[dict[str, Any]], fields: Collection[str]) -> list[dict[str, Any]]:
@@ -61,5 +68,6 @@ __all__ = [
     "Shape",
     "kept_events",
     "person",
+    "record_link",
     "text_of",
 ]

@@ -82,15 +82,16 @@ def test_a_refusal_names_each_key_of_its_path_cut() -> None:
     [
         ({"comments": [{}] * 100_000}, "comments.0.created_at"),
         ({"events": [{"field": "status"}] * 100_000}, "events.0.at"),
+        ({"labels": [1] * 100_000}, "labels.0"),
         ({"author": {f"k{n}": 1 for n in range(100_000)}}, "author"),
     ],
 )
 def test_a_record_of_many_refused_items_or_keys_builds_a_few_errors(
     fields: dict[str, Any], where: str
 ) -> None:
-    """Fails when a record of many refused comments, changes or unknown keys builds an
-    error for each: only the first is read, and a few KB gzip-inflated to the live bound
-    would build a million on every put."""
+    """Fails when a record of many refused comments, changes, labels or unknown keys
+    builds an error for each: only the first is read, and a few KB gzip-inflated to the
+    live bound would build a million on every put."""
     text = _record(**fields)
     with pytest.raises(pydantic.ValidationError) as built:
         issue_thread.IssueThreadRecord.model_validate_json(text)
@@ -188,6 +189,16 @@ def test_a_thread_is_titled_by_its_number_and_dated_by_its_last_activity() -> No
     assert (thread.title, thread.topic) == ("ENG-7 Export fails", "Export fails")
     assert thread.updated_at == datetime(2026, 2, 3, 10, 0, tzinfo=UTC)
     assert compose(_record(), events_max=500).title == "Export fails"
+
+
+def test_a_record_that_leaves_out_its_head_values_writes_no_empty_head_line() -> None:
+    """Fails when a record with no number, container or state composes a head line with
+    no value, or a title line that starts with a space."""
+    assert compose(_record(), events_max=500).composed.text == (
+        "Export fails\nAuthor: unknown\nOpened: 2026-02-01"
+    )
+    labelled = compose(_record(number="ENG-7", labels=["export"]), events_max=500)
+    assert labelled.composed.text.startswith("ENG-7 Export fails\nLabels: export\nAuthor:")
 
 
 def test_the_changes_past_the_bound_fold_into_one_line() -> None:

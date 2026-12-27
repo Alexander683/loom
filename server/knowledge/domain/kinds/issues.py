@@ -265,17 +265,20 @@ def _history(
 
 
 def _head(record: IssueRecord) -> str:
-    labels = f" · Labels: {', '.join(record.labels)}" if record.labels else ""
-    return "\n".join(
-        [
-            f"{record.number} {record.title}",
-            f"{record.container_label}: {record.container}",
-            f"State: {record.state}{labels}",
-            f"Author: {record.author or 'unknown'}",
-            f"Opened: {record.opened_at:%Y-%m-%d}",
-            *(f"{key}: {value}" for key, value in record.extra_head),
-        ]
-    )
+    """The issue's head lines. A value the record leaves empty, as a worker's record may
+    its number, container or state, writes no line, or no part of one."""
+    state = [f"State: {record.state}"] if record.state else []
+    if record.labels:
+        state.append(f"Labels: {', '.join(record.labels)}")
+    lines = [
+        " ".join(filter(None, (record.number, record.title))),
+        f"{record.container_label}: {record.container}" if record.container else "",
+        " · ".join(state),
+        f"Author: {record.author or 'unknown'}",
+        f"Opened: {record.opened_at:%Y-%m-%d}",
+        *(f"{key}: {value}" for key, value in record.extra_head),
+    ]
+    return "\n".join(line for line in lines if line)
 
 
 def _writer(by: IssueComment | IssueEvent) -> tuple[str, str, str, bool]:

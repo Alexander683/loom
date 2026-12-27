@@ -284,14 +284,39 @@ async def test_an_issue_without_an_opening_path_opens_when_it_was_listed_as_chan
     assert record["opened_at"] == "2026-03-02T12:00:00+00:00"
 
 
-async def test_a_link_off_the_mapping_s_origins_is_not_sent() -> None:
-    """Fails when the record carries a link the mapping may not send."""
+@pytest.mark.parametrize(
+    "url", ["https://elsewhere.example.com/c1", "https://issues.example.test/ENG-7\\c1"]
+)
+async def test_a_link_off_the_mapping_s_origins_or_the_put_s_rule_is_not_sent(url: str) -> None:
+    """Fails when the record carries a link the mapping may not send, or one on its
+    origins the put's link rule refuses, such as one with a backslash, for which the
+    server's format would refuse the whole issue."""
     upstream = _Issues()
-    upstream.answers["comments"]["values"][0]["url"] = "https://elsewhere.example.com/c1"
+    upstream.answers["comments"]["values"][0]["url"] = url
 
     record, _ = await _fetched(upstream)
 
     assert record["comments"][0]["url"] == ""
+    assert record["url"] == "https://issues.example.test/ENG-7"
+
+
+async def test_a_number_or_a_boolean_where_text_is_read_is_sent_as_its_json() -> None:
+    """Fails when a kept change whose value is a number or a boolean refuses its issue,
+    or is sent other than as the text JSON writes it."""
+    raw = _raw()
+    raw["fetch"]["thread"]["event_fields"] = ["estimate", "flagged"]
+    upstream = _Issues()
+    upstream.answers["history"]["values"] = [
+        {"id": 7, "field": "estimate", "from": 2, "to": 3.5, "at": "2026-03-02T11:00:00Z"},
+        {"id": "h2", "field": "flagged", "from": False, "to": True, "at": "2026-03-02T11:01:00Z"},
+    ]
+
+    record, _ = await _fetched(upstream, raw)
+
+    assert [(e["id"], e["from"], e["to"]) for e in record["events"]] == [
+        ("7", "2", "3.5"),
+        ("h2", "false", "true"),
+    ]
 
 
 def _refusal(raw: dict[str, Any]) -> Exception:

@@ -26,7 +26,7 @@ import httpx
 
 from . import jsonpath
 from ._syntax import canonical, folded_revision, utf8_size
-from .issue_thread import person
+from .issue_thread import person, record_link
 from .jsonpath import Star
 from .mapping import (
     PLACEHOLDER,
@@ -106,13 +106,17 @@ def found(value: Any, path: PathSpec | None) -> Any:
 def optional(value: Any, path: PathSpec | None) -> str:
     """The string at a path that may be absent: empty when `found` finds none. A value
     of another type, or one that is not UTF-8 text, refuses."""
-    text = found(value, path)
-    if text is None:
+    return _text(found(value, path))
+
+
+def _text(found_value: Any) -> str:
+    """A value `found` answered as `optional` reads it."""
+    if found_value is None:
         return ""
-    if not isinstance(text, str):
+    if not isinstance(found_value, str):
         raise ReaderError("protocol")
-    size(text)
-    return text
+    size(found_value)
+    return found_value
 
 
 def next_cursor(value: Any, path: PathSpec | None) -> str:
@@ -370,12 +374,13 @@ def error_state(m: Mapping, *, is_error: bool, texts: Sequence[str]) -> ReaderEr
 
 
 def _scalar(value: Any, path: PathSpec | None) -> str:
-    """The string at a path that may be absent, as `optional` reads it, or a whole number
-    there written in decimal: an issue's number, a field's value or an id may be one."""
+    """The string at a path that may be absent, as `optional` reads it, or a number or a
+    boolean there written as JSON writes it: an issue's number, a field's value or an id
+    may be one."""
     raw = found(value, path)
-    if type(raw) is int:
-        return str(raw)
-    return optional(value, path)
+    if isinstance(raw, bool | int | float):
+        return json.dumps(raw)
+    return _text(raw)
 
 
 def _flag(value: Any, path: PathSpec | None) -> bool:
@@ -420,9 +425,14 @@ def thread_record(
     """The issue thread's record a fetched record holds, read through `thread`: its
     comments and its changes to `thread.event_fields`, each read from its item, and every
     time in UTC. `opened`: the document's own time, when the record names no opening.
-    `link` keeps a link the mapping may send, '' for one it may not. A title, an opening,
-    a comment's time or a change's field or time that is missing refuses with
+    `link` keeps a link the mapping may send, '' for one it may not, and a link the record
+    may not carry is sent as none too (`record_link`). A title, an opening, a comment's
+    time or a change's field or time that is missing refuses with
     `shape_record_incomplete`; a value of the wrong type with `protocol`."""
+
+    def url(item: Any, path: PathSpec | None) -> str:
+        return record_link(link(optional(item, path)))
+
     comments = []
     if (c := thread.comments) is not None:
         for item in _members(value, c.items_path) or ():
@@ -430,7 +440,7 @@ def thread_record(
                 {
                     "author": _person(item, c.author),
                     "created_at": _needed(_time(item, c.created_path, fmt)),
-                    "url": link(optional(item, c.url_path)),
+                    "url": url(item, c.url_path),
                     "body": optional(item, c.body_path),
                     "hidden": _flag(item, c.hidden_path),
                 }
@@ -447,7 +457,7 @@ def thread_record(
                 "to": _scalar(item, e.to_path),
                 "actor": _person(item, e.actor),
                 "at": _needed(_time(item, e.at_path, fmt)),
-                "url": link(optional(item, e.url_path)),
+                "url": url(item, e.url_path),
                 "id": _scalar(item, e.id_path),
             }
             events.append(change)
@@ -456,13 +466,13 @@ def thread_record(
         raise ReaderError("shape_record_incomplete")
     return {
         "number": _scalar(value, thread.number_path),
-        "title": optional(value, thread.title_path),
+        "title": _text(title),
         "container": optional(value, thread.container_path),
         "state": optional(value, thread.state_path),
         "labels": list(every(value, thread.labels_path)),
         "author": _person(value, thread.author),
         "opened_at": _needed(_time(value, thread.opened_path, fmt) or _utc_text(opened)),
-        "url": link(optional(value, thread.url_path)),
+        "url": url(value, thread.url_path),
         "body": optional(value, thread.body_path),
         "comments": comments,
         "events": events,

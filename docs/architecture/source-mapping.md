@@ -566,10 +566,12 @@ its link, revision, dates, author, tags and access read as for any fetch.
 
 A change to a field `event_fields` does not name is dropped before any other value of it
 is read. Every time is written in UTC, an issue without its own opening opens at the
-document's creation time, else its modified time, and a link off `link_origins` is
-written empty. A title, an opening, a comment's time, a change's field or a kept
-change's time that is missing raises `shape_record_incomplete`, and a value of another
-type than its path reads `protocol`. Only `labels_path` and the two `items_path` read
+document's creation time, else its modified time, and a link off `link_origins`, or one
+the put's link rule refuses (`issue_thread.record_link`), is written empty, so no link
+refuses the issue at the server. A title, an opening, a comment's time, a change's field
+or a kept change's time that is missing raises `shape_record_incomplete`. The number, a
+change's field, values and id take a number or a boolean as its JSON text, and any other
+value of another type than its path reads raises `protocol`. Only `labels_path` and the two `items_path` read
 through `[*]` ([version 2](#version-2)). The keys and the record's format
 are in the [guide](../guides/document-worker-as-a-service.md#shapes).
 
@@ -1161,8 +1163,8 @@ own, and the document's text is the record they make with the title, body, link,
 and creation time (`table._thread_record`), sent under the issue thread's media type for
 the server to compose ([an issue thread](#an-issue-thread)). The statement bounds the
 body, the comments and the changes together, each NULL counted as empty, and answers the
-three empty for a row over 4,000,000 bytes. A comment's or a change's link that is not
-https with a host and no user name is sent empty. A comments or changes value that is no
+three empty for a row over 4,000,000 bytes. A comment's or a change's link the put's
+link rule refuses (`issue_thread.record_link`), as the mapped reader's, is sent empty. A comments or changes value that is no
 JSON array of objects raises `shape_column_invalid`, a labels value that is no array of
 strings `protocol`, and a row with no creation time or date `shape_record_incomplete`.
 The columns check reads the thread columns as it reads the mapped ones. A profile with a

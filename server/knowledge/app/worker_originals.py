@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -763,13 +764,15 @@ async def write_discussion(
     now: datetime,
     *,
     op: str = turns.WORKER_PUT,
+    unfurl_by: Callable[[], float] | None = None,
 ) -> turns.CopyStatus | Literal["too_large"]:
     """`item`, a transcript or an issue thread with its turn map, written by `op` as
     `copy`, the source's copy of the document `item` names: `too_large` past the live text
     bound, then, after the speaker suppression and the attribution opt-out
     (`discussion_writes.suppressed_for_write`; a rule that cannot be read answers 503 and
     the worker sends the document again later), `unchanged` for a version a person
-    erasure's keep-out holds, then as `write_copy` answers."""
+    erasure's keep-out holds, then as `write_copy` answers, its pages fetched under a put
+    batch's deadline (`unfurl_by`)."""
     if len(item.text.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
         return "too_large"
     try:
@@ -781,7 +784,7 @@ async def write_discussion(
     if (kept := await _keep_out(turn, copy, address, written.text)).held:
         return "unchanged"
     status = await turns.write_copy(
-        await turns.turn_writer(turn, declared, now, op=op),
+        await turns.turn_writer(turn, declared, now, op=op, unfurl_by=unfurl_by),
         copy._replace(text=written.text),
         quoting=(address, kept.erased),
         turn_map=written.turn_map,

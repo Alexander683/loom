@@ -12,16 +12,19 @@ The record is read and composed only once the exclusion list, the access check a
 source's controls let the document in, and is never stored, only the composed text and
 its turn map. The copy is written as a transcript put's is
 (`worker_originals.write_discussion`): after the speaker suppression and a person
-erasure's keep-out read on the composed text, by `source_worker_turns.write_copy`.
-Nothing here logs a field of the record: a record the format refuses answers
-`invalid_format` with the path of its first refused field.
+erasure's keep-out read on the composed text, by `source_worker_turns.write_copy`, a
+put_batch entry's pages fetched under the batch's one unfurl deadline. Nothing here
+logs a field of the record: a record the format refuses answers `invalid_format` with
+the path of its first refused field.
 """
 
 from __future__ import annotations
 
 import asyncio
 import functools
+from collections.abc import Callable
 from datetime import datetime
+from typing import Final
 
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutInput,
@@ -36,9 +39,12 @@ from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.source_worker_observations import clean_title
 from server.memory.app import labels as write_labels
 from server.observability import metrics
+from server.observability.budget_shape import note_costlier_budget_shape
 from server.settings import settings
 
 Answer = KnowledgeSourceWorkerPutOutput
+# The budget shape of a request that writes a thread (OP_SHAPE_BUDGETS_P99_MS).
+ISSUE_THREAD_SHAPE: Final = "issue_thread"
 
 
 async def put(
@@ -121,9 +127,13 @@ async def write(
     now: datetime,
     *,
     op: str = turns.WORKER_PUT,
+    unfurl_by: Callable[[], float] | None = None,
 ) -> Answer:
     """The composed `thread` written by `op` as `copy`, the source's copy of
-    `document_id`, with its turn map, as `worker_originals.write_discussion` answers."""
+    `document_id`, with its turn map, as `worker_originals.write_discussion` answers, its
+    pages fetched under a put batch's deadline (`unfurl_by`). The request is held to the
+    op's `issue_thread` budget: the turn map's write is a transcript's work."""
+    note_costlier_budget_shape(op, ISSUE_THREAD_SHAPE)
     issue = thread.composed
     metrics.record_issue_events_folded(issue.events_folded)
     copy = copy._replace(metadata={**copy.metadata, ITEM_TYPE_KEY: issue_thread.FORMAT})
@@ -137,8 +147,10 @@ async def write(
     )
     turn_map = issue.turn_map(topic=thread.topic, item_time=thread.updated_at)
     item = DiscussionItem(meta, copy.title, issue.text, turn_map, {})
-    status = await worker_originals.write_discussion(turn, copy, item, declared, now, op=op)
+    status = await worker_originals.write_discussion(
+        turn, copy, item, declared, now, op=op, unfurl_by=unfurl_by
+    )
     return Answer(status=status, source_uri=copy.uri if status in ("stored", "unchanged") else "")
 
 
-__all__ = ["composed", "put", "upload_of", "write"]
+__all__ = ["ISSUE_THREAD_SHAPE", "composed", "put", "upload_of", "write"]

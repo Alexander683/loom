@@ -10,6 +10,7 @@ import { LoomClient } from "./client.js";
 import { NotAppliedError } from "./errors.js";
 import {
   BATCH_THREADS,
+  GZIP_ABOVE_BYTES,
   ISSUE_THREAD_MEDIA_TYPE,
   ISSUE_THREAD_PUT,
   OBSERVATIONS_PER_COMMIT,
@@ -659,13 +660,23 @@ describe("PushSession", () => {
   });
 
   // Fails when an issue thread is sent to a server whose claim does not list
-  // `issue_thread_put`, is not counted `withheld_n1`, or goes unnamed, so a full session
-  // retires its copy.
+  // `issue_thread_put`, is hashed or compressed for it, is not counted `withheld_n1`, or
+  // goes unnamed, so a full session retires its copy.
   it("withholds an issue thread from a server that composes none", async () => {
     const { fake, bot } = harness();
     stores(fake, ["eng-7"]);
     const result = await PushSession.run(bot, { ...FULL, source: "issues" }, async (push) => {
-      await push.put(thread("eng-7"));
+      // A record long enough that a put of it would be sent as gzip.
+      const long = { ...thread("eng-7"), thread: { ...RECORD, body: "x".repeat(GZIP_ABOVE_BYTES) } };
+      const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
+      const gzip = vi.spyOn(globalThis, "CompressionStream");
+      try {
+        await push.put(long);
+        expect([digest.mock.calls.length, gzip.mock.calls.length]).toEqual([0, 0]);
+      } finally {
+        digest.mockRestore();
+        gzip.mockRestore();
+      }
       await push.put(doc("a"));
       return push.finish();
     });

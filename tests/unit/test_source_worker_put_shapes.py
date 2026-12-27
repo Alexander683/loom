@@ -21,22 +21,29 @@ from server.knowledge.api.models_source_worker import (
     THREAD_ENTRIES_MAX,
     KnowledgeSourceWorkerPutBatchInput,
 )
-from server.knowledge.app import discussion_writes
+from server.knowledge.api.ops_source_worker import knowledge_source_worker_put_batch
+from server.knowledge.app import discussion_writes, ingest_lane, worker_threads
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, issue_thread
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.sources import mirror_uri_suffix
+from server.knowledge.domain.unfurl import UnfurlConfig
 from server.knowledge.store import documents as documents_repo
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.unit import test_keep_out_content as kept
 from tests.unit import test_source_worker_mirrored as mirrored
 from tests.unit import test_source_worker_ops as ops
 from tests.unit import test_source_worker_put_batch as batches
+from tests.unit import test_worker_unfurl_writes as unfurls
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
+from tests.unit.test_worker_unfurl_writes import pages as pages  # the fixture
 
 _WORKER = Path(__file__).resolve().parents[2] / "source_worker"
 
@@ -440,6 +447,98 @@ def test_a_thread_after_the_entry_that_ended_the_batch_is_not_attempted(
     ]
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
     assert maps == {}
+
+
+def test_a_batch_s_threads_fetch_their_pages_under_its_one_unfurl_deadline(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    pages: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a batch's thread fetches the pages its text links to outside the
+    batch's unfurl deadline, so slow hosts would hold the call past the worker's wait, or
+    when the thread whose timeout does not fit before it is not answered not_attempted
+    with every later entry, or is not written once a batch sends it first."""
+    src = world.assign()
+    _open(world)
+    cfg = UnfurlConfig(hosts=frozenset({unfurls.HOST}), per_item=3, timeout_s=5, max_chars=999)
+    monkeypatch.setattr(unfurl_app, "config_for", lambda _raw, *, where: cfg)
+    monkeypatch.setattr(unfurl_app, "BATCH_UNFURL_S", 10)
+    clock = ManualClock()
+    monkeypatch.setattr(unfurl_app, "monotonic", clock.monotonic)
+    monkeypatch.setattr(ingest_lane, "monotonic", clock.monotonic)
+
+    async def slow(url: str, _cfg: UnfurlConfig, _timeout: float) -> unfurl_app.FetchOutcome:
+        pages["asked"].append(url)
+        clock.advance(3)  # a healthy host, answering in time
+        return unfurl_app.Page(unfurls.AT, unfurls.PAGE.encode(), "text", "utf-8")
+
+    monkeypatch.setattr(unfurl_app, "_fetch", slow)
+    claim = ops._claim().claim
+    linked = {**RECORD, "body": f"The steps live at {unfurls.PAGE_URL}."}
+    threads = [_thread(linked, f"page-{n}") for n in (1, 2, 3)]
+    answer = batches._batch(claim, *threads, batches._entry("page-4"))
+    # The first thread's fetch starts the 10 s at 0 s and the second's at 3 s; the third's,
+    # at 6 s, would end past them.
+    assert batches._statuses(answer) == ["stored", "stored", "not_attempted", "not_attempted"]
+    assert pages["asked"] == [unfurls.PAGE_URL] * 2
+    for d in ("page-1", "page-2"):
+        assert unfurls.PAGE in lane.docs[assigned_uri(src.source_id, d)]["content"]
+    again = batches._batch(claim, threads[2], batches._entry("page-4"))
+    assert batches._statuses(again) == ["stored", "stored"]
+    assert unfurls.PAGE in lane.docs[assigned_uri(src.source_id, "page-3")]["content"]
+
+
+def test_a_batch_s_thread_with_its_text_at_a_new_revision_rewrites_its_row_under_the_batch(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a batch's thread whose composed text did not change at a new revision
+    is written whole, or its row's effects name a put, a call the worker never made."""
+    world.assign()
+    _open(world)
+    claim = ops._claim().claim
+    assert batches._statuses(batches._batch(claim, _thread())) == ["stored"]
+    routes: list[str] = []
+    after_publish = turns.document_effects.after_publish
+
+    async def recorded(ctx: Any) -> None:
+        routes.append(ctx.route)
+        await after_publish(ctx)
+
+    monkeypatch.setattr(turns.document_effects, "after_publish", recorded)
+    writes = lane.writes
+    assert batches._statuses(batches._batch(claim, _thread(revision="r2"))) == ["unchanged"]
+    assert (routes, lane.writes) == ([batches.PUT_BATCH], writes + 1)  # the row alone
+
+
+def test_a_thread_holds_its_call_to_the_op_s_issue_thread_budget(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a put or a batch that writes a thread is held to a budget that does not
+    price its composing and turn map, or a batch's to one past the worker's wait."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        worker_threads, "note_costlier_budget_shape", lambda op, shape: noted.append((op, shape))
+    )
+    world.assign()
+    _open(world)
+    claim = ops._claim().claim
+    assert ops._put(claim, _thread()).status == "stored"
+    assert batches._statuses(batches._batch(claim, _thread(document_id="page-2"))) == ["stored"]
+    shape = worker_threads.ISSUE_THREAD_SHAPE
+    assert noted == [(turns.WORKER_PUT, shape), (turns.WORKER_PUT_BATCH, shape)]
+    put, batch = (OP_SHAPE_BUDGETS_P99_MS[op] for op in (turns.WORKER_PUT, batches.PUT_BATCH))
+    assert put[shape] == put["transcript"]
+    assert (
+        batch["unfurl"] < batch[shape] < knowledge_source_worker_put_batch.client_timeout_s * 1000
+    )
 
 
 def test_a_batch_carries_at_most_its_bound_of_threads() -> None:

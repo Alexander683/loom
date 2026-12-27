@@ -2548,7 +2548,8 @@ without it, as its own text allows.
 Changing the option leaves stored quotes in place until the source rewrites the item.
 A sync that skips an unchanged item makes no page requests. If the source sends a new
 revision with the same text and tags, a single upload can keep the existing chunks and
-quotes. A batch rewrites the item and fetches its links under the current option.
+quotes. A batch rewrites the item and fetches its links under the current option, but
+an issue thread, which it keeps as a single upload does.
 With the option off, or its link gone, the rewritten item has no quote from that link.
 In `knowledge.search`, set `collapse_sections` to `false` to see both the item and quotes
 under the same heading. Only the imported item carries `synced_from`.

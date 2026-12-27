@@ -942,9 +942,10 @@ option is a column of the source's controls row
 unfurls nothing and blocks nothing else of the source. A sync turn's writes apply it
 from the turn's gate (`Gate.unfurl`), a worker's put and put batch from the controls the
 turn reads once for its secret policy; a put batch unfurls the entries it is about to
-write under one deadline for the call, and an entry whose fetches would end past it
-answers `not_attempted` with every entry after it. A put of text, of an original or of a
-transcript, and the media job that writes the transcript of a worker's audio or video
+write, its issue threads included, under one deadline for the call, taken at its first
+unfurl, and an entry whose fetches would end past it answers `not_attempted` with every
+entry after it. A put of text, of an original, of a transcript or of an issue thread,
+and the media job that writes the transcript of a worker's audio or video
 original, quote through the one copy write (`source_worker_turns.write_copy`), which
 leaves alone the links in the passages an extracted file hid. A put that writes an
 original's copy again under a new title or tags sends the item's own text, the part
@@ -1464,7 +1465,8 @@ and for a document type `no_extractor` (no extractor of the deployment converts 
 the one it goes to refuses the server's credential) or `extraction_failed` (the
 extractor's code is the `reason`). It is
 decided as a `put` of it alone would be, with one difference: a batch never rewrites a
-copy's row alone. A new revision of a copy's text,
+copy's row alone, but for an issue thread, which it writes as its `put` does. A new
+revision of a copy's text,
 or a list due a refresh at the same revision, is written whole and answers `stored`,
 where `put` rewrites the row and answers `unchanged`; its vectors are reused from the
 copy's chunks, so it costs no embedding call. The entries are taken in order and the

@@ -22488,10 +22488,11 @@ in ClickHouse as before.
 922. **A worker or push source's issue thread is composed only once every live build
      composes it** (`467_issue_thread_shape_gate.sql`, no statement). N-1 refuses the
      record (`application/vnd.loom.issue-thread+json`) as invalid input: its put model
-     refuses the media type with 422, and its `put_batch`, which takes any
-     `application/...` type, reads the record as a document type's base64 and answers
-     the entry `failed` with `VALIDATION_FAILED`, so the worker would count the document
-     failed. N lists `issue_thread_put` among a claim's `server_features` only once
+     refuses the media type with 422. Its `put_batch` input counts the record among the
+     document types, which travel as base64, so it refuses the whole call with 422: for
+     the record's `identity` or `gzip` encoding, and for more than four records a call.
+     The worker sends such a call again in halves until the record goes alone, and counts
+     the document failed as that `put`'s refusal. N lists `issue_thread_put` among a claim's `server_features` only once
      every live replica runs migration 467
      (`instances.fleet_at_cached(ISSUE_THREAD_SHAPE_MIGRATION)`), and before then
      answers a put of a record with 503 `OVERLOADED`, reason `rollout_incomplete`, and a

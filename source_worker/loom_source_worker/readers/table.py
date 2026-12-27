@@ -98,7 +98,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NamedTuple
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 import httpx
 from pydantic import Field, StringConstraints, ValidationError, model_validator
@@ -106,7 +106,14 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 from .. import budget, issue_thread
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
-from .._syntax import ProfileRefused, canonical, loads_once, utf8_size, visible_ascii
+from .._syntax import (
+    ProfileRefused,
+    canonical,
+    loads_once,
+    put_link,
+    utf8_size,
+    visible_ascii,
+)
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..issue_thread import DEFAULT_EVENT_FIELDS, EVENT_FIELDS_MAX, EventField, Shape
 from ..objects import (
@@ -1108,19 +1115,6 @@ def _key(row: dict[str, Any]) -> str | None:
     return key if key and utf8_size(key) is not None else None
 
 
-def _link(link: str) -> str:
-    """The link when a copy may store it, by the put's rule: https, with a host and no
-    user name, and no backslash, space or control character."""
-    if "\\" in link or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in link):
-        return ""
-    try:
-        parsed = urlsplit(link)
-        kept = parsed.scheme == "https" and parsed.hostname and parsed.username is None
-    except ValueError:
-        return ""
-    return link if kept else ""
-
-
 def kept_tags(values: object) -> tuple[tuple[str, ...], int]:
     """The tags of a row an upload may carry, each once and in the row's order, and
     how many were left out: a tag that is no string, is empty or over the put's
@@ -1252,10 +1246,9 @@ def _participants(row: dict[str, Any]) -> tuple[tuple[str, str], ...] | None:
 
 def _objects(value: object) -> list[dict[str, Any]]:
     """A thread column's comments or changes: the objects of its JSON array, none for
-    NULL or '', each link a copy may not store (`_link`, or one past the put's
-    `issue_thread.MAX_LINK_CHARS`) sent as none. Text that is no JSON array of objects
-    refuses with `shape_column_invalid`; a link of another type is left for the server's
-    format to refuse."""
+    NULL or '', each link the record may not carry (`issue_thread.record_link`) sent as
+    none. Text that is no JSON array of objects refuses with `shape_column_invalid`; a
+    link of another type is left for the server's format to refuse."""
     if value is None or value == "":
         return []
     try:
@@ -1265,7 +1258,7 @@ def _objects(value: object) -> list[dict[str, Any]]:
     if not isinstance(found, list) or not all(isinstance(one, dict) for one in found):
         raise ReaderError("shape_column_invalid")
     return [
-        {**one, "url": _link(url) if len(url) <= issue_thread.MAX_LINK_CHARS else ""}
+        {**one, "url": issue_thread.record_link(url)}
         if isinstance(url := one.get("url"), str)
         else one
         for one in found
@@ -1337,7 +1330,7 @@ def _object_of(row: dict[str, Any]) -> OriginalRow:
     sha256 = _text(row, "content_sha256")
     if not _SHA256.fullmatch(sha256):
         raise _InvalidColumn("content_sha256")
-    recording_link = _link(_text(row, "recording_link"))
+    recording_link = put_link(_text(row, "recording_link"))
     # Half of a surrogate pair is no text the put can carry (`TableReader.fetch`).
     if utf8_size(recording_link) is None:
         raise _InvalidColumn("recording_link")
@@ -1752,7 +1745,7 @@ class TableReader:
         # text: in the body or any other value the document keeps it is this row's
         # defect, as a NULL body is.
         title = _text(content, "title") or document_id
-        link = _link(_text(content, "link"))
+        link = put_link(_text(content, "link"))
         revision = self._listed_revision(row, updated)
         tags, left_out = kept_tags(content.get("tags"))
         author = _text(content, "author")

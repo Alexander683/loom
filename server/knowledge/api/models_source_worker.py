@@ -1476,7 +1476,8 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
     (the extractor, the embedder or a store) with `retry_after_s`), and `not_attempted`
     for every entry after it, which nothing wrote. A copy that holds the entry's text
     under another revision, or a list due a refresh, is written whole and answers
-    `stored`, where a put rewrites its row alone and answers `unchanged`. A document type
+    `stored`, where a put rewrites its row alone and answers `unchanged`; an issue
+    thread's copy is written as its put writes it. A document type
     whose stored copy holds the same bytes, revision and title answers `unchanged` and is
     not extracted. Send each call with an Idempotency-Key (`_idempotency_key` over MCP)
     that names this batch of this turn: a call sent again with its key answers what the

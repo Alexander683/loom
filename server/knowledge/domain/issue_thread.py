@@ -126,7 +126,9 @@ class IssueThreadRecord(_Record):
     container_label: Literal["Repository", "Team", "Project"] = "Project"
     container: Annotated[str, _cut(256)] = ""
     state: Annotated[str, _cut(200)] = ""
-    labels: Annotated[list[Annotated[str, _cut(256)]], _cut(100)] = Field(default_factory=list)
+    labels: Annotated[list[Annotated[str, _cut(256)]], _cut(100)] = Field(
+        default_factory=list, fail_fast=True
+    )
     author: ThreadPerson = ThreadPerson()
     opened_at: AwareDatetime
     url: _Url = ""

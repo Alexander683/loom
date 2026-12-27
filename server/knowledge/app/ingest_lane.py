@@ -32,9 +32,13 @@ when an earlier entry then ends the batch: that entry answers `not_attempted`, a
 
 An issue thread's record (`worker_threads`) is composed as it is planned, once the
 exclusion list and the source's controls let it in, and written alone, in its place,
-once the entries before it are: the bulk write stores no turn map. Each run of entries
-between two threads is then decided and written as one, with its own keep-out read and
-screen.
+once the entries before it are, as its put writes it: the bulk write stores no turn map.
+Each run of entries between two threads is then decided and written as one, with its own
+keep-out read and screen. A thread's copy that holds its composed text at a new revision
+or list has its row alone written and answers `unchanged`, as its put does. The batch's
+one unfurl deadline holds the threads' fetches too, taken at the call's first unfurl:
+a thread whose timeout does not fit before it answers not_attempted with every later
+entry.
 
 A document type the deployment's extractor converts (a PDF, an office file) is sent as
 base64 of its bytes. A copy that holds the same bytes (`source_bytes_sha256`), revision
@@ -120,7 +124,7 @@ from server.memory.app import labels as write_labels
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.labels import LabelSet
 from server.observability import audit, metrics
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_costlier_budget_shape
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -210,6 +214,7 @@ class _Lane:
         # a write included: reading one costs the call the same whether or not it is
         # written, and a gzip payload inflates far past its size.
         self.text_bytes = 0
+        self._unfurl_by: float | None = None
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
         self._private = private
@@ -265,6 +270,14 @@ class _Lane:
         not_attempted, and the worker sends them again."""
         self.stop = min(self.stop, i - 1)
         self.deferred_at = i
+
+    def unfurl_deadline(self) -> float:
+        """The `monotonic()` time every unfurl of the call starts its fetches by, one
+        `BATCH_UNFURL_S` from its first: the call's first entry to fetch is never deferred,
+        so a batch sent again always moves on."""
+        if self._unfurl_by is None:
+            self._unfurl_by = monotonic() + unfurl_app.BATCH_UNFURL_S
+        return self._unfurl_by
 
     async def excluded(self, address: str) -> bool:
         if self._excluded is None:
@@ -355,7 +368,7 @@ async def _put_batch(lane: _Lane) -> None:
             await _write_planned(lane, planned)
             planned = []
         if lane.stop >= i:
-            await _write_thread(lane, p, p.thread)
+            await _write_thread(lane, p)
     if planned:
         await _write_planned(lane, planned)
     # An entry answered before the batch stopped at an earlier one answers not_attempted,
@@ -389,10 +402,13 @@ async def _write_planned(lane: _Lane, planned: list[Planned]) -> None:
         await _write(lane, to_write)
 
 
-async def _write_thread(lane: _Lane, p: Planned, thread: issue_thread.Thread) -> None:
+async def _write_thread(lane: _Lane, p: Planned) -> None:
     """Entry `p`, an issue thread's record, written alone as a put writes one
     (`worker_threads.write`) but labelled, counted and audited under this op, its copy's
-    derive counted with the batch's; a failure ends the batch at it."""
+    derive counted with the batch's and its pages fetched under the batch's deadline
+    (`_Lane.unfurl_deadline`): past it the batch ends before the entry, and a failure ends
+    it at the entry."""
+    assert p.thread is not None  # the planned entries `_put_batch` writes alone
     copy = turns.Copy(
         uri=p.uri,
         home=lane.home,
@@ -410,11 +426,15 @@ async def _write_thread(lane: _Lane, p: Planned, thread: issue_thread.Thread) ->
                 lane.turn,
                 copy,
                 document_id,
-                thread,
+                p.thread,
                 p.declared,
                 lane.now,
                 op=turns.WORKER_PUT_BATCH,
+                unfurl_by=lane.unfurl_deadline,
             )
+    except unfurl_app.UnfurlDeferred:
+        lane.defer(p.place)
+        return
     except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
         lane.fail(p.place, failure)
         return
@@ -685,7 +705,7 @@ async def _unfurled(
         return []
     if controls.unfurl is None:
         return to_write
-    note_budget_shape("unfurl")
+    note_costlier_budget_shape(turns.WORKER_PUT_BATCH, "unfurl")
     pages = await _with_pages(lane, controls.unfurl, to_write, erased)
     quoting = [(w, u) for w, u in pages if u.content != w.p.text]
     stored: dict[str, screening.Screened] = {}
@@ -718,12 +738,12 @@ async def _with_pages(
 ) -> list[tuple[_ToWrite, unfurl_app.Unfurled]]:
     """Each entry of `to_write` with its text unfurled (`unfurl_app.apply`), less each
     page the keep-out entries `erased` hold for its address, `BATCH_FETCHING` at once in
-    entry order under one `BATCH_UNFURL_S` deadline: the entries before the first whose
-    fetches would end past the deadline, which answers not_attempted with every later one,
-    or before the first whose unfurl fails, which ends the batch with its code. The later
-    entries' unfurls are then cancelled: the lane drops their writes, so their fetches
-    would only load the hosts and their breakers."""
-    deadline = monotonic() + unfurl_app.BATCH_UNFURL_S
+    entry order under the call's deadline (`_Lane.unfurl_deadline`): the entries before
+    the first whose fetches would end past the deadline, which answers not_attempted with
+    every later one, or before the first whose unfurl fails, which ends the batch with its
+    code. The later entries' unfurls are then cancelled: the lane drops their writes, so
+    their fetches would only load the hosts and their breakers."""
+    deadline = lane.unfurl_deadline()
     slots = asyncio.Semaphore(unfurl_app.BATCH_FETCHING)
     where = unfurl_app.source_key(lane.turn.src)
 
