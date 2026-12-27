@@ -859,11 +859,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
     ),
-    "server.memory.app.profile:_section_sets": (
-        "the label set ids a profile render's shadow rows carry, which choose the sets the "
-        "per-item check loads (`per_item_scope.checking_rows`): it returns no row, and the "
-        "render's own statement takes the label condition"
-    ),
     "server.memory.store.declassify:page": (
         "a labelled list's page of the rows a declassify role answers for: it reads every "
         "row of the target and its shadow, and the caller gives a title only for a row its "
@@ -922,6 +917,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _UPKEEP,
     ),
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
+    "server.memory.app.profile:_section_sets": (
+        "the label set ids the profile rows of a render's shadow carry, which limit the item "
+        "check its label scope loads under (`per_item_scope.checking_rows`) to those sets: it "
+        "returns no row, and a set it reads past the reader's condition is still checked "
+        "against the caller's items, so it lets in no set that check refuses"
+    ),
     "server.memory.store.reads:shadow_set_rows": (
         "counts a shadow's rows per label set, less those the request's removal entries "
         "leave out (`removals_and`), which its caller sums over the sets its request's "
