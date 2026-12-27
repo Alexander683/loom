@@ -722,17 +722,23 @@ async def _claim(
         )
     if answer is not None:
         return answer
-    retry = idle
-    if next_due is not None:
-        retry = max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
-    if input.name and busy:
-        # The named source is due while another turn of it runs, which may end at any
-        # moment: its owner claims again soon, not an idle interval later.
-        retry = MIN_RETRY_SECONDS
+    retry = _retry_after(idle, next_due, now, named_busy=bool(input.name and busy))
     attention = waiting[:ATTENTION_MAX]
     # Only the room left is judged: each judgement parses a stored report.
     attention += islice(_unqualified(runs, features), ATTENTION_MAX - len(attention))
     return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=retry, attention=attention)
+
+
+def _retry_after(idle: int, next_due: datetime | None, now: datetime, *, named_busy: bool) -> int:
+    """Seconds until the caller claims again: until its next source is due, between
+    MIN_RETRY_SECONDS and `idle`. A claim that names a source another turn of it holds
+    (`named_busy`) gets MIN_RETRY_SECONDS: that turn may end at any moment, so its owner
+    claims again soon, not an idle interval later."""
+    if named_busy:
+        return MIN_RETRY_SECONDS
+    if next_due is None:
+        return idle
+    return max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
 
 
 async def _first_started(

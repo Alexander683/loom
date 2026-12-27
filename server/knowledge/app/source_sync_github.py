@@ -290,14 +290,10 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         read.append(repo)
         _follow(repo, pulls_readable=github.pulls_readable(inst.permissions))
         unchanged, listed = result.unchanged, repo.state.get("full_listed_at")
-        began = not _stamped(repo.state)
         go_on = await _repository(
             src, inst, installed, repo, stored, run, result, detail=detail, released=key in released
         )
         ended = ended or repo.state.get("full_listed_at") != listed
-        # A repository whose listing this turn read from its first issue: one the source
-        # gained goes on with the source's listing that ended.
-        result.item_began = result.item_began or (began and _stamped(repo.state))
         if result.unchanged > unchanged:
             repo.counts["unchanged"] = result.unchanged - unchanged
         if result.page_stuck and not stuck_after:
@@ -638,7 +634,11 @@ async def _repository(
     if not readable:
         repo.state.pop("stuck", None)
         return True
+    began = not _stamped(repo.state)
     listed = await _read(src, inst, repo, stored, run, result, detail=detail, released=released)
+    # A repository whose listing this turn read from its first issue: one the source
+    # gained goes on with the source's listing that ended.
+    result.item_began = result.item_began or (began and _stamped(repo.state))
     if listed is not None and not repo.stuck:
         repo.state.pop("stuck", None)
     if listed and repo.state.get("phase") == SWEEP:
