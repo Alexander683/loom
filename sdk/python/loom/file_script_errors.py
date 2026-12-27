@@ -9,7 +9,8 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_behaviors import _parser
-from loom.file_callbacks import _steps
+from loom.file_callbacks import _binding, _compact, _expr, _steps, _untouched
+from loom.file_endpoints import _walk
 from loom.file_intent import _COMMAND, paired_locations, sentences
 from loom.file_selection import _OTHER_INTENT, _OTHER_OWNER, _locations, _ordered_anchors
 
@@ -51,7 +52,7 @@ class ScriptError(NamedTuple):
     suggestion: _Words = frozenset()
     unary: bool = False
     probe_entries: _Words = frozenset()
-    receiver: _Words = frozenset()
+    receivers: tuple[tuple[bytes, ...], ...] = ()
 
 
 class _Request(NamedTuple):
@@ -106,7 +107,7 @@ def _argument(query: str, terms: _Terms) -> _Request | None:
 class _Probe(NamedTuple):
     reverse: bool
     entry: str
-    receiver: _Words
+    receiver: tuple[bytes, ...]
     operation: _Words
     field: _Words
 
@@ -170,8 +171,8 @@ def _probe(query: str, terms: _Terms) -> _Probe | None:
     if not (_VARIES.match(description) or _UNKNOWN.match(description)):
         return None
     operation, field = _input_field(description, terms)
-    receiver = frozenset(terms(report["receiver"]))
-    if not operation or not field or not receiver:
+    receiver = tuple(terms(report["receiver"]))
+    if not operation or not field or len(receiver) != len(report["receiver"].split()):
         return None
     for reverse in (False, True):
         check, generator = pair[1:][::-1] if reverse else pair[1:]
@@ -179,7 +180,8 @@ def _probe(query: str, terms: _Terms) -> _Probe | None:
         if not (value := _RESULT.fullmatch(result)):
             continue
         if subject := value[1] or value[2]:
-            if not (owner := set(terms(subject))) or not owner <= receiver:
+            owner = tuple(terms(subject))
+            if len(owner) != len(subject.split()) or owner != receiver[-len(owner) :]:
                 continue
         target = _object(generator.lower(), _GENERATION.pattern, _GENERATION.pattern)
         if not target and (
@@ -307,7 +309,7 @@ def script_error_paths(
                 sha256(request.entry.encode()).digest() in site.probe_entries
                 and request.field == site.field
                 and request.operation <= site.operation
-                and request.receiver <= site.receiver
+                and request.receiver in site.receivers
             ):
                 choices.add(site.paths[::-1] if request.reverse else site.paths)
             continue
@@ -479,9 +481,7 @@ def _function(functions: dict[str, Node], row: _Declaration) -> Node | None:
 
 
 def _unshadowed(fn: Node, local: str) -> bool:
-    pending = [fn]
-    while pending:
-        node = pending.pop()
+    for node in _walk(fn):
         if node.type in (
             "required_parameter",
             "optional_parameter",
@@ -502,23 +502,30 @@ def _unshadowed(fn: Node, local: str) -> bool:
                 return False
         if node.type == "assignment_expression" and _field(node, "left").split(".")[0] == local:
             return False
-        pending.extend(node.named_children)
     return True
 
 
-def _guards(fn: Node, local: str) -> Iterator[Node]:
+def _guards(fn: Node, local: str) -> Iterator[tuple[Node, Node]]:
     """Consider direct checks and inline iteration, never a nested declaration."""
     if not _unshadowed(fn, local):
         return
-    statements = _steps(fn)
-    for step in statements:
-        if step.type == "if_statement":
-            yield step
-        elif step.type == "expression_statement" and (call := _one(step)):
-            if call.type == "call_expression" and _field(call, "function").endswith(".forEach"):
-                args = _args(call)
-                if args and args[0].type == "arrow_function":
-                    statements.extend(_children(args[0].child_by_field_name("body")))
+    pending = [fn]
+    while pending:
+        block = pending.pop()
+        for step in _steps(block):
+            if step.type in ("return_statement", "throw_statement"):
+                break
+            if step.type == "if_statement":
+                yield step, block
+            elif (
+                step.type == "expression_statement"
+                and (call := _one(step))
+                and call.type == "call_expression"
+                and _field(call, "function").endswith(".forEach")
+                and (args := _args(call))
+                and args[0].type == "arrow_function"
+            ):
+                pending.append(args[0])
 
 
 def _condition(guard: Node) -> tuple[str, Node] | None:
@@ -804,16 +811,83 @@ def _field_call(value: Node, callee: str) -> Iterator[str]:
                 yield _field(pair, "key")
 
 
+def _writes(node: Node) -> bool:
+    return node.type in {
+        "assignment_expression",
+        "augmented_assignment_expression",
+        "update_expression",
+    } or (node.type == "unary_expression" and _field(node, "operator") == "delete")
+
+
+def _copies_entries(loop: Node, source: str, keys: str, target: str) -> bool:
+    """Follow the loop index through the key array to a same-key assignment."""
+    init = loop.child_by_field_name("initializer")
+    body = _steps(loop)
+    if not init or len(body) < 2:
+        return False
+    index, start = _binding(init)
+    key, item = _binding(body[0])
+    if (
+        not index
+        or not key
+        or len({index, key, source, keys, target}) != 5
+        or start != "0"
+        or _compact(loop.child_by_field_name("condition")) != f"{index}<{keys}.length"
+        or _compact(loop.child_by_field_name("increment")) not in (f"{index}++", f"++{index}")
+        or item != f"{keys}[{index}]"
+    ):
+        return False
+    # An earlier diagnostic may read the item but must not change the copy or skip it.
+    stops = {"break_statement", "continue_statement", "return_statement", "throw_statement"}
+    if any(_writes(n) or n.type in stops for step in body[1:-1] for n in _walk(step)):
+        return False
+    copy = body[-1]
+    if copy.type == "if_statement":
+        condition = _field(copy, "condition").replace('"', "'")
+        if (
+            copy.child_by_field_name("alternative")
+            or condition.split() != ["(typeof", f"{source}[{key}]", "===", "'function')"]
+            or not (assignment := _statement(copy.child_by_field_name("consequence")))
+        ):
+            return False
+        copy = assignment
+    return _expr(copy) == f"{target}[{key}]={source}[{key}]"
+
+
+def _forwarded(steps: list[Node], source: str, target: str) -> bool:
+    """Accept the original collection or a local map populated from that collection."""
+    if not source:
+        return False
+    if source == target:
+        return _untouched(steps, {source})
+    keys = ""
+    allocated = copied = False
+    for step in steps:
+        if step.type == "lexical_declaration" and step.children[0].type == "const":
+            name, value = _binding(step)
+            if value == f"Object.keys({source})" and name.isidentifier() and not keys:
+                keys = name
+                continue
+            if name == target and value == "{}" and not allocated:
+                allocated = True
+                continue
+            if copied and value == f"Object.keys({target})":
+                continue
+        if allocated and keys and not copied and step.type == "for_statement":
+            if _copies_entries(step, source, keys, target):
+                copied = True
+                continue
+        if not _untouched([step], {source, keys, target}):
+            return False
+    return copied
+
+
 def _invokes(fn: Node, name: str) -> bool:
     """An exported entry can delegate the check to a local function."""
-    available = {_parameter(fn)}
-    for step in _steps(fn):
+    steps = _steps(fn)
+    for i, step in enumerate(steps):
         if step.type == "throw_statement":
             break
-        if step.type == "lexical_declaration" and (decl := _one(step)):
-            if decl.child_by_field_name("value"):
-                available.add(_field(decl, "name"))
-            continue
         if step.type == "try_statement":
             body = _steps(step)
             if len(body) != 1:
@@ -826,7 +900,7 @@ def _invokes(fn: Node, name: str) -> bool:
             and _field(call, "function") == name
             and (argument := _one(call.child_by_field_name("arguments")))
             and argument.type == "identifier"
-            and _text(argument) in available
+            and _forwarded(steps[:i], _parameter(fn), _text(argument))
         ):
             return _unshadowed(fn, name)
         if step.type == "return_statement":
@@ -837,26 +911,65 @@ def _invokes(fn: Node, name: str) -> bool:
 def _entries(
     catalog: FileCatalog, root: Node, callers: dict[str, Node], guard: _Declaration
 ) -> _Words:
+    prefix = guard.path[:-3].replace("/", ".") + "::"
+    if guard.qualified != prefix + guard.name or any(
+        _writes(n) for n in _walk(callers[guard.name])
+    ):
+        return frozenset()
     return frozenset(
         sha256(name.encode()).digest()
         for name, fn in callers.items()
         if len(rows := catalog._owners.get(name, ())) == 1
         and rows[0].kind == "function"
         and rows[0].path == guard.path
-        and rows[0].qualified == guard.path[:-3].replace("/", ".") + "::" + name
+        and rows[0].qualified == prefix + name
         and _function(callers, rows[0]) == fn
         and (name == guard.name or _invokes(fn, guard.name))
         and _export(root, name)
     )
 
 
-def _receiver(value: Node, message: str, terms: _Terms) -> _Words:
-    """A diagnostic can qualify the checked function with a more specific noun."""
+def _receivers(
+    caller: Node,
+    block: Node,
+    value: Node,
+    message: str,
+    inserts: list[Node],
+    terms: _Terms,
+) -> tuple[tuple[bytes, ...], ...]:
+    """Keep a qualified receiver intact. Only a keyed lookup can name an item of its own."""
     name = _field(value, "function")
-    subject = re.match(r"(?:the |an? )?([a-z]+(?: [a-z]+){0,2}?) (?:for|returned)\b", message, re.I)
-    if subject and subject[1].split()[-1].lower() == name.lower():
-        return frozenset(terms(subject[1]))
-    return frozenset(terms(name))
+    source, key = _parameter(caller), _parameter(block)
+    if not name.isidentifier() or not source:
+        return ()
+    keyed = False
+    if caller != block:
+        args = block.parent
+        if not args or not (iteration := args.parent):
+            return ()
+        callee = _compact(iteration.child_by_field_name("function"))
+        if callee == f"Object.keys({source}).forEach":
+            body = _steps(block)
+            if not key or not body or _binding(body[0]) != (name, f"{source}[{key}]"):
+                return ()
+            keyed = True
+        elif callee != f"{source}.forEach":
+            return ()
+    if not keyed and name != key:
+        return ()
+    names = [tuple(terms(name))]
+    subject = re.match(
+        r"""(?:the |an? )?([a-z]+(?: [a-z]+){0,2}?) (for key ["']? ["']? )?returned\b""",
+        message,
+        re.I,
+    )
+    if not subject or subject[1].split()[-1].lower() != name.lower():
+        return tuple(names)
+    label = tuple(terms(subject[1]))
+    names.append(label)
+    if keyed and subject[2] and len(label) == 2 and inserts and _text(inserts[0]) == key:
+        names.append(label[:1])
+    return tuple(names)
 
 
 def _sites(
@@ -892,7 +1005,7 @@ def _sites(
     )
     operation = frozenset(terms(b.name))
     entries = _entries(catalog, root, callers, a) if fresh else frozenset()
-    for guard in _guards(caller, local):
+    for guard, block in _guards(caller, local):
         if not (check := _condition(guard)) or not (message := _message(guard)):
             continue
         rejected, value = check
@@ -943,7 +1056,7 @@ def _sites(
                     operation,
                     key,
                     probe_entries=entries,
-                    receiver=_receiver(value, text, terms),
+                    receivers=_receivers(caller, block, value, text, inserts, terms),
                 )
 
 

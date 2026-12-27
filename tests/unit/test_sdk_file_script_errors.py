@@ -47,6 +47,28 @@ _RECEIPT = (
     "Using routeParcels, every scanner gets a fresh ticket key. "
     "Which helper creates these keys and where is the scanner's response validated?"
 )
+_FILTER = """  const names = Object.keys(scanners)
+  const chosen: Record<string, Scanner> = {}
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i]
+    if (typeof scanners[name] === 'function') {
+      chosen[name] = scanners[name]
+    }
+  }
+"""
+_KEYED = (
+    _ROUTE.replace("scanners: Scanner[]", "scanners: Record<string, Scanner>")
+    .replace(
+        "scanners.forEach(scanner => {",
+        "Object.keys(scanners).forEach(name => {\n    const scanner = scanners[name]",
+    )
+    .replace(
+        "'Parcel scanner returned undefined'",
+        '`The station scanner for key "${name}" returned undefined`',
+    )
+    .replace("  try {", _FILTER + "  try {")
+    .replace("    scanParcel(scanners)", "    scanParcel(chosen)")
+)
 _READ = """import { classify as label } from './lib/token'
 export function readParcel(parcel: unknown) {
   if (typeof parcel !== 'object' || parcel === null) {
@@ -79,6 +101,8 @@ def _catalog(sources: dict[str, str], *, linked: bool = True, offset: int = 0) -
             name = "classify"
             start, end = 2, text.count("\n")
         declarations = [(name, start, end)]
+        if "const diagnostics =" in text:
+            declarations = [("diagnostics::scanParcel", start, end - 1), ("scanParcel", end, end)]
         if "export function routeParcels" in text:
             declarations.append(("routeParcels", end + 1, text.count("\n")))
         files.append(
@@ -175,6 +199,97 @@ def test_the_named_entry_can_check_the_result_directly_or_return_the_check():
     _check((exported, _TOKEN), _RECEIPT.replace("routeParcels", "scanParcel"), _PATHS[::-1])
     delegated = _ROUTE.replace("    scanParcel(", "    return scanParcel(")
     _check((delegated, _TOKEN), _RECEIPT, _PATHS[::-1])
+
+
+def test_a_qualifier_cannot_replace_the_receiver_in_either_role():
+    _check((_ROUTE, _TOKEN), _RECEIPT.replace("scanner", "parcel"))
+    report = _RECEIPT.replace("every scanner", "every parcel scanner")
+    _check((_ROUTE, _TOKEN), report.replace("scanner's", "parcel's"))
+    _check((_ROUTE, _TOKEN), report.replace("parcel scanner", "scanner parcel"))
+    _check((_ROUTE, _TOKEN), report, _PATHS[::-1])
+
+
+@pytest.mark.parametrize("exit_step", ["return;", "throw new Error('done');"])
+@pytest.mark.parametrize("target", ["scanners.forEach", "if (typeof scanner"])
+def test_a_guard_after_an_exit_is_unreachable(exit_step, target):
+    caller = _ROUTE.replace(target, f"{exit_step} {target}")
+    _check((caller, _TOKEN), _RECEIPT)
+    _check((caller, _TOKEN), _GENERATE)
+
+
+def test_a_return_exits_only_the_block_that_contains_it():
+    earlier = "  scanners.forEach(scanner => { return })\n"
+    caller = _ROUTE.replace("  scanners.forEach", earlier + "  scanners.forEach")
+    _check((caller, _TOKEN), _RECEIPT, _PATHS[::-1])
+    caller = _ROUTE.replace("  })\n}", "  })\n  return\n}")
+    _check((caller, _TOKEN), _RECEIPT, _PATHS[::-1])
+
+
+def test_a_delegate_cannot_substitute_a_different_collection():
+    other = _ROUTE.replace("  try {", "  const empty: Scanner[] = []; try {")
+    _check((other.replace("    scanParcel(scanners)", "    scanParcel(empty)"), _TOKEN), _RECEIPT)
+    changed = _ROUTE.replace("  try {", "  scanners = []; try {")
+    _check((changed, _TOKEN), _RECEIPT)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("scanners.forEach", "scanners = []; scanners.forEach"),
+        ("scanners.forEach", "[].forEach"),
+        ("scanner => {", "scanner => { scanner = other;"),
+        ("scanner => {", "ignored => {"),
+    ],
+)
+def test_the_guard_must_check_the_supplied_callback(before, after):
+    _check((_ROUTE.replace(before, after), _TOKEN), _RECEIPT)
+
+
+def test_a_keyed_collection_can_forward_its_entries_to_the_check():
+    _check((_KEYED, _TOKEN), _RECEIPT, _PATHS[::-1])
+    item = _RECEIPT.replace("scanner", "station")
+    _check((_KEYED, _TOKEN), item, _PATHS[::-1])
+    _check((_KEYED.replace("${name}", "${other}"), _TOKEN), item)
+    _check(
+        (
+            _KEYED.replace("const scanner = scanners[name]", "const scanner = scanners[other]"),
+            _TOKEN,
+        ),
+        item,
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("Object.keys(scanners)\n", "Object.keys(others)\n"),
+        ("Object.keys(scanners).forEach", "Object.keys(others).forEach"),
+        ("const scanner = scanners[name]", "const scanner = scanners[other]"),
+        ("chosen[name] = scanners[name]", "chosen[name] = others[name]"),
+        ("chosen[name] = scanners[name]", "chosen[name] = scanners[other]"),
+        ("chosen[name] = scanners[name]", "// chosen[name] = scanners[name]"),
+        ("if (typeof scanners[name] === 'function')", "if (false)"),
+        ("i < names.length", "i > names.length"),
+        ("const name = names[i]", "return; const name = names[i]"),
+        ("  try {", "  delete chosen[name]; try {"),
+    ],
+)
+def test_the_forwarded_values_must_come_from_the_entry_argument(before, after):
+    caller = _KEYED.replace(before, after)
+    assert caller != _KEYED
+    _check((caller, _TOKEN), _RECEIPT)
+
+
+def test_a_same_named_member_is_not_the_called_guard():
+    caller = _ROUTE.replace(
+        "function scanParcel(scanners: Scanner[]) {",
+        "const diagnostics = { scanParcel: (scanners: Scanner[]) => {",
+    ).replace(
+        "\n}\nexport function",
+        "\n} }\nfunction scanParcel(scanners: Scanner[]) { log(scanners) }\nexport function",
+    )
+    _check((caller, _TOKEN), _RECEIPT)
+    _check((caller, _TOKEN), _GENERATE, _PATHS[::-1])
 
 
 def test_an_unfamiliar_input_needs_evidence_from_the_factory():
