@@ -79128,6 +79128,17 @@ pub struct KnowledgeSourceMailbox {
     pub owner: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputExternalSendersEffective {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "omit_bodies")]
+    OmitBodies,
+    #[serde(rename = "exclude")]
+    Exclude,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceInspectOutputKnowledgeSourceRateBudget {
@@ -80335,7 +80346,7 @@ pub struct KnowledgeSourceInspectOutput {
     #[serde(default = "default_knowledge_source_inspect_output_mail_terms_line")]
     pub mail_terms_line: Option<String>,
     #[serde(default = "default_knowledge_source_inspect_output_external_senders_effective")]
-    pub external_senders_effective: Option<String>,
+    pub external_senders_effective: Option<KnowledgeSourceInspectOutputExternalSendersEffective>,
     #[serde(default = "default_knowledge_source_inspect_output_rate_budget")]
     pub rate_budget: Option<KnowledgeSourceInspectOutputKnowledgeSourceRateBudget>,
     #[serde(default = "default_knowledge_source_inspect_output_rate")]
@@ -80517,6 +80528,17 @@ pub enum KnowledgeSourceEntryParticipants {
     Available,
     #[serde(rename = "unavailable")]
     Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceEntryExternalSendersEffective {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "omit_bodies")]
+    OmitBodies,
+    #[serde(rename = "exclude")]
+    Exclude,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80732,7 +80754,7 @@ pub struct KnowledgeSourceEntry {
     #[serde(default = "default_knowledge_source_entry_mail_terms_line")]
     pub mail_terms_line: Option<String>,
     #[serde(default = "default_knowledge_source_entry_external_senders_effective")]
-    pub external_senders_effective: Option<String>,
+    pub external_senders_effective: Option<KnowledgeSourceEntryExternalSendersEffective>,
     #[serde(default = "default_knowledge_source_entry_rate")]
     pub rate: Option<KnowledgeSourceRate>,
     #[serde(default = "default_knowledge_source_entry_progress")]
@@ -88472,6 +88494,17 @@ impl WorkerApproveInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignOutputExternalSendersEffective {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "omit_bodies")]
+    OmitBodies,
+    #[serde(rename = "exclude")]
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSourceWorkerAssignOutputSwitch {
     #[serde(rename = "")]
     Empty,
@@ -88497,7 +88530,8 @@ pub struct KnowledgeSourceWorkerAssignOutput {
     #[serde(default = "default_knowledge_source_worker_assign_output_mail_terms_line")]
     pub mail_terms_line: Option<String>,
     #[serde(default = "default_knowledge_source_worker_assign_output_external_senders_effective")]
-    pub external_senders_effective: Option<String>,
+    pub external_senders_effective:
+        Option<KnowledgeSourceWorkerAssignOutputExternalSendersEffective>,
     #[serde(default = "default_knowledge_source_worker_assign_output_switch")]
     pub switch: KnowledgeSourceWorkerAssignOutputSwitch,
     #[serde(default = "default_knowledge_source_worker_assign_output_contract")]
@@ -89033,6 +89067,17 @@ pub enum KnowledgeSourceWorkerAssignPreviewOutputSwitch {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignPreviewOutputExternalSendersEffective {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "omit_bodies")]
+    OmitBodies,
+    #[serde(rename = "exclude")]
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum WorkerSpecSummaryTransport {
     #[serde(rename = "http")]
     Http,
@@ -89099,7 +89144,8 @@ pub struct KnowledgeSourceWorkerAssignPreviewOutput {
     #[serde(
         default = "default_knowledge_source_worker_assign_preview_output_external_senders_effective"
     )]
-    pub external_senders_effective: Option<String>,
+    pub external_senders_effective:
+        Option<KnowledgeSourceWorkerAssignPreviewOutputExternalSendersEffective>,
     #[serde(default = "default_knowledge_source_worker_assign_preview_output_preview_sha256")]
     pub preview_sha256: String,
     #[serde(default = "default_knowledge_source_worker_assign_preview_output_spec")]
@@ -177991,7 +178037,8 @@ fn default_knowledge_source_inspect_output_mailboxes() -> Option<Vec<KnowledgeSo
 fn default_knowledge_source_inspect_output_mail_terms_line() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_inspect_output_external_senders_effective() -> Option<String> {
+fn default_knowledge_source_inspect_output_external_senders_effective(
+) -> Option<KnowledgeSourceInspectOutputExternalSendersEffective> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_knowledge_source_rate_budget_declared_rps() -> Option<f64>
@@ -178611,7 +178658,8 @@ fn default_knowledge_source_entry_mailboxes() -> Option<Vec<KnowledgeSourceMailb
 fn default_knowledge_source_entry_mail_terms_line() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_entry_external_senders_effective() -> Option<String> {
+fn default_knowledge_source_entry_external_senders_effective(
+) -> Option<KnowledgeSourceEntryExternalSendersEffective> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_rate() -> Option<KnowledgeSourceRate> {
@@ -179582,7 +179630,8 @@ fn default_knowledge_source_worker_assign_output_mailboxes() -> Option<Vec<Knowl
 fn default_knowledge_source_worker_assign_output_mail_terms_line() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_worker_assign_output_external_senders_effective() -> Option<String> {
+fn default_knowledge_source_worker_assign_output_external_senders_effective(
+) -> Option<KnowledgeSourceWorkerAssignOutputExternalSendersEffective> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_output_switch() -> KnowledgeSourceWorkerAssignOutputSwitch
@@ -179626,7 +179675,7 @@ fn default_knowledge_source_worker_assign_preview_output_mail_terms_line() -> Op
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_external_senders_effective(
-) -> Option<String> {
+) -> Option<KnowledgeSourceWorkerAssignPreviewOutputExternalSendersEffective> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_preview_sha256() -> String {

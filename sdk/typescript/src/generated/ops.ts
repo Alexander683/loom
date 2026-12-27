@@ -15537,7 +15537,7 @@ export interface KnowledgeSourceInspectOutput {
   /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it; client */
   mail_terms_line?: string | null;
   /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outs */
-  external_senders_effective?: string | null;
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
   /** The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin  */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
@@ -15699,7 +15699,7 @@ export interface KnowledgeSourceEntry {
   /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it; client */
   mail_terms_line?: string | null;
   /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outs */
-  external_senders_effective?: string | null;
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
@@ -17504,7 +17504,7 @@ export interface KnowledgeSourceWorkerAssignInput {
   automated_senders?: "include" | "exclude" | null;
   /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). Taken only once every live process reads t */
   attachment_names?: "on" | "off" | null;
-  /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
+  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, or a new mail source sent `access: namespace`. The preview_sha256 of kn */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
   modes?: Record<string, RungChoice | null> | null;
@@ -17528,7 +17528,7 @@ export interface KnowledgeSourceWorkerAssignOutput {
   /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it; client */
   mail_terms_line?: string | null;
   /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outs */
-  external_senders_effective?: string | null;
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
   /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the p */
   switch?: "" | "narrow" | "widen";
   /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
@@ -17592,7 +17592,7 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   automated_senders?: "include" | "exclude" | null;
   /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). Taken only once every live process reads t */
   attachment_names?: "on" | "off" | null;
-  /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
+  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, or a new mail source sent `access: namespace`. The preview_sha256 of kn */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
   modes?: Record<string, RungChoice | null> | null;
@@ -17644,15 +17644,15 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   copies?: number;
   /** With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. */
   access_stale?: number;
-  /** With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. Readers by another path (a group's members, a gr */
+  /** With a widening (a switch to namespace, or a new mail source sent `access: namespace`): the live grants made on the namespace itself, whose holders then read th */
   readers?: number;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
   /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it; client */
   mail_terms_line?: string | null;
   /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outs */
-  external_senders_effective?: string | null;
-  /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and the */
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
+  /** With a widening (a switch to namespace, or a new mail source sent `access: namespace`): send it with knowledge.source.worker_assign to confirm the call; '' othe */
   preview_sha256?: string;
   /** What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. Null when no source here h */
   spec?: WorkerSpecSummary | null;

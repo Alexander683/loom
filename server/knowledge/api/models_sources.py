@@ -3247,7 +3247,7 @@ class KnowledgeSourceEntry(BaseModel):
     mail_terms_line: str | None = Field(
         default=None, description=_MAIL_TERMS_LINE + " To a namespace admin; absent otherwise."
     )
-    external_senders_effective: str | None = Field(
+    external_senders_effective: ExternalSenders | None = Field(
         default=None,
         description=_EXTERNAL_EFFECTIVE + " To a namespace admin; absent otherwise.",
     )
@@ -4849,7 +4849,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     mail_terms_line: str | None = Field(
         default=None, description=_MAIL_TERMS_LINE + " To a namespace admin; absent otherwise."
     )
-    external_senders_effective: str | None = Field(
+    external_senders_effective: ExternalSenders | None = Field(
         default=None,
         description=_EXTERNAL_EFFECTIVE + " To a namespace admin; absent otherwise.",
     )
@@ -5304,8 +5304,10 @@ class WorkerAssignFields(BaseModel):
         None,
         description="`namespace`: every reader of the namespace reads the copies. "
         "`mirrored`: each copy is read only by the readers its upload's access list admits, "
-        "through the namespace's mirror. Left out: `namespace` for a new source, and a held "
-        "source keeps its own access and its permission_lag_bound_s.",
+        "through the namespace's mirror. Left out: `mirrored` for a new mail source "
+        "(`shape: email_thread`), `namespace` for any other new source, and a held source "
+        "keeps its own access and its permission_lag_bound_s. A new mail source sent "
+        "`namespace` needs `preview_sha256`.",
     )
     permission_lag_bound_s: int | None = Field(
         None,
@@ -5371,10 +5373,12 @@ class WorkerAssignFields(BaseModel):
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
-        description="Required when the call widens who reads the copies (mirrored to "
-        "namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the "
-        "switch, which holds while the source's version, the access and the live grants made "
-        "on the namespace itself are unchanged. Ignored by the preview and by any other call.",
+        description="Required when the call widens who reads the copies: a switch from "
+        "mirrored to namespace, or a new mail source sent `access: namespace`. The "
+        "preview_sha256 of knowledge.source.worker_assign_preview for the same call, which "
+        "holds while the source's version (of a held source), the access and the live grants "
+        "made on the namespace itself are unchanged. Ignored by the preview and by any other "
+        "call.",
     )
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
@@ -5393,7 +5397,11 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, Audienc
     the namespace reads its copies, or with `access: mirrored` into the namespace's
     mirror, where each copy is read by the readers its upload's access list admits; a
     mirrored assignment answers 503 OVERLOADED `rollout_incomplete` until every live
-    process stores access lists. Another `access` switches a held source: its copies at
+    process stores access lists. A new mail source (`shape: email_thread`) sent no
+    `access` is mirrored, each thread read by its mailbox's delegates or members
+    (BAD_CONFIG `mirrored_sources_off` where mirrored sources are off); one sent
+    `access: namespace` widens that, so it needs the `preview_sha256` of its preview as
+    a switch to `namespace` does. Another `access` switches a held source: its copies at
     the previous home are retired and its next turn, once they are gone, sends every
     document again to the new one. A switch to `mirrored` applies at once; a switch to
     `namespace` widens who reads the copies, so it needs the `preview_sha256` of
@@ -5444,12 +5452,12 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     mail_terms_line: str | None = Field(
         None,
         exclude_if=lambda value: value is None,
-        description=_MAIL_TERMS_LINE + " Left out for any other source.",
+        description=_MAIL_TERMS_LINE + " Of a call that sends a mail field; left out otherwise.",
     )
-    external_senders_effective: str | None = Field(
+    external_senders_effective: ExternalSenders | None = Field(
         None,
         exclude_if=lambda value: value is None,
-        description=_EXTERNAL_EFFECTIVE + " Left out for any other source.",
+        description=_EXTERNAL_EFFECTIVE + " Of a call that sends a mail field; left out otherwise.",
     )
     switch: AccessSwitch = Field(
         "",
@@ -5521,7 +5529,8 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
     )
     readers: int = Field(
         0,
-        description="With a widening: the live grants made on the namespace itself, whose "
+        description="With a widening (a switch to namespace, or a new mail source sent "
+        "`access: namespace`): the live grants made on the namespace itself, whose "
         "holders then read the copies; 0 otherwise. Readers by another path (a group's "
         "members, a grant on a collection the namespace sits under, a service account that "
         "inherits its creator's grants, a token's own claims) are not counted.",
@@ -5535,20 +5544,21 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
     mail_terms_line: str | None = Field(
         None,
         exclude_if=lambda value: value is None,
-        description=_MAIL_TERMS_LINE + " Under the terms the call sends, or else the card's; "
-        "left out for any other source.",
+        description=_MAIL_TERMS_LINE + " Of a call that sends a mail field, under the terms "
+        "the call sends, or else the card's; left out otherwise.",
     )
-    external_senders_effective: str | None = Field(
+    external_senders_effective: ExternalSenders | None = Field(
         None,
         exclude_if=lambda value: value is None,
-        description=_EXTERNAL_EFFECTIVE + " Left out for any other source.",
+        description=_EXTERNAL_EFFECTIVE + " Of a call that sends a mail field; left out otherwise.",
     )
     preview_sha256: str = Field(
         "",
-        description="With a widening: send it with knowledge.source.worker_assign to confirm "
-        "the switch; '' otherwise. It covers the source, its version, the access it takes "
-        "and the live grants made on the namespace itself (those `readers` counts), never "
-        "the counts.",
+        description="With a widening (a switch to namespace, or a new mail source sent "
+        "`access: namespace`): send it with knowledge.source.worker_assign to confirm the "
+        "call; '' otherwise. It covers the source (its id and version once held), the access "
+        "it takes and the live grants made on the namespace itself (those `readers` counts), "
+        "never the counts.",
     )
     spec: WorkerSpecSummary | None = Field(
         None,
