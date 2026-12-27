@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
 from loom.file_behaviors import Behavior, BranchIndex, behavior_paths, behavior_request, branches
+from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
 from loom.file_defaults import Interface, default_paths, default_request, read_interfaces
 from loom.file_delegation import Evidence, delegated_error, error_operations
@@ -659,6 +660,11 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_diagnose(catalog, query)
         or can_check_integer(catalog, query)
         or can_omit(catalog, query)
+        or (
+            all(p.endswith(".py") for p in paths)
+            and binding_request(catalog, query) is not None
+            and bool(_locations(query, paths[:2]))
+        )
         or (all(p.endswith(".py") for p in paths) and can_pair(catalog, query, _terms))
     )
 
@@ -934,6 +940,7 @@ def source_catalog(
         _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo)),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
+        _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
@@ -1159,6 +1166,7 @@ class SourceCatalog:
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _lookups: Mapping[Link, bool] = field(repr=False)
+    _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
     _bounds: Mapping[bytes, str] = field(repr=False)
@@ -1559,6 +1567,8 @@ class SourceCatalog:
             site, operands = order
             if site in self._orders and self._orders[site].issuperset(_order_keys(operands)):
                 return _locations(query, (site.path,))
+        if self._bindings and (pairing := binding_paths(self.catalog, query, self._bindings)):
+            return pairing
         if self._validators:
             paths = validation_paths(self.catalog, query, self._validators)
         else:
