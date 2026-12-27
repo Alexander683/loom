@@ -229,27 +229,48 @@ def _needs_context(query: str) -> bool:
     return _separate_request(query) or bool(_CONDITION.search(query))
 
 
-_LOCATE = re.compile(r"(?<![.\w:])(?:find|locate|identify|show|list|point to)\s+", re.I)
+_LOCATE = re.compile(
+    r"(?:^|,\s+)(?:please\s+)?(?:find|locate|identify|show|list|point to)\s+", re.I
+)
 _SECOND_ROLE = re.compile(
     r"\band\s+(?:the|an?|its)\s+(?:[a-z_-]+\s+){0,3}"
     r"(?:helper|method|function|class|constructor|manager|handler|caller|callback|definition"
     r"|implementation|check|guard|logic|code|loop|branch)\s+(?:that|which|[a-z]+ing)\b",
     re.I | re.ASCII,
 )
+_JOINED_INPUTS = re.compile(
+    r"\b(?:that|which|when|if|while|unless|taking|accepting|receiving)\b[^,]*\bboth\s+", re.I
+)
 
 
 def _partial_match(query: str, row: Mapping[str, Any]) -> bool:
     """A report can name the input without identifying the requested operation."""
     parts = sentences(query)
-    if parts:
-        action = parts[-1].action
-        # "Find the reader and the helper that closes it" needs evidence for both.
-        if (command := _LOCATE.search(action)) and _SECOND_ROLE.search(action, command.end()):
+    for part in parts:
+        action = part.action
+        # A method can take both a value and a callback. These are its inputs.
+        if (
+            (command := _LOCATE.search(action))
+            and (second := _SECOND_ROLE.search(action, command.end()))
+            and not _JOINED_INPUTS.search(action, command.end(), second.start())
+        ):
             return True
-    if row["symbol"] or not (request := location_request(query)) or not request.report:
+    if row["symbol"]:
+        return False
+    if len(parts) > 1 and (
+        _QUESTION_START.match(parts[-1].action) or _COMMAND.match(parts[-1].action)
+    ):
+        report = " ".join(p.text for p in parts[:-1])
+        action = parts[-1].action
+    elif (request := location_request(query)) and request.report:
+        report, action = request
+    else:
+        return False
+    # A possessive can point back to the object named in the report.
+    if re.search(r"\b(?:its|their)\b", action, re.I):
         return False
     stem = PurePosixPath(row["path"]).stem.strip("_").lower()
-    return _mentions_stem(request.report, stem) and not _mentions_stem(request.action, stem)
+    return _mentions_stem(report, stem) and not _mentions_stem(action, stem)
 
 
 def _supports_question(query: str, rows: list[Any], path: str) -> bool:

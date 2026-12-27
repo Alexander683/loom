@@ -1647,9 +1647,12 @@ async def test_an_excluded_owner_is_not_a_second_target(clause: str) -> None:
         "Locate the writer method that submits jobs and the helper that releases the buffer.",
         "After a timeout, find the writer code scheduling work and the loop draining the queue.",
         "Show me the writer and its retry logic which reopens the stream.",
+        "Find the writer and the helper that closes it. This happens after a timeout.",
     ],
 )
 async def test_one_filename_cannot_locate_a_second_requested_operation(query: str) -> None:
+    from loom.file_selection import tool_files
+
     page = _python_preview(
         ("lib/writer.py", "lib.writer::submit", "def submit(job):"),
         ("lib/jobs.py", "lib.jobs::run", "def run(job):"),
@@ -1657,12 +1660,44 @@ async def test_one_filename_cannot_locate_a_second_requested_operation(query: st
     result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
     assert result.preview is page
     assert not result.shortlist
+    assert tool_files(query, "code-lib", page) == (None, ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does the writer find the job and the callback that processes it?",
+        "Find the writer function that takes both a job and a callback that handles completion.",
+        "Find the writer code that can submit work when both the queue and the callback that drains it are ready.",
+    ],
+)
+async def test_finding_two_inputs_can_be_the_action_of_one_method(query: str) -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(
+        (
+            "lib/writer.py",
+            "lib.writer::submit",
+            "def submit(job, callback):\n    if queue.ready and callback.registered: dispatch(job)",
+        ),
+        ("lib/other.py", "lib.other::submit", "def submit(job):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ("lib/writer.py",)
+    assert tool_files(query, "code-lib", page) == (None, result.shortlist)
 
 
 @pytest.mark.parametrize(
     ("query", "chosen"),
     [
         ("Two messages share a field. Where are duplicate keys detected?", ()),
+        (
+            "Several messages arrived. Show me the code that determines their order.",
+            ("lib/messages.py",),
+        ),
+        ("Two messages share a field. Find the helper that detects duplicate keys.", ()),
+        ("Two messages share a field. Which module checks for duplicate keys?", ()),
+        ("Given two messages, where are duplicate keys detected?", ()),
         (
             "Two messages share a field. Where does the messages module check keys?",
             ("lib/messages.py",),
