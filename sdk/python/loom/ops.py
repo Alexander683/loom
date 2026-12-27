@@ -17902,6 +17902,7 @@ class Turn(TypedDict, total=False):
     turn_id: Required[int]
     speaker: NotRequired[str]
     author_kind: NotRequired[Literal["", "person", "bot", "agent"]]
+    turn_kind: NotRequired[Literal["message", "event"]]
     offset_start_ms: NotRequired[Optional[int]]
     offset_end_ms: NotRequired[Optional[int]]
     recording_file: NotRequired[int]
@@ -28871,6 +28872,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     archived: NotRequired[Optional[Literal["keep", "retire"]]]
     private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     private_teams_attested: NotRequired[Optional[bool]]
+    issue_event_fields: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
