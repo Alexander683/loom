@@ -192,7 +192,7 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
                 await note_restricted_access(
                     auth, op="person.remove", org=org, namespace=ns, transport="op"
                 )
-                if await release_claim(org=org, namespace=ns, reason=_REASON, actor_subject=actor):
+                if await _release(org, ns, actor):
                     out.released.append(ns)
         finally:
             if own:
@@ -211,6 +211,28 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         left = [w for w in left if w.namespace not in own]
     out.memories_written_left = left
     return out
+
+
+async def _release(org: str, namespace: str, actor: str) -> bool:
+    """Release `namespace` (`release_claim`): whether it had a row. A failure answers 503
+    naming `/v1/admin/claim_release`: a release cut off after it rewrote the row has not
+    ended the tokens of the bots registered on the namespace, and no repeat of the removal
+    finds the namespace again, only a release of it."""
+    try:
+        released = await release_claim(
+            org=org, namespace=namespace, reason=_REASON, actor_subject=actor
+        )
+    except Exception as e:  # re-raised as 503 naming how to finish the release
+        # The dashboard shows this message as it is, so it names no wire field.
+        name = quoted_name(namespace)
+        raise BackendUnavailableError(
+            f"the release of {name} in org {quoted_name(org)} did not finish: send the "
+            f"removal again, and unless its answer names {name} among the namespaces it "
+            f"released, release {name} with /v1/admin/claim_release (the dashboard's Release "
+            "a namespace claim, on the Users page), or the tokens of its bots keep it until "
+            "they expire"
+        ) from e
+    return released is not None
 
 
 async def _revoke_up_to_now(

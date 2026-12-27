@@ -631,10 +631,14 @@ order:
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
-erasure read. A call that fails part-way is sent again and repeats each step harmlessly,
-until a release leaves the person holding nothing: a repeat then answers 404, and step 6
-ran already. A person's own namespace that is restricted and holds no grant of the caller's
-is refused with 403 before any step: the org admin grants itself access to it, then removes
+erasure read. A call that fails part-way is sent again and repeats each step harmlessly. A
+release that fails answers 503 naming the namespace. One cut off after it rewrote the row
+has not ended the tokens of the bots registered on the namespace, and a repeat no longer
+finds the namespace, or answers 404 once the person holds nothing. So send the removal
+again, and unless its answer lists the namespace in `released`, release it with
+`/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on the Users
+page). A person's own namespace that is restricted and holds no grant of the caller's is
+refused with 403 before any step: the org admin grants itself access to it, then removes
 the person.
 `dry_run: true` answers what the call would revoke and erase, with every count 0, and
 changes nothing; the dashboard lists those namespaces before it asks to confirm.

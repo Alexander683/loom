@@ -288,9 +288,10 @@ def test_the_last_revocation_ends_a_sign_in_before_the_release(steps, monkeypatc
 def test_a_release_that_fails_still_ends_a_sign_in_before_it(steps, monkeypatch) -> None:
     """A release of kim's account can fail after it rewrote the row, leaving her holding
     nothing, so a retry answers 404 before any revocation: the last revocation runs all the
-    same, after the release, and the release's 503 is what the call answers. Fails when it
-    runs only once every release finished: a sign-in after the first cutoff would keep a
-    365-day token."""
+    same, after the release, and the 503 names the account and the release that finishes
+    it. Fails when the last revocation runs only once every release finished, since a
+    sign-in after the first cutoff would keep a 365-day token, or when the 503 is the
+    release's own, whose retry a repeat of the removal never reaches."""
 
     async def release_claim(*, org: str, namespace: str, **_: Any) -> Any:
         steps.calls.append(("release", namespace))
@@ -299,8 +300,11 @@ def test_a_release_that_fails_still_ends_a_sign_in_before_it(steps, monkeypatch)
         return object()
 
     monkeypatch.setattr(person_remove, "release_claim", release_claim)
-    with pytest.raises(BackendUnavailableError, match="acme/kim"):
+    with pytest.raises(BackendUnavailableError) as e:
         _remove()
+    assert "release of 'kim' in org 'acme'" in e.value.message
+    assert "unless its answer names 'kim' among the namespaces it released" in e.value.message
+    assert "/v1/admin/claim_release" in e.value.message
     assert steps.changes()[-2:] == [("release", "kim"), ("revoke", tuple(_KIM), "human:boss")]
     assert steps.names().count("revoke") == 2
 

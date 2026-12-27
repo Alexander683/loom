@@ -994,7 +994,10 @@ that ties their other spellings, which a retry reads to find their other namespa
 tokens and sessions are revoked up to the current time, never outright, and again after the
 release, since the person's password and single sign-on link signed them in until then. The
 second revocation runs after a release that fails too: one that rewrote the account leaves
-the person holding nothing, and a retry answers 404 before it revokes anything.
+the person holding nothing, and a retry answers 404 before it revokes anything. Nor does a
+retry finish that release, which ends the tokens of the bots registered on the namespace,
+so its 503 names the namespace: unless the retry's answer lists it in `released`, the org
+admin releases it with `/v1/admin/claim_release`.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
