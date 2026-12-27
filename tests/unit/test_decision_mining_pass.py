@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.core import leases
-from server.core.errors import ModelCallRefused
+from server.core.errors import ModelCallRefused, OverloadedError
 from server.knowledge.app import decision_mining as dm
 from server.knowledge.domain import failures, mining
 from server.knowledge.domain import source_controls as controls_domain
@@ -198,6 +198,12 @@ class _World:
         self.leased: list[str] = []
         self.holding: set[str] = set()
         self.state_writes: list[str] = []
+        # Source id -> its registration as `current_native_source` reads it now (None once
+        # removed), else the one the pass read; whether the namespace's sources lease is
+        # busy, and how many times it was taken.
+        self.fresh: dict[str, KnowledgeSource | None] = {}
+        self.sources_busy = False
+        self.sources_leases = 0
         self.scans: list[dict[str, Any]] = []
         self.pages: list[tuple[str, str]] = []
         self.cost_rows: list[dict[str, Any]] = []
@@ -362,10 +368,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     @contextlib.asynccontextmanager
     async def sources_lease(org: str, ns: str, **_: Any) -> AsyncIterator[None]:
+        if w.sources_busy:
+            raise OverloadedError("another write of the namespace's sources held the lease")
+        w.sources_leases += 1
         yield
 
-    async def current(src: KnowledgeSource) -> KnowledgeSource:
-        return src
+    async def current(src: KnowledgeSource) -> KnowledgeSource | None:
+        return w.fresh.get(src.source_id, src)
 
     async def follow(org: str, ns: str, srcs: Any) -> dict[str, Any]:
         return {s.source_id: w.follow[s.source_id] for s in srcs if s.source_id in w.follow}
@@ -657,6 +666,15 @@ def _mined_ranges(world: _World) -> dict[str, Any]:
     return dict(json.loads(world.states["decks"]["detail"]).get("rolling_mined") or {})
 
 
+def _due_in(world: _World, seconds: float) -> str:
+    """The derivation time of a copy of the world's rolling source whose decisions come
+    due `seconds` from now."""
+    window = dm.rolling.rolling_of(world.sources[0])
+    assert window is not None
+    lead = window.expire_age - dm.rolling.DECISION_LEAD
+    return (datetime.now(UTC) + timedelta(seconds=seconds) - lead).isoformat()
+
+
 def test_a_rolling_source_s_copies_are_recorded_in_one_write_under_the_turn_lease_first(
     world: _World,
 ) -> None:
@@ -682,6 +700,7 @@ def test_a_rolling_source_s_copies_are_recorded_in_one_write_under_the_turn_leas
     assert sorted(world.uris_mined()) == ["u1", "u2"] and world.rolling_ok == [True, True]
     assert seen == [(True, False), (True, False)]
     assert TURN_LEASE in world.leased and world.state_writes == ["decks"]
+    assert world.sources_leases == 1
     revisions = {uri: world.docs[(NS, uri)]["revision"] for uri in ("u1", "u2")}
     assert _mined_ranges(world) == {
         uri: [[rev, rev, derived.isoformat()]] for uri, rev in revisions.items()
@@ -696,13 +715,14 @@ def test_a_rolling_copy_whose_decisions_would_come_due_at_once_waits_to_be_deriv
     """Fails when a copy whose decisions the sweep would stamp at once is mined (one
     derived 26 days ago, and one with no derivation time, counted from the clock's start),
     is settled for good, so that its copy derived again at the same revision is never
-    mined, or records a range."""
+    mined, records a range, or takes the namespace's sources lease with no range to add."""
     _rolling(world)
     _known(world)
     world.write("old", derived_at=(NOW - timedelta(days=26)).isoformat())
     world.write("legacy")
     result = world.run()
     assert world.mined == [] and result.waiting == 2 and _mined_ranges(world) == {}
+    assert world.sources_leases == 0 and world.state_writes == []
     for uri in ("old", "legacy"):
         row = world.table.of(uri)
         assert (row.state, row.reason, row.tries) == ("waiting", mining.ROLLING_WINDOW, 0)
@@ -714,18 +734,92 @@ def test_a_rolling_copy_whose_decisions_would_come_due_at_once_waits_to_be_deriv
     assert world.uris_mined() == ["old"] and list(_mined_ranges(world)) == ["old"]
 
 
-def test_a_rolling_source_whose_turn_lease_is_busy_is_left_to_a_later_pass(
+def test_a_rolling_copy_whose_decisions_come_due_before_the_pass_s_writes_end_waits(
     world: _World,
 ) -> None:
+    """Fails when a copy whose range would come due while the pass may still write its
+    decisions, after the turn lease is let go, is mined or recorded: a sweep in between
+    would read every edge before they are written and drop the range, and the decisions
+    would outlive the window. A copy due once the pass's writes have ended (its deadline
+    and the write margin past it) is mined."""
+    _rolling(world)
+    _known(world)
+    world.write("soon", derived_at=_due_in(world, 300))
+    world.write("later", derived_at=_due_in(world, 720))
+    result = world.run(deadline_s=600.0)
+    assert world.uris_mined() == ["later"] and result.waiting == 1
+    row = world.table.of("soon")
+    assert (row.state, row.reason, row.tries) == ("waiting", mining.ROLLING_WINDOW, 0)
+    assert list(_mined_ranges(world)) == ["later"]
+
+
+def test_a_rolling_copy_is_judged_by_the_window_its_source_holds_now(world: _World) -> None:
+    """Fails when the copies are judged by the registration the pass read at its start: a
+    window shortened since would let a copy whose decisions are due under it be mined,
+    and a source attested since would still record ranges."""
+    _rolling(world)
+    _known(world)
+    world.write("u1", derived_at=(NOW - timedelta(days=10)).isoformat())
+    world.fresh[DECKS] = dataclasses.replace(world.sources[0], kind_options={"rolling_days": 7})
+    result = world.run()
+    assert world.mined == [] and result.waiting == 1 and _mined_ranges(world) == {}
+    assert world.table.of("u1").reason == mining.ROLLING_WINDOW
+    # Attested since: not rolling, so the copy is mined with no range.
+    world.fresh[DECKS] = dataclasses.replace(world.sources[0], kind_options=ATTESTED)
+    row = world.table.of("u1")
+    world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
+    world.run()
+    assert world.uris_mined() == ["u1"] and _mined_ranges(world) == {}
+    assert world.sources_leases == 0 and world.state_writes == []
+
+
+@pytest.mark.parametrize("why", ["turn_lease_busy", "sources_lease_busy", "source_gone"])
+def test_a_rolling_source_that_cannot_record_its_ranges_is_left_to_a_later_pass(
+    world: _World, why: str
+) -> None:
+    """Fails when a rolling source's rows are mined, settled or its sync state written
+    while its turn lease or its namespace's sources lease is busy, or once the source is
+    gone: the rows stay pending for a later pass."""
     _rolling(world)
     _known(world)
     world.write("u1", derived_at=NOW.isoformat())
-    world.busy.add(TURN_LEASE)
+    if why == "turn_lease_busy":
+        world.busy.add(TURN_LEASE)
+    elif why == "sources_lease_busy":
+        world.sources_busy = True
+    else:
+        world.fresh[DECKS] = None
     world.run()
     assert world.mined == [] and world.table.of("u1").state == "pending"
+    assert world.state_writes == [] and _mined_ranges(world) == {}
     world.busy.clear()
+    world.sources_busy = False
+    world.fresh.clear()
     world.run()
     assert world.uris_mined() == ["u1"]
+
+
+def test_a_rolling_copy_purged_after_the_pass_chose_it_is_forgotten_with_no_try(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy the sweep purged between the pass's choice and the read under the
+    turn lease is mined from the head the pass read first, which counts a try for a
+    document that is gone, rather than forgotten."""
+    _rolling(world)
+    _known(world)
+    world.write("u1", derived_at=NOW.isoformat())
+    heads = dm.documents.mining_heads
+
+    async def purged_once_chosen(org: str, ns: str, uris: Any, *, searchable: bool = False) -> Any:
+        found = await heads(org, ns, uris, searchable=searchable)
+        if searchable:
+            world.docs.pop((NS, "u1"), None)
+        return found
+
+    monkeypatch.setattr(dm.documents, "mining_heads", purged_once_chosen)
+    result = world.run()
+    assert world.mined == [] and (result.forgotten, result.failed) == (1, 0)
+    assert (ORG, DECKS, NS, "u1") not in world.table.rows
 
 
 def test_a_source_that_is_not_rolling_takes_no_turn_lease_and_records_no_range(

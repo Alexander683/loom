@@ -14458,7 +14458,7 @@ export interface KnowledgeSourceAddOutput {
   transcription_unread?: boolean;
   /** The source's tier against this deployment's: unchecked, inherited, match or override. */
   tier_check?: TierCheckView | null;
-  /** The options the add took a default for: `mine_decisions` sent as null, with the switch stored (`served`) and the setting that chose it. */
+  /** The options the add took a default for: `mine_decisions` sent as null, with the switch stored (`served`) and the setting that chose it, or for a rolling source  */
   applied?: Applied[];
   /** What the source's documents are mined as (meeting, chat, email, issue or document), the origin its decision mining default follows; '' for a source whose docume */
   mining_origin?: string;

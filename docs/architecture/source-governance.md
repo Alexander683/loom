@@ -357,12 +357,17 @@ source's chosen copies, it takes the source's turn lease, reads the copies again
 records each one's revision and derivation time in `rolling_mined`, in one write under
 the namespace's sources lease, then lets the lease go: no sweep, which rewrites the
 ranges from its own read under that lease, drops one, and a sync turn or sweep holding it
-leaves the source's documents to a later pass. A turn that derives a copy again before it
-is mined leaves its decisions citing a revision no range holds, which the leg stamps at
-once, and a revision recorded and then not mined adds nothing to stamp. It mines a copy
-only while the decisions mined from it would come due later: a copy near its expire age,
-or one derived before the source began rolling, which counts from `rolling_since`, waits
-(`window`) until a turn derives it again or the sweep removes it. An address keeps at
+leaves the source's documents to a later pass. It judges the copies by the source's
+registration read again then, takes the sources lease only when there is a range to add,
+and mines a copy only when the range that holds its revision comes due after the pass's
+writes end, so every edge mined from it is written before the sweep reads the edges for
+that range and drops it: a copy whose decisions could come due sooner (one near its
+expire age, or one derived before the source began rolling, which counts from
+`rolling_since`) waits (`window`) until a turn derives it again or the sweep removes it.
+A turn that derives a copy again before it is mined leaves its decisions citing a
+revision no range holds, which the leg stamps at its next read of every edge, no later
+than the due time of the revision recorded before it, and a revision recorded and then
+not mined adds nothing to stamp. An address keeps at
 most four revision ranges: past that the two oldest merge at the earlier time, so a
 revision comes due early, never late. The leg stamps the markable edges of the
 extractor's decisions in the source's namespace that cite its documents with the privacy

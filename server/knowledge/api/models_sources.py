@@ -2409,8 +2409,8 @@ class KnowledgeSourceSync(BaseModel):
     # pending_notice or no_entry (a chat channel's members were not told that a model
     # reads it), over_cap, switched_off, switch_unread, no_model or held; or why documents
     # are queued: budget (the source's daily mining budget is spent) or paused (it is 0);
-    # or window (a rolling source's copy whose decisions would come due at once waits to be
-    # derived again). '' when none.
+    # or window (a rolling source's copy whose decisions could come due before the pass
+    # that would mine it ends waits to be derived again). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -3682,7 +3682,8 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     applied: list[Applied] = Field(
         default_factory=list,
         description="The options the add took a default for: `mine_decisions` sent as null, "
-        "with the switch stored (`served`) and the setting that chose it.",
+        "with the switch stored (`served`) and the setting that chose it, or for a rolling "
+        "source reason `rolling` with no setting.",
     )
     mining_origin: str = Field(
         default="",

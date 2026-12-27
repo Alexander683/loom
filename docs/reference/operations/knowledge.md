@@ -1894,7 +1894,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `transcription` | `KnowledgeSourceTranscription \| None` | A dry run's projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcribe: the hours a window transcribes, the daily quota and what the first sync or… |
 | `transcription_unread` | `bool` | On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget, the source's retention controls or its exclusion rules that could not be read), so… |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked, inherited, match or override. |
-| `applied` | `list[Applied]` | The options the add took a default for: `mine_decisions` sent as null, with the switch stored (`served`) and the setting that chose it. |
+| `applied` | `list[Applied]` | The options the add took a default for: `mine_decisions` sent as null, with the switch stored (`served`) and the setting that chose it, or for a rolling source reason `rolling` with no setting. |
 | `mining_origin` | `str` | What the source's documents are mined as (meeting, chat, email, issue or document), the origin its decision mining default follows; '' for a source whose documents are never mined. |
 
 ## `knowledge.source.check`

@@ -5411,7 +5411,8 @@ with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model` or `held`, and
 a document that waits shows `not_searchable`, `pending_notice` or `no_entry` for a
 Slack channel that waits for its notice, or `window` for a rolling Drive source's copy
-whose decisions would be purged at once, which waits to be derived again
+whose decisions could be purged before the pass that would mine it ends, which waits to
+be derived again
 ([rolling Drive sources](#rolling-drive-sources)).
 
 Each decision's writes run whole with their audit row: a pass cancelled mid-write
@@ -5595,11 +5596,12 @@ are then purged with the window: each decision before its copy is a day short of
 window's end, and one mined before mining was turned on early in the window. A person's
 confirmation keeps none of them. Before the decision mining worker mines a rolling
 source's copies, it records each one's revision and when it was derived, in one write
-under the source's sync turn lease; a copy whose decisions would be purged at once (one
-derived more than the window less 54 hours ago) waits, with `extract_error` `window`,
-until a turn derives it again or the governance pass removes it. `loom decisions extract`
-refuses a copy of one: only the decision mining worker mines it. From the command line it
-is `loom knowledge source update --mining`, which first reads the source
+under the source's sync turn lease; a copy whose decisions could be purged before the
+worker's pass ends (one derived nearly the window less 54 hours ago or earlier) waits,
+with `extract_error` `window`, until a turn derives it again or the governance pass
+removes it. `loom decisions extract` refuses a copy of one: only the decision mining
+worker mines it. From the command line it is `loom knowledge source update --mining`,
+which first reads the source
 (`knowledge.source.inspect`'s `mining.rolling` and `mining.mine_decisions`) and, for a
 rolling source not mined yet, prints "Decisions from this source are deleted when its
 window ends, confirmed or not, unless an org admin attests the terms." before it sends;
