@@ -91,6 +91,7 @@ Suspend an org and schedule its deletion `LOOM_ORG_DELETE_GRACE_DAYS` out, which
 | `name` | `str` | required | The org's name: an org admin's own org. |
 | `immediate` | `bool` | `False` | A platform admin's alone (422 for an org admin): start the deletion now, with no grace (`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default); needs a `reason`. |
 | `reason` | `str` | `''` | Why the org is deleted, kept in the directory row and the audit rows; needed with `immediate`. |
+| `reissue_receipt` | `bool` | `False` | Replace the receipt of the org's deletion (scheduled, under way or ended) with a new one, which the answer carries, and change nothing else: the earlier receipt stops answering. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -1173,6 +1173,7 @@ def _router_deleted(org: str) -> Any:
         reason="",
         receipt_sha256=None,
         due=False,
+        reissue=False,
     )
 
 

@@ -411,10 +411,11 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
     router_db: str,
 ) -> None:
     """The router's delete and list for a later cell: it schedules the deletion of an org
-    placed on it, never at once and never another cell's; a resend replaces only the
-    receipt's hash; it lists only its own orgs, the due filter keeping those whose
-    `delete_after` has passed; and its due call moves such an org to `deleting`, keeping who
-    asked. The first cell's reactivation clears a schedule."""
+    placed on it, never at once and never another cell's; a resend changes nothing and a
+    reissue replaces only the receipt's hash, of an org with a deletion alone; it lists only
+    its own orgs, the due filter keeping those whose `delete_after` has passed; and its due
+    call moves such an org to `deleting`, keeping who asked. The first cell's reactivation
+    clears a schedule."""
     await directory.migrate()
     conn = await _connect(router_db)
     try:
@@ -434,7 +435,12 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
         )
         first, later = (hashlib.sha256(TOKENS[c].encode()).hexdigest() for c in (FIRST, LATER))
         digest = hashlib.sha256(b"receipt").digest()
-        kw: dict[str, Any] = {"grace_s": 3600, "reason": "", "receipt_sha256": None}
+        kw: dict[str, Any] = {
+            "grace_s": 3600,
+            "reason": "",
+            "receipt_sha256": None,
+            "reissue": False,
+        }
         with pytest.raises(orgs.OrgRefused) as refused:
             await orgs.delete(
                 LATER, later, name="beta", actor="a", immediate=False, due=False, **kw
@@ -469,17 +475,18 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
                 LATER, later, name="acme", actor="b", immediate=False, due=due, **kw
             )
             assert again["version"] == 2 and again["delete_requested_by"] == "human:ann"
-        # A resend with a receipt writes only its hash, in place of the first.
+        # A resend with a receipt keeps the first; a reissue writes only its hash.
         other = hashlib.sha256(b"another receipt").digest()
-        again = await orgs.delete(
-            LATER,
-            later,
-            name="acme",
-            actor="b",
-            immediate=False,
-            due=False,
-            **{**kw, "receipt_sha256": other},
-        )
+        for reissue in (False, True):
+            again = await orgs.delete(
+                LATER,
+                later,
+                name="acme",
+                actor="b",
+                immediate=False,
+                due=False,
+                **{**kw, "receipt_sha256": other, "reissue": reissue},
+            )
         assert (again["version"], again["delete_receipt_sha256"]) == (3, other.hex())
         assert (again["delete_requested_by"], again["delete_after"]) == (
             "human:ann",
@@ -503,6 +510,18 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
         assert (moved["state"], moved["version"]) == ("deleting", 4) and moved["deleting_at"]
         assert moved["delete_requested_by"] == "human:ann"
         assert moved["delete_receipt_sha256"] == other.hex()
+        # beta has no deletion, so no receipt to reissue.
+        with pytest.raises(orgs.OrgRefused) as refused:
+            await orgs.delete(
+                FIRST,
+                first,
+                name="beta",
+                actor="a",
+                immediate=False,
+                due=False,
+                **{**kw, "receipt_sha256": digest, "reissue": True},
+            )
+        assert (refused.value.status, refused.value.code) == (409, "PRECONDITION_FAILED")
         # The first cell schedules beta's, then its reactivation clears the schedule.
         await orgs.delete(
             FIRST,
@@ -560,6 +579,7 @@ async def test_no_carry_or_suspension_leaves_a_stale_schedule_due(router_db: str
             reason="moving off",
             receipt_sha256=hashlib.sha256(b"receipt").digest(),
             due=False,
+            reissue=False,
         )
         scheduled = await conn.fetchrow(
             "SELECT state, suspended_at, delete_after, delete_requested_by, delete_reason, "
@@ -1678,8 +1698,11 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
             OrgDeleteInput(name="acme", immediate=True, reason="the owner asked")
         )
         assert (made.state, made.version) == ("deleting", 4) and made.deleting_at
-        # A resend answers a new receipt in place of the first, at the next version.
-        again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        # A resend answers the deletion under way with no receipt; a reissue answers a new
+        # one in place of the first, at the next version.
+        resent = await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        assert (resent.state, resent.version, resent.receipt) == ("deleting", 4, "")
+        again = await handlers.handle_delete(OrgDeleteInput(name="acme", reissue_receipt=True))
         assert (again.state, again.version) == ("deleting", 5)
         assert again.receipt and again.receipt != made.receipt
         with pytest.raises(PreconditionFailedError, match="only an active or suspended org"):

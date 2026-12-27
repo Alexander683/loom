@@ -67,8 +67,9 @@ OPERATIONS: list[Operation] = [
         audit_subject=h.audit_subject,
         retains_no_payload=True,
     ),
-    # A resend of a delete answers the deletion under way, never a second one, with a new
-    # receipt, a secret the replay cache must not keep. An org admin deletes its own org.
+    # A resend of a delete answers the deletion under way, never a second one. The first
+    # answer and a reissue carry the receipt, a secret the replay cache must not keep. An
+    # org admin deletes its own org.
     _op(
         "org.delete",
         OrgDeleteInput,

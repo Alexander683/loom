@@ -5,7 +5,7 @@
  * reactivating the org; a platform admin may start it at once with a reason
  * (docs/architecture/cells.md, "Deleting an org").
  */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -18,20 +18,24 @@ import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { Alert, Panel, SectionHeading } from "../../components/ui";
 
 /** Asks for org `name`'s deletion once its name is typed. `canStartNow` offers a platform
- *  admin the start at once, which needs a reason. */
+ *  admin the start at once, which needs a reason; `scheduled` asks only for that start, of a
+ *  deletion already scheduled, which keeps its receipt. */
 export function DeleteOrgDialog({
   name,
   canStartNow,
+  scheduled = false,
   onClose,
   onDeleted,
 }: {
   name: string;
   canStartNow: boolean;
+  scheduled?: boolean;
   onClose: () => void;
   onDeleted: (org: OrgDeleted) => void;
 }) {
   const [typed, setTyped] = useState("");
-  const [now, setNow] = useState(false);
+  const [checked, setChecked] = useState(false);
+  const now = scheduled || checked;
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +55,7 @@ export function DeleteOrgDialog({
     <Modal
       open
       onOpenChange={(v) => !v && !busy && onClose()}
-      title={`Delete ${name}`}
+      title={scheduled ? `Start deleting ${name} now` : `Delete ${name}`}
       className="w-full max-w-[560px]"
     >
       <form
@@ -61,15 +65,26 @@ export function DeleteOrgDialog({
         }}
       >
         <div className="space-y-4">
-          <p className="text-sm text-text-muted leading-relaxed">
-            The org is suspended at once: every call, worker pass and sign-in in it is refused. After the deployment's
-            grace every row of the org is erased: its memories, documents, code indexes, accounts and grants. Until then
-            a platform admin can cancel it by reactivating the org. A deletion cannot be undone, and the org's name is
-            never given to another org. The audit trail is kept.
-          </p>
+          {scheduled ? (
+            <p className="text-sm text-text-muted leading-relaxed">
+              The rest of the grace is skipped: every row of the org is erased now, and nobody can cancel it any more. A
+              deletion cannot be undone. The receipt already issued keeps working, and the audit trail is kept.
+            </p>
+          ) : (
+            <p className="text-sm text-text-muted leading-relaxed">
+              The org is suspended at once: every call, worker pass and sign-in in it is refused. After the deployment's
+              grace every row of the org is erased: its memories, documents, code indexes, accounts and grants. Until
+              then a platform admin can cancel it by reactivating the org. A deletion cannot be undone, and the org's
+              name is never given to another org. The audit trail is kept.
+            </p>
+          )}
           <TextField id="org-delete-confirm" label={`Type ${name} to confirm`} value={typed} onChange={setTyped} />
-          {canStartNow && (
-            <Checkbox label="Delete now, with no grace" checked={now} onCheckedChange={(x) => setNow(x === true)} />
+          {canStartNow && !scheduled && (
+            <Checkbox
+              label="Delete now, with no grace"
+              checked={checked}
+              onCheckedChange={(x) => setChecked(x === true)}
+            />
           )}
           <TextAreaField
             id="org-delete-reason"
@@ -86,7 +101,7 @@ export function DeleteOrgDialog({
             Cancel
           </Button>
           <Button type="danger" htmlType="submit" disabled={!ready} loading={busy}>
-            Delete org
+            {scheduled ? "Start deletion" : "Delete org"}
           </Button>
         </ModalFooter>
       </form>
@@ -95,13 +110,21 @@ export function DeleteOrgDialog({
 }
 
 /** The receipt: it opens the deletion's progress with the org's name and no token, so it is
- *  shown while this dialog is open and kept nowhere. A platform admin's resend issues a new
- *  one in its place. */
+ *  shown while this dialog is open and kept nowhere. A platform admin can issue a new one in
+ *  its place. */
 export function ReceiptDialog({ org, onClose }: { org: OrgDeleted; onClose: () => void }) {
   // With no router and no LOOM_PUBLIC_BASE_URL the server answers the path alone, which is
   // this dashboard's own server.
   const page = new URL(org.receipt_url, window.location.origin).href;
   const holds = org.legal_holds ?? [];
+  let stage: ReactNode = "The deletion has started. ";
+  if (org.state === "deleted") stage = "Nothing of the org is left. ";
+  else if (org.state === "suspended" && org.delete_after)
+    stage = (
+      <>
+        The deletion starts <ListTime time={org.delete_after} />.{" "}
+      </>
+    );
   return (
     <Modal
       open
@@ -121,13 +144,7 @@ export function ReceiptDialog({ org, onClose }: { org: OrgDeleted; onClose: () =
           }
         />
         <p className="text-sm text-text-muted leading-relaxed">
-          {org.delete_after ? (
-            <>
-              The deletion starts <ListTime time={org.delete_after} />.{" "}
-            </>
-          ) : (
-            "The deletion has started. "
-          )}
+          {stage}
           The receipt page, with the org's name and this receipt, shows its schedule, then its progress, then the count
           that found nothing of the org left.
         </p>

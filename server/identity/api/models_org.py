@@ -129,9 +129,9 @@ class OrgDeleted(Org):
         repr=False,
         description="The deletion receipt: a secret that opens its progress at `receipt_url` "
         "with the org's name and no token, from the schedule to the count that found nothing "
-        "left. A resend answers a new one, which replaces the earlier: the way to get a lost "
-        "one back, through a platform admin once the org is suspended. Empty for a call that "
-        "started a scheduled deletion, which keeps its receipt.",
+        "left. Answered by the call that schedules or starts the deletion, and by "
+        "`reissue_receipt`; empty for a resend and for a start of a scheduled deletion, which "
+        "keep the earlier one.",
     )
     receipt_url: str = Field(description="Where the receipt is posted, with `org` and `receipt`.")
     emailed: bool = Field(
@@ -243,6 +243,14 @@ class OrgDeleteInput(BaseModel):
         max_length=500,
         description="Why the org is deleted, kept in the directory row and the audit rows; "
         "needed with `immediate`.",
+    )
+    reissue_receipt: bool = Field(
+        default=False,
+        description="Replace the receipt of the org's deletion (scheduled, under way or "
+        "ended) with a new one, which the answer carries, and change nothing else: the "
+        "earlier receipt stops answering. How a platform admin gives a lost receipt back once "
+        "the org's own tokens are refused; it takes no `immediate` or `reason` (422), and an "
+        "org with no deletion answers 409.",
     )
 
 

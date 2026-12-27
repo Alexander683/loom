@@ -281,8 +281,8 @@ async def _no_holds(org: str) -> list[tuple[str, str]]:
 class _Deleting(_Suspending):
     """The router's routes, with org.delete as the router answers it (`router.orgs.delete`):
     one call suspends the org and schedules its deletion, `immediate` or a call past its
-    `delete_after` moves it to `deleting`, a resend replaces the receipt's hash, and a
-    reactivation cancels the schedule."""
+    `delete_after` moves it to `deleting`, a resend answers the row as it is, a reissue
+    replaces only the receipt's hash, and a reactivation cancels the schedule."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -316,10 +316,11 @@ class _Deleting(_Suspending):
             past = row["state"] == "suspended" and after is not None
             past = past and datetime.fromisoformat(after) <= datetime.now(UTC)
             retired = row["state"] in ("deleting", "deleted")
+            if body["reissue"]:
+                row["delete_receipt_sha256"] = body["delete_receipt_sha256"]
+                row["version"] += 1
+                return self._answer(row)
             if not past and (retired or body["due"] or (after and not body["immediate"])):
-                if not body["due"] and body["delete_receipt_sha256"]:
-                    row["delete_receipt_sha256"] = body["delete_receipt_sha256"]
-                    row["version"] += 1
                 return self._answer(row)
             if after is None:
                 row.update(
@@ -388,14 +389,22 @@ async def test_org_delete_asks_the_router_with_the_grace_and_the_reason(
             "reason": "legal request",
             "delete_receipt_sha256": sent["delete_receipt_sha256"],
             "due": False,
+            "reissue": False,
         }
         assert sent["delete_receipt_sha256"] == hashlib.sha256(row.receipt.encode()).hexdigest()
-        # A resend answers the deletion under way, with a new receipt in place of the first.
+        # A resend answers the deletion under way with no receipt: the first one stays.
         again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
-        assert again.state == "deleting" and len(again.receipt) == 64
-        assert again.receipt != row.receipt
+        assert again.state == "deleting" and again.receipt == ""
+        # Only an asked reissue answers a new one, in place of the first.
+        with pytest.raises(ValidationError, match="takes no immediate or reason"):
+            await handlers.handle_delete(
+                OrgDeleteInput(name="acme", reissue_receipt=True, reason="lost")
+            )
+        new = await handlers.handle_delete(OrgDeleteInput(name="acme", reissue_receipt=True))
+        assert new.state == "deleting" and len(new.receipt) == 64 and new.receipt != row.receipt
         sent = first_cell.sent[-1]
-        assert sent["delete_receipt_sha256"] == hashlib.sha256(again.receipt.encode()).hexdigest()
+        assert sent["reissue"] is True
+        assert sent["delete_receipt_sha256"] == hashlib.sha256(new.receipt.encode()).hexdigest()
     # The router writes the deletion's audit row; the cell writes none, resend or not.
     assert emitted == []
 
@@ -456,6 +465,7 @@ def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:
         "reason": "",
         "delete_receipt_sha256": "",
         "due": False,
+        "reissue": False,
     }
     url = "/cells/v1/cells/eu-1/orgs"
     r = client.post(f"{url}/delete", json={k: v for k, v in body.items() if k != "reason"})
@@ -466,6 +476,16 @@ def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:
     assert r.status_code == 400 and "due" in r.json()["error"]
     r = client.post(f"{url}/delete", json={**body, "delete_receipt_sha256": "ab"})
     assert r.status_code == 400 and "SHA-256" in r.json()["error"]
+    # A reissue is a boolean, carries a receipt, and comes alone.
+    receipt = {"delete_receipt_sha256": "ab" * 32}
+    for bad in (
+        {"reissue": "yes"},
+        {"reissue": True},
+        {"reissue": True, "due": True, **receipt},
+        {"reissue": True, "immediate": True, "reason": "x", **receipt},
+    ):
+        r = client.post(f"{url}/delete", json={**body, **bad})
+        assert r.status_code == 400 and "reissue" in r.json()["error"], bad
     r = client.post(f"{url}/delete", json={**body, "immediate": True, "reason": " "})
     assert (r.status_code, r.json()["code"]) == (400, "VALIDATION_FAILED")
     for bad in ({}, {"org": "acme", "extra": 1}, {"org": "-"}, {"org": 7}):
@@ -517,8 +537,13 @@ async def test_with_no_router_one_call_suspends_the_org_and_schedules_its_deleti
     # The job's call before `delete_after` changes nothing.
     again = await local_orgs.delete("acme", "worker:org_delete", grace_s=0, due=True)
     assert again["version"] == row["version"]
-    # A resend keeps the first call's facts and schedule; its new receipt replaces the first.
+    # A resend changes nothing: the first call's facts, schedule and receipt stay.
     again = await local_orgs.delete("acme", "other", grace_s=0, receipt_sha256="cd" * 32)
+    assert again["version"] == row["version"] and again["delete_receipt_sha256"] == "ab" * 32
+    # A reissue writes only its new receipt's hash.
+    again = await local_orgs.delete(
+        "acme", "other", grace_s=0, receipt_sha256="cd" * 32, reissue=True
+    )
     assert again["version"] == row["version"] + 1 and deleting.audited[-1] == {}
     assert again["delete_receipt_sha256"] == "cd" * 32
     assert (again["delete_requested_by"], again["delete_after"]) == ("admin", row["delete_after"])
@@ -547,9 +572,12 @@ async def test_with_no_router_a_reactivation_cancels_the_schedule(deleting: _Tab
     assert back["state"] == "active" and back["delete_after"] is None
     assert (back["delete_requested_by"], back["delete_reason"]) == ("", "")
     assert back["delete_receipt_sha256"] is None
-    # The job's call no longer moves it.
+    # The job's call no longer moves it, and the org has no receipt to reissue.
     moved = await local_orgs.delete("acme", "worker:org_delete", grace_s=0, due=True)
     assert moved["state"] == "active"
+    with pytest.raises(PreconditionFailedError) as refused:
+        await local_orgs.delete("acme", "admin", grace_s=0, receipt_sha256="cd" * 32, reissue=True)
+    assert refused.value.extra["reason"] == "state"
 
 
 async def test_with_no_router_a_deletion_waits_for_every_replica_to_know_it(
@@ -577,8 +605,12 @@ async def test_with_no_router_a_deleting_org_is_never_active_again_and_its_name_
     assert (row["state"], row["display_name"], row["request_hash"]) == ("deleted", "", None)
     assert row["deleted_at"] and row["owner_claim_sha256"] is None
     assert (await local_orgs.mark_deleted("acme"))["version"] == row["version"]
-    # A resend on the tombstone writes only a new receipt's hash.
+    # A resend on the tombstone changes nothing; a reissue writes only a new receipt's hash.
     again = await local_orgs.delete("acme", "admin", grace_s=0, receipt_sha256="cd" * 32)
+    assert again["version"] == row["version"]
+    again = await local_orgs.delete(
+        "acme", "admin", grace_s=0, receipt_sha256="cd" * 32, reissue=True
+    )
     assert (again["state"], again["delete_receipt_sha256"]) == ("deleted", "cd" * 32)
     with pytest.raises(OrgNameRetiredError):
         await local_orgs.create(

@@ -61,8 +61,8 @@ export interface OrgDeletion {
 
 /** What org.delete answers: the row and the receipt that reads its deletion. */
 export interface OrgDeleted extends Org {
-  /** A resend answers a new one in place of the earlier; empty for a call that started a
-   *  scheduled deletion, which keeps its receipt. */
+  /** Answered by the call that schedules or starts the deletion and by a reissue; empty
+   *  for a resend and for a start of a scheduled deletion, which keep the earlier one. */
   receipt: string;
   receipt_url: string;
   emailed: boolean;
@@ -115,6 +115,12 @@ export function updateOrg(org: Org, change: OrgChange): Promise<OrgClaimed> {
  *  platform admin's alone, starts it now and needs a reason. */
 export function deleteOrg(name: string, immediate: boolean, reason: string): Promise<OrgDeleted> {
   return post<OrgDeleted>("/v1/org.delete", { name, immediate, reason });
+}
+
+/** A new receipt for an org whose deletion is scheduled, under way or ended, in place of
+ *  the earlier one, which stops working. */
+export function reissueReceipt(name: string): Promise<OrgDeleted> {
+  return post<OrgDeleted>("/v1/org.delete", { name, reissue_receipt: true });
 }
 
 export type QuotaUnit = "memories" | "documents" | "code_repos";

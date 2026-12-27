@@ -50,10 +50,10 @@ _CLAIM_KEYS = {"nonce", "owner_claim_sha256", "owner_claim_ttl_s"}
 # creates stay on the first cell.
 _ANY_CELL = "any_cell"
 _BAD_CLAIM = "an owner claim is a SHA-256 in hex and a lifetime in seconds"
-# `due` is the org_delete job's move of an org past its `delete_after`; the receipt's hash
-# is '' for that move.
+# `due` is the org_delete job's move of an org past its `delete_after`, whose receipt's hash
+# is ''; `reissue` writes only the receipt's hash.
 _DELETE_KEYS = frozenset(
-    {"name", "actor", "grace_s", "immediate", "reason", "delete_receipt_sha256", "due"}
+    {"name", "actor", "grace_s", "immediate", "reason", "delete_receipt_sha256", "due", "reissue"}
 )
 _STATES = get_args(org_names.OrgState)
 
@@ -284,7 +284,7 @@ class OrgRoutes:
         actor = _text(body, "actor", _ACTOR_MAX)
         reason = _text(body, "reason", _ACTOR_MAX)
         grace_s, immediate, due = body["grace_s"], body["immediate"], body["due"]
-        receipt = body["delete_receipt_sha256"]
+        receipt, reissue = body["delete_receipt_sha256"], body["reissue"]
         digest = _sha256(receipt) if receipt else None
         if name is None or actor is None or reason is None:
             return _refused(400, "a delete's name, actor and reason are text")
@@ -292,6 +292,8 @@ class OrgRoutes:
             return _refused(400, "a delete's grace_s is a whole number and immediate a boolean")
         if type(due) is not bool or (receipt and digest is None):
             return _refused(400, "a delete's due is a boolean and its receipt a SHA-256 in hex")
+        if type(reissue) is not bool or (reissue and (digest is None or immediate or due)):
+            return _refused(400, "a delete's reissue is a boolean, with a receipt and alone")
         if immediate and not reason.strip():
             return _refused(400, "an immediate delete states its reason", code="VALIDATION_FAILED")
 
@@ -306,6 +308,7 @@ class OrgRoutes:
                 reason=reason,
                 receipt_sha256=digest,
                 due=due,
+                reissue=reissue,
             )
 
         return await self.call(request, work)

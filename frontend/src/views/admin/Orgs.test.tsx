@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   createOrg: vi.fn(),
   updateOrg: vi.fn(),
   deleteOrg: vi.fn(),
+  reissueReceipt: vi.fn(),
   listQuotas: vi.fn(),
   setQuota: vi.fn(),
 }));
@@ -233,8 +234,7 @@ describe("Orgs", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
     await screen.findByText("zeta");
     await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).toBeNull());
-    // gamma is deleting, so it has no menu: the next row added takes the focus.
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Actions for zeta" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Actions for gamma" })));
   });
 
   it("filters by state and origin, and pages with the cursor", async () => {
@@ -343,8 +343,10 @@ describe("Orgs", () => {
       deleted(org({ state: "suspended", version: 4, delete_after: after, suspended_at: "2026-01-02T03:04:05Z" })),
     );
     render(<Orgs />);
+    // A deleting or deleted org offers only a new receipt.
     for (const name of ["gamma", "delta"]) {
-      expect(screen.queryByRole("button", { name: `Actions for ${name}` })).toBeNull();
+      expect(await menuOf(name)).toEqual(["Issue deletion receipt"]);
+      await userEvent.keyboard("{Escape}");
     }
     await menuOf("acme");
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
@@ -362,10 +364,11 @@ describe("Orgs", () => {
     expect(toast).toHaveBeenCalledWith("Suspended acme: its deletion is scheduled", "ok");
     await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
     expect(screen.queryByText(RECEIPT)).toBeNull();
-    // The row shows the schedule, and its reactivation says it cancels it.
+    // The row shows the schedule, offers no second delete, and its reactivation says it
+    // cancels it.
     expect(screen.getAllByText("suspended")).toHaveLength(2);
     expect(screen.getByText(/Deletes/)).toBeInTheDocument();
-    await menuOf("acme");
+    expect(await menuOf("acme")).not.toContain("Delete");
     await userEvent.click(screen.getByRole("menuitem", { name: "Reactivate" }));
     expect(vi.mocked(confirmAction).mock.calls[0]?.[0].message).toMatch(/scheduled deletion is cancelled/);
   });
@@ -408,6 +411,45 @@ describe("Orgs", () => {
     await waitFor(() => expect(api.deleteOrg).toHaveBeenLastCalledWith("beta", true, "requested by the owner"));
     expect(await screen.findByRole("dialog", { name: "Deletion receipt for beta" })).toBeInTheDocument();
     expect(toast).toHaveBeenCalledWith("Deleting beta: its rows are being erased", "ok");
+  });
+
+  it("starts a scheduled deletion now with a reason, and it keeps its receipt", async () => {
+    const scheduled = org({ name: "beta", state: "suspended", delete_after: "2026-02-01T00:00:00+00:00" });
+    api.listOrgs.mockResolvedValue({ orgs: [ROWS[0], scheduled], next_cursor: "" });
+    api.deleteOrg.mockResolvedValue({ ...deleted(org({ name: "beta", state: "deleting" })), receipt: "" });
+    render(<Orgs />);
+    expect(await menuOf("beta")).toEqual([
+      "Edit display name",
+      "Issue owner claim",
+      "Reactivate",
+      "Start deletion now",
+      "Issue deletion receipt",
+    ]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Start deletion now" }));
+    const dialog = await screen.findByRole("dialog", { name: "Start deleting beta now" });
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Type beta to confirm"), { target: { value: "beta" } });
+    const start = within(dialog).getByRole("button", { name: "Start deletion" });
+    expect(start).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "legal request" } });
+    fireEvent.click(start);
+    await waitFor(() => expect(api.deleteOrg).toHaveBeenCalledWith("beta", true, "legal request"));
+    expect(toast).toHaveBeenCalledWith("Deleting beta: its rows are being erased", "ok");
+    expect(screen.queryByRole("dialog", { name: "Deletion receipt for beta" })).toBeNull();
+  });
+
+  it("issues a new deletion receipt once asked, and shows it once", async () => {
+    api.reissueReceipt.mockResolvedValue(deleted(ROWS[3]));
+    render(<Orgs />);
+    await menuOf("delta");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Issue deletion receipt" }));
+    await waitFor(() => expect(api.reissueReceipt).toHaveBeenCalledWith("delta"));
+    expect(vi.mocked(confirmAction).mock.calls[0]?.[0].message).toMatch(/issued before stops working/);
+    const shown = await screen.findByRole("dialog", { name: "Deletion receipt for delta" });
+    expect(within(shown).getByText(RECEIPT)).toBeInTheDocument();
+    expect(within(shown).getByText(/Nothing of the org is left/)).toBeInTheDocument();
+    await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(screen.queryByText(RECEIPT)).toBeNull();
   });
 
   it("checks the name rule before it creates, then shows the owner claim once and stores it nowhere", async () => {

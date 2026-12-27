@@ -4,9 +4,9 @@ in the test: an org admin deletes its own org, which is refused from then on; th
 link answers the schedule, then the org_delete job's wait, whose bound leaves out the
 repository workers for an org with no repository, then the count that found nothing in any
 store. An org that held a repository counts them in its wait, a platform admin's resend
-answers a new receipt, an operator's reactivation cancels a schedule, and a suspension of an
-active org leaves none. Under the Postgres
-authority with no router, org.delete answers 503. Needs LOOM_CH_HOST."""
+keeps the receipt and an asked reissue replaces it, an operator's reactivation cancels a
+schedule, and a suspension of an active org leaves none. Under the Postgres authority with
+no router, org.delete answers 503. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -201,10 +201,16 @@ async def test_the_operator_cancels_a_scheduled_deletion_and_the_orgs_tokens_wor
         first = await handlers.handle_delete(OrgDeleteInput(name=org))
     with pytest.raises(OrgSuspendedError):
         await tenancy.ensure_held(org, None)
-    # The org admin's answer was lost: a platform admin's resend answers a new receipt, in
+    # A platform admin's plain call answers the deletion under way: the org admin's receipt
+    # keeps working.
+    with acting_as(ADMIN):
+        resent = await handlers.handle_delete(OrgDeleteInput(name=org))
+    assert resent.receipt == "" and resent.version == first.version
+    assert (await _link(org, first.receipt)).status_code == 200
+    # The org admin's receipt was lost: a platform admin's reissue answers a new one, in
     # place of the first.
     with acting_as(ADMIN):
-        row = await handlers.handle_delete(OrgDeleteInput(name=org))
+        row = await handlers.handle_delete(OrgDeleteInput(name=org, reissue_receipt=True))
     assert len(row.receipt) == 64 and row.delete_after == first.delete_after
     assert (await _link(org, row.receipt)).status_code == 200
     assert (await _link(org, first.receipt)).status_code == 404

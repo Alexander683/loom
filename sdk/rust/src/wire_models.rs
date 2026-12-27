@@ -120545,6 +120545,12 @@ pub struct OrgDeleteInput {
         deserialize_with = "present_value"
     )]
     pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reissue_receipt: Option<bool>,
 }
 impl OrgDeleteInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -120552,6 +120558,7 @@ impl OrgDeleteInput {
             name: name.into(),
             immediate: None,
             reason: None,
+            reissue_receipt: None,
         }
     }
     pub fn immediate(mut self, immediate: bool) -> Self {
@@ -120560,6 +120567,10 @@ impl OrgDeleteInput {
     }
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
+        self
+    }
+    pub fn reissue_receipt(mut self, reissue_receipt: bool) -> Self {
+        self.reissue_receipt = Some(reissue_receipt);
         self
     }
     pub async fn send(

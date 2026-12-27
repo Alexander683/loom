@@ -22773,6 +22773,8 @@ export interface OrgDeleteInput {
   immediate?: boolean;
   /** Why the org is deleted, kept in the directory row and the audit rows; needed with `immediate`. */
   reason?: string;
+  /** Replace the receipt of the org's deletion (scheduled, under way or ended) with a new one, which the answer carries, and change nothing else: the earlier receipt */
+  reissue_receipt?: boolean;
 }
 
 export interface OrgLegalHold {

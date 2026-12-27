@@ -40185,12 +40185,14 @@ class OrgDeleteInput(TypedDict, total=False):
     name: Required[str]
     immediate: NotRequired[bool]
     reason: NotRequired[str]
+    reissue_receipt: NotRequired[bool]
 
 
 class OrgDeleteBody(TypedDict, total=False):
     name: Required[str]
     immediate: NotRequired[bool]
     reason: NotRequired[str]
+    reissue_receipt: NotRequired[bool]
 
 
 class OrgDeleteOutput(TypedDict, total=False):

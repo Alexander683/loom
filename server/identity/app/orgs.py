@@ -344,10 +344,15 @@ async def handle_delete(inp: OrgDeleteInput) -> OrgDeleted:
     """Suspend an org and schedule its deletion `LOOM_ORG_DELETE_GRACE_DAYS` out, which
     org.update state=active cancels, or with a platform admin's `immediate` start it now.
     The answer carries a receipt that opens the deletion's progress with no token, and the
-    org's active legal holds; a resend answers a new receipt in place of the first
-    (docs/architecture/cells.md, "Deleting an org")."""
+    org's active legal holds. A resend answers the deletion under way with no receipt;
+    `reissue_receipt` answers a new one in place of the first (docs/architecture/cells.md,
+    "Deleting an org")."""
     actor, found, grace_days = await _deleter(inp)
     reason = inp.reason.strip()
+    if inp.reissue_receipt and (inp.immediate or reason):
+        raise ValidationError(
+            "reissue_receipt changes only the receipt: it takes no immediate or reason"
+        )
     if inp.immediate and not reason:
         raise ValidationError("an immediate delete states its reason")
     # On a cell a deleted org has no live registry row, which only a required registry
@@ -371,9 +376,10 @@ async def handle_delete(inp: OrgDeleteInput) -> OrgDeleted:
         immediate=inp.immediate,
         reason=reason,
         receipt_sha256=digest,
+        reissue=inp.reissue_receipt,
     )
     if row.get("delete_receipt_sha256") != digest:
-        receipt = ""  # a call that started a scheduled deletion keeps the first receipt
+        receipt = ""  # a resend, or a start of a scheduled deletion, keeps the first receipt
     emailed = bool(receipt) and await _mail_receipt(row, receipt)
     return OrgDeleted(
         **_fields(row),

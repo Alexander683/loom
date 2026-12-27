@@ -80,16 +80,6 @@ _NO_DELETION = (
 )
 
 
-# The SET clauses of a deletion's write (`delete`), after the org's name, $1: a start, a
-# schedule (the grace in seconds, $5) and the first call's facts.
-_START = "state = 'deleting', deleting_at = now()"
-_SCHEDULE = (
-    "state = 'suspended', suspended_at = coalesce(suspended_at, now()), "
-    "delete_after = now() + make_interval(secs => $5)"
-)
-_ASKED = "delete_requested_by = $2, delete_reason = $3, delete_receipt_sha256 = $4"
-
-
 class OrgRefused(directory.Refusal):
     """A refusal the route answers with `status` and `code`."""
 
@@ -550,13 +540,15 @@ async def delete(
     reason: str,
     receipt_sha256: bytes | None,
     due: bool,
+    reissue: bool,
 ) -> dict[str, Any]:
     """Delete org `name` for the first cell, or for the cell it is placed on, in one
     transaction under the name lock and the row's lock, with an audit row: the first call
     schedules the deletion, or with `immediate`, the first cell's alone, starts it; a call
-    past `delete_after` starts it; a resend replaces the receipt's hash; `due`, the
-    org_delete job's call, only starts a due one (docs/architecture/cells.md, "Deleting an
-    org")."""
+    past `delete_after` starts it; a resend answers the row as it is; `due`, the
+    org_delete job's call, only starts a due one; `reissue` writes only a new receipt's
+    hash, for an org whose deletion is scheduled, under way or ended
+    (docs/architecture/cells.md, "Deleting an org")."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         caller = await calling_cell(conn, cell_name, presented)
@@ -570,36 +562,64 @@ async def delete(
         if immediate and not caller["is_first"]:
             raise OrgRefused("only the first cell deletes an org at once", status=403)
         after = row["delete_after"]
-        resend = not row["past"] and (
+        if reissue:
+            if after is None and row["state"] not in org_names.RETIRED:
+                raise OrgRefused(
+                    f"org {quoted_name(name)} has no deletion, so no receipt to reissue",
+                    status=409,
+                    code="PRECONDITION_FAILED",
+                    extra={"reason": "state"},
+                )
+        elif not row["past"] and (
             row["state"] in org_names.RETIRED or due or (after is not None and not immediate)
-        )
-        if resend and (due or receipt_sha256 is None):
+        ):
             return answer(row)
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
-        args: tuple[Any, ...]
-        detail: dict[str, Any]
-        if row["past"]:
-            sets, args = _START, ()
-            action, detail = "org_deleting", {"org": name}
-        elif resend:
-            # A new receipt replaces the first, so a lost answer's receipt can be had again.
-            sets, args = "delete_receipt_sha256 = $2", (receipt_sha256,)
+        action = "org_delete"
+        detail: dict[str, Any] = {"org": name, "immediate": immediate, "reason": reason}
+        if reissue:
+            # The earlier receipt stops answering.
+            await conn.execute(
+                "UPDATE loom_router.org_directory SET delete_receipt_sha256 = $2, "
+                "version = version + 1, updated_at = now() WHERE org = $1",
+                name,
+                receipt_sha256,
+            )
             action, detail = "org_delete_receipt", {"org": name}
+        elif after is not None:
+            # A scheduled deletion starts, once due or at an `immediate`, and keeps the
+            # first call's facts and receipt.
+            await conn.execute(
+                "UPDATE loom_router.org_directory SET state = 'deleting', deleting_at = now(), "
+                "version = version + 1, updated_at = now() WHERE org = $1",
+                name,
+            )
+            if row["past"]:
+                action, detail = "org_deleting", {"org": name}
+        elif immediate:
+            await conn.execute(
+                "UPDATE loom_router.org_directory SET state = 'deleting', deleting_at = now(), "
+                "delete_requested_by = $2, delete_reason = $3, delete_receipt_sha256 = $4, "
+                "version = version + 1, updated_at = now() WHERE org = $1",
+                name,
+                actor,
+                reason,
+                receipt_sha256,
+            )
         else:
-            if after is not None:  # an immediate start in the grace: the first call's facts stay
-                sets, args = _START, ()
-            elif immediate:
-                sets, args = f"{_START}, {_ASKED}", (actor, reason, receipt_sha256)
-            else:
-                sets, args = f"{_SCHEDULE}, {_ASKED}", (actor, reason, receipt_sha256, grace_s)
-            action, detail = "org_delete", {"org": name, "immediate": immediate, "reason": reason}
-        await conn.execute(
-            f"UPDATE loom_router.org_directory SET {sets}, version = version + 1, "
-            "updated_at = now() WHERE org = $1",
-            name,
-            *args,
-        )
+            await conn.execute(
+                "UPDATE loom_router.org_directory SET state = 'suspended', "
+                "suspended_at = coalesce(suspended_at, now()), "
+                "delete_after = now() + make_interval(secs => $2), delete_requested_by = $3, "
+                "delete_reason = $4, delete_receipt_sha256 = $5, version = version + 1, "
+                "updated_at = now() WHERE org = $1",
+                name,
+                grace_s,
+                actor,
+                reason,
+                receipt_sha256,
+            )
         await _audit(conn, actor, action, detail)
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
 

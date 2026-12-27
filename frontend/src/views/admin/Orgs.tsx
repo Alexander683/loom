@@ -9,6 +9,7 @@ import {
   getOrg,
   listOrgs,
   orgNameRefusal,
+  reissueReceipt,
   updateOrg,
   withoutClaim,
   type Org,
@@ -74,6 +75,11 @@ const POLL_MS = 15_000;
  *  server's words say. */
 function staleVersion(e: unknown): boolean {
   return e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "version";
+}
+
+/** A suspended org whose deletion org.delete scheduled: a reactivation cancels it. */
+function scheduled(o: Org): boolean {
+  return o.state === "suspended" && !!o.delete_after;
 }
 
 function claimWords(o: Org): ReactNode {
@@ -149,7 +155,7 @@ export function Orgs() {
   };
   const tableBox = useRef<HTMLDivElement | null>(null);
   // The last page removes Load more, which held the focus: the menu of the first row it
-  // added takes it. A deleting or deleted row has no menu.
+  // added takes it.
   const markShown = useLastPageFocus({
     loading: loadingMore,
     more: cursor !== "",
@@ -305,6 +311,26 @@ export function Orgs() {
     const answer = await change(org, { reissue_owner_claim: true }, "Issuing a claim failed");
     if (answer?.owner_claim) setClaim({ org: answer, reissued: true });
   };
+  // A deletion's answer: the row goes in the list without the receipt, which only its
+  // dialog shows.
+  const putDeleted = (org: OrgDeleted) => {
+    const { receipt: _r, receipt_url: _u, emailed: _e, legal_holds: _h, ...row } = org;
+    put(row);
+    if (org.receipt) setReceipt(org);
+  };
+  const newReceipt = async (org: Org) => {
+    const ok = await confirmAction({
+      title: `Issue a new deletion receipt for ${org.name}?`,
+      message: "The receipt issued before stops working. Give the new one to whoever follows the deletion.",
+      confirmLabel: "Issue receipt",
+    });
+    if (!ok) return;
+    try {
+      putDeleted(await reissueReceipt(org.name));
+    } catch (e) {
+      toastError("Issuing a receipt failed", e);
+    }
+  };
 
   const someCell = (rows ?? []).some((r) => r.cell);
   const filtered = state !== "" || origin !== "";
@@ -381,7 +407,7 @@ export function Orgs() {
             }
             if (o.state === "suspended")
               actions.push({ label: "Reactivate", icon: "play", onSelect: () => void reactivate(o) });
-            if (o.state === "active" || o.state === "suspended") {
+            if (o.state === "active" || (o.state === "suspended" && !scheduled(o))) {
               actions.push({
                 label: "Delete",
                 icon: "trash",
@@ -396,6 +422,15 @@ export function Orgs() {
                 onSelect: () => setDialog({ remove: o }),
               });
             }
+            if (scheduled(o))
+              actions.push({
+                label: "Start deletion now",
+                icon: "trash",
+                danger: true,
+                onSelect: () => setDialog({ remove: o }),
+              });
+            if (scheduled(o) || o.state === "deleting" || o.state === "deleted")
+              actions.push({ label: "Issue deletion receipt", icon: "key", onSelect: () => void newReceipt(o) });
             return {
               id: o.name,
               items: [
@@ -446,7 +481,7 @@ export function Orgs() {
       <div className="mb-6">
         <PageHeader
           title="Orgs"
-          description="The orgs in this deployment's directory: create or register one, suspend or reactivate it, give it a new owner claim, or delete a suspended one."
+          description="The orgs in this deployment's directory: create or register one, suspend or reactivate it, give it a new owner claim, delete it, or issue a new receipt for its deletion."
           actions={
             <span className="inline-flex gap-2">
               <BusyButton type="secondary" htmlType="button" iconLeft="refresh" onClick={reload} busy={refreshing}>
@@ -563,12 +598,11 @@ export function Orgs() {
         <DeleteOrgDialog
           name={dialog.remove.name}
           canStartNow
+          scheduled={scheduled(dialog.remove)}
           onClose={() => setDialog(null)}
           onDeleted={(org) => {
             setDialog(null);
-            const { receipt: _r, receipt_url: _u, emailed: _e, legal_holds: _h, ...row } = org;
-            put(row);
-            if (org.receipt) setReceipt(org);
+            putDeleted(org);
             if (org.state === "deleting") {
               setWatching((w) => [...w.filter((n) => n !== org.name), org.name]);
               toast(`Deleting ${org.name}: its rows are being erased`, "ok");

@@ -2234,18 +2234,15 @@ another org.
 
 - **The schedule.** The call writes `suspended`, `delete_after`, the requester, the reason
   and the sha256 of a receipt to the directory row, with an `org_delete` audit row. A
-  resend, or a call on an org already deleting or deleted, keeps the first call's requester
-  and reason and writes only the hash of a new receipt, which replaces the first, with an
-  `org_delete_receipt` audit row: a platform admin's resend is how an org admin whose answer
-  was lost gets a receipt again, as the org admin's own token is refused once the org is
-  suspended. A call once `delete_after` has passed moves the org to `deleting` instead, as
-  the start below does, and keeps the first receipt. A platform admin's `immediate` with a
-  `reason` moves the org to `deleting` at once, from `active` too, and on a scheduled org
-  keeps its first receipt; an org admin's is refused with 422, and its grace is at least a
-  day whatever `LOOM_ORG_DELETE_GRACE_DAYS` says, so the operator can always cancel its
-  deletion. A platform admin's call naming the org its own token acts in is refused with
-  422, as its suspension is, since that token could not cancel it, unless the token is also
-  an org admin of the org: then it is that org admin's call.
+  resend, or a call on an org already deleting or deleted, answers the deletion under way
+  with no receipt and changes nothing. A call once `delete_after` has passed moves the org
+  to `deleting` instead, as the start below does, and keeps the first receipt. A platform
+  admin's `immediate` with a `reason` moves the org to `deleting` at once, from `active`
+  too, and on a scheduled org keeps its first receipt; an org admin's is refused with 422,
+  and its grace is at least a day whatever `LOOM_ORG_DELETE_GRACE_DAYS` says, so the
+  operator can always cancel its deletion. A platform admin's call naming the org its own
+  token acts in is refused with 422, as its suspension is, since that token could not cancel
+  it, unless the token is also an org admin of the org: then it is that org admin's call.
 - **The cancel.** During the grace, `org.update state=active` reactivates the org and
   clears `delete_after`, the requester, the reason and the receipt hash; the org's tokens
   work again. A `deleting` org refuses it. A schedule is in force only on a suspended org,
@@ -2334,9 +2331,14 @@ another org.
   router, every process), and an unknown org or receipt answers with 404; 30 of those from
   one address within 15 minutes answer 429 with `Retry-After`. `org.get` answers the same as
   its `deletion`. The call's answer also names the org's active legal holds, which go with
-  it, where the answering cell holds its rows.
+  it, where the answering cell holds its rows. Only `org.delete` with `reissue_receipt`
+  replaces a receipt: for an org whose deletion is scheduled, under way or ended, it writes
+  only the new receipt's hash, with an `org_delete_receipt` audit row, and the earlier
+  receipt answers 404 from then on; an org with no deletion answers 409. It is how a
+  platform admin gives a receipt back to an org admin who lost it, whose own token is
+  refused once the org is suspended.
 - **With no router**, `org.delete` writes the schedule to the deployment's own directory
-  (ClickHouse migrations `215_org_deletion.sql` and `424_org_delete_schedule.sql`), and the
+  (ClickHouse migrations `215_org_deletion.sql` and `470_org_delete_schedule.sql`), and the
   record is ClickHouse `loom.org_deletions`. Nothing runs in Postgres but the pre-copy's
   removal and count above, and the close writes `deleted` to the directory row. The worker
   runs only where every process refuses what that directory holds not active (auth on). A

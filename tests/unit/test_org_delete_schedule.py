@@ -158,13 +158,17 @@ async def test_a_platform_admins_call_schedules_and_its_immediate_deletes_an_act
         sent = first_cell.sent[-1]
         assert sent["grace_s"] == 30 * 86400 and sent["due"] is False
         assert sent["delete_receipt_sha256"] == hashlib.sha256(row.receipt.encode()).hexdigest()
-        # A resend answers the schedule with a new receipt, which replaces the first: how a
-        # lost answer's receipt is had again. The first call's facts stay.
+        # A resend answers the schedule with no receipt and keeps the first one.
         again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
-        assert again.delete_after == row.delete_after and again.delete_reason == "moving off"
-        assert len(again.receipt) == 64 and again.receipt != row.receipt
+        assert again.delete_after == row.delete_after and again.receipt == ""
+        assert first_cell.rows["acme"]["delete_receipt_sha256"] == sent["delete_receipt_sha256"]
+        # An asked reissue answers a new one in its place, how a lost receipt is had again.
+        # The first call's facts stay.
+        new = await handlers.handle_delete(OrgDeleteInput(name="acme", reissue_receipt=True))
+        assert new.delete_after == row.delete_after and new.delete_reason == "moving off"
+        assert len(new.receipt) == 64 and new.receipt != row.receipt
         kept = first_cell.rows["acme"]["delete_receipt_sha256"]
-        assert kept == hashlib.sha256(again.receipt.encode()).hexdigest()
+        assert kept == hashlib.sha256(new.receipt.encode()).hexdigest()
         now = await handlers.handle_delete(
             OrgDeleteInput(name="beta", immediate=True, reason="legal request")
         )
@@ -238,12 +242,14 @@ async def test_the_receipt_is_mailed_to_the_callers_own_address(
         await handlers.handle_create(OrgCreateInput(name="acme"))
         row = await handlers.handle_delete(OrgDeleteInput(name="acme"))
         assert row.emailed
-        # A resend mails its new receipt.
+        # A resend mails nothing; a reissue mails its new receipt.
         again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
-        assert again.emailed
+        assert not again.emailed
+        new = await handlers.handle_delete(OrgDeleteInput(name="acme", reissue_receipt=True))
+        assert new.emailed
     assert sent == [
         {"to": "ann@example.com", "org": "acme", "receipt": r, "url": "/org/deletion"}
-        for r in (row.receipt, again.receipt)
+        for r in (row.receipt, new.receipt)
     ]
 
 

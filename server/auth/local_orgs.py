@@ -429,6 +429,7 @@ async def delete(
     reason: str = "",
     receipt_sha256: str = "",
     due: bool = False,
+    reissue: bool = False,
 ) -> dict[str, Any]:
     """Delete org `name` as the router's directory does (`server.router.orgs.delete`). It
     waits (503) while a live replica runs a build before DELETE_MIGRATION."""
@@ -445,19 +446,24 @@ async def delete(
         now = _now()
         after = row["delete_after"]
         past = row["state"] == "suspended" and after is not None and after <= now
-        resend = not past and (
+        if reissue:
+            if after is None and row["state"] not in org_names.RETIRED:
+                raise PreconditionFailedError(
+                    f"org {quoted_name(name)} has no deletion, so no receipt to reissue",
+                    reason="state",
+                )
+        elif not past and (
             row["state"] in org_names.RETIRED or due or (after is not None and not immediate)
-        )
-        if resend and (due or not receipt_sha256):
+        ):
             return answer(row)
         new = {**row, "version": row["version"] + 1, "updated_at": now}
-        if past:
-            new.update(state=org_names.DELETING, deleting_at=now)
-            written = await _write(new, actor, "deleting")
-        elif resend:
-            # A new receipt replaces the first, so a lost answer's receipt can be had again.
+        if reissue:
+            # The earlier receipt stops answering.
             new["delete_receipt_sha256"] = receipt_sha256
             written = await _write(new, actor, "delete_receipt")
+        elif past:
+            new.update(state=org_names.DELETING, deleting_at=now)
+            written = await _write(new, actor, "deleting")
         else:
             detail: dict[str, Any] = {"immediate": immediate, "reason": reason}
             if after is None:
