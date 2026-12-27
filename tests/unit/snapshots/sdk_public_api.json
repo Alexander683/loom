@@ -678,6 +678,10 @@
               "body",
               "options"
             ],
+            "repo_update": [
+              "body",
+              "options"
+            ],
             "repos": [
               "body",
               "options"
@@ -2539,6 +2543,10 @@
               "body",
               "options"
             ],
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -2560,6 +2568,10 @@
               "options"
             ],
             "domain_verify": [
+              "body",
+              "options"
+            ],
+            "export_ontology": [
               "body",
               "options"
             ],
@@ -2587,7 +2599,19 @@
               "body",
               "options"
             ],
+            "list_ontology": [
+              "body",
+              "options"
+            ],
             "model_calls": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
+              "body",
+              "options"
+            ],
+            "register_ontology": [
               "body",
               "options"
             ],
@@ -2604,6 +2628,10 @@
               "options"
             ],
             "set_identity_source": [
+              "body",
+              "options"
+            ],
+            "set_inherited_ontology": [
               "body",
               "options"
             ],
@@ -5819,6 +5847,7 @@
     }
   },
   "loom.__all__": [
+    "AccessListDict",
     "Agent",
     "AgentTools",
     "AnswerAlreadyStarted",
@@ -5849,11 +5878,14 @@
     "ErrorCategory",
     "GrantStore",
     "INVALID_RESPONSE_CODE",
+    "ISSUE_THREAD_MEDIA_TYPE",
+    "ISSUE_THREAD_PUT",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
     "LabelRefused",
     "Locked",
     "LoomError",
+    "LoomKeptWriteWarning",
     "LoomPerItemWarning",
     "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
@@ -5861,6 +5893,9 @@
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "PUSH_CONTRACT",
+    "PUSH_PROFILE_DIGEST",
+    "PUSH_READER",
     "PartResult",
     "PastTimeNotAnswered",
     "Postable",

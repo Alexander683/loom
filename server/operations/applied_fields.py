@@ -202,15 +202,19 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
     # A server a release behind stores the entry without its vocabulary fields or its
-    # parent type, or over whatever is stored without checking a digest, and names them in
-    # `ignored_args`.
+    # parent type, or over whatever is stored without checking a digest (the org layer's
+    # too), and names them in `ignored_args`.
     "namespace.register_ontology": {
         "code_refs": "",
+        "if_match_inherited_sha256": "",
         "if_match_sha256": "",
         "parent_type": "",
         "transitive": "",
         "usage_notes": "",
     },
+    # A server a release behind moves the term without checking the org layer's digest and
+    # names the field in `ignored_args`.
+    "namespace.set_inherited_ontology": {"if_match_inherited_sha256": ""},
     # A server a release behind answers every entry, unfiltered, and no applied files,
     # and names `names` and `files_source` in `ignored_args`; it counts no entity and
     # names `counts` there. A count that failed answers `type_counts: null` with the
@@ -545,7 +549,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
     },
     "memory.update": {"entity_types": ""},
-    "memory.update_by_id": {"entity_types": ""},
+    # A server a release behind revises a kept row as kept, shares nothing and names
+    # `per_item_outcome` in `ignored_args`.
+    "memory.update_by_id": {"entity_types": "", **_PER_ITEM_FIELDS},
     # A release behind drops the entries' label fields and entity types without naming
     # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
     # no `types_resolved`.

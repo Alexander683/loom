@@ -824,12 +824,15 @@ its copies, and **Remove** on a person asks with the same warning. Moving a coll
 under another says the same of everyone who reaches the new parent; a move to the top
 level, which lets nobody in, says nothing. The sources are read each time the dialog opens.
 When they cannot be read, the dialog says the change may open imported documents and
-offers **Retry**, and its other controls stay available.
+offers **Retry**, and its other controls stay available. For a caller who changes the
+members with no role there, as an org admin does on a repository where they hold no grant,
+the dialog sends no read: it says that the sources were not read and that the change may
+open imported documents.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which holds the default answer set;
 **Governance**, which holds the attribution opt-out, the labelling of people's writes, the
-labels and the decision categories; and **Vector search**, which holds the **Document
+decision categories and the labels; and **Vector search**, which holds the **Document
 vector search** block (a repository's namespace has the same tabs, with nothing to set
 under Governance or Vector search). Anyone else reads one pane with no tab bar: General
 with every field locked and the reason, then the vector search method and its state. A
@@ -1028,7 +1031,7 @@ own chunks and its size on disk and in memory. Under a ready graph one line adds
 embedding model and its dimensions, when the index was built and last verified, its
 parts and the share of its rows that are dead. Under a graph searches can read, one row
 for each ClickHouse replica says whether it has loaded the graph, when, and after a
-restart how long it took ([warm-up](document-vector-search.md#warm-up-after-a-restart)):
+restart how long it took ([warm-up](document-vector-search.md#warm-up-and-fallback)):
 searches read the graph only once every replica has, and a ready graph's phase reads
 **Warming** until then. Under a scope read through clusters, one line in the words
 `loom knowledge vector-search status` prints: the serving generation and its clusters or
@@ -1169,8 +1172,9 @@ A control your role cannot use stays in view, unavailable, and says what it need
 grants it: "Needs writer on team. An admin of it can grant that." A token scoped per
 namespace, or a delegated one, is told the role it acts as there instead: "Needs writer on
 team. This token acts as viewer there: its own role, and any grant it acts within there,
-limit it." Choosing it sends nothing. While your role is still loading the control says
-that instead, and a control
+limit it." Where the server answers that such a token holds no role there, the line says
+"This token holds no role there" instead. Choosing the control sends nothing. While your
+role is still loading the control says that instead, and a control
 gated on the token's own claim says which claim it needs. A control whose role the
 dashboard cannot know says the server decides and stays unavailable, except the Documents page's
 writes on a memory namespace, which stay available and let the server decide. A list's
@@ -1665,7 +1669,12 @@ against it, one sentence per edge, newest first, each end with its kind and stat
 > exp:latency-run (experiment, done) refutes hyp:ledger-latency (hypothesis, refuted): "p99
 > rose to 80 ms with FINAL" (14 Dec, alice).
 
-Each sentence ends with **Open**, which opens the memory at the far end of the edge.
+From a mined decision the section also follows its lineage
+([a decision's history](tasks-and-decisions.md#a-decisions-history)): the decisions of
+other scopes it restates or revises, named `<key> in <namespace>`, and the versions it
+went through, named `<key> as said <day>`. Each sentence ends with **Open**, which opens
+the memory at the far end of the edge when that end is a memory of this namespace; a
+sentence whose far end is a decision of another namespace or a version offers none.
 **Show what rests on it** turns the section to the memories that rest on this one, under
 the heading **What rests on it**; pressed again, it turns back. Suggestions nobody accepted
 are listed apart under **Suggested (not accepted)** and are never drawn as an edge. A
@@ -2950,16 +2959,24 @@ place for the header's namespace, otherwise loading the Library on the namespace
 in), a help citation found in the build's
 docs linking its section on the docs site, a citation that quotes what it rests on showing
 its verified quote in quotation marks under its row
-([quotes](../architecture/assistant.md#quotes)), and any citation not found reading "not
-confirmed" with why, linking nowhere, and a label for the answer's
+([quotes](../architecture/assistant.md#quotes)), a decision found in Loom reading as the line
+the server builds for it (where it came from, who said it and when, who decided it and who
+owns it, with "(unconfirmed)" after a person no one confirmed), linking to its quote at its
+source in a new tab when it has an https link, else opening in the drawer, and any citation
+not found reading "not confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. When a citation or name fails its check, the answer
-writes its text once more
+such as a greeting or an abstention. An answer that cites two or more versions of one
+decision lists them after its sources under **Change history**, one line per version in
+the order they were said, each led by the number of the source row it rests on ("2.
+Version 1, superseded: …"); with two or more decisions, each list is named by the source
+its first version was said in. The chat app shows the same lines after its own numbers
+([sources and support lines](../architecture/chat-app.md#sources-and-support-lines)). When
+a citation or name fails its check, the answer writes its text once more
 ([the correction turn](../architecture/assistant.md#the-correction-turn)): the text
 streamed so far is cleared, the steps stay, and the text that follows replaces it: the
 corrected text, or the first one again when the correction turn cannot finish. An answer
-that wrapped up before a hard budget says
-so next, "I stopped early; not checked: Searching memories." or, when no call was refused,
+that wrapped up before a hard budget says so next, "I stopped early; not checked:
+Searching memories." or, when no call was refused,
 "I stopped early." ([wrap-up](../architecture/assistant.md#wrap-up)). An abstention lists,
 before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
@@ -3485,8 +3502,8 @@ other failure says "Not recorded:" with the server's words and the request id. Y
 is kept with the conversation in this browser, so a reload shows the pressed thumb; the
 note is not. An answer whose record the server did not keep, or from a server that records
 none, shows no thumbs ([answer feedback](../architecture/assistant.md#answer-feedback)).
-Nor does a conversation History opens while chat is not set up: it is read-only and keeps
-no label.
+A conversation that History opens while chat is not set up shows none either: it is
+read-only and keeps no label.
 
 ### A page's address and its namespace
 
@@ -3833,8 +3850,8 @@ see. If a count fails, open the list named in the notice. **Reports** and
 can open a queue when work arrives on an empty page. A list you already
 opened stays open.
 
-Conflicts, Duplicates, Definitions and Reports also show history. Meetings and chat lists
-decisions marked wrong and holds the decision sample's Sample mode. While a queue has
+Conflicts, Duplicates, Definitions and Reports also show history. Decisions lists decisions
+marked wrong and holds the decision sample's Sample mode. While a queue has
 history to browse and nothing to decide, its tab appears under **Browse** without a count
 for a role that reads it. A tab that held something to decide while it was open stays
 under **To decide** after its last decision, with no count, until another tab or
@@ -4014,10 +4031,12 @@ The To decide tabs, in order:
   again. To a role below admin, opened by its
   address, the tab says who decides. A namespace with no entity kind says so. While a
   replica still runs a build without the list, the tab says so.
-- **Meetings and chat**: the meeting and Slack decisions no person confirmed yet, and
-  under **Marked wrong** the decisions marked wrong
+- **Decisions**: the decisions that wait for a person, from every origin (meetings, chats,
+  email threads, issues and documents) and recorded ones with an owner no person
+  confirmed, each shown by what it waits for, the people who left with open decisions they
+  own, and under **Marked wrong** the decisions marked wrong
   ([decisions that wait for review](tasks-and-decisions.md#decisions-that-wait-for-review)).
-  It opens on the decisions from conversations the caller took part in when any wait.
+  It opens on the decisions the caller took part in, owns or confirmed when any wait.
   While nothing waits, it is under **Browse** for a role that reads it, and opens there
   on **Marked wrong**. While a replica still runs a build without the list,
   the tab says so. Its **Queue** and **Sample** switch, in `decisions_mode`, opens
@@ -4964,7 +4983,9 @@ operation.
   in the dashboard, the thumbs under an Ask AI answer and the feedback dialog
   ([answer feedback](#answer-feedback));
   `loom call assistant.feedback.submit run_id=<run id> label=wrong`. Not served over MCP:
-  only a person labels an answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
+  the person who read an answer labels it with their own credential, and a token with no
+  person behind it labels over HTTP as `automation`
+  ([answer feedback](../architecture/assistant.md#answer-feedback)).
 
 ## Operations the dashboard uses
 

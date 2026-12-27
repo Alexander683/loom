@@ -25,9 +25,9 @@ import pytest
 from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
-from server.core import ch, ch_params, label_scope, per_item_scope, pg, set_ids
+from server.core import ch, ch_params, label_scope, per_item_scope, pg, request_work, set_ids
 from server.core.label_scope import RETIRED_ITEM, ItemRef, ItemsChecked, LabelScope
-from server.core.per_item_scope import Rows
+from server.core.per_item_scope import BULK_LIMIT, Items, PerItemScope, Rows
 from server.operations.base import Role
 
 ORG = "acme"
@@ -143,6 +143,22 @@ async def test_a_request_checks_and_loads_an_item_once(world: Any) -> None:
     assert len(world.check.asked) == 2
 
 
+async def test_a_check_under_another_per_item_scope_is_not_answered_by_the_requests(
+    world: Any,
+) -> None:
+    """A snapshot checks its caller's items under a scope no collection limit clamps, which
+    its request does not serve: neither scope's answers stand for the other's, and each
+    holds for the rest of the request."""
+    unclamped = PerItemScope(Items.ADMITTED, Rows.ADMITTED)
+    clamped = PerItemScope(Items.ADMITTED, Rows.ADMITTED, clamp=frozenset({BULK_LIMIT}))
+    with per_item_scope.bound(clamped):
+        await _read()
+    with per_item_scope.bound(unclamped):
+        await _read()
+        await _read()
+    assert world.check.asked == [[A, B, C], [A, B, C]]
+
+
 async def test_a_read_with_no_request_memo_keeps_nothing_past_itself(world: Any) -> None:
     """A principal bound without `set_current_auth` (a probe that runs as a viewer) has no
     request memo: each read loads and checks again, and leaves no memo behind."""
@@ -173,6 +189,40 @@ async def test_the_tasks_of_one_request_share_its_memo(
     assert namespace_labels.items_memo.get() is None
 
 
+# A profile render's request under `own`: it serves no document.
+OWN = PerItemScope(Items.NONE, Rows.OWN, own_actor="process:sa:w", counts=True)
+
+
+async def test_a_read_that_names_the_sets_its_rows_carry_checks_those_alone(world: Any) -> None:
+    """A render that checks the items of the sets its sections carry: 22, which no
+    section carries, is neither loaded nor checked nor read, so C is never asked about."""
+    with per_item_scope.bound(OWN), per_item_scope.checking_rows(frozenset({(SHADOW, 21)})):
+        scope = await _read()
+    assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
+    assert world.check.asked == [[A, B]] and world.loads == [[101]]
+
+
+def test_a_scope_that_checks_rows_alone_notes_no_set_that_carries_items() -> None:
+    """Fails when a scope loaded to check the items of a read's rows notes the sets that
+    carry them as ones the request may have served: a row of the reply noted without its
+    set would record their items though the read served none of their rows."""
+    scope = LabelScope(
+        targets=("c",),
+        shadows={SHADOW: (21, 24)},
+        per_item={SHADOW: frozenset({21})},
+        own_only={SHADOW: frozenset({22})},
+        own_actor="process:sa:w",
+    )
+    with request_work.collect_served() as served:
+        with per_item_scope.bound(OWN), per_item_scope.checking_rows():
+            namespace_labels._note_taken(scope)
+    assert served.admitted == {SHADOW: {24}}
+    with request_work.collect_served() as served:
+        with per_item_scope.bound(OWN):
+            namespace_labels._note_taken(scope)
+    assert served.admitted == {SHADOW: {21, 22, 24}}
+
+
 async def test_one_refused_item_refuses_every_set_that_carries_it(world: Any) -> None:
     world.check.admits = {A, C}
     scope = await _read()
@@ -193,10 +243,10 @@ async def test_a_set_a_limit_refuses_is_read_on_the_readers_own_rows_alone(world
     world.check.clamps = {C}
     with per_item_scope.bound(_recall("process:sa:w")):
         scope = await _read()
+        # The item the limit refuses is refused to any other row.
+        assert await namespace_labels.items_admitted(ORG, [B, C]) == frozenset({B})
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
     assert scope.own_only == {SHADOW: frozenset({22})} and scope.own_actor == "process:sa:w"
-    # The item the limit refuses is refused to any other row.
-    assert await namespace_labels.items_admitted(ORG, [B, C]) == frozenset({B})
     assert world.counted == [("admitted", 2), ("refused", 1)]
 
 
