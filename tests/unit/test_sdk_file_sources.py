@@ -1354,6 +1354,8 @@ _SHIPMENT = {
     ("query", "links", "other", "expected"),
     [
         (_FILENAME_TRACE, [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE.replace("a shipment ", ""), [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE.replace("a shipment ", " "), [[0, 1, 0, "calls"]], "", _PAIR),
         (_FILENAME_TRACE.replace("ending in", "like"), [[0, 1, 0, "calls"]], "", _PAIR),
         (_FILENAME_TRACE, [], "", ()),
         (_FILENAME_TRACE.replace("filename ending in", "value"), [[0, 1, 0, "calls"]], "", ()),

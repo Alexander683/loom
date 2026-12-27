@@ -1218,9 +1218,9 @@ def _filename_context(
         ("." + name.replace("::", ".")).endswith(suffixes) for name in chain(declarations, scoped)
     ):
         return None
-    # Neither the example nor its label can establish a stage. Keep all
-    # other mentions of the same identifier in the question.
-    prose = query[: sample.start()] + query[sample.end() :]
+    # Keep the subject of "trace ... from" even when it is just the
+    # example. The pronoun carries no terms. Other mentions stay intact.
+    prose = query[: sample.start()] + "it" + query[sample.end() :]
     if not (parts := _stage_terms(prose)):
         return None
     left, right = parts
