@@ -61,7 +61,9 @@ the seed's apply again. `set --memory-facts` has memory facts use a seed relatio
 facts stored under its aliases and inverse read as the relation; `--no-memory-facts` stops
 it and `--inherit-memory-facts` returns to the seed's default, not used. A seed relation
 is hidden, never retired, and a decision relation (decided_in, supersedes, restates,
-revises) is never hidden.
+revises) is never hidden. `show` says when a relation is a decision relation, and when
+links do not read a relation as the namespace stores it because a spelling of it is a
+decision relation's, with what to change; `list` names such relations under its table.
 
 `verbs` lists the verbs the namespace's facts store that no term of its vocabulary holds,
 as stored (lemmatised), with how many facts and memories state each.
@@ -908,8 +910,10 @@ def render_list(
     answer: Mapping[str, Any], *, stale: bool = False, tree: bool = False, counts: bool = False
 ) -> str:
     """The table, then what keeps the namespace's terms from agents, when the answer's
-    `delivery` says so; with `tree`, the entity types in `tree_order`, each NAME indented
-    two spaces a parent type above it; with `counts`, an ENTITIES column after STATE."""
+    `delivery` says so, and the relations links read a spelling of as a decision
+    relation's (`shadowed`); with `tree`, the entity types in `tree_order`, each NAME
+    indented two spaces a parent type above it; with `counts`, an ENTITIES column after
+    STATE."""
     entries = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
     if stale:
         entries = [e for e in entries if e.get("possibly_stale")]
@@ -952,13 +956,34 @@ def render_list(
             "raise the limit."
         )
     lines += [_line(w.get("text")) for w in answer.get("section_warnings") or ()]
+    if shadowed := [_line(e.get("name")) for e in entries if e.get("shadowed")]:
+        lines.append(
+            f"Links read a spelling of {', '.join(shadowed)} as one of Loom's decision "
+            "relations; `show` says what to change."
+        )
     return "\n".join(lines)
+
+
+# What `show` says of a decision relation.
+_RESERVED = "links under this name are written only by Loom, from decision lineage"
+# What `show` says of a relation links read otherwise than the namespace stores it
+# (`shadowed`): the namespace's copy of a decision relation's fields, and a relation one of
+# whose spellings is a decision relation's.
+_SHADOWED_RESERVED = (
+    "this namespace's own copy of the relation's fields; register the relation under another "
+    "name, point source profiles and schemas at that name, then drop the copy with `follow`"
+)
+_SHADOWED = (
+    "its name, inverse or an alias spells one of Loom's decision relations, which links read "
+    "in its place; register it under another name or give it another inverse or alias"
+)
 
 
 def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
     """Every field of a term that holds a value, one per line under its heading line; each
-    code ref with its state and what changed, the last confirmation, and `confirm`, the
-    confirm line of a possibly stale term."""
+    code ref with its state and what changed, the last confirmation, whether it is a
+    decision relation and why links do not read it as stored (`shadowed`), and `confirm`,
+    the confirm line of a possibly stale term."""
     lines = [f"{_kind_word(entry.get('kind'))} {_line(entry.get('name'))} ({status_word(entry)})"]
 
     def field(label: str, value: object) -> None:
@@ -1001,6 +1026,10 @@ def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
             copied = "copied here" if entry.get("copy_of") else "following its fields"
             field("origin", f"Loom's seed vocabulary, {copied}")
         field("changed", f"{entry.get('updated_at')} by {entry.get('created_by') or '-'}")
+    if entry.get("reserved"):
+        field("decision relation", _RESERVED)
+    if entry.get("shadowed"):
+        field("not read by links", _SHADOWED_RESERVED if entry.get("reserved") else _SHADOWED)
     for warning in entry.get("warnings") or ():
         field("warning", warning.get("text"))
     if confirm:
