@@ -98,9 +98,9 @@ async def _rank_and_serve(
 ) -> int:
     """The ranking, the window, the page and the cause sentence of a search whose legs
     fused rows, under the namespace's own endpoint policy: the tokens the page's sections
-    took. `query` is the text the legs searched, `asked` the query as sent and `as_sent`
-    the report the cause reads; `plain` and `preview` are the request's shape as `search`
-    read it."""
+    took. `query` is the text the legs searched, `asked` the query as sent, `report` the
+    report as sent ('' for none) and `as_sent` the report the cause reads; `plain` and
+    `preview` are the request's shape as `search` read it."""
     # Judge each namespace's code under its own endpoint policy, even in a fan-out.
     with endpoint_posture.carrying([(org, ns)]):
         ranked = await _rank_units(
