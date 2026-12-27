@@ -273,8 +273,10 @@ documents their citations name (`discussion_reads.item_facts`: the title, the li
 namespace the caller may read as a viewer. A namespace of a decision the search served counts as read; a grant that
 cannot be read counts as none and names `identity: decision_source_unverified` in `degraded`.
 
-The block is built from the row's own edge: its first quote, the speaker, time, offset and link `quote_out` serves,
-and the quoted document's title and address. It is served only when that document's facts were read and the caller
+The block is built from the row's own edge that speaks for it: a `live` edge before a `kept` one before a `refused`
+one, and among edges of one state the newest said (its `said_at`, else its document's item time). A `folded` edge
+keeps no quote of its own and speaks only when the row has no other. The block holds that edge's first quote, the
+speaker, time, offset and link `quote_out` serves, and the quoted document's title and address. It is served only when that document's facts were read and the caller
 reads its namespace, so a hit never names a document its caller cannot read, and a copy the namespace's reads
 withhold has no facts. The quoted words stay on the single-row reads. With the facts read, a check flag on a later
 recording file names the file count ("0:05 into recording 2 of 2") to a reader of the document, as `memory.get` does,
@@ -287,6 +289,103 @@ quote and reads no cited document.
 
 Nothing is stored: a person erasure that rewrites a quote, or a purge that removes its document, changes what the
 next search serves. An older build answers without `quote`.
+
+## Filtering decisions
+
+`decision.precedents` and `memory.list` take five decision filters, each ANDed with the others and with the op's own
+filters (`server/memory/domain/decision_filters.py`):
+
+- **`owner` and `decision_maker`** take a person address (`entity:<kind>/<key>`) or an email. A value of another
+  form, a plain name among them, is refused 422 with `reason` `person_filter_format` before anything is read, so the
+  refusal depends on the value's form alone. The server resolves the person to their person keys, and a decision
+  matches when its `decision:owner:<key>` or `decision:maker:<key>` tag holds one of them: one group of tags per
+  person filter, read with `hasAny`. A person who resolves to no key filters to an empty group, which no row
+  matches, so the answer is the same as for a person with no decisions. The people tags hold keys only. Decisions
+  store their people by name, with no person keys, and the server resolves no address or email to keys
+  (`decision_filters.person_keys`), so a person filter keeps no decision.
+- **`origin`** keeps decisions whose `live` or `kept` lineage edges hold that origin: a semi-join of the row's
+  namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads.
+  `recorded` keeps decisions with no such edge: those `decision.record` wrote, and mined ones whose sources are all
+  gone. No origin tag is written: a tags-only write is a new memory version of every decision it tags.
+- **`since` and `until`** bound when a decision was said: its `valid_at`, else when it was written. `until` before
+  `since` is refused (`DATE_RANGE_EMPTY`).
+
+`memory.list` applies the filters in its page statement and in its counts, so `total` counts what passes. Its counts
+are not cached under `origin`, since an edge changes state with no memory write. A filter sent with no `memory_type`
+narrows the list to decisions and names it in `applied` (`field` `memory_type`, `served` `decision`, `reason`
+`decision_filters`); one sent beside another type is refused with `reason` `decision_filters_need_decisions`. A list
+at another time refuses the filters, which read today's tags and edges.
+
+`decision.precedents` hands the window to its memory search as `since` and `until`, and the rest of the filter to the
+search's statements as an internal filter that is never a field of `memory.search`: the fact leg, the lexical legs,
+the anchor pool, the key-match arm and the digest descent each apply it with the hard tag filter, so `top_k` counts
+the decisions that pass. The heads the search found are then judged once more by the whole filter, in one statement
+per namespace, since a leg that reads other tables may add a row the filter did not reach.
+
+A server a release behind ignores the filters, serves every decision and names them in `ignored_args`; the SDKs
+raise their not-applied error.
+
+## Owners who left
+
+An open decision whose owner's account was deactivated or removed waits for a new owner
+(`server/memory/app/decision_owners.py`). The people who left are the users the
+identity provider deactivated or removed over SCIM (`scim.inactive`: the cell's users,
+and under the Postgres authority the org's own too). They are read once per SCIM scope at
+a time, a read every org of the scope shares (under ClickHouse alone, every org), and kept
+for `runtime_overrides_refresh_seconds` from when the read started; a read that fails is
+never kept. Each one's person keys in an org come from the one place a person resolves
+(`decision_filters.person_keys`), 16 people at a time, and are kept for an hour, so a
+refresh resolves only the people who left since. An owner is matched by the keys its
+`decision:owner:<key>` tags hold, never by a name. A decision is open while its row
+is active (not deleted, superseded, rejected, conflicted or expired) and carries no
+`decision:outcome-known` tag, whatever its date and whether a person confirmed it:
+`decision_owners.open_owned_sql()`, the one predicate of an open decision an owner
+holds. Every review kind reads active decisions alone, so the review queue's
+`owner_inactive` rows are the decisions counted here; a conflicted one counts once
+settling its conflict leaves it active.
+
+- **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
+  one entry per person and namespace: the count in `open_count`, the oldest decision's
+  said time in `waiting_since` (its `valid_at`, else its write time), that decision's
+  key, writer agent and id in `target_key`, `agent` and `ref`, and in `label` the
+  owner's name as that decision's own active record quotes it, the record of its writer,
+  since a record of the same key from another writer may name another owner. One
+  statement per namespace counts the decisions by person: each row's owner tags are
+  joined to the bound (tag, person) pairs, each list bound in as many parameters as one
+  form field takes, so a decision tagged with two of a person's keys counts once and a
+  directory of many people who left fails no read. The decisions are read under the caller's label condition, so each caller's
+  call reads the kind on its own. The kind's `total` is the number of entries, a floor
+  (`capped`) when the directory holds more deactivated people than one read takes
+  (10,000). A directory read that fails makes the kind unavailable: no answer claims that
+  an owner left, or that none did.
+- **The gauge `loom.decision.owners_inactive`** counts, once each `decision_cascade`
+  pass has stored its cursor and counts, the open decisions whose owner's SCIM user last
+  changed longer than `memory_decision_owner_inactive_alert_days` ago (14 by default,
+  live), which a deactivation or a removal does. A repeated deactivation, or a later
+  change of a departed person's SCIM user such as a new userName or email list, starts
+  the count again. It counts the orgs in the pass's ring, those holding a mined
+  decision: an org whose decisions are all recorded through `decision.record` is not
+  counted, and its worklist still lists them. Only the tags of the people who left that
+  long ago are bound. It carries no namespace or org label, by the metrics' cardinality
+  rule: the pass logs each org and namespace that holds such decisions with its count,
+  the 20 with the most first, and the worklist names them too. No org's count starts
+  past 95% of the pass's deadline, so a pass whose ring stopped at its 80% share still
+  counts them. A read that fails, or one past the 10,000 people a directory read takes,
+  which keeps the most recent departures and so leaves out those who left longest ago,
+  is noted on the pass. Either one, or a pass past 95% of its deadline before every org
+  is read, publishes nothing, so the gauge goes quiet an hour after its last whole
+  count. `LoomDecisionOwnersInactive` fires when it stays above 0 for an hour.
+
+A writer reviews each decision with `decision.review`, which reads it by the entry's
+`ref` (`loom review show`). A decision stops counting once its own row's newest version
+names another owner, as a correction of its `owner` writes, or as the writer that
+recorded it writes when it records it again, as the same agent, user and session, with
+its new owner, or once it is no longer open. A decision of the same key another writer
+records is a row of its own and leaves the row it restates counted. Decisions store
+their people by name with no person keys, and no address or email resolves to keys
+(`decision_filters.person_keys`), so no decision counts as one whose owner left. For the
+same reason `participant_mine` matches a caller by the items they took part in and the
+decisions they confirmed, never by a `decision:owner:` or `decision:maker:` tag.
 
 ## The cascade
 
@@ -1202,6 +1301,27 @@ only some versions (a quote naming no version supports its edge's versions, or t
 active record on an edge that names none) and, on an edge left with no quote or supporting
 no other version, the speaker and its person keys; an edge the stamp would not change is not
 rewritten.
+
+A writer settles a key's pending proposal with `decision.review`
+(`server/memory/app/decision_review.py`), under the decision's review lease, and only
+while every live server runs the lineage migration. An `accept` names the proposal and the
+`content_sha256` of the head the caller read, and is refused `proposed_revision_stale`
+unless the proposal's `base_record_id` is still the active record. It names the base
+version on each of the key's edges that names none (`decision_sources.pin_edges`), writes
+the proposed record as the next version under the writer's identity through
+`rewrite_decision`, said at the proposal's `said_at`, with its `field` and `asserted`
+people fields `reviewed`, records a `correct` review naming the fields it changed, and
+turns the proposal `accepted`. A `decline` writes no version and no review record. Either
+stores when it was decided on the proposal (`decided_at`) and never who: a proposal is
+mined text, and the reviewer's act lives in the review record and the audit row, which
+name the proposal and which an erasure of the reviewer reaches. A correction stores each
+people field it sends as `reviewed`, and turns those it leaves that are stored `field` or
+`asserted` `reviewed` too. A confirm restamps the people fields stored `field` or
+`asserted` as `reviewed` through `restamp_records`, conditioned on the record version read
+under the review lease (`RecordChange.read_version`), and names those fields in its review
+record's `fields`; a record another rewrite changed since the read is left as it stands.
+The same person's confirm sent again writes no record and restamps what the first left,
+as it does after a confirm made before `decision_gates.people_ready` held.
 
 ## Versions and scopes
 

@@ -22362,7 +22362,6 @@ in ClickHouse as before.
      nothing stored is lost.
      `tests/integration/test_mixed_version_decision_lineage.py` checks the gate and an
      older rewrite; the mixed-version gate does not check this rule.
-
 916. **A mined decision's lineage links are written only once every live build deletes
      them with what it removes** (`457_decision_lineage_links_gate.sql`, no statement;
      `decision_lineage_links.DECISION_LINKS_MIGRATION`). N sends each mined decision's
@@ -22428,6 +22427,44 @@ in ClickHouse as before.
      `tests/unit/test_collection_settings_set.py` and `tests/unit/test_setting_gates.py`
      check the gates and `tests/unit/test_source_access_plan.py` the clamp; the
      mixed-version gate does not check this rule.
+919. **`namespace.worklist` lists the open decisions whose owner left, and takes up to 64
+     kinds** (no migration). N lists the kind `decision_owner_inactive` after
+     `discussion_decision`, to a writer, with each entry's count in `open_count`, which no
+     other kind's entry sends. N-1 names the kind in `unknown_kinds` when asked for it,
+     which a client reads as nothing counted, and N-1's `loom worklist` prints an N entry
+     with its state and no count. N takes a `kinds` list of up to 64 names, where N-1
+     refuses one of more than 20 with 422 for the whole call: a client that names more
+     than 20 kinds, such as a count read of every Review queue kind past 20, ships only in
+     a release after this one, once no replica runs N-1. The gauge
+     `loom.decision.owners_inactive` and `memory_decision_owner_inactive_alert_days` store
+     nothing. **Rollback**: N-1 drops the kind and the gauge; nothing is stored.
+     `tests/unit/test_namespace_worklist.py` and `tests/unit/test_cli_worklist.py` check
+     N's side; the mixed-version gate does not check this rule.
+920. **`decision.review` accepts and declines a proposed revision and corrects a
+     decision's people, and `decision.review_queue` lists every mined origin by what each
+     decision waits for** (no migration). N stores an accept as a `correct` review record
+     naming the fields the revision changed, which N-1 folds as the correction it is, and
+     a decline as the proposal's state with its `decided_at`, with no review record. A
+     confirm's record names in `fields` the people fields it restamped `reviewed`, which
+     N-1 serves as the free strings `fields` holds. N answers `accept`
+     and `decline` with 503 `OVERLOADED`, reason `rollout_incomplete`, and a retry in 30
+     seconds until `decision_gates.versions_ready` holds, and a correction that sends
+     `owner`, `due` or `decision_maker` until `decision_gates.people_ready` does. N-1
+     refuses the two actions and the origins `email`, `issue` and `document` with 422,
+     and names `kind` in `ignored_args`. It reads no people field of a correction: one
+     that sends only people fields answers 422 `no_change`, and one that also changes
+     the text writes the text alone, so a client sends a people correction again once
+     the rollout is done. A queue cursor carries the request's filters, `kind` among them: N
+     refuses an N-1 cursor with 422 `CURSOR_FILTERS_CHANGED`, as N-1 refuses N's, and the
+     client starts again from the first page. N's `discussion_decision` worklist entry
+     names the decision's writer in `agent` and its first kind in `state`, where N-1 names
+     the extractor and the origin. `memory.get_by_id` serves a decision's people fields, and both
+     single reads its `review_kinds` and `proposed_revision`, which N-1 leaves out.
+     **Rollback**: an accepted version and a decided proposal stay; N-1 serves the
+     current version and lists only the meeting and chat decisions no person confirmed.
+     `tests/unit/test_decision_review_revisions.py` and
+     `tests/unit/test_review_queue_kinds.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

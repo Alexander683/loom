@@ -143,6 +143,7 @@ class _CH:
                     "user_id": self.identities.get(k, ("-", "-", "-"))[1],
                     "session_id": self.identities.get(k, ("-", "-", "-"))[2],
                     "proposed": k in self.proposed,
+                    "version": 1,
                 }
                 for k, v in self.records.items()
                 if k in (params or {}).get("keys", [])
@@ -2009,7 +2010,17 @@ def test_a_mined_decision_whose_writer_row_is_gone_reads_its_edges_origin(env, m
         return row.origin
 
     assert node_origin() == "document"
-    served_edges.append(SimpleNamespace(origin="meeting", state="refused", memory_id="id-old"))
+    served_edges.append(
+        SimpleNamespace(
+            origin="meeting",
+            state="refused",
+            memory_id="id-old",
+            stance="states",
+            said_at=None,
+            item_time=None,
+            changed_at=None,
+        )
+    )
     assert node_origin() == "meeting"
 
 

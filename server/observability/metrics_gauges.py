@@ -69,20 +69,23 @@ LABELLED_BACKLOG_FRESH_S = 3600.0  # not a setting: past a pass interval and its
 # (`server/knowledge/workers/transcribe.py`): one whose worker stopped or moved to another
 # process stops reporting a stale age.
 _stt_queue_age: dict[str, tuple[float, bool, float, float]] = {}
-# The card owners the catalogue leg left with copies not yet given their card's tags, and
-# when its pass counted them (Unix seconds), set at each pass of
-# `knowledge_source_governance` (`server/knowledge/app/catalog_leg.py`) and reported as
-# long as the purge lag.
-_tags_pending: list[tuple[int, float]] = []
+# The one count a worker's pass publishes for each of these gauges and when it counted it
+# (Unix seconds), set at each pass and reported as long as the purge lag: the card owners
+# the catalogue leg left with copies not yet given their card's tags and the active sources
+# whose newest card probe flags their card, both by `knowledge_source_governance`
+# (`server/knowledge/app/catalog_leg.py`), and the open decisions whose owner left longer
+# than memory_decision_owner_inactive_alert_days ago, by `decision_cascade`
+# (`server/memory/app/decision_cascade.py`).
+_pass_counts: dict[str, tuple[int, float]] = {}
+TAGS_PENDING = "loom.source.tags_pending"
+CARDS_PROBE_FAILING = "loom.catalog.cards_probe_failing"
+DECISION_OWNERS_INACTIVE = "loom.decision.owners_inactive"
 # The revocation purge entries past their due time, and when the revocation leg's pass
-# counted them (Unix seconds), set and reported as the pending tags.
+# counted them (Unix seconds), set and reported as the pass counts.
 _revocation_overdue: list[tuple[int, float]] = []
-# The active sources whose newest card probe flags their card, and when the catalogue
-# leg's pass counted them (Unix seconds), set and reported as the pending tags.
-_cards_probe_failing: list[tuple[int, float]] = []
 # The active rolling sources whose oldest copy waits past its re-derive age, and when the
 # governance pass's rolling leg counted them (Unix seconds), set and reported as the
-# pending tags (`server/knowledge/app/rolling_sweep.py`).
+# pass counts (`server/knowledge/app/rolling_sweep.py`).
 _rolling_overdue: list[tuple[int, float]] = []
 # The current source extractor versions whose audit is below the precision floor, and when
 # the governance pass counted them (Unix seconds), set at each pass of
@@ -1654,8 +1657,8 @@ def _register_source_governance_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
-        name="loom.source.tags_pending",
-        callbacks=[_tags_pending_owners],
+        name=TAGS_PENDING,
+        callbacks=[_pass_count(TAGS_PENDING)],
         description="Sources and repository document sets whose copies do not all carry "
         "their card's tags yet, as the knowledge_source_governance pass last left them; "
         "mirrored sources are not counted. Reported for an hour after that pass, by its "
@@ -1664,8 +1667,8 @@ def _register_source_governance_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
-        name="loom.catalog.cards_probe_failing",
-        callbacks=[_cards_probe_failing_sources],
+        name=CARDS_PROBE_FAILING,
+        callbacks=[_pass_count(CARDS_PROBE_FAILING)],
         description="Active sources whose card's examples last failed or rely on a field "
         "their last complete listing lacked, as the knowledge_source_governance pass "
         "last counted them. Reported for an hour after that pass, by its process.",
@@ -1694,7 +1697,8 @@ def _register_source_governance_gauges(meter: Any) -> None:
 
 
 def _register_decision_cascade_gauges(meter: Any) -> None:
-    """The `decision_cascade` pass's lags as it last read them, aged since."""
+    """The `decision_cascade` pass's lags as it last read them, aged since, and the count
+    of open decisions whose owner left."""
 
     meter.create_observable_gauge(
         name=CASCADE_LAG,
@@ -1704,6 +1708,16 @@ def _register_decision_cascade_gauges(meter: Any) -> None:
         "left with work since, or a namespace a pass did not reach since its last visit. "
         "As the decision_cascade pass last read it, aged since; 0 with none.",
         unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name=DECISION_OWNERS_INACTIVE,
+        callbacks=[_pass_count(DECISION_OWNERS_INACTIVE)],
+        description="Open decisions whose owner's account was deactivated or removed longer "
+        "than memory_decision_owner_inactive_alert_days ago, as the decision_cascade pass last "
+        "counted them over the orgs in its ring, those holding a mined decision. Reported for "
+        "an hour after that pass, by its process.",
+        unit="{decision}",
     )
 
     meter.create_observable_gauge(
@@ -2671,11 +2685,12 @@ def set_stt_queue_age(fmt: str, age_s: float, *, route_up: bool, fresh_s: float)
         pass
 
 
-def set_tags_pending(owners: int) -> None:
-    """Publish how many card owners the catalogue leg left pending. Never raises."""
+def set_pass_count(gauge: str, n: int) -> None:
+    """Publish the count a pass took for one of the pass-count gauges (`TAGS_PENDING`,
+    `CARDS_PROBE_FAILING`, `DECISION_OWNERS_INACTIVE`). Never raises."""
     try:
         with _worker_failure_lock:
-            _tags_pending[:] = [(int(owners), time.time())]
+            _pass_counts[gauge] = (int(n), time.time())
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2685,16 +2700,6 @@ def set_revocation_overdue(entries: int) -> None:
     try:
         with _worker_failure_lock:
             _revocation_overdue[:] = [(int(entries), time.time())]
-    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
-        pass
-
-
-def set_cards_probe_failing(sources: int) -> None:
-    """Publish how many active sources the catalogue leg counted with a failing card probe.
-    Never raises."""
-    try:
-        with _worker_failure_lock:
-            _cards_probe_failing[:] = [(int(sources), time.time())]
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2836,13 +2841,17 @@ def _stt_queue_age_reading(_options: Any) -> Any:
     ]
 
 
-def _tags_pending_owners(_options: Any) -> Any:
-    from opentelemetry.metrics import Observation
+def _pass_count(gauge: str) -> Any:
+    def observe(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
 
-    with _worker_failure_lock:
-        items = list(_tags_pending)
-    now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
+        with _worker_failure_lock:
+            got = _pass_counts.get(gauge)
+        if got is None or time.time() - got[1] > _LAG_FRESH_S:
+            return []
+        return [Observation(got[0])]
+
+    return observe
 
 
 def _revocation_overdue_entries(_options: Any) -> Any:
@@ -2850,15 +2859,6 @@ def _revocation_overdue_entries(_options: Any) -> Any:
 
     with _worker_failure_lock:
         items = list(_revocation_overdue)
-    now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
-
-
-def _cards_probe_failing_sources(_options: Any) -> Any:
-    from opentelemetry.metrics import Observation
-
-    with _worker_failure_lock:
-        items = list(_cards_probe_failing)
     now = time.time()
     return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 

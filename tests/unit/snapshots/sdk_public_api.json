@@ -3668,7 +3668,12 @@
           "category",
           "top_k",
           "with_outcome_only",
-          "namespaces"
+          "namespaces",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "record": [
           "category",
@@ -3703,11 +3708,16 @@
           "outcome",
           "reasoning",
           "alternatives",
+          "owner",
+          "due",
+          "decision_maker",
           "reason",
-          "note"
+          "note",
+          "proposed_revision_id"
         ],
         "review_queue": [
           "origin",
+          "kind",
           "source",
           "has_check_flags",
           "needs_evidence",
@@ -4635,7 +4645,12 @@
           "stated_dates_only",
           "cursor",
           "include_per_item",
-          "private_to"
+          "private_to",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "lock": [
           "memory_key",

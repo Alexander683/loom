@@ -2029,6 +2029,11 @@ class MemoryClient:
         cursor: str | None = None,
         include_per_item: bool | Literal["own"] | None = None,
         private_to: str | None = None,
+        owner: str | None = None,
+        decision_maker: str | None = None,
+        origin: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> MemoryListOutput:
         """List memory entries under this identity tuple.
 
@@ -2072,6 +2077,14 @@ class MemoryClient:
         you have any. An agent on `private_namespace` lists them all with
         `private_to=<the team's namespace>`.
 
+        The decision filters list decisions only: `owner` and `decision_maker`
+        each take a person address (`entity:<kind>/<key>`) or an email, and a
+        plain name is refused; `origin` keeps decisions of one origin
+        (`meeting`, `chat`, `email`, `issue`, `document` or `recorded`); `since`
+        and `until` bound when a decision was said. Sent with no `memory_type`,
+        a filter narrows the list to `decision` and the answer says so in
+        `applied`.
+
         Returns a dict with `entries` (list of metadata records, no values
         — call `get` for values) and `truncated` (bool, true if more exist
         beyond `limit`); `offset` skips that many rows, so a caller pages
@@ -2105,6 +2118,7 @@ class MemoryClient:
             payload["private_to"] = private_to
         if include_per_item is not None:
             payload["include_per_item"] = include_per_item
+        _decision_filters(payload, owner, decision_maker, origin, since, until)
         return cast(
             "MemoryListOutput", await self._agent.transport.post("/v1/memory.list", payload)
         )
@@ -3486,6 +3500,27 @@ class MemoryClient:
         return cast(
             "MemoryLinkOutput", await self._agent.transport.post("/v1/memory.link", payload)
         )
+
+
+def _decision_filters(
+    payload: dict[str, Any],
+    owner: str | None,
+    decision_maker: str | None,
+    origin: str | None,
+    since: datetime | None,
+    until: datetime | None,
+) -> None:
+    """Add the decision filters a caller set to `payload`."""
+    if owner is not None:
+        payload["owner"] = owner
+    if decision_maker is not None:
+        payload["decision_maker"] = decision_maker
+    if origin is not None:
+        payload["origin"] = origin
+    if since is not None:
+        payload["since"] = since.isoformat()
+    if until is not None:
+        payload["until"] = until.isoformat()
 
 
 def _time_fields(

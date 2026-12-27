@@ -54,6 +54,7 @@ def searched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
                 "user_id": "-",
                 "session_id": "-",
                 "proposed": False,
+                "version": 1,
             }
             for key in params["keys"]
         ]

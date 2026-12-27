@@ -1490,10 +1490,12 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
-| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
+| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
+| `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the namespace alone); [] when nothing. |
+| `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
 | `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people of the chat, email thread or issue thread the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when one of your verified emails or verified aliases is among the recorded emails of the people in the item the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
@@ -1621,10 +1623,12 @@ Fetch a memory by its UUID (not memory_key).
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
-| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
+| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
+| `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the namespace alone); [] when nothing. |
+| `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
 | `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people of the chat, email thread or issue thread the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when one of your verified emails or verified aliases is among the recorded emails of the people in the item the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `entity_types` | `dict[str, str] \| None` | With with_entity_types: entity -> type for each of the row's entities that has one (the entities memory.get serves), as on memory.get; {} for a 'high' row answered without its value, whose entity names are withheld with it; null when the… |
@@ -2018,6 +2022,11 @@ List memory keys under this identity, optionally filtered.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `owner` | `str \| None` | `None` | Only decisions this person owns: a person address (entity:&lt;kind>/&lt;key>) or an email; a plain name is refused (reason person_filter_format). |
+| `decision_maker` | `str \| None` | `None` | Only decisions this person made, in the forms `owner` takes. |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | `None` | Only decisions mined from a meeting, chat, email, issue or document through a source still read or kept, or `recorded` ones (written by decision.record, or mined from sources that are all gone). |
+| `since` | `AwareDatetime \| None` | `None` | Only decisions said at or after this time, ISO 8601 with an offset: a decision's valid_at (a mined decision's said time), else when it was written. |
+| `until` | `AwareDatetime \| None` | `None` | Only decisions said at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
@@ -2079,6 +2088,7 @@ List memory keys under this identity, optionally filtered.
 | `private_entries` | `list[_MemoryListEntry]` | On a first page, an `unchanged` one included, the caller's own private notes about this namespace that pass the list's filters (its `agent` aside), in the list's own order and at most 50, each with `private: true`. |
 | `private_total` | `int` | How many of those notes there are; the one private field of a `count_only` answer. |
 | `private_namespace` | `str` | The caller's own namespace, which holds them. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked: a decision filter sent with no `memory_type` lists decisions only (`memory_type`, reason `decision_filters`). |
 
 ## `memory.lock`
 

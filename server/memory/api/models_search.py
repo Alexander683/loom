@@ -33,10 +33,15 @@ from server.memory.api.models_facts import TypeName
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_replaced import NamesReplacedOptional
-from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
+from server.memory.api.models_trust import (
+    DecisionPeopleOptional,
+    DecisionTrustOptional,
+    without_unset_trust,
+)
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
+from server.memory.domain.decision_filters import DecisionFilter
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
@@ -585,6 +590,10 @@ class MemorySearchFields(BaseModel):
     # search.query's memory section and passed on to its repository-decisions pass; a
     # parked page never reads it.
     _serve_quotes: bool = False
+    # Internal: the decision filter of a decision read searching through memory.search
+    # (decision.precedents), applied by every leg the search's filters reach; never on
+    # the wire. None = no such filter.
+    _decision_filter: DecisionFilter | None = None
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
@@ -697,7 +706,11 @@ def _omit_schema_default(schema: dict[str, Any]) -> None:
 
 
 class _MemorySearchHit(
-    DecisionTrustOptional, KindStateOptional, PrivateNoteOptional, NamesReplacedOptional
+    DecisionTrustOptional,
+    DecisionPeopleOptional,
+    KindStateOptional,
+    PrivateNoteOptional,
+    NamesReplacedOptional,
 ):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

@@ -114,6 +114,7 @@ def decisions(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
                 "user_id": "-",
                 "session_id": "-",
                 "proposed": False,
+                "version": 1,
             }
             for key in params["keys"]
         ]

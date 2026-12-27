@@ -215,6 +215,17 @@ def record_basis(
     return "stated" if supported else "asserted"
 
 
+def unconfirmed(people: People) -> tuple[str, ...]:
+    """The people fields a person has yet to confirm: those read from a source's own field
+    or sent with no support. A `self` or `reviewed` field is never one."""
+    bases = (
+        ("decision_maker", people.decision_maker_basis),
+        ("owner", people.owner_basis),
+        ("due", people.due_basis),
+    )
+    return tuple(name for name, basis in bases if basis in ("field", "asserted"))
+
+
 _WORD: Final = re.compile(r"[^\W_]+")
 # The months' names in calendar order, lower case.
 MONTHS: Final = (

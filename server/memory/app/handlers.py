@@ -94,7 +94,7 @@ from server.memory.app.code_state import (
     wants_dependencies,
     wants_states,
 )
-from server.memory.app.decision_trust import apply_row_trust, row_trust
+from server.memory.app.decision_trust import apply_row_trust, masked_revision, row_trust
 from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
@@ -2987,7 +2987,10 @@ async def handle_memory_get_by_id(
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
         names(),
         row_trust(
-            input.org, row, with_reviews=input.include_reviews, guidance_op="memory.get_by_id"
+            input.org,
+            row,
+            with_reviews=input.include_reviews,
+            guidance_op="memory.get_by_id",
         ),
     )
     out = _by_id_output(
@@ -3002,6 +3005,9 @@ async def handle_memory_get_by_id(
         label=await labels.view_of(input.org, row),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    if omit_value:
+        # A proposed revision's changes and quotes hold the decision's words.
+        out.proposed_revision = masked_revision(out.proposed_revision)
     if to_reader:
         set_states([out], await read_states("memory.get_by_id", input.org, [row]))
     if input.with_entity_types and omit_value:

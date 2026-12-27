@@ -783,6 +783,11 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.list:private_namespace"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.list:applied"
+    );
 }
 #[test]
 fn memory_related() {
@@ -3002,6 +3007,16 @@ fn memory_get_by_id() {
         encoded["review_actions"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:review_actions"
+    );
+    assert_eq!(
+        encoded["review_kinds"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:review_kinds"
+    );
+    assert_eq!(
+        encoded["proposed_revision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:proposed_revision"
     );
     assert_eq!(
         encoded["review_refusals"],
@@ -12747,6 +12762,11 @@ fn decision_review() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "decision.review:as_admin"
     );
+    assert_eq!(
+        encoded["people"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "decision.review:people"
+    );
 }
 #[test]
 fn decision_review_queue() {
@@ -15417,16 +15437,6 @@ fn collection_settings_set() {
         "collection.settings_set:label_person_writes"
     );
     assert_eq!(
-        encoded["label_preview"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "collection.settings_set:label_preview"
-    );
-    assert_eq!(
-        encoded["label_settings"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "collection.settings_set:label_settings"
-    );
-    assert_eq!(
         encoded["recall_per_item"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:recall_per_item"
@@ -15435,6 +15445,16 @@ fn collection_settings_set() {
         encoded["bulk_per_item"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:bulk_per_item"
+    );
+    assert_eq!(
+        encoded["label_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_preview"
+    );
+    assert_eq!(
+        encoded["label_settings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_settings"
     );
 }
 #[test]

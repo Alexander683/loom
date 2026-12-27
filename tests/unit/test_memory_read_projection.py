@@ -63,6 +63,8 @@ _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"
 _REVIEW_FIELDS = {
     "reviews",
     "review_actions",
+    "review_kinds",
+    "proposed_revision",
     "review_refusals",
     "review_refusal_text",
     "caller_participant",
@@ -97,6 +99,7 @@ _NOT_ON_A_PLAIN_READ = {
     "shared",  # only on a read with include_shared
     "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
+    "label",  # only on a labelled row
     "files",  # only when the memory names one
     "audience",  # only on an answer to a request that named an audience
     "protected",  # only on a memory the namespace's protection covers
@@ -116,6 +119,7 @@ _NOT_ON_TODAYS_LIST = {
     "actor",
     "source_class",
     "valid_to",
+    "label",
     "instruction_refs",
     "kind_state",
     "protected",
@@ -126,6 +130,8 @@ _NOT_ON_TODAYS_LIST = {
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *PrivateNoteOptional.model_fields,
+    # A decision's people fields, left out on a row that is no decision.
+    *PEOPLE_SERVED,
 }
 
 

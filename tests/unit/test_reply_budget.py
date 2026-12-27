@@ -1021,7 +1021,11 @@ async def _history_pages(out: Any, payload: dict[str, Any], chars: int) -> list[
     resume: dict[str, Any] = {}
     while True:
         page = await _answered(
-            "memory.history", payload, chars, out, more={"agent": "a", "memory_key": "decision:k", **resume}
+            "memory.history",
+            payload,
+            chars,
+            out,
+            more={"agent": "a", "memory_key": "decision:k", **resume},
         )
         pages.append(page)
         if page.cut is None:
