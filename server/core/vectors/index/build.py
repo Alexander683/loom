@@ -134,8 +134,11 @@ period from the move's start. A failed move's partitions are dropped once its gr
 stopped serving, and its row stays `failed`. A move whose row a graph turn that read the
 state before the set wrote over is queued again from the `method` row, the scan serving
 until its check passes (`lost_move`). An `ivf` row is otherwise not turned off: its
-build owns the `build` row, and begins only from none, `off` or its own. Every other
-plane turns a method row that asks for no graph `off` whatever its `build` row says.
+build owns the `build` row, and begins only from none, `off` or its own on the documents
+plane, from any row but a move's on a plane that checks none (the memory scopes'), whose
+graph the hourly sweep drops once the `ivf` build's row has replaced it (`_clustered`).
+Every other plane turns a method row that asks for no graph `off` whatever its `build`
+row says.
 
 With every index turned off for the deployment (`budget.switched_off`: the memory
 budget is 0) no namespace takes one of those turns. Each whose graph is asked for is
@@ -2023,18 +2026,19 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     of whose builds runs in the staging table any more: what a pass stopped between a
     swap or a failure and its drop left. With the index turned off for the deployment,
     drop again the partitions of every build unit the build turned off: a process that
-    had not read the setting may have written index rows since. On a plane whose pass
-    checks moves, drop the index table's partitions of every namespace whose `build` row
-    is an `ivf` build's own (`_clustered`) and that holds index rows: the release before
-    this one took a queued move to `ivf` for its own build and left the graph's rows
-    behind. One read of the index table finds the namespaces that hold rows, and whether
-    each holds a `method` row (`Plane.indexed`). Of a spec whose scopes build apart from
-    a migration on (`IndexSpec.scopes_migration`), delete each namespace-wide `build` row
-    a process below it wrote, read from that slot alone (`state.read_slots`): no build
-    unit reads or rewrites it, and its cursor is a copy of a source key; the pass sweeps
-    only once no such process is live (`_older_build_holds`). How many namespaces and
-    units it cleared."""
-    moves = methods.moves_checked(graph_class(plane.spec.index_table), "")
+    had not read the setting may have written index rows since. Drop the index table's
+    partitions of every namespace whose `build` row is an `ivf` build's own
+    (`_clustered`) and that holds index rows: on a plane whose pass checks no move (the
+    memory scopes'), the graph a move to `ivf` replaced, whose rows no write sends once
+    the method row names `ivf`; on the documents plane, the graph the release before this
+    one left behind a queued move to `ivf` it took for its own build. One read of the
+    index table finds the namespaces that hold rows, and whether each holds a `method`
+    row (`Plane.indexed`). Of a spec whose scopes build apart from a migration on
+    (`IndexSpec.scopes_migration`), delete each namespace-wide `build` row a process
+    below it wrote, read from that slot alone (`state.read_slots`), but an `ivf` build's
+    own: no build unit reads or rewrites it, and its cursor is a copy of a source key; the
+    pass sweeps only once no such process is live (`_older_build_holds`). How many
+    namespaces and units it cleared."""
     swept = 0
     held = {(s.org, s.namespace) for s in states if s.build not in ("", vi.OFF)}
     indexed = await plane.indexed()
@@ -2059,14 +2063,16 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace, state.scope)
     for state in states:
-        if moves and (state.org, state.namespace) in indexed and _clustered(state):
+        if (state.org, state.namespace) in indexed and _clustered(state):
             await _drop_partitions(plane, state.org, state.namespace, plane.spec.index_table)
             swept += 1
     if plane.spec.scopes_migration:
-        # One delete, and one wait for its mutation, of each org's rows.
+        # One delete, and one wait for its mutation, of each org's rows. The `ivf`
+        # build's own row stays: one build of the namespace clusters both scopes under it.
         of_org: dict[str, list[str]] = {}
         for row in await index_state.read_slots(plane.spec, (vi.BUILD,)):
-            of_org.setdefault(str(row["org"]), []).append(str(row["namespace"]))
+            if row["detail"].get("method") != vi.IVF:
+                of_org.setdefault(str(row["org"]), []).append(str(row["namespace"]))
         for org, namespaces in sorted(of_org.items()):
             await _delete_build_row(plane, org, sorted(namespaces), vi.BUILD)
             swept += len(namespaces)

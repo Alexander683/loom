@@ -2016,16 +2016,16 @@ removals alone). Under filters or removals that keep more, the read asks for
 also noted in `degraded`. Coverage and `degraded` name the plan of each namespace's own
 fact statement: the supplemental legs of a search (its sub-queries and set-expansion
 phrases) and a pass merged into its answer (the quality recipe's retry) search the same
-namespaces and record nothing. A scope whose `hnsw` is the
-class default, with no method row, has no graph and is ranked by the scan with no
-reason. A namespace admin sets each scope's row with `knowledge.vector_search_set`,
-`vector_class` `memory` and `scope` `private` or `shared`. `hnsw` on a scope queues
-that scope's build, of its own partitions of the graph table under its own `build` row,
-and a scope whose method is another holds no graph ([memory
-scopes](vector-index-methods.md#memory-scopes)). A search at a past record time runs its
-own statement over the versions held then and reads no graph: coverage names that leg as
-the scan, with `version_resolved` for a scope whose graph would serve a search with no
-time field (`memory_vector_leg.past_leg`).
+namespaces and record nothing. A scope whose `hnsw` or `ivf` is the class default, with
+no method row, has no graph or copy and is ranked by the scan with no reason. A
+namespace admin sets each scope's row with `knowledge.vector_search_set`, `vector_class`
+`memory` and `scope` `private` or `shared`. `hnsw` on a scope queues that scope's build,
+of its own partitions of the graph table under its own `build` row, `ivf` queues the
+build of the namespace's coded copies, and a scope whose method is a scan holds no graph
+([memory scopes](vector-index-methods.md#memory-scopes)). A search at a past record time
+runs its own statement over the versions held then and reads no graph: coverage names
+that leg as the scan, with `version_resolved` for a scope whose graph would serve a
+search with no time field (`memory_vector_leg.past_leg`).
 
 The chunk leg follows the two scopes. Its stage 1 reads the namespace's chunk graph in
 [`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when either memory
@@ -2058,6 +2058,22 @@ own leg alone, as the fact leg's skips are. Coverage names no entry for the chun
 `coverage.legs[].vector` holds one entry for each namespace searched, which the fact
 statement's plan fills, and a second entry of the same namespace for the chunk leg would
 need a new field on that wire model, and in both SDKs, to tell the two apart.
+
+A scope whose method row says `ivf` is ranked from the namespace's coded copy in
+[`memory_ivf`](clickhouse.md#the-memory-coded-copies) once the namespace's `ivf` build
+filled and clustered it (`ready`, under the namespace's current reset), and by the scan,
+named `building`, until then. The read takes the scope's rows of the clusters nearest the
+query (the fresh tier, the emptied clusters and the probes of the serving generation, as
+many as its check settled on and the scan threshold allows; every row of the scope for a
+copy served as one cluster), folds them into one candidate per memory key at the nearer
+leg, and hands the keys to the fact statement as a graph's are, under the same
+candidate counts, refusals and fallbacks; the counts' base is the scope's value rows of
+the copy. A revised memory's old version keeps its copy row in its old cluster until the
+build deletes it, and is never served: the fact statement ranks the key's live head. A
+read that fails names the scan `failed` for 30 seconds, and while a process below the
+copies' migration is live the scan serves, named `unverified`. The chunk leg reads the
+namespace's chunk copy in `memory_chunk_ivf` the same way when its chunk build is
+`ready`.
 
 ### Raw turns beside memories
 
