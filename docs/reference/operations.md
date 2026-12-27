@@ -124,8 +124,8 @@ yet:
 | `erasure.request` | The `speaker` scope takes `preview_id`, `mirrors` and `added_left_out`, ignores `preview_turns`, is confirmed only from a preview Loom still holds, erases more of what the preview lists, and `include_naming_decisions` covers every derived record. | [the speaker erasure request](../operations/upgrades.md#the-speaker-erasure-request) |
 
 An op with a contract number announces a change as a deprecation row, and the table under
-[Stable contracts](#stable-contracts) lists the rows: `knowledge.get` announces its contract 2
-there.
+[Stable contracts](#stable-contracts) lists the rows: `knowledge.get`, `knowledge.bulk_add`,
+`memory.set`, `memory.bulk_set` and `working_memory.set` announce their contract 2 there.
 
 ## Stable contracts
 

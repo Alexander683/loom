@@ -22664,7 +22664,11 @@ in ClickHouse as before.
      that read a mirror by then holds each of the bot's content writes 503
      `derivation_pending` until that time leaves `labels_token_run_window_s`, with that
      wait as its `Retry-After`: the window (8 hours by default) and the margin after the
-     last such process's beat.
+     last such process's beat. The holds cover only the reads recorded where a write looks
+     for them (its runs, its MCP session's run, a bot's token run for its own delegator and
+     audience): a person's read in no run, or a bot's read under another delegator,
+     audience or token, holds no write, so a content write drawn from such a read within
+     the window is stored as N-1 stores it.
      `tests/unit/test_per_item_ready.py`, `tests/unit/test_doctor_rollback.py`,
      `tests/unit/test_per_item_write.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.

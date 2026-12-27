@@ -2271,8 +2271,9 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         metavar="SCHEMA_VERSION",
-        help="Check a rollback to the build at this schema version (its `loom doctor "
-        "--json` prints schema_version): refused while labelled state or bot writers exist.",
+        help="Check a rollback to the build at this schema version (the number of its last "
+        "migration, the highest-numbered file in its schemas/migrations/): refused while "
+        "labelled state or bot writers exist.",
     )
     p_doc.add_argument(
         "--quiet-s",

@@ -8726,7 +8726,7 @@ export interface LabelledRow {
   id: string;
   /** The target the row belongs to. */
   target: string;
-  /** The row's title; null unless you read every label namespace. */
+  /** The row's title; null unless your label scope of its target admits the row, its removals included, and a read serves a document's address. */
   title?: string | null;
   /** The label namespaces you read. */
   label_namespaces?: string[];
