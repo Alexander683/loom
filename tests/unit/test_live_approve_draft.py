@@ -25,7 +25,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import authz, fail_closed
-from server.core import leases, naming
+from server.core import leases, naming, request_work
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
     ErasureRunningError,
@@ -529,23 +529,25 @@ async def test_a_reviewer_who_is_not_an_admin_is_answered_as_for_a_missing_draft
     assert world.checked == []
 
 
-async def test_an_admin_check_that_cannot_be_read_answers_as_for_a_missing_draft_and_marks(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("verdict", "marked"), [(None, True), (False, False)])
+async def test_a_review_by_an_admin_check_that_cannot_be_read_is_marked_the_servers(
+    world: World, monkeypatch: pytest.MonkeyPatch, verdict: bool | None, marked: bool
 ) -> None:
+    """An admin check of the approval that could not be read answers as for a missing
+    draft and marks the request the server's; one that answers no is the caller's."""
     await _ready(world)
     written = (len(world.store.rows), len(world.store.specs))
-    marked: list[bool] = []
 
-    async def unread(org: str, ns: str, role: Any = None) -> bool | None:
-        return None
+    async def reach(org: str, ns: str, role: Any = None) -> bool | None:
+        return verdict
 
-    monkeypatch.setattr(authz, "row_reach", unread)
-    monkeypatch.setattr(fail_closed, "note_answered_unverified", lambda: marked.append(True))
+    monkeypatch.setattr(authz, "row_reach", reach)
+    request_work.begin()
     with pytest.raises(NotFoundError):
-        await proven.approve_draft("acme", "team", world.draft(), approved_sha256=_sha(world))
-    assert marked == [True]
+        await learnings.handle_learnings_review(_review(world))
+    assert fail_closed.answered_unverified() is marked
     assert (len(world.store.rows), len(world.store.specs)) == written
-    assert world.checked == []
+    assert world.checked == [] and world.draft()["status"] == "pending"
 
 
 async def test_a_reviewer_who_cannot_read_private_drafts_gets_404(
