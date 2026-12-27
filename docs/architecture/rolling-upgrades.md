@@ -23249,7 +23249,7 @@ in ClickHouse as before.
      `tests/integration/test_erasure.py` check N; the mixed-version gate does not check
      this rule.
 
-949. **Under the Postgres authority the record versions a write, a retirement, the first
+950. **Under the Postgres authority the record versions a write, a retirement, the first
      boot's copy and `loom reconcile` publish carry their label columns, and the record
      reads judge a record whose head stands by its writer's row** (no migration; a
      `record.publish` payload entry added). N's record write reads its writer's memory row
