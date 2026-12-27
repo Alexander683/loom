@@ -23,11 +23,12 @@ from loom.file_defaults import Interface, default_paths, default_request, read_i
 from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
+from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_omissions import can_omit, omission_paths, omission_sites
-from loom.file_options import OptionProof, can_follow, option_paths, option_routes
+from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
 from loom.file_ordering import OrderSite, order_operands, order_request
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
@@ -604,6 +605,8 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
 
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if response_header(query, catalog):
+        return bool(_locations(query, paths[:1])) and can_emit(query)
     return bool(_locations(query, paths[:1])) and (
         _source_query(query, catalog) is not None
         or _limit_request(catalog, query) is not None
@@ -874,6 +877,7 @@ def source_catalog(
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     python_files = verified if python_only else {}
     validators, trees = validator_checks(catalog, python_files)
+    go = go_loader(catalog, scripts)
     rust = rust_loader(catalog, verified)
     return SourceCatalog(
         catalog=catalog,
@@ -894,7 +898,8 @@ def source_catalog(
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
-        _options=MappingProxyType(option_routes(catalog, scripts, _digest)),
+        _options=MappingProxyType(option_routes(catalog, go, _digest)),
+        _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
@@ -1108,6 +1113,7 @@ class SourceCatalog:
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
+    _headers: Mapping[bytes, HeaderSite] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
@@ -1404,6 +1410,8 @@ class SourceCatalog:
         if paths:
             return paths
         query = command_text(query)
+        if response_header(query, self.catalog):
+            return header_paths(query, self._headers, _digest)
         if (
             self._overflows
             and (selection := overflow_paths(query, self._overflows, _digest)) is not None
