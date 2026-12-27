@@ -74,6 +74,18 @@ class _PageOptions(TypedDict):
     embedder: Any
 
 
+def _resolved_rerank(bodies: str, rerank_endpoint: str) -> str:
+    """`none` for a path search that names no reranker when the default is empty too,
+    resolved before the scans so they can omit source and ranking agrees."""
+    if (
+        bodies == "paths"
+        and not rerank_endpoint
+        and not settings.code_search_rerank_default.strip()
+    ):
+        return "none"
+    return rerank_endpoint
+
+
 async def search(
     repo: CodeRepo,
     org: str,
@@ -167,13 +179,7 @@ async def search(
         repo = await preview_index.prepare(repo, org, ns, model)
     plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
     preview = bodies == "preview" and sort_by == "score" and not min_fan_in and plain
-    # Resolve an empty default before the scans so paths can omit source and ranking agrees.
-    if (
-        bodies == "paths"
-        and not rerank_endpoint
-        and not settings.code_search_rerank_default.strip()
-    ):
-        rerank_endpoint = "none"
+    rerank_endpoint = _resolved_rerank(bodies, rerank_endpoint)
     await _gather_legs(
         repo,
         org,
