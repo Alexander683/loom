@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.auth import aliases, authz, subject_revocation
+from server.auth import aliases, authz, revocation, subject_revocation
 from server.auth.context import current_auth, org_wide_read_shows
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
@@ -74,7 +74,7 @@ async def member(org: str, subject: str) -> tuple[str, list[str]]:
     spells is refused (422), and so is one that resolves to such a spelling: a revocation of
     an `sa:` name holds in every org. A trusted caller is refused (403), and a name nobody
     in the org holds answers 404."""
-    _refuse_no_person(subject)
+    _refuse_non_person(subject)
     _refuse_trusted_callers([subject])
     person = await _person_of(org, subject)
     if person is None:
@@ -93,7 +93,7 @@ async def member(org: str, subject: str) -> tuple[str, list[str]]:
     return person, names
 
 
-def _refuse_no_person(subject: str) -> None:
+def _refuse_non_person(subject: str) -> None:
     """Refuse (422) a subject no person spells, in any case."""
     lowered = subject.lower()
     if lowered.startswith(SERVICE_ACCOUNT):
@@ -175,7 +175,11 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
     )
     if not input.dry_run:
         out.org_admin_revoked = await _revoke_org_admin(org, admin_rows, actor)
-        done = await subject_revocation.revoke_spellings(org, names, by=actor, reason=_REASON)
+        # A cutoff, never outright, as the org admin's revoke_subject: no request lifts a
+        # revocation, so an outright one would bar their spellings from the org for good.
+        done = await subject_revocation.revoke_spellings(
+            org, names, by=actor, reason=_REASON, at=revocation.from_now_on()
+        )
         out.sessions = sum(d.sessions for _, d in done)
         out.tokens = sum(d.tokens for _, d in done)
         out.grants_revoked = await _revoke_grants(org, names, actor)
@@ -195,7 +199,13 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
             )
             if await release_claim(org=org, namespace=ns, reason=_REASON, actor_subject=actor):
                 out.released.append(ns)
-    await _count_written_left(out)
+    # The shared namespaces that keep what they wrote: their own go with the removal.
+    left, out.memories_written_left_truncated = await erasure.written_left(
+        "person.remove", org, person, spellings=sorted({n.lower() for n in names})
+    )
+    if left is not None:
+        left = [w for w in left if w.namespace not in own]
+    out.memories_written_left = left
     return out
 
 
@@ -306,18 +316,6 @@ def _completed(erasure_id: str, status: str) -> str:
             retry_after_s=30,
         )
     return erasure_id
-
-
-async def _count_written_left(out: PersonRemoveOutput) -> None:
-    """Fill in the shared namespaces that hold memories the person wrote under one of their
-    `subjects` (`erasure.written_left`), leaving out their own namespaces."""
-    spelled = sorted({n.lower() for n in out.subjects})
-    left, out.memories_written_left_truncated = await erasure.written_left(
-        "person.remove", out.org, out.subject, spellings=spelled
-    )
-    if left is not None:
-        left = [w for w in left if w.namespace not in out.erased_namespaces]
-    out.memories_written_left = left
 
 
 def audit_subject(input: PersonRemoveInput, response: Any) -> dict[str, Any]:

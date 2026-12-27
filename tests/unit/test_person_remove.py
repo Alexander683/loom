@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, subject_revocation
+from server.auth import alias_rows, aliases, revocation, subject_revocation
 from server.auth.context import set_current_auth
 from server.auth.jwt import mint_token, verify_token
 from server.core import org_admins
@@ -72,6 +73,7 @@ class _Steps:
         self.grants = ["kim", "Kim", "KIM@acme.example", "bob", "alice@acme.example", "lee"]
         self.status = {"e-own": "completed", "e-rows": "completed"}
         self.hidden: set[str] = set()  # own namespaces the caller's org-wide read hides
+        self.cutoffs: list[datetime | None] = []  # each revocation's `at`: None is outright
         self.left = [
             MemoriesWrittenLeft(namespace="team-docs", memories=3),
             MemoriesWrittenLeft(namespace="kim", memories=1),
@@ -130,9 +132,12 @@ class _Steps:
             steps.admins.discard(subject)
             return True
 
-        async def revoke_spellings(org: str, names: list[str], *, by: str, reason: str) -> Any:
+        async def revoke_spellings(
+            org: str, names: list[str], *, by: str, reason: str, at: datetime | None
+        ) -> Any:
             steps.calls.append(("revoke", tuple(names), by))
-            ended = subject_revocation.Revoked({}, False, True, None, 2, 1)
+            steps.cutoffs.append(at)
+            ended = subject_revocation.Revoked({}, False, at is None, at, 2, 1)
             return [(s, ended) for s in names]
 
         async def revoke_subject(org: str, subject: str, *, actor: str, **_: Any) -> int:
@@ -242,6 +247,17 @@ def test_each_step_runs_in_order(steps: _Steps) -> None:
         ("release", "kim"),
         ("written_left", "person.remove", "kim", tuple(_KIM)),
     ]
+
+
+def test_the_revocation_has_a_cutoff_never_outright(steps: _Steps) -> None:
+    """The person is revoked up to now, as the org admin's own revocation always is: no
+    request lifts a revocation, so an outright one would bar their handle and verified
+    addresses from the org for good, which only a platform admin decides. Fails when the
+    removal revokes outright (`at` None)."""
+    before = datetime.now(UTC)
+    _remove()
+    (at,) = steps.cutoffs
+    assert at is not None and before < at <= revocation.from_now_on()
 
 
 def test_an_address_only_an_unverified_email_ties_reaches_no_one(steps: _Steps) -> None:

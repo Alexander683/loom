@@ -990,7 +990,8 @@ may not read, and its receipt would answer the org admin as for an unknown id. T
 grants itself access in the open, then removes the person, and each release of a restricted
 own namespace writes a `namespace.restricted_access` row, as `/v1/admin/claim_release` does.
 The account named after the person is released last: its release clears the contact email
-that ties their other spellings, which a retry reads to find their other namespaces.
+that ties their other spellings, which a retry reads to find their other namespaces. The
+tokens and sessions are revoked up to the current time, never outright.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
@@ -1013,7 +1014,11 @@ address its resumed steps read.
 platform admin and the identity provider, and only the erasure had a receipt. One call with
 steps that each repeat harmlessly needs no new authority: each step is one an org admin of
 the org already takes alone (`org.admin.remove`, a revocation in its org as above,
-`grants.revoke`, `erasure.request`, the release of an account). The erasures run before the
+`grants.revoke`, `erasure.request`, the release of an account). The revocation has a cutoff,
+as an org admin's always does: no request lifts a revocation, so an outright one would bar
+the person's handle and verified addresses from the org for good, an operator's decision
+alone. Whether the person may sign in to the org again stays with its identity provider and
+its sign-in settings, which the removal leaves unchanged. The erasures run before the
 release because the release clears the owner that finds the person's own namespaces and the
 address that ties their spellings: a retry after a failure in between finds both. The
 `user_id` erasure of `erase_rows` keeps `erasure.request`'s reach rather than the verified

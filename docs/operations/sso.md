@@ -1237,8 +1237,9 @@ for an `sa:` subject in any letter case and for a name that resolves to one, sin
 service account's revocation holds in every org, 404 for a name nobody in the org holds, and
 409 for an email verified for two accounts, where the login handle names the one; a
 member's service accounts end with the member's revocation. To take a person out of the
-org, their grants, own namespaces and account included, the org admin sends `person.remove`
-([removing a person](../features/memory/retention-and-erasure.md#removing-a-person)).
+org, their grants, own namespaces and account included, the org admin sends `person.remove`,
+whose revocation has the same cutoff ([removing a
+person](../features/memory/retention-and-erasure.md#removing-a-person)).
 
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was
 issued before that instant, for good: a platform deprovisioning someone sends the
