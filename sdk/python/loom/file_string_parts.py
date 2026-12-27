@@ -154,10 +154,9 @@ def _format(
     if (
         not fn
         or _params(fn) != ("self",)
-        or "__str__" in overwritten
+        or overwritten.intersection({"__str__", "__getattribute__", "__dict__"})
         or cls.bases
         or cls.keywords
-        or "__getattribute__" in methods
     ):
         return ""
     # Dynamic writes on a slotted instance cannot replace a method.
@@ -317,6 +316,22 @@ def _writes(tree: ast.Module) -> set[str]:
         match n:
             case ast.Attribute(_, name, ast.Store() | ast.Del()):
                 overwritten.add(name)
+            case ast.Subscript(
+                ast.Attribute(_, "__dict__") | ast.Call(ast.Name("vars")),
+                index,
+                ast.Store() | ast.Del(),
+            ):
+                if isinstance(index, ast.Constant) and isinstance(index.value, str):
+                    overwritten.add(index.value)
+                else:
+                    overwritten.add("__dict__")
+            case ast.Call(
+                ast.Attribute(
+                    ast.Attribute(_, "__dict__") | ast.Call(ast.Name("vars")),
+                    "update" | "setdefault" | "__setitem__" | "__ior__",
+                )
+            ):
+                overwritten.add("__dict__")
             case ast.Call(ast.Attribute(_, "__setattr__" | "__delattr__")):
                 return {"__str__"}
             case ast.Call(ast.Name("setattr" | "delattr"), [_, ast.Constant(str() as key), *_]):
@@ -337,7 +352,10 @@ def _sites(catalog: FileCatalog, path: str, tree: ast.Module) -> Iterator[tuple[
             if not (keys := _partition(item)):
                 continue
             trusted = not names["len"]
-        elif isinstance(item, ast.ClassDef) and _bindings(item)["__str__"] == 1:
+        elif isinstance(item, ast.ClassDef):
+            members = _bindings(item)
+            if members["__str__"] != 1 or members["__getattribute__"]:
+                continue
             methods = {
                 fn.name: fn
                 for fn in item.body

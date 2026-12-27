@@ -267,3 +267,54 @@ def test_unrelated_calls_skip_parsing_and_selected_modules_share_their_tree(monk
             string_sites(catalog, sources, trees, lambda s: sha256(s.encode()).digest()).values()
         ) == [first]
     parse.assert_called_once_with(_PRINT)
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "self.__dict__['emit'] = replacement",
+        "self.__dict__[key] = replacement",
+        "vars(self)['emit'] = replacement",
+        "self.__dict__.update(emit=replacement)",
+        "self.__dict__.__setitem__('emit', replacement)",
+        "self.__dict__ = {'emit': replacement}",
+    ],
+)
+def test_instance_dictionary_writes_can_replace_the_generator(write):
+    init = f"""\
+def replacement(title): return ['replacement']
+class Parcel:
+    title = 'label'
+    def __init__(self, key='emit'): {write}
+"""
+    _check(_PRINT.replace("class Parcel:", init), _ORDER)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "    __getattribute__ = redirect",
+        "    @wrap\n    def __getattribute__(self, key): return redirect(self, key)",
+        "Parcel.__getattribute__ = redirect",
+    ],
+)
+def test_an_attribute_hook_can_redirect_the_generator_even_without_an_indexed_method(binding):
+    hook = """\
+def wrap(fn): return fn
+def redirect(self, key):
+    if key == 'emit':
+        return lambda title: ['replacement']
+    return object.__getattribute__(self, key)
+"""
+    _check(
+        hook
+        + _PRINT.replace("class Parcel:", "class Parcel:\n    title = 'label'")
+        + binding
+        + "\n",
+        _ORDER,
+    )
+
+
+def test_an_unrelated_instance_dictionary_key_keeps_the_formatter():
+    init = "class Parcel:\n    def __init__(self): self.__dict__['title'] = 'label'"
+    _check(_PRINT.replace("class Parcel:", init), _ORDER, (_PATH,))
