@@ -635,7 +635,10 @@ def test_a_broken_run_names_the_upload_mining_it_could_not_turn_off(
     asyncio.run(b._stop_mining(server, ctx))
     off = {"org": "acme", "namespace": "bench-ns", "mine_uploads": False}
     assert server.calls == [("collection.settings_set", off)]
-    assert "upload mining is still on in bench-ns: connection refused" in capsys.readouterr().err
+    assert (
+        "could not turn upload mining off in bench-ns: connection refused"
+        in capsys.readouterr().err
+    )
 
 
 @pytest.mark.parametrize(

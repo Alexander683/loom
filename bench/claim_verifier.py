@@ -343,11 +343,11 @@ def load_spec(path: Path) -> VerifierSpec:
 def judge_config(spec: VerifierSpec, scoring_path: Path) -> tuple[JudgeConfig, Scoring]:
     """The judge's configuration, and the scoring file it read once. The configuration
     holds its models in tier order; the prompt files' bytes; the rubric's bytes; the
-    budgets and the decisions per tier; the scoring file's bytes, with its risk level and
-    thresholds, and the reply schemas; the three tools' digest; the grounding checker's
-    identity; and the code, constants and fixed budgets its bench/judge_configs.py entry
-    names, from building the prompts and sending the requests to reading the replies and
-    running the cascade."""
+    budgets and the decisions per tier; the scoring file's bytes and the values read from
+    it, with the defaults it leaves out, its risk level and thresholds among them; the
+    reply schemas; the three tools' digest; the grounding checker's identity; and the code,
+    constants and fixed budgets its bench/judge_configs.py entry names, from building the
+    prompts and sending the requests to reading the replies and running the cascade."""
     raw = scoring_path.read_bytes()
     scoring = Scoring.model_validate_json(raw)
     prompts = ROOT / spec.prompts_dir
@@ -998,16 +998,18 @@ class Prompts:
     decide: str  # the template of a decision over a run's results, rendered per call
 
 
-def prompt_texts(spec: VerifierSpec) -> dict[str, str]:
-    """Each of `PROMPT_FILES` under the spec's prompts directory, by file name: the files
-    `judge_config` hashes, so bench/judge_configs.py need not name this reader."""
+def _prompt_files(spec: VerifierSpec) -> dict[str, str]:
+    """Each prompt file and the rubric under the spec's prompts directory, by name.
+    `judge_config` hashes these files by name and bytes, which covers the list without it
+    being one of the constants the judge's entry names; `load_prompts`, whose code the
+    entry names, reads the files only through this helper."""
     d = ROOT / spec.prompts_dir
-    return {name: (d / name).read_text(encoding="utf-8") for name in PROMPT_FILES}
+    return {name: (d / name).read_text(encoding="utf-8") for name in (*PROMPT_FILES, RUBRIC_FILE)}
 
 
 def load_prompts(spec: VerifierSpec) -> Prompts:
-    texts = prompt_texts(spec)
-    rubric = (ROOT / spec.prompts_dir / RUBRIC_FILE).read_text(encoding="utf-8")
+    texts = _prompt_files(spec)
+    rubric = texts[RUBRIC_FILE]
     verify = render(texts["verify.md"], rubric=rubric)
     return Prompts(texts["extract.md"], verify, rubric, texts["decide.md"])
 

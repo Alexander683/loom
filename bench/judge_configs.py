@@ -368,8 +368,10 @@ SPEC_JUDGES: Final[dict[str, JudgeSpec]] = {
             ("evidence_pages_max", "EVIDENCE_PAGES_MAX"),
         ),
         # Left out: the tool loop's `_post`, which sends the payload it is given under its
-        # timeout and the request counts named above, and `_usage`, `_head` and `_timed`,
-        # which record what each request cost and how long each call took.
+        # timeout and the request counts named above; `_usage`, which records each
+        # request's token counts; `_head`, which records each request's head (the system
+        # prompt's digest, the tools offered, the container, whether a tool was forced and
+        # the message count); and `_timed`, which records how long each tool call took.
         scoring=(
             "Verifier.judge_answer",
             "Verifier._judge",

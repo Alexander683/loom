@@ -658,9 +658,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \
 loom suites submit bench/out/claims/results.json --namespace <ns> --apply
 ```
 
-It exits 2 with nothing written when the rows name no judge or two, or when the file
-holds several arms and `--arm` names none ([release-tier
-results](../features/regression-suites.md#release-tier-results)).
+It exits 2 with nothing written when the rows name no judge or two, when they judge one
+item and trial twice, or when the file holds several arms and `--arm` names none
+([release-tier results](../features/regression-suites.md#release-tier-results)).
 
 ### Replaying a ranking-neutral change
 

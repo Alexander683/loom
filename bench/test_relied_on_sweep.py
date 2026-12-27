@@ -138,9 +138,16 @@ def _saved(
     path: Path, ranks: list[tuple[str, str, int | None]], gold: str = "g", **report: Any
 ) -> str:
     """A saved `--out` report whose baseline arm answered (query, kind, gold rank), each
-    question with the one gold key `gold`."""
+    question with the one gold key `gold`, returned at that rank."""
     rows = [
-        {"query": q, "kind": kind, "hit_rank": rank, "rr": 0.0, "returned": [], "error": ""}
+        {
+            "query": q,
+            "kind": kind,
+            "hit_rank": rank,
+            "rr": 0.0,
+            "returned": [f"{q}-other"] * (rank - 1) + [gold] if rank else [],
+            "error": "",
+        }
         for q, kind, rank in ranks
     ]
     digest = questions_digest(
@@ -188,12 +195,13 @@ def test_compare_runs_gates_each_kind_beside_the_overall_bound(
     assert "GATE: last arm" not in printed and "GATE: paraphrase" not in printed
     assert "freshness: n=12 below --min-kind-n; reported, not gated" in printed
     report = json.loads(out.read_text())
-    # the saved rows carry their kind, and each arm its scores by kind
+    # the saved rows carry their kind and returned keys, and each arm its scores by kind
     assert {r["kind"] for r in report["arms"][1]["rows"]} == {
         "identifier",
         "paraphrase",
         "freshness",
     }
+    assert report["arms"][1]["rows"][0]["returned"] == ["identifier-0-other", "g"]
     treated = report["arms"][1]["kinds"]
     assert treated["identifier"]["vs_baseline"]["mrr"]["lb"] == -0.5
     assert treated["freshness"] == {"n": 12, "mrr": 0.5, "hit@10": 1.0}

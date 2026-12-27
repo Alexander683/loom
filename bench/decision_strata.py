@@ -1076,7 +1076,7 @@ async def _stop_mining(client: Client, ctx: RunContext) -> None:
     try:
         await client.call("collection.settings_set", body)
     except httpx.HTTPError as e:
-        print(f"upload mining is still on in {ctx.namespace}: {e}", file=sys.stderr)
+        print(f"could not turn upload mining off in {ctx.namespace}: {e}", file=sys.stderr)
 
 
 async def paid_run(
