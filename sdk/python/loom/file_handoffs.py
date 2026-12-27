@@ -56,7 +56,7 @@ def _actions(step: str, terms: _Terms) -> _Actions | None:
     )
     if not action or not (required := set(terms(action[1]))):
         return None
-    objects = []
+    objects = [frozenset(terms(main[action.end() :]))]
     for clause in extra:
         verb = re.match(r"([a-z]+s) ", clause, re.I)
         if not verb or not (operation := set(terms(verb[1]))):
@@ -143,6 +143,18 @@ def _body(
     return constructors[0] if len(constructors) == 1 else None
 
 
+def _rejects_multiple(node: ast.If) -> bool:
+    # A diagnostic can describe an ambiguous result without using that word.
+    match node.test:
+        case ast.Compare(
+            left=ast.Call(func=ast.Name(id="len"), args=[ast.Name()], keywords=[]),
+            ops=[ast.Gt()],
+            comparators=[ast.Constant(value=1)],
+        ):
+            return any(isinstance(step, ast.Raise) for step in node.body)
+    return False
+
+
 def _inspect(
     node: ast.FunctionDef | ast.AsyncFunctionDef, terms: _Terms
 ) -> tuple[_Words, set[str]]:
@@ -162,6 +174,8 @@ def _inspect(
         elif isinstance(part, ast.Call) and isinstance(part.func, (ast.Attribute, ast.Name)):
             code.append("request call")
             calls.add(part.func.attr if isinstance(part.func, ast.Attribute) else part.func.id)
+        elif isinstance(part, ast.If) and _rejects_multiple(part):
+            code.append("ambiguity ambiguous")
         elif isinstance(part, ast.Raise):
             code.append("raise reject error")
             if any(
@@ -233,7 +247,7 @@ def _supports(a: _Span, b: _Span, req: _Request) -> bool:
         return False
     for span, actions in ((a, req.left), (b, req.right)):
         if actions.verbs - (span.code | span.names) or any(
-            span.text.isdisjoint(obj) for obj in actions.objects
+            (span.text | span.code).isdisjoint(obj) for obj in actions.objects
         ):
             return False
     if len(first | second) < 6 or (a.names | b.names).isdisjoint(req.report | left | right):

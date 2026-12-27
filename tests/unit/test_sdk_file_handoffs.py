@@ -242,3 +242,41 @@ def test_coordinated_actions_need_source_on_both_sides():
 def test_a_mixed_checkout_does_not_trigger_a_python_only_read():
     catalog = _catalog(_SOURCE | {"lib/notes.go": "\n"})
     assert not catalog.source_paths_for(_CREATION, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _CREATION.replace("delivery zone", "invoice and checks the delivery zone"),
+        _CREATION.replace("the label", "the invoice").replace(
+            "delivery zone", "delivery service zone"
+        ),
+    ],
+)
+def test_each_primary_action_needs_its_own_object(query):
+    _check(_SOURCE, query, ())
+
+
+def test_an_ambiguity_is_a_rejection_of_multiple_results():
+    sources = _SOURCE | {
+        _FILES[0]: (
+            "def prepare_shipment(shipment):\n"
+            "    from .packing import lookup_region\n"
+            "    return shipment.label(lookup_region(shipment.code))\n"
+        ),
+        _FILES[1]: (
+            "def lookup_region(code):\n"
+            "    matches = region_codes(code)\n"
+            "    if len(matches) > 1:\n"
+            "        raise ValueError('Multiple entries. Please supply a region identifier.')\n"
+            "    return matches[0]\n"
+        ),
+    }
+    query = (
+        "Several shipments share a region identifier. "
+        "Where does the shipment prepare its label and which lookup rejects the ambiguity and asks for a region identifier?"
+    )
+    _check(sources, query, _FILES)
+    for expr in ("len(matches) < 1", "len(matches) > 10", "len(matches) == 1"):
+        wrong = sources[_FILES[1]].replace("len(matches) > 1", expr)
+        _check(sources | {_FILES[1]: wrong}, query, ())
