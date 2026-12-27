@@ -8,7 +8,9 @@ from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from loom.file_intent import sentences
+from loom.file_intervals import _plain_fields
 from loom.file_lookups import _body, _params
+from loom.file_string_parts import _writes
 from loom.file_validators import _bindings, _name
 
 if TYPE_CHECKING:
@@ -128,6 +130,9 @@ def _conditional_call(fn: ast.FunctionDef) -> tuple[str, str] | None:
 
 
 def _trim_loop(step: ast.stmt, items: str, end: str) -> bool:
+    # A numeric pattern also matches a float or boolean with equal value.
+    if any(type(n.value) is not int for n in ast.walk(step) if isinstance(n, ast.Constant)):
+        return False
     match step:
         case ast.While(
             ast.BoolOp(
@@ -171,7 +176,7 @@ def _copy(steps: list[ast.stmt], owner: str, field: str, items: str, end: str) -
             pass
         case _:
             return False
-    if dest in (items, end, "self", owner):
+    if dest in (items, end, "self", "len", owner):
         return False
     found = False
     for step in writes:
@@ -204,7 +209,7 @@ def _copy(steps: list[ast.stmt], owner: str, field: str, items: str, end: str) -
 
 def _retained_field(fn: ast.FunctionDef, cls: ast.ClassDef) -> bytes:
     """Identify which collection the loop trims without keeping the source."""
-    if cls.decorator_list or cls.keywords or _params(fn) != ("self",):
+    if _params(fn) != ("self",):
         return b""
     owner = cls.name
     match _body(fn):
@@ -277,9 +282,16 @@ class TailIndex:
             return
         if (classes[0].start, classes[0].end) != (cls.lineno, cls.end_lineno):
             return
+        # A direct instance assignment can hide the very method named by the edge.
+        if not _writes(tree).isdisjoint(
+            {row.name, "*", "__dict__", "__str__", "__getattribute__", "__setattr__", "__new__"}
+        ):
+            return
         names = _bindings(tree)
-        if names[cls.name] == 1 and not any(
-            names[k] for k in ("*", "len", row.name, "__new__", "__getattribute__", "__setattr__")
+        if (
+            names[cls.name] == 1
+            and not any(names[k] for k in ("*", "len", row.name))
+            and _plain_fields(tree, cls.name, set(), names)
         ):
             self._fields[row] = marker
 

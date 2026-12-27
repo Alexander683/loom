@@ -414,6 +414,20 @@ def test_an_example_must_match_the_operation_and_its_bound(before, after):
         ("class Number:", "len = sum\nclass Number:"),
         ("return copy", "return copy\nNumber.shorten = alternate"),
         ("return copy", "return copy\n    shorten = alternate"),
+        ("end > 1", "end > 1.0"),
+        ("end - 1", "end - 1.0"),
+        ("end -= 1", "end -= 1.0"),
+        ("end -= 1", "end -= True"),
+        ("copy", "len"),
+        ("return copy", "return copy\n    def __init__(self, value): self.shorten = lambda: self"),
+        (
+            "return copy",
+            "return copy\n    def __init__(self, value): setattr(self, 'shorten', other)",
+        ),
+        (
+            "return copy",
+            "return copy\n    def __init__(self, value): self.__dict__['shorten'] = other",
+        ),
         ("end > 1", "end > 0"),
         ("end > 1", "end > 2"),
         ("end - 1", "end - 2"),
@@ -435,6 +449,14 @@ def test_a_matching_name_cannot_replace_the_decision_or_the_returned_slice(befor
     assert changed != _NUMBER
     changed[_FILES[1]] += "# " + _SWITCH + "\n"
     _check(changed, _SWITCH, (), links=_EDGE)
+
+
+def test_a_local_base_can_supply_an_attribute_hook():
+    for method, expected in (("display", _FILES), ("__getattribute__", ())):
+        text = f"class Base:\n    def {method}(self, name): return other\n" + _NUMBER[
+            _FILES[1]
+        ].replace("class Number:", "class Number(Base):")
+        _check(_NUMBER | {_FILES[1]: text}, _SWITCH, expected, links=((0, 0, 1, 3),))
 
 
 def test_a_slice_trace_requires_the_indexed_call_in_the_forward_direction():
