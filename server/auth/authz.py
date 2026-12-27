@@ -2255,12 +2255,21 @@ class CachedGate:
 
     `provisioned`: a personal namespace `gates.authorize` gives this person,
     with an admin grant, before the gate runs (`caller_home`); counted as
-    that grant."""
+    that grant.
 
-    def __init__(self, auth: AuthInfo, org: str, provisioned: str = "") -> None:
+    A refusal made because a read the check needed failed answers False and marks the
+    request the server's (`fail_closed`), as `row_in_scope` does, unless `hides_answer`
+    is False: the gate's refusals decide nothing the caller asked for (a listing or a
+    default it did not scope, an optional field), or the caller notes the failed read
+    itself."""
+
+    def __init__(
+        self, auth: AuthInfo, org: str, provisioned: str = "", *, hides_answer: bool = True
+    ) -> None:
         self.auth = auth
         self.org = org
         self.provisioned = provisioned
+        self.hides_answer = hides_answer
         self._maps: dict[str, GrantMap] = {}
         self._inherited: str | None | _Unknown = _UNKNOWN_GRANT
 
@@ -2309,6 +2318,20 @@ class CachedGate:
         *,
         administers_access: bool = False,
     ) -> bool:
+        try:
+            await self._check(auth, namespace, required_role, administers_access)
+        except PermissionError as e:
+            if self.hides_answer and getattr(e, "unverified", False):  # the server's failure
+                note_answered_unverified()
+            return False
+        return True
+
+    @marks_unverified
+    async def _check(
+        self, auth: AuthInfo, namespace: str, required_role: Role, administers_access: bool
+    ) -> None:
+        """`check_authorized` handed the grant the cached maps hold. A refusal after a
+        failed read is unverified, the inheriting creator's before the check included."""
         known: Role | None
         if namespace and namespace == self.provisioned:
             known = Role.ADMIN
@@ -2320,19 +2343,15 @@ class CachedGate:
             known = None  # the gate never asks: a scoped token's role is its own
         else:
             known = await self._grant_role(namespace)
-        try:
-            await check_authorized(
-                auth,
-                required_role,
-                self.org,
-                namespace,
-                known_grant=known,
-                grants=await self.grants(),
-                administers_access=administers_access,
-            )
-        except PermissionError:
-            return False
-        return True
+        await check_authorized(
+            auth,
+            required_role,
+            self.org,
+            namespace,
+            known_grant=known,
+            grants=await self.grants(),
+            administers_access=administers_access,
+        )
 
     async def _grant_role(self, namespace: str) -> Role | None:
         """`_lookup_grant`: the subject's live grant, else the inheriting creator's."""

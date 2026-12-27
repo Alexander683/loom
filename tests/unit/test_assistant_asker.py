@@ -45,8 +45,8 @@ def _gate(
     `unverified`."""
 
     class Gate:
-        def __init__(self, auth: Any, org: str) -> None:
-            pass
+        def __init__(self, auth: Any, org: str, *, hides_answer: bool = True) -> None:
+            assert not hides_answer  # the line says `unknown` itself
 
         async def admits(self, ns: str, role: Role) -> bool:
             if highest is not None and role <= highest:

@@ -479,7 +479,8 @@ async def _gate_role(auth: AuthInfo, org: str, namespace: str) -> str:
     """The highest role the gate gives the caller here, from the cached grant maps the
     listings use: viewer already passed; `unknown` when a check was refused because a
     read it needed failed, not for the role."""
-    gate = CachedGate(auth, org)
+    # An unverified refusal answers `unknown` below, never a lower role: it marks nothing.
+    gate = CachedGate(auth, org, hides_answer=False)
     for role in (Role.ADMIN, Role.WRITER):
         try:
             if await gate.admits(namespace, role):

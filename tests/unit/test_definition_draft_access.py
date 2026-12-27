@@ -147,7 +147,8 @@ async def test_lineage_does_not_disclose_an_unapproved_drafts_rationale(
         decided_at=datetime(2026, 1, 1),
     )
 
-    async def allowed(org: str, namespace: str) -> bool:
+    async def allowed(org: str, namespace: str, *, hides_answer: bool = True) -> bool:
+        assert not hides_answer  # the lineage is served either way
         return admin
 
     async def find(*args: Any, **kwargs: Any) -> dict[str, Any]:

@@ -438,7 +438,7 @@ class _Team(NamedTuple):
 
 
 async def reach(
-    org: str, namespaces: Sequence[str], *, admin: bool = False
+    org: str, namespaces: Sequence[str], *, admin: bool = False, hides_answer: bool = True
 ) -> tuple[list[str], set[str], set[str]]:
     """Those of `namespaces` the caller may read, in order, those of them the caller may
     write to and, when `admin` asks, those of `namespaces` it administers: empty when it
@@ -446,7 +446,9 @@ async def reach(
     count and its existence are a writer's. One gate answers every role of a request.
     For a platform admin's checks at writer or above that no claim or grant covers, it
     reads the org's repository registry once when it asks about two or more namespaces
-    (`repositories_read_once`). With sign-in off every namespace is the one user's."""
+    (`repositories_read_once`). With sign-in off every namespace is the one user's. A
+    check that could not be verified answers no and marks the request the server's, unless
+    `hides_answer` is False (`authz.CachedGate`)."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
@@ -456,7 +458,7 @@ async def reach(
     if auth is None:
         found = [] if settings.auth_actually_required() else list(namespaces)
         return found, set(found), set(found) if admin else set()
-    gate = CachedGate(auth, org)
+    gate = CachedGate(auth, org, hides_answer=hides_answer)
     with repositories_read_once(namespaces):
         readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
         writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
@@ -802,7 +804,8 @@ async def _lineage_fields(org: str, state: SkillState, revision: Revision) -> di
     if lineage is None:
         return {}
     original = SkillForkedFrom(**lineage)
-    readable, _, _ = await reach(org, [original.namespace])
+    # The revision is served either way; this picks whether the original is named.
+    readable, _, _ = await reach(org, [original.namespace], hides_answer=False)
     return {"forked": True, "forked_from": original if readable else None}
 
 
@@ -814,7 +817,9 @@ async def _evidence_fields(org: str, revision: Revision) -> dict[str, Any]:
     entries = evidence_of(str(revision.row["origin"]))
     if not entries:
         return {}
-    readable, _, _ = await reach(org, list(dict.fromkeys(entry[1] for entry in entries)))
+    # The revision is served either way, its withheld entries counted (`evidence_withheld`).
+    named = list(dict.fromkeys(entry[1] for entry in entries))
+    readable, _, _ = await reach(org, named, hides_answer=False)
     answered = await skill_evidence.shown(org, entries, readable)
     return {
         "evidence_count": len(entries),
@@ -883,7 +888,10 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         else Publishing()
     )
     if writer and input.history and input.include_reviews:
-        reviews = await reviews_for(input.org, input.namespace, input.name, revision)
+        # The skill is served either way; this picks its approval flags.
+        reviews = await reviews_for(
+            input.org, input.namespace, input.name, revision, hides_answer=False
+        )
         skill["approvals"] = reviews.approvals
         if revision.revision == state.open_draft:
             skill["can_approve"] = reviews.can_approve

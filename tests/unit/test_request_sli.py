@@ -1204,10 +1204,11 @@ def test_a_listing_that_leaves_a_namespace_out_unverified_does_not_mark_the_requ
 ) -> None:
     """MCP computes default namespaces on every call, often for namespaces the
     call never uses: a candidate refused unverified there must not make a
-    correct answer a server error."""
+    correct answer a server error. The listing asks a gate that marks nothing
+    (`CachedGate(hides_answer=False)`)."""
     from types import SimpleNamespace
 
-    from server.auth import authz, fail_closed
+    from server.auth import authz, context, fail_closed
     from server.auth.jwt import AuthInfo
     from server.core import request_work
 
@@ -1231,10 +1232,94 @@ def test_a_listing_that_leaves_a_namespace_out_unverified_does_not_mark_the_requ
 
     async def _listing() -> bool:
         request_work.begin()
-        assert await authz.CachedGate(eve, "o").admits("elsewhere", Role.VIEWER) is False
+        assert await context.readable_named_claims(eve, "o") == []
         return fail_closed.answered_unverified()
 
     assert asyncio.run(_listing()) is False
+
+
+@pytest.mark.parametrize("unverified", [True, False])
+def test_a_cached_gate_refusal_made_without_a_readable_grant_is_the_server_s(
+    monkeypatch, unverified: bool
+) -> None:
+    """A namespace admin's review handlers ask `CachedGate` (`learning_access`): a refusal
+    made because a read the check needed failed answers False and marks the request the
+    server's, as `row_in_scope` does, while a refusal for want of the role leaves it the
+    caller's."""
+    from types import SimpleNamespace
+
+    from server.auth import authz, fail_closed
+    from server.auth.jwt import AuthInfo
+    from server.core import request_work
+
+    async def _refused(*a: Any, **k: Any) -> None:
+        e = PermissionError("refused")
+        e.unverified = unverified  # type: ignore[attr-defined]
+        raise e
+
+    async def _no_grants(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(rank=lambda ns: 0)
+
+    async def _no_grant(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "check_authorized", _refused)
+    monkeypatch.setattr(authz.CachedGate, "grants", _no_grants)
+    monkeypatch.setattr(authz.CachedGate, "_grant_role", _no_grant)
+    eve = AuthInfo(
+        subject="eve", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
+    )
+
+    async def _review() -> bool:
+        request_work.begin()
+        gate = authz.CachedGate(eve, "o")
+        # Run as handlers fan namespace checks out: in a child task.
+        (admin,) = await asyncio.gather(gate.admits("n", Role.ADMIN))
+        assert admin is False
+        return fail_closed.answered_unverified()
+
+    assert asyncio.run(_review()) is unverified
+
+
+def test_a_cached_gate_refusal_after_the_creator_read_failed_is_the_server_s(
+    monkeypatch,
+) -> None:
+    """The gate reads a bot's inheriting creator before it asks `check_authorized`: a
+    refusal after that read failed is unverified too, as the gate's own grant lookup
+    makes it."""
+    from types import SimpleNamespace
+
+    from server.auth import authz, fail_closed
+    from server.auth.jwt import AuthInfo
+    from server.core import request_work
+
+    async def _refused(*a: Any, **k: Any) -> None:
+        raise PermissionError("refused")
+
+    async def _no_grants(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(rank=lambda ns: 0)
+
+    async def _creator_unread(*a: Any, **k: Any) -> None:
+        fail_closed.note_unreadable()  # as `service_accounts.read_sa_creator` notes it
+
+    monkeypatch.setattr(authz, "check_authorized", _refused)
+    monkeypatch.setattr(authz.CachedGate, "grants", _no_grants)
+    monkeypatch.setattr("server.auth.service_accounts.inheriting_creator", _creator_unread)
+    bot = AuthInfo(
+        subject="sa:o:bot",
+        org="o",
+        namespaces=("n",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+    )
+
+    async def _check() -> tuple[bool, bool]:
+        request_work.begin()
+        fail_closed.reset()
+        admitted = await authz.CachedGate(bot, "o").admits("n", Role.ADMIN)
+        return admitted, fail_closed.answered_unverified()
+
+    assert asyncio.run(_check()) == (False, True)
 
 
 def test_a_5xx_while_mcp_computes_the_caller_s_defaults_is_ledgered(monkeypatch) -> None:
@@ -1281,7 +1366,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     answer asked for is served whole and the check only picks an optional
     field (a flag, a draft shown).
     Marking is the default, so a new call site counts an outage; this pins
-    the opt-outs by file and function, and whether each is unconditional. A
+    the opt-outs by file and function, and whether each is unconditional, of
+    `row_in_scope` and its wrappers and of `CachedGate` and the helpers that
+    build one (`hides_answer=False`). A
     direct `row_reach`, `restricted_verdict` or `readable_among` call outside `authz`
     marks nothing unless its function calls `note_answered_unverified`, on some path."""
     import ast
@@ -1315,6 +1402,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                     "authorized_tracker_namespace",
                     "authorized_tracker_namespaces",
                     "restricted_allows",
+                    "CachedGate",
+                    "candidate_visible",
+                    "private_candidates_visible",
+                    "private_candidates_visible_in",
+                    "reach",
+                    "reviews_for",
                 }:
                     continue  # fmt: skip
                 for kw in call.keywords:
@@ -1668,6 +1761,37 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A person's `wrong` is stored either way; this picks whether review drafts are
         # filed in a cited item's namespace, which they are only where the labeler reads now.
         ("server/knowledge/app/reports.py", "_takes_drafts", never),
+        # A gate (`CachedGate`) over a listing or a default the caller did not scope: the
+        # namespaces a call reads, which MCP resolves on every call, an org-wide view's
+        # repositories, and where an unaddressed search or call lands.
+        ("server/auth/context.py", "resolve_my_namespaces", never),
+        ("server/auth/context.py", "_gate_readable", never),
+        ("server/auth/context.py", "repositories_hidden", never),
+        ("server/identity/app/caller_home.py", "search_home", never),
+        ("server/identity/app/caller_home.py", "first_home", never),
+        ("server/identity/app/caller_home.py", "_gate_view", never),
+        # (a gate whose caller hears the failed read itself: the consent page's 503, the
+        # accessible list's 503 and `namespace.list_mine`'s `token_roles_unread`, both
+        # through `noting_failures`, and the assistant's role `unknown`)
+        ("server/auth/consent.py", "offered", never),
+        ("server/identity/app/namespace_membership.py", "_accessible_roles", never),
+        ("server/identity/app/namespace_membership.py", "_held_roles", never),
+        ("server/assistant/app/runtime.py", "_gate_role", never),
+        # An answer served either way; the gate picks an optional part of it: a listed
+        # namespace's review counts, a skill's publishing hint, its approval flags, the
+        # original of a fork, its evidence (`evidence_withheld` counts what is left out), a
+        # usage report's fork codes (an unread original counted), a suite case's origins, a
+        # memory lineage's candidate and whether a proposal's learning source is available.
+        ("server/identity/app/namespace_membership.py", "_say_review_counts", never),
+        ("server/identity/app/skill_publishers.py", "publishing_of", never),
+        ("server/identity/app/skills.py", "_team_get", never),
+        ("server/identity/app/skills.py", "_lineage_fields", never),
+        ("server/identity/app/skills.py", "_evidence_fields", never),
+        ("server/identity/app/skill_usage.py", "_fork_codes", never),
+        ("server/knowledge/app/suites.py", "_served_origins", never),
+        ("server/memory/app/dedup.py", "_lineage_from_memory_tags", never),
+        ("server/memory/app/dedup.py", "handle_memory_lineage", never),
+        ("server/memory/app/proposal_sources.py", "_learnings", never),
     }
 
 

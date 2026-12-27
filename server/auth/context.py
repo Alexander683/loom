@@ -18,7 +18,12 @@ from typing import TYPE_CHECKING, Any
 from server.auth import namespace_labels, reach, working
 from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
-from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
+from server.auth.fail_closed import (
+    note_answered_unverified,
+    noting_unverified,
+    refused_unverified,
+    reset,
+)
 from server.auth.reader_identity import live_accounts_subject, reader_subject
 from server.core import label_scope
 from server.core.ch import set_quota_key
@@ -258,8 +263,9 @@ async def resolve_my_namespaces(
 
     gate: CachedGate | None = None
     if auth is not None:
-        # One gate for the request: its checks reuse the maps the resolver reads through it.
-        gate = CachedGate(auth, org)
+        # One gate for the request: its checks reuse the maps the resolver reads through it,
+        # and mark nothing, as `_gate_readable`'s.
+        gate = CachedGate(auth, org, hides_answer=False)
         # Delegated token: its claim, cut down to the creator's live grants, and the
         # working namespaces of the bot whose run it is, which the gate admits at the
         # bot's own role without the audience step; the label step still applies.
@@ -327,7 +333,9 @@ async def _gate_readable(
     from server.auth.authz import CachedGate
     from server.operations.base import Role
 
-    gate = gate or CachedGate(auth, org)
+    # A listing the caller did not scope, made on every MCP call: one left out unverified
+    # leaves the request the caller's (a `noting_failures` caller still hears the read).
+    gate = gate or CachedGate(auth, org, hides_answer=False)
     return [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
 
 
@@ -721,7 +729,10 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     except ClassificationUnavailable:
         note_answered_unverified()
         return ["*"]
-    gate = CachedGate(auth, org)  # a repository's answer is the token's without its reach
+    # A repository's answer is the token's without its reach. An org-wide listing the
+    # caller did not scope: a repository left out unverified marks nothing, as in
+    # `restricted_hidden`.
+    gate = CachedGate(auth, org, hides_answer=False)
     return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
 
 
@@ -751,7 +762,8 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     without its own reach is admitted or it `_reads_repository_unasked`. None when a grant,
     a label namespace's reach included, or the restricted set could not be read. Inside
     any handler that calls it, a status read too, a labelled name it shows keeps its
-    viewer checks for the call's stored answer (`namespace_labels.admits`). Raises
+    viewer checks for the call's stored answer (`namespace_labels.admits`). `gate` marks an
+    unverified refusal (`hides_answer`), which answers None here. Raises
     `ClassificationUnavailable` when the repository registry cannot be read and
     `BackendUnavailableError` when a grant map or the label state cannot."""
     from server.auth import sharing
@@ -779,7 +791,8 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
         return True
     if not await directory().is_repository(org, ns, self_service_off_too=True):
         return True
-    return await gate.admits_without_reach(ns, Role.VIEWER)
+    shown, unverified = await noting_unverified(gate.admits_without_reach(ns, Role.VIEWER))
+    return None if unverified else shown
 
 
 async def every_namespace_scope(
