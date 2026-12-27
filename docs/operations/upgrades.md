@@ -4273,7 +4273,7 @@ carry removals (migration 420), the release that checks a label's per-item entri
 whose writes keep a row's per-item entries (migration 463), the release that stores task
 and run lines with their per-item entries (migration 466), the release that stores a
 question's line and readers (migration 468) and the release whose link target checks
-carry removals (migration 475). A build below the per-item release serves a row whose
+carry removals (migration 475). A build below migration 427 serves a row whose
 label carries items to every reader its other entries admit; a build below the derived
 release serves a thread title, a link, a facet or a derivation record that carries
 removals to every reader of its namespace; a build below the block release reads a block
@@ -4328,8 +4328,8 @@ Follow its lines:
   declassify or erase the documents the other rows came from, or roll forward instead. Its
   ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
-  fails while a shadow row's label set carries them: a build below the per-item release
-  serves such a row by its namespaces alone, and a later one below the write release
+  fails while a shadow row's label set carries them: a build below migration 427 serves
+  such a row by its namespaces alone, and a later one below migration 463
   stores its own revision, consolidation, declassification or copy of the row without
   them, for every reader of its target. Under the Postgres memory authority it fails while
   any label set carries them, read from Postgres, since ClickHouse may not yet hold every
