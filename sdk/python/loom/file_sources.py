@@ -40,6 +40,7 @@ from loom.file_predicates import can_check_predicate, predicate_paths, predicate
 from loom.file_query_values import query_request, query_sites
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
+from loom.file_script_errors import ScriptError, can_trace_error, script_error_paths, script_errors
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _EXCLUSION,
@@ -649,6 +650,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_trace(catalog, query, paths)
         or can_retry(catalog, query, paths)
         or can_stage(catalog, query, paths)
+        or can_trace_error(catalog, query, _terms)
         or can_diagnose(catalog, query)
         or can_check_integer(catalog, query)
         or can_omit(catalog, query)
@@ -928,6 +930,7 @@ def source_catalog(
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
+        _script_errors=script_errors(catalog, verified, _terms),
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
@@ -1169,6 +1172,7 @@ class SourceCatalog:
     _fallbacks: tuple[Fallback, ...] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
+    _script_errors: tuple[ScriptError, ...] = field(repr=False)
     _handoffs: tuple[Handoff, ...] = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
@@ -1549,7 +1553,11 @@ class SourceCatalog:
             paths = stage_paths(query, self._stages, _digest) or diagnostic_paths(
                 query, self._diagnostics, _digest
             )
-        return paths or pair_paths(query, self._handoffs, _terms)
+        return (
+            paths
+            or script_error_paths(query, self._script_errors, _terms)
+            or pair_paths(query, self._handoffs, _terms)
+        )
 
     def _single(self, query: str, request: _SourceQuery) -> tuple[str, ...]:
         parts, modifiers, terms, anchor, prose, repeated = request
