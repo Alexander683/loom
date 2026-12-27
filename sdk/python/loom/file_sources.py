@@ -21,6 +21,7 @@ from loom.file_annotations import bound_request, field_bounds
 from loom.file_branches import copy_setting, returned_copies
 from loom.file_defaults import Interface, default_paths, default_request, read_interfaces
 from loom.file_delegation import Evidence, delegated_error, error_operations
+from loom.file_diagnostics import can_diagnose, diagnostic_paths, diagnostic_sites
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
@@ -626,6 +627,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
         or can_stage(catalog, query, paths)
+        or can_diagnose(catalog, query)
         or can_check_integer(catalog, query)
         or can_omit(catalog, query)
     )
@@ -896,6 +898,7 @@ def source_catalog(
         _walks=MappingProxyType(walks(catalog, scripts)),
         _options=MappingProxyType(option_routes(catalog, scripts, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
+        _diagnostics=MappingProxyType(diagnostic_sites(catalog, rust, _digest)),
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
     )
@@ -1105,6 +1108,7 @@ class SourceCatalog:
     _copies: Mapping[bytes, str] = field(repr=False)
     _slices: Mapping[bytes, SliceSite | None] = field(repr=False)
     _stages: Mapping[tuple[str, str], Stage | None] = field(repr=False)
+    _diagnostics: Mapping[bytes, tuple[str, str] | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
@@ -1468,7 +1472,9 @@ class SourceCatalog:
                 return _locations(query, (site.path,))
         if self._validators:
             return validation_paths(self.catalog, query, self._validators)
-        return stage_paths(query, self._stages, _digest)
+        return stage_paths(query, self._stages, _digest) or diagnostic_paths(
+            query, self._diagnostics, _digest
+        )
 
     def _single(self, query: str, request: _SourceQuery) -> tuple[str, ...]:
         parts, modifiers, terms, anchor, prose, repeated = request
