@@ -3206,6 +3206,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("assistant_default_namespaces", ""),
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
+            ("bulk_per_item", "bulk_per_item"),
             ("decision_categories", ""),
             ("declassify_review", ""),
             ("declassify_role", ""),
@@ -3213,6 +3214,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("dry_run", ""),
             ("facet_person_grouping", ""),
             ("label_person_writes", "label_person_writes"),
+            ("recall_per_item", "recall_per_item"),
             ("working_for", ""),
         ],
     ),
@@ -3861,6 +3863,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("run.begin", &[("parent_run", "parent_run")]),
+    ("run.complete", &[("per_item_outcome", "")]),
+    (
+        "run.intent",
+        &[("per_item_outcome", ""), ("audience", "audience")],
+    ),
+    ("run.progress", &[("per_item_outcome", "")]),
     (
         "search.query",
         &[
@@ -3951,8 +3959,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("dry_run", "dry_run"), ("audience", "audience")],
     ),
     (
+        "task.complete",
+        &[("per_item_outcome", ""), ("audience", "audience")],
+    ),
+    (
         "task.counts",
         &[("question_namespaces", ""), ("reply_offset", "")],
+    ),
+    (
+        "task.fail",
+        &[("per_item_outcome", ""), ("audience", "audience")],
     ),
     (
         "task.history",
@@ -3969,6 +3985,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("reply_offset", ""),
             ("audience", "audience"),
         ],
+    ),
+    (
+        "task.progress",
+        &[("per_item_outcome", ""), ("audience", "audience")],
+    ),
+    (
+        "task.wont_do",
+        &[("per_item_outcome", ""), ("audience", "audience")],
     ),
     (
         "tracker.source.set_mapping",
@@ -4659,7 +4683,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("requirement.record", &[("audience", "audience")]),
     ("run.compare_revisions", &[("reply_offset", "")]),
     ("run.get", &[("reply_offset", ""), ("audience", "audience")]),
-    ("run.intent", &[("audience", "audience")]),
     (
         "run.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -4713,16 +4736,13 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("task.block", &[("audience", "audience")]),
     ("task.cancel", &[("audience", "audience")]),
     ("task.claim", &[("audience", "audience")]),
-    ("task.complete", &[("audience", "audience")]),
     ("task.create", &[("audience", "audience")]),
     ("task.defer", &[("audience", "audience")]),
-    ("task.fail", &[("audience", "audience")]),
     (
         "task.get",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("task.heartbeat", &[("audience", "audience")]),
-    ("task.progress", &[("audience", "audience")]),
     ("task.pull", &[("audience", "audience")]),
     ("task.reassign", &[("audience", "audience")]),
     ("task.reopen", &[("audience", "audience")]),
@@ -4733,7 +4753,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "task.updates",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("task.wont_do", &[("audience", "audience")]),
     (
         "tracker.answer",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -39628,6 +39647,32 @@ pub enum CollectionEntryFacetPersonGrouping {
     Deny,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionEntryRecallPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionEntryBulkPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LabelSettingsOut {
@@ -39678,6 +39723,10 @@ pub struct CollectionEntry {
     pub facet_person_grouping: Option<CollectionEntryFacetPersonGrouping>,
     #[serde(default = "default_collection_entry_label_person_writes")]
     pub label_person_writes: Option<bool>,
+    #[serde(default = "default_collection_entry_recall_per_item")]
+    pub recall_per_item: Option<CollectionEntryRecallPerItem>,
+    #[serde(default = "default_collection_entry_bulk_per_item")]
+    pub bulk_per_item: Option<CollectionEntryBulkPerItem>,
     #[serde(default = "default_collection_entry_label_settings")]
     pub label_settings: Option<LabelSettingsOut>,
 }
@@ -39919,6 +39968,32 @@ pub struct AttributionPreview {
     pub preview_sha256: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionSettingsSetOutputRecallPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionSettingsSetOutputBulkPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LabelPreview {
@@ -39963,6 +40038,10 @@ pub struct CollectionSettingsSetOutput {
     pub attribution_preview: Option<AttributionPreview>,
     #[serde(default = "default_collection_settings_set_output_label_person_writes")]
     pub label_person_writes: Option<bool>,
+    #[serde(default = "default_collection_settings_set_output_recall_per_item")]
+    pub recall_per_item: Option<CollectionSettingsSetOutputRecallPerItem>,
+    #[serde(default = "default_collection_settings_set_output_bulk_per_item")]
+    pub bulk_per_item: Option<CollectionSettingsSetOutputBulkPerItem>,
     #[serde(default = "default_collection_settings_set_output_label_preview")]
     pub label_preview: Option<LabelPreview>,
     #[serde(default = "default_collection_settings_set_output_label_settings")]
@@ -39976,6 +40055,32 @@ pub enum CollectionSettingsSetInputFacetPersonGrouping {
     Allow,
     #[serde(rename = "deny")]
     Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionSettingsSetInputRecallPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionSettingsSetInputBulkPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40082,6 +40187,18 @@ pub struct CollectionSettingsSetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub recall_per_item: Option<Option<CollectionSettingsSetInputRecallPerItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub bulk_per_item: Option<Option<CollectionSettingsSetInputBulkPerItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub declassify_review: Option<Option<bool>>,
 }
 impl Default for CollectionSettingsSetInput {
@@ -40108,6 +40225,8 @@ impl CollectionSettingsSetInput {
             working_for: None,
             declassify_role: None,
             label_person_writes: None,
+            recall_per_item: None,
+            bulk_per_item: None,
             declassify_review: None,
         }
     }
@@ -40265,6 +40384,25 @@ impl CollectionSettingsSetInput {
     }
     pub fn label_person_writes_null(mut self) -> Self {
         self.label_person_writes = Some(None);
+        self
+    }
+    pub fn recall_per_item(
+        mut self,
+        recall_per_item: CollectionSettingsSetInputRecallPerItem,
+    ) -> Self {
+        self.recall_per_item = Some(Some(recall_per_item));
+        self
+    }
+    pub fn recall_per_item_null(mut self) -> Self {
+        self.recall_per_item = Some(None);
+        self
+    }
+    pub fn bulk_per_item(mut self, bulk_per_item: CollectionSettingsSetInputBulkPerItem) -> Self {
+        self.bulk_per_item = Some(Some(bulk_per_item));
+        self
+    }
+    pub fn bulk_per_item_null(mut self) -> Self {
+        self.bulk_per_item = Some(None);
         self
     }
     pub fn declassify_review(mut self, declassify_review: bool) -> Self {
@@ -128227,6 +128365,32 @@ pub enum NamespaceGetOutputFacetPersonGrouping {
     Deny,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceGetOutputRecallPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceGetOutputBulkPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceGetOutput {
@@ -128354,6 +128518,10 @@ pub struct NamespaceGetOutput {
     pub facet_person_grouping: Option<NamespaceGetOutputFacetPersonGrouping>,
     #[serde(default = "default_namespace_get_output_label_person_writes")]
     pub label_person_writes: Option<bool>,
+    #[serde(default = "default_namespace_get_output_recall_per_item")]
+    pub recall_per_item: Option<NamespaceGetOutputRecallPerItem>,
+    #[serde(default = "default_namespace_get_output_bulk_per_item")]
+    pub bulk_per_item: Option<NamespaceGetOutputBulkPerItem>,
     #[serde(default = "default_namespace_get_output_label_settings")]
     pub label_settings: Option<LabelSettingsOut>,
     #[serde(default = "default_namespace_get_output_created_at")]
@@ -146473,6 +146641,12 @@ pub enum RunCompleteOutputStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunCompleteOutput {
+    #[serde(default = "default_run_complete_output_applied")]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(default = "default_run_complete_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_run_complete_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     pub run_id: String,
     pub status: RunCompleteOutputStatus,
     pub duration_ms: Integer,
@@ -146514,6 +146688,17 @@ pub struct RunCompleteOutput {
     pub checks_recorded: Integer,
     #[serde(default = "default_run_complete_output_commits_recorded")]
     pub commits_recorded: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunCompleteInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146909,6 +147094,12 @@ pub struct RunCompleteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub per_item_outcome: Option<RunCompleteInputPerItemOutcome>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub org: Option<String>,
     #[serde(
         default,
@@ -147042,6 +147233,7 @@ pub struct RunCompleteInput {
 impl RunCompleteInput {
     pub fn new(run_id: impl Into<String>, status: RunCompleteInputStatus) -> Self {
         Self {
+            per_item_outcome: None,
             org: None,
             namespace: None,
             user_id: None,
@@ -147067,6 +147259,10 @@ impl RunCompleteInput {
             commits: None,
             pr_number: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: RunCompleteInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -148006,6 +148202,12 @@ pub enum RunIntentOutputCause {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunIntentOutput {
+    #[serde(default = "default_run_intent_output_applied")]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(default = "default_run_intent_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_run_intent_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     #[serde(default = "default_run_intent_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_run_intent_output_recorded")]
@@ -148023,6 +148225,17 @@ pub struct RunIntentOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum RunIntentInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum RunIntentInputSource {
     #[serde(rename = "edited")]
     Edited,
@@ -148033,6 +148246,12 @@ pub enum RunIntentInputSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunIntentInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<RunIntentInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -148138,6 +148357,7 @@ impl Default for RunIntentInput {
 impl RunIntentInput {
     pub fn new() -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -148155,6 +148375,10 @@ impl RunIntentInput {
             subagent: None,
             include_per_item: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: RunIntentInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -148592,6 +148816,12 @@ impl RunListInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunProgressOutput {
+    #[serde(default = "default_run_progress_output_applied")]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(default = "default_run_progress_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_run_progress_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     pub run_id: String,
     #[serde(default = "default_run_progress_output_state_recorded")]
     pub state_recorded: bool,
@@ -148603,6 +148833,17 @@ pub struct RunProgressOutput {
     pub live_signal_at: String,
     #[serde(default = "default_run_progress_output_skipped")]
     pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunProgressInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148619,6 +148860,12 @@ pub enum RunProgressInputWaiting {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunProgressInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<RunProgressInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -148726,6 +148973,7 @@ pub struct RunProgressInput {
 impl RunProgressInput {
     pub fn new(run_id: impl Into<String>) -> Self {
         Self {
+            per_item_outcome: None,
             org: None,
             namespace: None,
             user_id: None,
@@ -148745,6 +148993,10 @@ impl RunProgressInput {
             commits: None,
             pr_number: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: RunProgressInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -156194,6 +156446,12 @@ pub struct TaskPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TaskOutput {
+    #[serde(default = "default_task_output_applied")]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(default = "default_task_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_task_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     #[serde(default = "default_task_output_audience")]
     pub audience: Option<String>,
     pub task: TaskPayload,
@@ -156636,9 +156894,26 @@ impl TaskClaimInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TaskCompleteInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TaskCompleteInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<TaskCompleteInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -156687,6 +156962,7 @@ pub struct TaskCompleteInput {
 impl TaskCompleteInput {
     pub fn new(task_id: impl Into<String>, fence: impl Into<Integer>) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -156697,6 +156973,10 @@ impl TaskCompleteInput {
             note: None,
             include_per_item: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: TaskCompleteInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -157269,9 +157549,26 @@ impl TaskDeferInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TaskFailInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TaskFailInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<TaskFailInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -157319,6 +157616,7 @@ impl TaskFailInput {
         reason: impl Into<String>,
     ) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -157329,6 +157627,10 @@ impl TaskFailInput {
             outcome: None,
             include_per_item: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: TaskFailInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -158128,9 +158430,26 @@ impl TaskListInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TaskProgressInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TaskProgressInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<TaskProgressInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -158172,6 +158491,7 @@ impl TaskProgressInput {
         note: impl Into<String>,
     ) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -158181,6 +158501,10 @@ impl TaskProgressInput {
             note: note.into(),
             include_per_item: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: TaskProgressInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -159189,9 +159513,26 @@ impl TaskUpdatesInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TaskWontDoInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct TaskReasonInput {
+pub struct TaskWontDoInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<TaskWontDoInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -159231,9 +159572,10 @@ pub struct TaskReasonInput {
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
-impl TaskReasonInput {
+impl TaskWontDoInput {
     pub fn new(task_id: impl Into<String>, reason: impl Into<String>) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -159243,6 +159585,10 @@ impl TaskReasonInput {
             fence: None,
             include_per_item: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: TaskWontDoInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -171624,6 +171970,12 @@ fn default_collection_entry_facet_person_grouping() -> Option<CollectionEntryFac
 fn default_collection_entry_label_person_writes() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_recall_per_item() -> Option<CollectionEntryRecallPerItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_entry_bulk_per_item() -> Option<CollectionEntryBulkPerItem> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_label_settings_out_default_label() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -171679,6 +172031,14 @@ fn default_collection_settings_set_output_attribution_preview() -> Option<Attrib
     serde_json::from_str("null").expect("schema default")
 }
 fn default_collection_settings_set_output_label_person_writes() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_settings_set_output_recall_per_item(
+) -> Option<CollectionSettingsSetOutputRecallPerItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_settings_set_output_bulk_per_item(
+) -> Option<CollectionSettingsSetOutputBulkPerItem> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_label_preview_rows_withheld() -> Integer {
@@ -185786,6 +186146,12 @@ fn default_namespace_get_output_facet_person_grouping(
 fn default_namespace_get_output_label_person_writes() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_recall_per_item() -> Option<NamespaceGetOutputRecallPerItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_bulk_per_item() -> Option<NamespaceGetOutputBulkPerItem> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_label_settings() -> Option<LabelSettingsOut> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -187801,6 +188167,15 @@ fn default_run_compare_revisions_output_suites_truncated() -> bool {
 fn default_run_compare_revisions_output_note() -> String {
     serde_json::from_str("\"The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.\"").expect("schema default")
 }
+fn default_run_complete_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_complete_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_complete_output_withheld_from_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_run_complete_output_already_closed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -188083,6 +188458,15 @@ fn default_run_grade_output_memories_counted() -> Integer {
 fn default_run_grade_output_proposals_decided() -> Vec<RunGradeProposal> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_run_intent_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_intent_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_intent_output_withheld_from_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_run_intent_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -188114,6 +188498,15 @@ fn default_run_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_run_list_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_progress_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_progress_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_progress_output_withheld_from_readers() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_run_progress_output_state_recorded() -> bool {
@@ -189210,6 +189603,15 @@ fn default_stewardship_list_output_fallback_problem() -> Option<StewardshipListO
     serde_json::from_str("null").expect("schema default")
 }
 fn default_stewardship_review_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_task_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_task_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_task_output_withheld_from_readers() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_task_output_audience() -> Option<String> {
