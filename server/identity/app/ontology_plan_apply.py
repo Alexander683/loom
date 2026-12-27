@@ -1672,7 +1672,7 @@ def term_audit_subject(
         "action": action,
         "status_before": before,
         "status_after": after,
-        "layer": "org" if input.namespace == ORG_LAYER else "namespace",
+        "layer": _layer(input),
         "source_class": _source_class(input),
         "commit": input.commit or "",
         "starter": input.starter or "",
