@@ -31,6 +31,7 @@ from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, 
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_limits import limit_checks
 from loom.file_links import Link
+from loom.file_lookups import lookup_request, lookup_sites
 from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
 from loom.file_ordering import OrderSite, observed_tie, order_operands, order_request, reports_tie
@@ -629,6 +630,7 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         or (_slice_query(query) is not None and all(p.endswith(".go") for p in paths))
         or (escape_request(query) is not None and any(p.endswith(".java") for p in paths))
         or bound_request(query, catalog) is not None
+        or (all(p.endswith(".py") for p in paths) and lookup_request(catalog, query) is not None)
     )
 
 
@@ -920,6 +922,7 @@ def source_catalog(
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
         _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo)),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
+        _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
@@ -1140,6 +1143,7 @@ class SourceCatalog:
     _errors: Mapping[str, _ErrorEvidence] = field(repr=False)
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
+    _lookups: Mapping[Link, bool] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: tuple[Branch, ...] = field(repr=False)
     _bounds: Mapping[bytes, str] = field(repr=False)
@@ -1519,6 +1523,10 @@ class SourceCatalog:
                 return _locations(query, (target,)) if target else ()
         if paths:
             return paths
+        if self._lookups and (access := lookup_request(self.catalog, query)):
+            edge, dotted = access
+            if edge in self._lookups and (not dotted or self._lookups[edge]):
+                return _locations(query, (edge.target.path,))
         if order := _ordering(query, self.catalog):
             site, operands = order
             if site in self._orders and self._orders[site].issuperset(_order_keys(operands)):
