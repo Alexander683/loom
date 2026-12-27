@@ -19,6 +19,7 @@ their decision reading the store that authority keeps the accounts and the links
 from __future__ import annotations
 
 import ast
+import inspect
 import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -46,7 +47,7 @@ from server.auth import (
     sso_links,
     tenancy,
 )
-from server.auth.jwt import AuthInfo, mint_token, verify_token
+from server.auth.jwt import AuthInfo, check_admitted, mint_token, verify_token
 from server.core import cell, ch, leases, pg, ttl_cache
 from server.core.paths import REPO_ROOT
 from server.identity.app import account_admin
@@ -877,24 +878,6 @@ def _calls() -> dict[str, list[tuple[str, str, ast.Call]]]:
     return found
 
 
-def _org_default(path: str, function: str) -> str | None:
-    """The default of the `org` parameter of the module-level `function` in `path`, as
-    source; None when it has none."""
-    tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
-    (fn,) = [
-        n
-        for n in tree.body
-        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
-    ]
-    a = fn.args
-    positional = [*a.posonlyargs, *a.args]
-    pairs = [
-        *zip(positional[len(positional) - len(a.defaults) :], a.defaults, strict=True),
-        *zip(a.kwonlyargs, a.kw_defaults, strict=True),
-    ]
-    return next((ast.unparse(d) for arg, d in pairs if arg.arg == "org" and d is not None), None)
-
-
 def test_another_org_is_asked_about_a_token_in_one_place() -> None:
     """Fails when a new caller asks the decision of another org by a name: a call of
     `refuses_auth` outside authentication's `check_admitted` and the provisioning gate,
@@ -911,8 +894,9 @@ def test_another_org_is_asked_about_a_token_in_one_place() -> None:
     assert {(k.arg, ast.unparse(k.value)) for c in admitting for k in c.keywords} <= {
         ("org", "org")
     }
+    assert {ast.unparse(c.args[0]) for c in admitting} == {"auth"}
     assert not [c for c in admitting if c.args[1:]]
-    assert _org_default("server/auth/jwt.py", "check_admitted") == "None"
+    assert inspect.signature(check_admitted).parameters["org"].default is None
     assert {(f, fn) for f, fn, _ in calls["check_admitted"]} == _ADMITS
     tokens = {ast.unparse(c.args[0]) if c.args else "" for _, _, c in calls["check_admitted"]}
     assert tokens == {"auth"}
