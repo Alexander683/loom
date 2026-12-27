@@ -31,6 +31,7 @@ from loom.file_links import Link
 from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
 from loom.file_ordering import OrderSite, observed_tie, order_operands, order_request, reports_tie
+from loom.file_query_values import query_request, query_sites
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
 from loom.file_selection import (
@@ -621,6 +622,7 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         or _ordering(query, catalog) is not None
         or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
         or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
+        or query_request(query, catalog, cold=True) is not None
         or (_slice_query(query) is not None and all(p.endswith(".go") for p in paths))
         or (escape_request(query) is not None and any(p.endswith(".java") for p in paths))
         or bound_request(query, catalog) is not None
@@ -900,6 +902,7 @@ def source_catalog(
         _orders=MappingProxyType(orders),
         _copies=MappingProxyType(returned_copies(python_files, names, trees)),
         _delegated=MappingProxyType(error_operations(catalog, scripts, _digest)),
+        _queries=MappingProxyType(query_sites(catalog, scripts, go, _digest)),
         _limits=_limit_terms(catalog, verified),
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
@@ -1115,6 +1118,7 @@ class SourceCatalog:
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _bounds: Mapping[bytes, str] = field(repr=False)
+    _queries: Mapping[bytes, str] = field(repr=False)
     _escapes: Mapping[bytes, EscapeSite | None] = field(repr=False)
 
     _copies: Mapping[bytes, str] = field(repr=False)
@@ -1436,6 +1440,9 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
+        if self._queries and (lookup := query_request(query, self.catalog)):
+            path = self._queries.get(_digest(lookup))
+            return _locations(query, (path,)) if path else ()
         if self._options and (flow := option_paths(query, self._options, _digest)):
             return flow
         if self._traces and (trace := trace_request(self.catalog, query)):
