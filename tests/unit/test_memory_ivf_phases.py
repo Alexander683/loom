@@ -16,8 +16,10 @@ neighbours again in the next pass, or keeps them in the build row once it served
 generations kept while the fresh tier's moves keep rewriting the build row; a purge
 that leaves a generation serving or its centroids stored; a ready copy's fresh tier
 left out of its clusters; and a sweep that stops at the first namespace whose delete
-fails, runs past the pass's budget, reads the copy with no budget left, begins again
-from the first namespace after the budget cut it, or costs the pass its turns.
+fails, deletes a namespace's copy rows, by which the next sweep finds it, before its
+centroids and `generation` row, runs past the pass's budget, reads the copy with no
+budget left, begins again from the first namespace after the budget cut it, or costs
+the pass its turns.
 """
 
 from __future__ import annotations
@@ -442,37 +444,60 @@ async def test_a_ready_copy_moves_its_fresh_tier_once_it_holds_a_clusters_rows(
 
 class _Sweep:
     """Three namespaces whose memory copy holds rows: one still `ivf`, one whose method
-    row left it long ago, and one with no state row."""
+    row left it long ago, and one with no state row. The namespace `failing` refuses the
+    step `step` of its clear: `copy` (its copy rows), `centroids` or `generation`."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, *, failing: str = "", spends: str = ""
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        failing: str = "",
+        step: str = "copy",
+        spends: str = "",
     ) -> None:
-        self.deleted: list[str] = []
-        self.emptied: list[str] = []
+        self.failing = failing
+        # The namespaces holding copy rows, which the sweep lists.
+        self.held = [(ORG, "kept"), (ORG, "left"), (ORG, "unstated")]
+        # Each step of a clear that succeeded, in order, with its namespace.
+        self.steps: list[tuple[str, str]] = []
         self.reads: list[tuple[str, str]] = []
         # Whether the pass's budget is spent: once the namespace `spends` is cleared.
         self.spent = False
 
+        def done(name: str, ns: str) -> None:
+            if ns == self.failing and name == step:
+                raise RuntimeError("refused")
+            self.steps.append((name, ns))
+
         async def namespaces(copy: Any, *, after: tuple[str, str]) -> list[tuple[str, str]]:
             self.reads.append(after)
-            return [n for n in [(ORG, "kept"), (ORG, "left"), (ORG, "unstated")] if n > after]
+            return [n for n in self.held if n > after]
 
         async def delete_namespace(copy: Any, org: str, ns: str) -> None:
-            if ns == failing:
-                raise RuntimeError("refused")
-            self.deleted.append(ns)
+            done("copy", ns)
+            self.held.remove((org, ns))
             self.spent = ns == spends
 
         async def delete_other_generations(org: str, ns: str, *args: Any, **kw: Any) -> None:
-            pass
+            done("centroids", ns)
 
         async def write_slot(spec: Any, org: str, ns: str, *args: Any, **kw: Any) -> None:
-            self.emptied.append(ns)
+            done("generation", ns)
 
         monkeypatch.setattr(store, "namespaces", namespaces)
         monkeypatch.setattr(store, "delete_namespace", delete_namespace)
         monkeypatch.setattr(vector_centroids, "delete_other_generations", delete_other_generations)
         monkeypatch.setattr(index_state, "write_slot", write_slot)
+
+    @property
+    def deleted(self) -> list[str]:
+        """The namespaces whose copy rows were deleted, in order."""
+        return [ns for name, ns in self.steps if name == "copy"]
+
+    @property
+    def emptied(self) -> list[str]:
+        """The namespaces whose `generation` row was emptied, in order."""
+        return [ns for name, ns in self.steps if name == "generation"]
 
     @staticmethod
     def states() -> list[vi.IndexState]:
@@ -493,7 +518,7 @@ async def test_the_sweep_clears_the_namespaces_that_left_ivf_past_one_whose_dele
 
     outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
     assert (dict(outcome), cut) == ({"errors": 1, "swept": 1}, None)
-    assert sweep.deleted == ["unstated"] and sweep.emptied == []
+    assert sweep.deleted == ["unstated"] and sweep.emptied == ["left"]
 
     sweep = _Sweep(monkeypatch)
     outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
@@ -505,6 +530,26 @@ async def test_the_sweep_clears_the_namespaces_that_left_ivf_past_one_whose_dele
     outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=spent)
     assert (dict(outcome), cut) == ({}, store.FIRST_NAMESPACE)
     assert sweep.deleted == [] and sweep.reads == []
+
+
+@pytest.mark.parametrize("step", ["centroids", "generation"])
+async def test_a_namespace_whose_centroids_or_generation_row_a_sweep_left_is_swept_again(
+    monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    sweep = _Sweep(monkeypatch, failing="left", step=step)
+    later = time.monotonic() + 60
+
+    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
+    assert (dict(outcome), cut) == ({"errors": 1, "swept": 1}, None)
+    assert sweep.deleted == ["unstated"]
+    assert sweep.held == [(ORG, "kept"), (ORG, "left")]
+
+    sweep.failing = ""
+    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
+    assert (dict(outcome), cut) == ({"swept": 1}, None)
+    assert sweep.held == [(ORG, "kept")]
+    cleared = [name for name, ns in sweep.steps if ns == "left"]
+    assert cleared[-3:] == ["centroids", "generation", "copy"]
 
 
 async def test_a_sweep_the_budget_cut_goes_on_from_the_namespace_it_stopped_at(

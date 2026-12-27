@@ -62,7 +62,9 @@ An hourly sweep deletes the copy rows, centroids and `generation` rows of every
 namespace whose `method` row no longer says `ivf`, once no write and no read still takes
 the row it replaced, inside the pass's budget: the next pass goes on with a sweep the
 budget cut from the namespace it stopped at, and one with no budget left reads nothing.
-A namespace whose delete failed waits for the next sweep. Nothing runs
+A namespace's copy rows, by which the sweep finds it, are deleted after its centroids and
+`generation` row, so a namespace whose delete failed still holds them and the next sweep
+clears it again. Nothing runs
 while a process below the copies' migration is live (`vector_copy.MEMORY_COPY_MIGRATION`),
 or with every index turned off for the deployment.
 """
@@ -979,10 +981,11 @@ async def sweep(
 
 
 async def _clear(kind: Kind, org: str, namespace: str, *, stated: bool) -> None:
-    """Delete the namespace's copy rows and centroids, and empty its `generation` row
-    when it has state rows (`stated`)."""
+    """Delete the namespace's centroids, empty its `generation` row when it has state rows
+    (`stated`), then delete its copy rows. The copy rows go last because the sweep finds a
+    namespace by them (`copy_repo.namespaces`): a step that fails leaves them, and the
+    next sweep clears the namespace again."""
     with governance_journal.not_journalled("vector_index.ivf_build"):
-        await copy_repo.delete_namespace(kind.copy, org, namespace)
         await vector_centroids.delete_other_generations(
             org, namespace, _CLASS, kind.scope, generation=0
         )
@@ -996,6 +999,8 @@ async def _clear(kind: Kind, org: str, namespace: str, *, stated: bool) -> None:
             detail="{}",
             actor=kind.spec.actor,
         )
+    with governance_journal.not_journalled("vector_index.ivf_build"):
+        await copy_repo.delete_namespace(kind.copy, org, namespace)
 
 
 async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
