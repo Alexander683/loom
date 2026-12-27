@@ -73,14 +73,14 @@ its own; for memory, `private`, `shared` and `chunks`, whose reason is
 `follows_memory_scopes` unless its chunk graph is not built yet. Documents, memory and
 conversations list `derived` where the namespace's derived shadow holds rows of the
 class (`methods.classes_present`, which reads the namespace's tables and its shadow's in
-one statement; `methods.shadow_classes` for a status of one class) or the scope holds
-its `method` row: its own method, the shadow's scan by default, and for an admin the
-shadow's vectors of the class and the methods it refuses (`_derived_scope`). A status
-that names a class answers that class alone, with its scopes whatever the namespace
-holds. A scope's
-method is `methods.method_for`'s. The documents class's whole-namespace scope also reads
-what its index holds (the graph's parts and loaded bytes, or the clusters) and whether a
-search that sets only its query reads it now, by asking the read path's own plan
+one statement; `methods.shadow_classes`, of that class alone, for a status of one class)
+or the scope holds its `method` row: its own method, the shadow's scan by default, and
+for an admin the shadow's vectors of the class and the methods it refuses
+(`_derived_scope`). A status that names a class answers that class alone, with its
+scopes whatever the namespace holds. A scope's method is `methods.method_for`'s. The
+documents class's whole-namespace scope also reads what its index holds (the graph's
+parts and loaded bytes, or the clusters) and whether a search that sets only its query
+reads it now, by asking the read path's own plan
 (`vector_index_read.default_search_skip`). Its loaded bytes are the figure the
 namespace's `build` row records as its own, else the block model of its parts: a row the
 release before this one wrote as failed for the index cache sums every org's graphs. For
@@ -111,6 +111,7 @@ labelled `<repository>@<branch>`, the name both ops take for it
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -814,17 +815,20 @@ async def _derived_scope(org: str, namespace: str, cls: VectorClass, *, admin: b
 async def _shadow_rows(org: str, namespace: str, cls: VectorClass) -> int:
     """The vectors of the class the namespace's derived shadow holds at the serving
     model, which a scan of it ranks: its live chunks; for memory, a value vector of each
-    live memory, a key vector beside it of the same width and its chunks; its
-    conversation turns."""
+    live memory, a key vector beside it of the same width and its chunks, each scope's
+    and the chunks' counted at once; its conversation turns."""
     shadow = shadow_of(namespace)
     if cls == "documents":
         return await repo.live_chunks(org, shadow, model=get_embedder().model_name)
     if cls == "memory":
-        private, shared = MEMORY_SCOPES
-        memories = memory_vector_index_build.graph_rows
-        return await memories(org, shadow, private, chunks=True) + await memories(
-            org, shadow, shared, chunks=False
+        counts = await asyncio.gather(
+            *(
+                memory_vector_index_build.graph_rows(org, shadow, scope, chunks=False)
+                for scope in MEMORY_SCOPES
+            ),
+            memory_vector_index_build.chunk_graph_rows(org, shadow),
         )
+        return sum(counts)
     return await class_index_build.graph_rows(cls, org, shadow)
 
 
@@ -922,7 +926,9 @@ async def _status(
         if found is not None:
             present, shadowed = found.own, found.shadowed
     elif only in SHADOWED_CLASSES:
-        shadowed = await _read("derived shadow classes", methods.shadow_classes(org, namespace))
+        shadowed = await _read(
+            "derived shadow classes", methods.shadow_classes(org, namespace, only)
+        )
     held = await _scopes(org, namespace, classes)
     for cls in (shadowed or frozenset()) & held.keys():
         held[cls].add(DERIVED_SCOPE)
