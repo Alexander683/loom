@@ -295,3 +295,14 @@ def test_conflicting_import_aliases_and_a_shadowed_runtime_do_not_establish_a_ca
 
 def test_the_check_must_run_inside_the_callback_that_is_invoked():
     _check((_SCAN.replace("forEach(scanner", "forEach(noop, scanner"), _TOKEN), _GENERATE)
+
+
+def test_unindexed_generator_field_cannot_look_like_a_formatter():
+    question = (
+        "The parcel scanner returned undefined. Where is the type included in the error "
+        "and how does the environment change its description?"
+    )
+    caller = _SCAN.replace("key:", "k:")
+    assert caller != _SCAN
+    _check((caller, _TOKEN), question)
+    _check((caller, _TOKEN), _GENERATE)

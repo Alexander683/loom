@@ -603,13 +603,16 @@ def _sites(
         if fresh:
             names = frozenset(terms(a.name + " " + _field(value, "function")))
             for field in _field_call(value, callee):
+                # An empty field marks a formatter. A generator needs a searchable key.
+                if not (key := frozenset(terms(field))):
+                    continue
                 yield ScriptError(
                     paths,
                     rejected == "null",
                     names,
                     message_words,
                     operation,
-                    frozenset(terms(field)),
+                    key,
                 )
 
 
