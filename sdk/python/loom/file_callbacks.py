@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_stage_links import _text
 
@@ -82,17 +82,30 @@ def _separates(fn: Node, src: str, dest: str) -> bool:
     return bool(copy and len({src, dest, copy[1], copy[2]}) == 4)
 
 
-def _invokes(steps: list[Node], src: str, dest: str) -> bool:
+def _reset(step: Node) -> str:
+    """A call after the finally block runs outside the guarded operation."""
+    if step.type != "try_statement" or not (final := step.child_by_field_name("finalizer")):
+        return ""
+    start, end = _steps(step), _steps(final)
+    if not start or len(end) != 1:
+        return ""
+    setting = re.fullmatch(rf"({_NAME})=true", _expr(start[0]))
+    return setting[1] if setting and _expr(end[0]) == setting[1] + "=false" else ""
+
+
+def _invocation(steps: list[Node], src: str, dest: str) -> tuple[str, str] | None:
     # The iterator must actually call its element, not just pass it along.
     for i, (a, b) in enumerate(pairwise(steps)):
         if a.type in ("return_statement", "throw_statement"):
-            return False
+            return None
         local, value = _binding(a)
         if not local.isidentifier() or local in (src, dest) or value != f"({src}={dest})":
             continue
-        if re.fullmatch(rf"{local}\.forEach\(({_NAME})=>\{{\1\(\);?\}}\)", _expr(b)):
-            return _untouched(steps[:i], {src, dest})
-    return False
+        if each := re.fullmatch(rf"{local}\.forEach\(({_NAME})=>\{{\1\(\);?\}}\)", _expr(b)):
+            if _untouched(steps[:i], {src, dest}):
+                return each[1], _reset(steps[i - 1]) if i else ""
+            break
+    return None
 
 
 def _untouched(steps: list[Node], names: set[str]) -> bool:
@@ -172,7 +185,14 @@ def _shadowed(fn: Node, names: set[str]) -> bool:
     return False
 
 
-def shared_snapshot(fn: Node) -> tuple[str, str] | None:
+class Snapshot(NamedTuple):
+    collection: str
+    event: str
+    callback: str
+    reset: str
+
+
+def shared_snapshot(fn: Node) -> Snapshot | None:
     """Join local functions only through both captured maps and the same copy guard."""
     if fn.type != "function_declaration" or fn.descendant_count > 16384:
         return None
@@ -209,8 +229,11 @@ def shared_snapshot(fn: Node) -> tuple[str, str] | None:
         return None
     if _text(guards[0].child_by_field_name("parameters")).strip() != "()":
         return None
-    readers = [s for s in nested if _invokes(_steps(s), src, dest)]
+    readers = [(s, call) for s in nested if (call := _invocation(_steps(s), src, dest))]
     writers = [s for s in nested if _subscription(s, guard, src, dest)]
-    if len(readers) != 1 or len(writers) != 1 or readers == writers:
+    if len(readers) != 1 or len(writers) != 1 or readers[0][0] == writers[0]:
         return None
-    return src, _text(readers[0].child_by_field_name("name"))
+    reader, (actor, reset) = readers[0]
+    if reset and ((reset, "false") not in bindings or any(_shadowed(s, {reset}) for s in nested)):
+        reset = ""
+    return Snapshot(src, _text(reader.child_by_field_name("name")), actor, reset)

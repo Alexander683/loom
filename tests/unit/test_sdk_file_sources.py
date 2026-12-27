@@ -1634,6 +1634,7 @@ def _guarded_reader(
     exact="readFrame",
     card=True,
     deferred=False,
+    note="",
 ):
     nested = (
         "export function openReader() {\n"
@@ -1641,7 +1642,7 @@ def _guarded_reader(
         f"    {prefix}if (drainingBuffer) {{\n"
         f"      {action}\n"
         "    }\n"
-        "    return currentFrame\n"
+        f"    return currentFrame{note}\n"
         "  }\n"
         "  return { readFrame }\n"
         "}\n"
@@ -2563,3 +2564,15 @@ def test_one_sentence_can_name_the_successful_actor_and_the_denied_action():
 )
 def test_a_guard_must_agree_with_both_actors_and_the_repeated_action(before, after):
     _inline_guard(_INLINE_DENIAL.replace(before, after))
+
+
+@pytest.mark.parametrize("actor", ["manager", "frame", "open", "readers"])
+def test_a_word_from_a_comment_or_the_guard_name_does_not_identify_a_caller(actor):
+    query = _INLINE_DENIAL.replace("a reader", "a " + actor)
+    for deferred in (False, True):
+        view = _guarded_reader(
+            action='throw new Error("Cannot read the stream buffer in a worker")',
+            note=" // never allow a manager to read",
+            deferred=deferred,
+        )
+        assert not view.shortlist(query, expected_commit=_COMMIT)

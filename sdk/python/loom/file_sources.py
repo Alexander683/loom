@@ -327,6 +327,7 @@ class _Repeated(NamedTuple):
     failure: set[bytes]
     prohibition: bytes
     outcome: tuple[bytes, ...] = ()
+    actor: bytes = b""
 
 
 def _prohibition(verb: str, obj: str, context: str) -> bytes:
@@ -387,7 +388,9 @@ def _repeated_action(query: str) -> _Repeated | None:
         if inline := _INLINE_GUARD.fullmatch(report):
             name, permitted, verb, obj, error, denied, qualifier, attempt = inline.groups()
             if verb == attempt and (repeat := _repetition(name, verb, obj, permitted, denied)):
-                return repeat._replace(outcome=tuple(_terms((qualifier or "") + error)))
+                return repeat._replace(
+                    outcome=tuple(_terms((qualifier or "") + error)), actor=_digest(permitted)
+                )
         return None
     sides = _CONTRAST.split(report)
     if len(sides) != 2:
@@ -826,12 +829,23 @@ class _ErrorEvidence(NamedTuple):
     path: str
     terms: frozenset[bytes]
     prohibition: bytes
+    receiver: bytes
+    owner: bytes
+    guard: bytes
 
-    def supports(self, repeat: _Repeated) -> bool:
-        return self.prohibition == repeat.prohibition
+    def supports(self, repeat: _Repeated, branches: BranchIndex) -> bool:
+        # A named caller must be the enclosing contract or a callback invoked
+        # after clearing this guard in the same enclosing function.
+        return self.prohibition == repeat.prohibition and (
+            not repeat.actor
+            or repeat.actor == self.receiver
+            or (self.path, self.owner, self.guard, repeat.actor) in branches.after_reset
+        )
 
 
-def _error_terms(path: str, name: str, guard: str, message: str) -> _ErrorEvidence:
+def _error_terms(
+    item: LocalFunction, contract: str, name: str, guard: str, message: str
+) -> _ErrorEvidence:
     # Advice in later sentences may mention a permitted alternative.
     first = re.split(r"\.(?:\s|$)", error_message(message), maxsplit=1)[0].strip()
     clause = re.fullmatch(
@@ -848,10 +862,15 @@ def _error_terms(path: str, name: str, guard: str, message: str) -> _ErrorEviden
             # on this receiver. Other calls must not imply that operation.
             if call[2] == name:
                 prohibition = _prohibition("read", call[1], clause[2])
+    owner = item.qualified.split("::")[-2]
+    receiver = contract.replace("::", ".").rpartition(".")[0].rpartition(".")[2]
     return _ErrorEvidence(
-        path,
+        item.path,
         frozenset(_terms(guard + " " + message)),
         prohibition,
+        _digest(receiver.lower()) if receiver and owner.endswith(receiver) else b"",
+        _digest(owner),
+        _digest(guard),
     )
 
 
@@ -951,7 +970,9 @@ def source_catalog(
             lines = source.split("\n")
             for name, item in pending[module.path]:
                 if cause := leading_error(lines, item, name):
-                    errors[name] = _error_terms(module.path, name, *cause)
+                    errors[name] = _error_terms(
+                        item, catalog._owners[name][0].qualified, name, *cause
+                    )
         total += doc.length
         frequency.update(doc.positions.keys())
         if len(frequency) > _VOCABULARY:
@@ -981,7 +1002,7 @@ def source_catalog(
         _intervals=MappingProxyType(interval_sites(catalog, python_files, trees)),
         _limits=_limit_terms(catalog, verified),
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
-        _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo)),
+        _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _hooks=MappingProxyType(hook_sites(catalog, python_files, trees)),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
@@ -1317,7 +1338,7 @@ class SourceCatalog:
             return (
                 repeat.name == anchor
                 and not _DEFINITION.search(question)
-                and evidence.supports(repeat)
+                and evidence.supports(repeat, self._branches)
                 and repeat.success <= best.doc.positions.keys()
                 and repeat.success.isdisjoint(evidence.terms)
                 and len((set(repeat.action) | repeat.failure) - set(_terms(anchor))) >= 2
