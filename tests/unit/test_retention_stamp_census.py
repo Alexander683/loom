@@ -32,6 +32,10 @@ STAMPED_SITES = {
         "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
         "target's stamps, as the chunk copy sets them"
     ),
+    ("server/knowledge/store/access_sets.py", "<module>"): (
+        "an access mirror's copy rows moved to their document's new access set, within the "
+        "namespace: each row keeps its own stamps"
+    ),
     ("server/core/schema/prechecks.py", "<module>"): (
         "the copy rows the fill before migration 441 copies from loom.chunks: each takes "
         "its chunk's own stamps"

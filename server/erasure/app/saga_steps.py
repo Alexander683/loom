@@ -67,6 +67,7 @@ from server.erasure.store import hold_waits as wait_store
 from server.erasure.store import memory_names, outside_rows, speaker_suppressions
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import steps_access_sets as access_set_steps
 from server.erasure.store import steps_archive_imports as archive_steps
 from server.erasure.store import steps_compliance_exports as compliance_export_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
@@ -461,6 +462,14 @@ async def _step_delete_label_sets_by_user(org: str, user_id: str) -> int:
     """The label sets that hold a person entry of the user, plain or in a bot's form, under
     any spelling the directory ties to the user."""
     return await label_steps.delete_label_sets_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_scrub_access_sets_by_user(org: str, user_id: str) -> int:
+    """The user's address keys off every access set of the org's mirrors, under any
+    spelling the directory ties to the user."""
+    return await access_set_steps.scrub_access_sets_by_user(
+        org, await folded_spellings(org, user_id)
+    )
 
 
 async def _step_delete_pg_label_sets_by_user(org: str, user_id: str) -> int:
@@ -2855,6 +2864,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("class_vectors.drop_conversations", _step_drop_conversation_class_vectors_by_user),
     ("label_state.delete", _step_delete_label_sets_by_user),
     ("pg_label_state.delete", _step_delete_pg_label_sets_by_user),
+    # The user's address keys in the access sets of the org's mirrors: a set keeps its
+    # other keys, so the other readers it admits still read its rows.
+    ("vector_access_sets.scrub", _step_scrub_access_sets_by_user),
     # The saga runs it after the external backends too: it fails while a read after its
     # last rewrite still finds a name, so only the removal from a pre-copy, the record
     # of held documents and the census stand behind it. Every run of the saga runs it,
@@ -2956,6 +2968,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_ivf.recentre", _step_delete_chunk_ivf_by_ns),
     # The centroids of the namespace's clustered copies: means of the vectors above.
     ("vector_centroids.delete", memory_steps.delete_vector_centroids_by_namespace),
+    # The access sets of the namespace's mirrors: their keys, after the copy rows above.
+    ("vector_access_sets.scrub", access_set_steps.delete_access_sets_by_namespace),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),

@@ -116,6 +116,7 @@ from server.erasure.store.predicates import (
 )
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.speaker_code_rows import CODE_ROWS
+from server.erasure.store.steps_access_sets import ACCESS_SET_USER
 from server.erasure.store.steps_item_links import (
     ALIAS_USER,
     END_USER,
@@ -1069,6 +1070,15 @@ _CENSUS: tuple[Substrate, ...] = (
     # A held namespace's are computed from the documents its holds keep, so its rows are
     # not counted (`steps_held.RETRAINED_TABLES`).
     Substrate("loom.vector_centroids", None, "vector_centroids.delete", None),
+    # The access sets of an access mirror: each distinct access list among its documents,
+    # its access keys and its copy rows. A user's sets are those that hold one of the
+    # user's address keys; the step writes each again without them.
+    Substrate(
+        "loom.vector_access_sets",
+        ACCESS_SET_USER,
+        "vector_access_sets.scrub",
+        "vector_access_sets.scrub",
+    ),
     Substrate(
         "loom.documents",
         f"({UID} OR {DOCUMENT_PERSON})",

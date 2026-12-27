@@ -218,6 +218,12 @@ copies its caller did not name, so it keeps a mirrored copy of its sample under 
 filter, once, at the check that admits the copy: the proof it retains renews the read
 check before the answer is sent, not this filter.
 
+A mirror's discovery statements keep the candidates whose coarse access keys meet the
+reader's (`ReadPlan.discovery_keys`, the bucket keys included). A semantic leg with no
+filter reads them as key ranges of the mirror's coded copy, one for each access set whose
+keys meet the reader's ([access mirrors](vector-index-methods.md#access-mirrors)). Both
+only prune: the read check of each candidate decides.
+
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
 `knowledge.source.worker_assign`, where a call that leaves it out keeps the held value).
@@ -493,6 +499,10 @@ stored as sent: an upload is kept out only where an erasure removed the same doc
 the namespace whole, read from the namespace's entries under the document's namespace
 address, as the exclusion list names it. Removing the source, or erasing the namespace,
 removes its copies.
+
+A user erasure takes the user's address keys off every access set of the org's mirrors
+(`vector_access_sets.scrub`): each set keeps its id and its other keys, so the other
+readers it admits still find its copies.
 
 ## What a namespace admin is shown
 

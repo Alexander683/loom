@@ -436,6 +436,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _CHUNK_TERMS,
     _chunk_ivf_ns(),
     ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
+    ("vector_access_sets.scrub", ((L, "loom.vector_access_sets"),)),
     _CHUNK_VECTORS_NS,
     _MEMORY_COPIES_NS,
     _MEMORY_CHUNK_VECTORS_NS,
@@ -971,6 +972,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _class_vectors_user("conversations"),
     # The label sets that hold the user's person entry.
     ("label_state.delete", ((D, "loom.label_sets"),)),
+    # The access sets that hold the user's address key: written again without it, then
+    # every version that still holds it deleted.
+    ("vector_access_sets.scrub", (("OTHER", "INSERT"), (L, "loom.vector_access_sets"))),
 ]
 
 

@@ -1775,9 +1775,9 @@ those whose graph does not fit (`over_budget`). The cached state reads those lis
 status or a search of a namespace that follows the default costs no count: one the
 lists name reads phase `queued`, reason `backfill_pending` or `over_budget`, and every
 other one with no graph asked for reads `below_minimum`, reason `below_min_size`, which
-a search names in `vector_index_skipped`. An access mirror, a code store or a derived
-shadow gets no such graph and reads `queued`, reason `default_not_built`, which no
-search names.
+a search names in `vector_index_skipped`. A code store or a derived shadow gets no such
+graph and reads `queued`, reason `default_not_built`, which no search names; an access
+mirror reads `codes_first`, its one method, `ready`.
 
 The discovery waits until every live server runs `domain.DEFAULT_GRAPH_MIGRATION`
 (`461_vector_default_graph_gate.sql`, which has no statement) and for the org's upgrade
@@ -3837,6 +3837,16 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   no row), and every one of the namespaces whose
   unserved clusters of an earlier release's copy back-fill it reaches
   ([clusters of the coded copy](#clusters-of-the-coded-copy)).
+
+- **Access sets** (`vector_access_sets`) and an access mirror's copy rows leave by
+  lightweight deletes, each its writer's own request
+  ([access mirrors](vector-index-methods.md#access-mirrors)): a re-stamp deletes a
+  document's copy rows from the sets its old list named once it has written them under
+  the new one; a sync turn's upkeep deletes the sets no copy row holds once their newest
+  row is an hour old; a user erasure's `vector_access_sets.scrub` step writes each set
+  that holds the user's address key again without it, then deletes every version that
+  still holds one; a namespace erasure deletes the namespace's sets. Neither table
+  carries a projection.
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one

@@ -1094,6 +1094,55 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.delete_namespace(copy, ORG, NS)
 
 
+_ACL_MIRROR = "acl-0123456789abcdef01234567"
+# A set row the write holds, one stale, so the write's insert renders; a drifted copy row,
+# so the upkeep's re-stamp renders; one set holding the user's key, so the scrub's
+# rewrite renders; and the delete's poll finds it done.
+_ACCESS_SET_ROWS = rows_by_substring(
+    {
+        "AS stale FROM loom.vector_access_sets": [{"set_id": 7, "rows": 1, "stale": True}],
+        "AS held, any(d.want) AS want": [
+            {"source_uri": "doc://a", "held": 0, "want": 7, "keys": ["owner"]}
+        ],
+        "count() AS n FROM loom.vector_access_sets": [{"n": 1}],
+        "is_done = 0": [],
+        "system.mutations": [
+            {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
+        ],
+    }
+)
+
+
+async def _mirror_access_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The access sets of an access mirror: a reader's sets, the search of their key
+    ranges of the coded copy, a write's set rows, a list change's re-stamp, a sync
+    turn's audit and count, and a user erasure's scrub and a namespace's delete."""
+    from server.core.vectors.index import access_sets
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_access_sets
+    from server.knowledge.store import access_sets as store
+    from server.knowledge.store import vector_copy as C
+
+    await access_sets.reader_sets(ORG, [_ACL_MIRROR], ["anyone", "owner"], ch=ch)
+    where = ["org = {org:String}", "namespace IN {nss:Array(String)}"]
+    params = {"org": ORG, "nss": [_ACL_MIRROR], "q": SMALL_VEC}
+    await C.set_candidates(
+        where,
+        params,
+        ranges=[(_ACL_MIRROR, 0), (_ACL_MIRROR, 7)],
+        source_ids=["s1"],
+        count=64,
+        ch=ch,
+    )
+    await store.ensure(ORG, _ACL_MIRROR, {7: ["owner"]}, ch=ch)
+    await store.restamp(ORG, _ACL_MIRROR, [0, 7], 9, ["doc://a"], ch=ch)
+    await store.stamp_drift(ORG, _ACL_MIRROR, ch=ch)
+    await store.refresh(ORG, _ACL_MIRROR, model=MODEL, ch=ch)
+    with erasure_mutations.saga_scope("erasure-corpus"):
+        await steps_access_sets.scrub_access_sets_by_user(ORG, ["ana@example.com"], ch=ch)
+        await steps_access_sets.delete_access_sets_by_namespace(ORG, _ACL_MIRROR, ch=ch)
+
+
 async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Two centroid generation statements of an `ivf` build (`vector_ivf_build`): whether
     the generation it trained is still stored, which an erasure may have deleted, and the
@@ -5459,6 +5508,13 @@ def cases() -> list[Case]:
             "server.memory.store.vector_copy",
             _memory_vector_copy,
             {"copy": ("facts", "chunks")},
+        ),
+        Case(
+            "mirror_access_sets",
+            "server.knowledge.store.access_sets",
+            _mirror_access_sets,
+            {},
+            _ACCESS_SET_ROWS,
         ),
         Case(
             "vector_centroids.build_generations",

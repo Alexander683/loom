@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+import logging
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import Set as AbstractSet
+from contextlib import aclosing
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -13,18 +16,26 @@ from server.core import per_item_scope, pg, request_work
 from server.core.ch import query_tag, sequential_reads, set_query_tag
 from server.core.datetimes import parse_iso_dt
 from server.core.diagnostics import private_work
+from server.core.error_summary import error_summary
+from server.core.vectors.index import access_sets
 from server.knowledge.app import coverage_tally
 from server.knowledge.app.search import (
     HybridSearchQuery,
     _common_where,
+    filtered,
     literal_dropped,
     rewrite_dropped,
     rewrite_query,
 )
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.domain.search_order import copy_position
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.knowledge.store import source_candidates as store
+from server.knowledge.store import vector_copy as copy_repo
 from server.observability import degradations
+from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # The legs whose failed discovery drops their own pool alone, and how each records it.
 _ADDITIVE: dict[store.Leg, Callable[[], None]] = {
@@ -223,23 +234,116 @@ async def _first_admitted(
                 if len(chunks) >= limit:
                     break
 
+    async def drain(
+        rows: AsyncIterator[dict[str, Any]], read: AbstractSet[store.VersionKey] = frozenset()
+    ) -> bool:
+        """`take` the copies of `rows` 64 at a time, but those `read` holds, until the
+        pool fills or a check fails; whether it did."""
+        batch = []
+        async for row in rows:
+            if store.version_key(row) in read:
+                continue
+            batch.append(row)
+            if len(batch) == 64:
+                await take(batch)
+                batch = []
+                if len(chunks) >= limit or plan.failed or plan.unread:
+                    return True  # a failed check admits nothing more
+        if batch and len(chunks) < limit:
+            await take(batch)
+        return len(chunks) >= limit or plan.failed or plan.unread
+
+    ranged = None
+    if after is None and written_after is None:
+        ranged = await _ranged(plan, query, leg, sources, limit=limit)
+    if ranged is not None:
+        async with aclosing(ranged.rows()) as rows:
+            if await drain(rows) or not ranged.short:
+                return out
     # Open and consume in this coroutine: acquiring all streams first can deadlock when
     # selected legs exceed the available stream slots.
     statement = await _statement(
         plan, query, leg, sources, after=after, written_after=written_after
     )
     async with store.candidates(*statement) as stream:
-        batch = []
-        async for row in stream:
-            batch.append(row)
-            if len(batch) == 64:
-                await take(batch)
-                batch = []
-                if len(chunks) >= limit or plan.failed or plan.unread:
-                    break  # a failed check admits nothing more
-        if batch and len(chunks) < limit:
-            await take(batch)
+        await drain(stream, ranged.seen if ranged is not None else frozenset())
     return out
+
+
+@dataclass
+class _Ranged:
+    """A semantic leg's read of its mirrors' coded copies over the reader's access-set
+    key ranges (`access_sets.reader_sets`), codes first: rounds of the nearest copy rows,
+    `count` first, then four times as many up to `vector_index_candidate_ceiling`, each
+    round's new rows read at their keys for their revisions under the leg's scope before
+    the check. A round of fewer rows than it asked for read every row of the ranges. A
+    round at the ceiling that filled is `short`: the leg then reads the whole mirrors,
+    but the copies `seen` here."""
+
+    plan: ReadPlan
+    query: HybridSearchQuery
+    sources: dict[tuple[str, str], str]
+    ranges: dict[str, access_sets.SetRanges]
+    count: int
+    seen: set[store.VersionKey] = field(default_factory=set)
+    short: bool = False
+
+    async def rows(self) -> AsyncGenerator[dict[str, Any]]:
+        mirrors = tuple(sorted(self.ranges))
+        where, params = await _common_where(replace(self.query, namespaces=mirrors), copy=True)
+        pairs = access_sets.range_pairs(self.ranges)
+        source_ids = sorted({sid for _ns, sid in self.sources})
+        ceiling = settings.vector_index_candidate_ceiling
+        count = min(self.count, ceiling)
+        while True:
+            with query_tag("knowledge.mirror.search_sets"):
+                found = await copy_repo.set_candidates(
+                    where, params, ranges=pairs, source_ids=source_ids, count=count
+                )
+            new = [r for r in found if store.version_key(r) not in self.seen]
+            self.seen.update(store.version_key(r) for r in new)
+            for start in range(0, len(new), store.KEYED_BATCH):
+                part = new[start : start + store.KEYED_BATCH]
+                revisions = await store.revisions(
+                    self.plan.org, self.query.embedding_model, [store.version_key(r) for r in part]
+                )
+                for r in part:
+                    if (revision := revisions.get(store.version_key(r))) is not None:
+                        yield {**r, "revision": revision, "lexical": 0.0, "matched": []}
+            if len(found) < count:
+                return
+            if count >= ceiling:
+                self.short = True
+                return
+            count = min(count * 4, ceiling)
+
+
+async def _ranged(
+    plan: ReadPlan,
+    query: HybridSearchQuery,
+    leg: store.Leg,
+    sources: dict[tuple[str, str], str],
+    *,
+    limit: int,
+) -> _Ranged | None:
+    """The read of the reader's access-set key ranges of the mirrors of `sources`, for a
+    semantic leg with no filter but its sources, outside the Postgres authority, whose
+    access lists ClickHouse does not hold; None for the whole mirrors with the row check
+    (`_statement`), which every other leg reads too. So does a leg one of whose mirrors
+    the ranges cover past the cut (`SetRanges.fallback`), so the leg keeps one distance
+    order, and one whose sets could not be read: the whole mirror is always a correct
+    read."""
+    if leg != "semantic" or pg.enabled() or query.include_hidden or filtered(query):
+        return None
+    mirrors = sorted({ns for ns, _sid in sources})
+    try:
+        ranges = await access_sets.reader_sets(plan.org, mirrors, plan.discovery_keys())
+    except Exception as e:  # noqa: BLE001 — unread sets read the whole mirror, never fail the leg
+        log.warning("mirror search: access sets unread: %s", error_summary(e))
+        return None
+    if any(r.fallback for r in ranges.values()):
+        return None
+    return _Ranged(plan, query, sources, ranges, count=max(limit + CANDIDATE_SPARE_KEYS, 64))
 
 
 async def _count_stale(

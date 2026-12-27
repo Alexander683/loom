@@ -360,9 +360,10 @@ async def test_a_tag_rewrite_copies_its_copy_rows_first(install: Any) -> None:
 def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
     """Each copy statement reads the chunk rows its chunk copy reads that carry a vector,
     takes their vectors from their copy rows at their own key and width, leaves
-    `part_key` to the table's default and writes `set_id`, `cid` and `band` as 0. A
-    re-flag's hidden flag is its flags', and a relabel's label columns are the label it
-    binds."""
+    `part_key` to the table's default and writes `cid` and `band` as 0. A copy within
+    its namespace keeps its row's access set (`set_id`) and one into another takes set
+    0. A re-flag's hidden flag is its flags', and a relabel's label columns are the label
+    it binds."""
     statements = {
         vector_copy_repo.COPY_REVISION: chunks_repo.REVISION_PICK,
         vector_copy_repo.COPY_REVISION_FLAGGED: chunks_repo.REVISION_PICK,
@@ -372,7 +373,13 @@ def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
     for sql, pick in statements.items():
         columns, selected = sql.split(" SELECT ", 1)
         assert columns.startswith(f"INSERT INTO {COPY} (") and "part_key" not in columns
-        assert selected.startswith("k.org, ") and ", k.embedding_model, 0, 0, 0, " in selected
+        set_id = (
+            "c.set_id"
+            if sql == vector_copy_repo.COPY_REVISIONS
+            else "if({to_ns:String} = {ns:String}, c.set_id, 0)"
+        )
+        assert selected.startswith("k.org, ")
+        assert f", k.embedding_model, {set_id}, 0, 0, " in selected
         assert ", c.embedding, " in selected and "FROM loom.chunk_ivf AS c INNER JOIN" in sql
         assert "FROM loom.chunks WHERE org = {org:String} AND " in sql
         assert pick in sql and "AND embedding_dim > 0" in sql

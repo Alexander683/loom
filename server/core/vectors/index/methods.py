@@ -38,9 +38,8 @@ one, after its kind and class, which hold none.
   (`_namespace_graph`). Until then the scan serves, and a document namespace reads phase
   `below_minimum`, or `queued` while the discovery's row lists it past the minimum with
   its back-fill unsettled (`state.SlotValues.waiting`) or its graph past the memory
-  budget (`state.SlotValues.over_budget`). A memory scope, a mirror, a code store and a
-  derived shadow get no such graph, and read `default_not_built` as any other scope
-  does;
+  budget (`state.SlotValues.over_budget`). A memory scope, a code store and a derived
+  shadow get no such graph, and read `default_not_built` as any other scope does;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
   cluster, a scan of the whole coded copy. Its phase is its `build` row's. The memory
   copies hold the rows of `ivf` scopes alone, filled by the scope's build, so a memory
@@ -99,6 +98,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypeGuard, get_args
 
+from server.core import naming
 from server.core.ch import own_write_reads
 from server.core.naming import is_reserved_name
 from server.core.repo_base import _CHClient, _default_client
@@ -189,7 +189,7 @@ Source = Literal["default", "override", "upgrade"]
 # document namespace below the graph minimum (`below_min_size`) or past it with its
 # back-fill unsettled (`backfill_pending`) or its graph past the memory budget
 # (`over_budget`), or any other scope (`default_not_built`), whose class default no build
-# reads: a mirror's, a code store's or a derived shadow's whole namespace among them.
+# reads: a code store's or a derived shadow's whole namespace among them.
 Reason = Literal[
     "method_not_served",
     "unknown_method",
@@ -389,7 +389,19 @@ def method_from(
 ) -> MethodState:
     """`method_for` over an org's slot values as `state.slot_values` read them, for a
     caller that resolves many namespaces from one read; None, an unread state, serves
-    the class's scan."""
+    the class's scan. An access mirror reads no slot: it serves the compressed scan with
+    the per-row access check, its one method in this release, as its default."""
+    if naming.is_mirror_name(ns):
+        fixed = served("codes_first", cls)
+        return MethodState(
+            cls,
+            scope,
+            configured=fixed,
+            serving=fixed,
+            phase="ready",
+            source="default",
+            reason=None,
+        )
     if cls == "memory" and scope == CHUNKS_SCOPE:
         return _chunks(values, ns)
     scan = class_scan(cls)
@@ -598,8 +610,9 @@ def _unasked(
     no build is asked for: a document namespace waits for the graph minimum, or with the
     discovery's row listing it past the minimum for its back-fill or for room in the
     memory budget; any other scope has no build that the default begins
-    (`builds_default`), and neither has a mirror, a code store or a derived shadow, which
-    the build's discovery leaves out whatever its size and a set of a graph refuses."""
+    (`builds_default`), and neither has a code store or a derived shadow, which the
+    build's discovery leaves out whatever its size and a set of a graph refuses. A mirror
+    never reaches here: its method is fixed (`method_from`)."""
     if not builds_default(cls, scope, vi.HNSW) or is_reserved_name(ns):
         return "queued", "default_not_built"
     if ns in values.waiting:

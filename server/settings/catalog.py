@@ -3682,6 +3682,10 @@ class KnowledgeSettings(BaseModel):
     # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is
     # answered by the scan, and that namespace scans for 30 seconds in this process.
     vector_index_read_timeout_ms: Annotated[int, LIVE] = Field(default=1000, ge=100, le=5000)
+    # Share of an access mirror's coded copy, 0.01 to 1, past which a search reads the
+    # whole mirror with the per-row access check instead of the reader's access-set key
+    # ranges: the ranges then read about as much as the whole copy.
+    vector_access_set_fallback_share: Annotated[float, LIVE] = Field(default=0.25, ge=0.01, le=1.0)
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.

@@ -22753,6 +22753,21 @@ in ClickHouse as before.
      not check this rule: it runs every build with its workers off, so no `ivf` build of
      N begins beside N-1.
 
+931. **An access mirror's search reads the reader's access sets as key ranges of its
+     coded copy** (migration `466_vector_access_sets.sql`, an empty table; setting
+     `vector_access_set_fallback_share`; no wire field added or removed). N stamps each
+     copy row of a mirror with its document's set id and writes the set's row first; N-1
+     writes set 0, which every read of N includes, and neither reads nor writes the new
+     table. Set 0's rows count toward the share of the mirror a reader's ranges read, so
+     a mirror N-1 still writes into reads whole until N's sync turns stamp its rows (up
+     to 1,000 a turn). A search of either build admits each row by the per-row access
+     check, so the two serve the same rows. The documents scope `mirror` of
+     `knowledge.vector_search_set` and `knowledge.vector_search_status` is N's: N-1
+     answers `invalid_scope` for it and lists no such row. A rollback needs no step: N-1
+     ignores the table and the set ids. `tests/unit/test_access_sets.py` and
+     `tests/unit/test_vector_search_option.py` check N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

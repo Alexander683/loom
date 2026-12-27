@@ -67,7 +67,7 @@ AGENT_SCOPE: Final = re.compile(r"agent:[A-Za-z0-9_.:-]{1,128}")
 _AGENT_PREFIX: Final = "agent:"
 # The scopes each class takes, as the invalid-scope sentence lists them.
 _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
-    "documents": "'' (the whole namespace)",
+    "documents": "'' (the whole namespace) or mirror",
     "memory": "private or shared",
     "code": "'' (the whole namespace)",
     "conversations": "'' (the whole namespace) or agent:<agent>",
@@ -112,6 +112,23 @@ RESERVED: Final = (
     "This namespace is an access mirror or a code store, which Loom keeps for its own "
     "rows. It takes no graph or cluster index."
 )
+
+# The documents scope of a namespace's mirrored sources: the access mirror that holds
+# its sources' documents with their access lists, read with a per-row access check. It
+# is addressed through the namespace that owns it, never by the mirror's own name, and
+# takes no method: it is read by the compressed scan alone.
+MIRROR_SCOPE: Final = "mirror"
+REASON_MIRROR_REMEDY: Final = "mirror_remedy"
+MIRROR_REMEDY: Final = (
+    "Mirrored sources are always read by compressed scan with a per-row access check. "
+    "They take no graph or cluster index in this release "
+    "(docs/architecture/vector-index-methods.md)."
+)
+MIRROR_FIXED: Final = (
+    "Mirrored sources are always read by compressed scan with a per-row access check; "
+    "this scope has no method to set."
+)
+NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror scope."
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 
 # The reasons a scope's status can carry besides the read path's skip words.
@@ -250,6 +267,10 @@ DETAIL: Final[Mapping[str, str]] = {
     "method_not_served": "This release cannot serve {configured} for this class; {serving} serves.",
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
     "state_unread": "The method could not be read; {serving} serves.",
+    REASON_MIRROR_REMEDY: (
+        "Mirrored sources are always read by compressed scan with a per-row access check; "
+        "they take no other method in this release."
+    ),
 }
 # Why an `ivf` build failed, by the reason its `build` row names, then what its searches
 # read meanwhile (`{read}`, `ivf_read`).
@@ -331,15 +352,21 @@ class ReadOnly(NamedTuple):
 
 READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
     ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
+    ("documents", MIRROR_SCOPE): ReadOnly(REASON_MIRROR_REMEDY, MIRROR_FIXED),
 }
 
 
 def valid_scope(cls: VectorClass, scope: str) -> bool:
     """Whether a set takes `scope` for `cls`: `private` or `shared` for memory, `''` for
-    every other class, and `agent:<agent>` for conversations too."""
+    every other class, `mirror` for documents too (a namespace's mirrored sources, a
+    read-only scope), and `agent:<agent>` for conversations."""
     if cls == "memory":
         return scope in MEMORY_SCOPES
-    return scope == "" or (cls == "conversations" and AGENT_SCOPE.fullmatch(scope) is not None)
+    return (
+        scope == ""
+        or (cls == "documents" and scope == MIRROR_SCOPE)
+        or (cls == "conversations" and AGENT_SCOPE.fullmatch(scope) is not None)
+    )
 
 
 def invalid_scope(cls: VectorClass, scope: str) -> str:

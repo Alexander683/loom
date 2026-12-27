@@ -625,3 +625,20 @@ def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
     assert _run(*argv, "--json") == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | NOTED and printed.err == ""
+
+
+def test_the_mirror_scope_is_sent_and_printed_as_mirrored_sources(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--scope mirror` names the namespace's mirrored sources, sent as the scope id; a
+    refusal prints the server's sentence; the status line names the scope in words."""
+    refusal = "Mirrored sources are always read by compressed scan with a per-row access check."
+    server.answers = [(422, {"detail": {"code": "VALIDATION_ERROR", "message": refusal}})]
+    assert _run("set", "hnsw", "--scope", "mirror", "--apply") == 1
+    assert server == [(SET, _body(method="hnsw", scope="mirror", dry_run=True))]
+    assert refusal in capsys.readouterr().err
+
+    mirrored = _scope(scope="mirror", reason="mirror_remedy")
+    assert cli.scope_line(mirrored) == (
+        "mirrored sources: configured codes_first; serving codes_first; ready"
+    )

@@ -1935,6 +1935,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
             "them and serves none"
         ),
+        "loom.vector_access_sets": (
+            "each distinct access list among an access mirror's documents, its access keys "
+            "and its copy rows: a mirror's read takes set ids from them to narrow its key "
+            "ranges, serves none, and the per-row access check decides every row"
+        ),
         **dict.fromkeys(
             (
                 "loom.link_target_checks",

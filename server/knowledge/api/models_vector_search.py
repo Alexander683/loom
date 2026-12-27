@@ -61,7 +61,8 @@ class VectorSearchSetInput(BaseModel):
     # The class whose method is set.
     vector_class: VectorClass = "documents"
     # '' for the whole namespace; private or shared for memory; agent:<agent> for one
-    # agent's conversations.
+    # agent's conversations; mirror for the namespace's mirrored sources, which take no
+    # method.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
     # to clear the scope's override, so it follows the class default.
