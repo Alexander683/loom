@@ -285,6 +285,45 @@ def test_the_last_revocation_ends_a_sign_in_before_the_release(steps, monkeypatc
     assert out.released == [] and steps.names().count("revoke") == 1
 
 
+def test_a_release_that_fails_still_ends_a_sign_in_before_it(steps, monkeypatch) -> None:
+    """A release of kim's account can fail after it rewrote the row, leaving her holding
+    nothing, so a retry answers 404 before any revocation: the last revocation runs all the
+    same, after the release, and the release's 503 is what the call answers. Fails when it
+    runs only once every release finished: a sign-in after the first cutoff would keep a
+    365-day token."""
+
+    async def release_claim(*, org: str, namespace: str, **_: Any) -> Any:
+        steps.calls.append(("release", namespace))
+        if namespace == "kim":
+            raise BackendUnavailableError("the release of acme/kim did not finish")
+        return object()
+
+    monkeypatch.setattr(person_remove, "release_claim", release_claim)
+    with pytest.raises(BackendUnavailableError, match="acme/kim"):
+        _remove()
+    assert steps.changes()[-2:] == [("release", "kim"), ("revoke", tuple(_KIM), "human:boss")]
+    assert steps.names().count("revoke") == 2
+
+
+def test_a_last_revocation_that_fails_names_who_ends_the_tokens(steps, monkeypatch) -> None:
+    """When the revocation after the release fails, the 503 names kim's spellings and a
+    platform admin's revocation: a retry finds no one once the release took all she held.
+    Fails when the store's error is answered as it is, which leaves the org admin no way
+    to end a token from a sign-in in between."""
+    fake = subject_revocation.revoke_spellings
+
+    async def revoke_spellings(org: str, names: list[str], **kw: Any) -> Any:
+        if "release" in steps.names():
+            raise BackendUnavailableError("the revocation store is down")
+        return await fake(org, names, **kw)
+
+    monkeypatch.setattr(subject_revocation, "revoke_spellings", revoke_spellings)
+    with pytest.raises(BackendUnavailableError, match="loom revoke-token") as e:
+        _remove()
+    assert "'kim', 'kim@acme.example' in org 'acme'" in e.value.message
+    assert steps.names()[-1] == "release"
+
+
 def test_an_address_only_an_unverified_email_ties_reaches_no_one(steps: _Steps) -> None:
     """Bob's self-signup typed alice's address. Removing bob reaches bob alone: alice's
     provisioned namespace, her grant, her tokens and the memories she wrote stay hers, and

@@ -186,17 +186,20 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
             erased = await erasure.erase_user(org, person, requester=actor)
             out.erasure_ids.append(_completed(erased.erasure_id, erased.status))
         auth = current_auth()
-        for ns in own:
-            # Releasing revokes every grant on it: an act that administers its access.
-            await note_restricted_access(
-                auth, op="person.remove", org=org, namespace=ns, transport="op"
-            )
-            if await release_claim(org=org, namespace=ns, reason=_REASON, actor_subject=actor):
-                out.released.append(ns)
-        if out.released:
-            # Until the release their password and single sign-on link still signed them
-            # in after the first cutoff: a cutoff taken now ends those tokens too.
-            done = await _revoke_up_to_now(org, names, actor)
+        try:
+            for ns in own:
+                # Releasing revokes every grant on it: an act that administers its access.
+                await note_restricted_access(
+                    auth, op="person.remove", org=org, namespace=ns, transport="op"
+                )
+                if await release_claim(org=org, namespace=ns, reason=_REASON, actor_subject=actor):
+                    out.released.append(ns)
+        finally:
+            if own:
+                # Until the release their password and single sign-on link still signed
+                # them in after the first cutoff: a cutoff taken now ends those tokens too.
+                # Taken when a release fails as well, since a retry may find no one.
+                done = await _revoke_after_release(org, names, actor)
         # The last revocation counts what the first one ended too.
         out.sessions = sum(d.sessions for _, d in done)
         out.tokens = sum(d.tokens for _, d in done)
@@ -219,6 +222,23 @@ async def _revoke_up_to_now(
     return await subject_revocation.revoke_spellings(
         org, names, by=actor, reason=_REASON, at=revocation.from_now_on()
     )
+
+
+async def _revoke_after_release(
+    org: str, names: list[str], actor: str
+) -> list[tuple[str, subject_revocation.Revoked]]:
+    """`_revoke_up_to_now` once the release ran. A failure answers 503 naming a platform
+    admin's revocation: a person the release left holding nothing is found by no retry."""
+    try:
+        return await _revoke_up_to_now(org, names, actor)
+    except Exception as e:  # re-raised as 503 naming who ends the tokens
+        spellings = ", ".join(quoted_name(n) for n in names)
+        raise BackendUnavailableError(
+            "the revocation after the release did not finish, so a token the person got by "
+            "signing in after the first revocation may still work: send the removal again, "
+            f"and if it answers 404, a platform admin revokes {spellings} in org "
+            f"{quoted_name(org)} with loom revoke-token --subject --org"
+        ) from e
 
 
 async def _refuse_unverified_ties(org: str, person: str, names: list[str]) -> None:

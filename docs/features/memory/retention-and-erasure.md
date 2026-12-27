@@ -623,15 +623,19 @@ order:
    named after them last: no sign-in reaches the account again. Each release of a
    restricted namespace writes a `namespace.restricted_access` audit row, as
    `/v1/admin/claim_release` does.
-6. Once something was released, every spelling is revoked again up to the current time:
-   until the release the person's password and single sign-on link still signed them in,
-   and this ends a token they got that way after step 2.
+6. Once the releases ran, or one of them failed, every spelling is revoked again up to the
+   current time: until the release the person's password and single sign-on link still
+   signed them in, and this ends a token they got that way after step 2. If this
+   revocation fails, the call answers 503 naming the spellings: send it again, and if it
+   answers 404, a platform admin revokes them (`loom revoke-token --subject --org`).
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
-erasure read. A call that fails part-way is sent again and repeats each step harmlessly. A
-person's own namespace that is restricted and holds no grant of the caller's is refused with
-403 before any step: the org admin grants itself access to it, then removes the person.
+erasure read. A call that fails part-way is sent again and repeats each step harmlessly,
+until a release leaves the person holding nothing: a repeat then answers 404, and step 6
+ran already. A person's own namespace that is restricted and holds no grant of the caller's
+is refused with 403 before any step: the org admin grants itself access to it, then removes
+the person.
 `dry_run: true` answers what the call would revoke and erase, with every count 0, and
 changes nothing; the dashboard lists those namespaces before it asks to confirm.
 
