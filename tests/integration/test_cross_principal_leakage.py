@@ -26578,19 +26578,24 @@ async def shadow_served(
         yield s
 
 
-async def test_shadow_label_ranges(shadow_served: _ShadowServed) -> None:
+async def test_shadow_label_ranges(
+    shadow_served: _ShadowServed, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A filled derived shadow is read codes first as key ranges of the coded copy, set 0
     and each label set the reader holds there, under the label condition its copy rows
     carry. A reader of the target alone, who lacks the input namespace, is served no row
     of the shadow, a row an older writer left in set 0 included, and no search answer
-    carries its text; a reader of both is served it (the positive control)."""
+    carries its text; a reader of both is served it through those ranges (the positive
+    control)."""
     from server.core import ch
     from server.core.retention_stamps import STAMP_COLUMNS
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import methods
     from server.core.vectors.index import state as index_state
+    from server.embedding import get_embedder
     from server.knowledge.domain.vector_copy import COPY_COLUMNS
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+    from server.knowledge.store import vector_copy as copy_repo
 
     s = shadow_served
     nonce = f"heron-{uuid.uuid4().hex[:10]}"
@@ -26602,13 +26607,22 @@ async def test_shadow_label_ranges(shadow_served: _ShadowServed) -> None:
         "content": f"The {nonce} review lists the follow-ups for the platform team.",
     }
     await s.ok(bot, "knowledge.upsert", {**page, "labels": [s.r1]})
+    shadow = f"{s.c}~derived"
+    scope = {"org": s.org, "ns": shadow}
+    labels = await ch.get_client().query_all(
+        "SELECT DISTINCT set_id FROM loom.chunk_ivf WHERE org = {org:String} "
+        "AND namespace = {ns:String}",
+        params=scope,
+    )
+    [label] = [int(r["set_id"]) for r in labels]
+    assert label != 0
     # A second copy row of each chunk in set 0, as an older writer leaves one.
     columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
     set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
     await ch.get_client().execute(
         f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
         " WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": s.org, "ns": f"{s.c}~derived"},
+        params=scope,
     )
     await index_state.write_slot(
         DOCUMENT_INDEX,
@@ -26616,10 +26630,19 @@ async def test_shadow_label_ranges(shadow_served: _ShadowServed) -> None:
         s.c,
         methods.SHADOW_COPY_SLOT,
         vi.READY,
-        detail="{}",
+        detail=json.dumps({"model": get_embedder().model_name}),
         stamp=(vi.READY_AT,),
         actor=DOCUMENT_INDEX.actor,
     )
+    # The key ranges each read of the shadow's copy binds: the control must read them.
+    read: list[list[tuple[str, int]]] = []
+    real = copy_repo.shadow_ranges_sql
+
+    def recorded(pairs: Any, whole: Any, params: dict[str, Any]) -> str:
+        read.append(list(pairs))
+        return real(pairs, whole, params)
+
+    monkeypatch.setattr(copy_repo, "shadow_ranges_sql", recorded)
     index_state.forget(DOCUMENT_INDEX, s.org)
     admin = s.token(s.c, role="admin")
     r = await s.set(admin, "documents", "codes_first")
@@ -26634,5 +26657,6 @@ async def test_shadow_label_ranges(shadow_served: _ShadowServed) -> None:
 
     both, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
     await eventually(control, max_wait=30.0, description="the control")
+    assert read and read[-1] == [(shadow, 0), (shadow, label)], read
     for token in (alone, s.token(s.c, role="writer")):
         assert nonce not in await answered(token)

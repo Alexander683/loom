@@ -564,8 +564,8 @@ async def _copy(org: str, namespace: str, *, model: str, rows: int) -> VectorCop
     """The namespace's coded copy: `ready`, since it holds every chunk vector of the
     namespace (`vector_copy_state`), with the namespace's live chunk rows of the serving
     `model` (`rows`), and when its `copy/documents` row says it began and became ready.
-    None for a derived shadow, which keeps no copy row, and for a namespace with no live
-    chunk."""
+    None for a derived shadow, whose copy may lack rows until its fill (`shadow_copy`),
+    and for a namespace with no live chunk."""
     if not rows or not vector_copy.complete(namespace):
         return None
     held = await index_state.read_slots(

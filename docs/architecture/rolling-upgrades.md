@@ -22793,26 +22793,37 @@ in ClickHouse as before.
      mixed-version gate does not check this rule.
 933. **A derived shadow's chunks are copied by label set and read as key ranges of the
      copy once every live process runs migration 479** (migration 479, a gate with no
-     statement; no setting, no wire field added or removed). N writes a copy row for
-     each chunk of a shadow, in its chunk's label set (`chunk_ivf.set_id`), from every
-     writer: a batch, a move, a re-flag, a tag rewrite and an embedding rebuild's twin.
-     N-1 writes a shadow's chunks with no copy row, scans them, and reads no shadow
-     row of the copy: its own copy reads name no shadow, and its counts and builds skip
-     one. So N reads a shadow through the copy only where the target's
-     `copy/documents/derived` row says `ready` and `instances.fleet_at_cached(479)` holds,
-     and scans its chunks, which keep their vectors, otherwise. N fills a shadow's copy,
-     then re-stamps its set-0 rows into their label sets and writes that row, after the
-     daily copy count and only while no process below 479 is live; while one is, the
-     count comes back after `COUNT_RETRY_SECONDS`. A row N-1 or an older writer left in
-     set 0 is served before the re-stamp and after it, since every read's ranges take
-     set 0. After a rollback ends, the processes below 479 have beaten since N's last
-     pass, so N's next count fills every marked shadow again, and until then a chunk
-     the older build wrote into a filled shadow is missing from its search; the row the
-     older build ignores needs no step. An erasure waits out each fill statement through
+     statement; no setting, no wire field added or removed). N-1 writes a shadow's
+     chunks with no copy row, and its search would rank a shadow's copy rows beside its
+     chunks: it scans the chunks of a readable shadow, and its copy reads of the target
+     name the target's readable shadows, under the label condition the copy rows carry
+     as the chunks do. So N writes a shadow's copy rows only while
+     `instances.fleet_at_cached(479)` holds (`chunk_writes.shadow_copied`), from each
+     writer that copies chunks: a batch, a move, a re-flag and a tag rewrite, each row
+     in its chunk's label set (`chunk_ivf.set_id`). While a process below 479 is live, N
+     writes the chunks alone, as N-1 does. An embedding rebuild's twin copies no
+     shadow's rows in either build, so its verification counts the same rows whichever
+     build staged a page, and N's publication marks every shadow's copy unfilled. N
+     reads a shadow through the copy only where the target's `copy/documents/derived`
+     row says `ready` for the search's model and the fleet read holds, and scans its
+     chunks, which keep their vectors, otherwise. N fills a shadow's copy after the
+     daily copy count, a pass budget at a time from the place the row keeps, then
+     re-stamps the shadow's set-0 rows into their label sets and writes that row; the
+     count comes back after `COUNT_RETRY_SECONDS` while a shadow is left unfilled, or
+     while a process below 479 beat within its live window and the fleet read's cache
+     before. A row left in set 0 is served before the re-stamp and after it, since every
+     read's ranges take set 0. A process below 479 that beats again after a fill, as in
+     a rollback, makes N's next count mark every filled shadow unfilled and fill it
+     again from the start, since such a process may have written a shadow's chunks with
+     no copy row. A rollback leaves the shadow copy rows N wrote: N-1 ranks each such
+     chunk from its copy row and from its chunk, so the chunk can take two places of
+     N-1's vector leg, and the fused answer lists it once; the label condition keeps out
+     every row the reader may not read. An erasure waits out each fill statement through
      the start it records on that row (`saga_steps.wait_out_copy_fill`), which N-1's
      erasure does not read; N-1 writes no shadow copy row, and its erasure deletes the
      shadow's copy rows by namespace or by user as N's does.
-     `tests/unit/test_shadow_copy.py` and
+     `tests/unit/test_chunk_copy_writes.py` checks that a shadow's chunks take no copy
+     row while a process below 479 is live, and `tests/unit/test_shadow_copy.py` and
      `tests/integration/test_derived_shadow_methods.py` check N's side; the
      mixed-version gate does not check this rule.
 

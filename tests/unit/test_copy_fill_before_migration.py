@@ -28,7 +28,7 @@ from server.core.ch import decision_settings
 from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.schema import migrate, prechecks, vector_codec_ddl
-from server.core.vectors.index import pg_state
+from server.core.vectors.index import copy_fill, pg_state
 from server.core.vectors.index.domain import COPY_NAMESPACES
 from server.knowledge.domain.vector_copy import COPY_COLUMNS, VECTORS_IN_COPY_MIGRATION
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, KeptClient, ddl
@@ -83,7 +83,7 @@ class _CH:
         elif "JSONExtractString(detail, 'model')" in sql:
             assert settings == READS
             rows = list(self.ready)
-        elif sql == prechecks._COPY_CODEC:
+        elif sql == copy_fill.COPY_CODEC:
             rows = [(self.codec,)]
         elif sql == prechecks._CHUNK_MODELS:
             assert settings == READS
@@ -92,7 +92,7 @@ class _CH:
             assert settings == READS
             self.other_asked.append(params)
             rows = list(self.other)
-        elif sql == prechecks.FILL_UPTO:
+        elif sql == copy_fill.FILL_UPTO:
             assert settings == READS
             self.widths.add(params["width"])
             assert (params["after"], params["after_idx"]) == ("", -1)  # one statement a scope
@@ -225,7 +225,7 @@ def test_a_dry_run_before_the_copy_counts_every_model_of_the_chunks(
     _fill(ch, dry=True, new_width=WIDTH)
     assert ch.models_asked == ["m-1", "m-2"] and ch.filled == []
     assert not any("JSONExtractString(detail, 'model')" in s for s in ch.sent)
-    assert prechecks._COPY_CODEC not in ch.sent  # the run creates the copy at `new_width`
+    assert copy_fill.COPY_CODEC not in ch.sent  # the run creates the copy at `new_width`
     out = capsys.readouterr().out
     assert "copies the copy rows 2 namespaces lack, of their 4 chunk vectors" in out
     assert "leaves out 3 chunk vectors of m-1, 1,536 wide: the copy's are 3,072 wide" in out
@@ -545,7 +545,7 @@ class _Counted(KeptClient):
         self.reads: list[str] = []
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> SimpleNamespace:
-        if sql == prechecks.FILL_UPTO:
+        if sql == copy_fill.FILL_UPTO:
             self.reads.append(parameters["ns"])
         return super().query(sql, parameters, settings)
 
@@ -563,7 +563,7 @@ class _Counted(KeptClient):
 
 
 @local
-@pytest.mark.parametrize("rows", [prechecks.FILL_ROWS, 1, 2])
+@pytest.mark.parametrize("rows", [copy_fill.FILL_ROWS, 1, 2])
 async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

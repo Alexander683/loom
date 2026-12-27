@@ -68,6 +68,10 @@ _SHADOW_FILL = (
     "copy row at their key into the copy: until it does, the chunks are the one place the "
     "copy can take them from"
 )
+_FILL_FROM = (
+    "the chunk rows both fills copy, each with its whole vector: the upgrade's before "
+    "migration 441 and a derived shadow's"
+)
 
 # (module path, function or module-level name): why it reads the chunks' vectors.
 ALLOWED: dict[tuple[str, str], str] = {
@@ -100,6 +104,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/core/schema/prechecks.py", "FILL_COPY"): _UPGRADE_FILL,
     # The fill of a derived shadow's copy (`shadow_copy`).
     ("server/knowledge/store/vector_copy.py", "FILL_SHADOW"): _SHADOW_FILL,
+    # The chunk rows both fills select.
+    ("server/core/vectors/index/copy_fill.py", "FILL_FROM"): _FILL_FROM,
 }
 
 

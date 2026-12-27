@@ -2396,19 +2396,20 @@ that went on would leave a live chunk out of the copy. A chunk statement that fa
 after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
 
 **The vector is stored in the copy.** Every chunk write takes its copy rows, with no
-gate: before it applies migration 441, the runner copies the rows each namespace's copy
-lacks (`prechecks.copy_backfill_complete`), and the build before it, which serves beside
-it during a rolling upgrade, writes and erases the copy too. Once every live replica of
+gate but a derived shadow's (`chunk_writes.shadow_copied`): before it applies migration
+441, the runner copies the rows each namespace's copy lacks
+(`prechecks.copy_backfill_complete`), and the build before it, which serves beside it
+during a rolling upgrade, writes and erases the copy too. Once every live replica of
 every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
-`instances.fleet_at_cached` at every write), a chunk row of a
-namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but
-an access mirror and a derived shadow) stores an empty `embedding` beside its
-`embedding_dim`, and a copy of chunks takes the vectors of its copy and index rows from
-the copy rows of the chunks it copies (`vector_copy.keyed_copy_sql`). An access
-mirror's chunks keep their vectors for its per-item read, and a derived shadow's for its
-scans, since its copy holds every chunk only once filled. A fresh install creates `chunks.embedding` plain; on one
-still coded, the empty array is padded to the coded width once a probe or a refused
-insert read it (`placeholders.PAD_WHEN_CODED`), and
+`instances.fleet_at_cached` at every write), a chunk row of a namespace whose vector is
+in the copy (`vector_copy.drops_vector`: every namespace but an access mirror and a
+derived shadow) stores an empty `embedding` beside its `embedding_dim`, and a copy of
+chunks takes the vectors of its copy and index rows from the copy rows of the chunks it
+copies (`vector_copy.keyed_copy_sql`). An access mirror's chunks keep their vectors for
+its per-item read, and a derived shadow's for its scans, since its copy holds every
+chunk only once filled. A fresh install creates `chunks.embedding` plain; on one still
+coded, the empty array is padded to the coded width once a probe or a refused insert
+read it (`placeholders.PAD_WHEN_CODED`), and
 `scripts/ops/vector_codec_rebuild.py --plain` rebuilds the column plain.
 
 **The clear pass.** The rows written before migration 441 keep their vectors until the
@@ -2521,18 +2522,18 @@ namespaces' copy rows and, beside them, the readable shadows, each at the precis
 its own method ([derived shadows](vector-index-methods.md#derived-shadows)), merged by
 distance: a filled shadow's copy rows within the key ranges of the reader's label sets,
 an unfilled one's chunks. A tie group and the near-duplicate check read a readable
-shadow's chunks beside the copy. The scan that answers a failed or short read of an index, the clusters or a
-whole copy ranks the copy rows too. A failed statement of a read of the copy fails that
-read, as a failed statement on `chunks` does
-([failure and recovery](failure-and-recovery.md#known-limits)). An access mirror's
-per-item read ranks its chunks' own vectors. The copies of a revision's vectors into the
-copy or the index read them from the copy rows of the chunk rows they pick
-(`vector_copy.keyed_copy_sql`), joined at the chunk's own width; the index's fill takes
-no chunk an erasure stamped, a stamp the copy rows do not carry. The clear pass's count
-reads only the arrays' sizes (`notEmpty(embedding)`, which ClickHouse reads from their
-offsets). `tests/unit/test_chunk_vector_reads.py` lists each statement that names the
-column, one composed of fragments included, and each distance from it that a keyed read
-of the chunk rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
+shadow's chunks beside the copy. The scan that answers a failed or short read of an
+index, the clusters or a whole copy ranks the copy rows too. A failed statement of a
+read of the copy fails that read, as a failed statement on `chunks` does ([failure and
+recovery](failure-and-recovery.md#known-limits)). An access mirror's per-item read ranks
+its chunks' own vectors. The copies of a revision's vectors into the copy or the index
+read them from the copy rows of the chunk rows they pick (`vector_copy.keyed_copy_sql`),
+joined at the chunk's own width; the index's fill takes no chunk an erasure stamped, a
+stamp the copy rows do not carry. The clear pass's count reads only the arrays' sizes
+(`notEmpty(embedding)`, which ClickHouse reads from their offsets).
+`tests/unit/test_chunk_vector_reads.py` lists each statement that names the column, one
+composed of fragments included, and each distance from it that a keyed read of the chunk
+rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
 (`query_distance_column`) and the lexical leg's.
 
 ### Clusters of the coded copy
@@ -2679,25 +2680,24 @@ with no band keeps every row in its shared bucket.
 
 **Erasure.** A build batch that writes copy rows first stamps `fill_started_at` on its
 `build` row and reads the state again, and stops at a newer reset. The
-`chunk_ivf.recentre` step waits out every fill of the index builds, and every
-statement of the fill or re-stamp of a derived shadow's copy, which records its start on
-the target's `copy/documents/derived` row, that began before `chunks.supersede` ended.
-Then, for each namespace that
-holds an erased row, under its clusters lease (60 s at most, or the step fails and runs
-again): each cluster of the serving generation that holds an erased row moves to the
-mean of its rows left, read while the erased rows are still there and leaving them out,
-and a new generation with the same ids is written whole and named; a cluster with no row
-left becomes an emptied one, which every read probes. Every other generation is deleted
-next, among them any a training sampled before the erasure, so a build under way trains
-again; only then are the erased rows deleted. A user erasure does the same for each
-namespace whose `ivf` build is under way and where the user wrote a document, though it
-holds no copy row of the user, and the generation delete is sent only to a namespace
-that holds a generation other than the serving one. A step that stops anywhere finds the
-erased rows again and runs the same sequence, or finds none. Each centroid a generation
-serves with is a mean of rows its id holds: a training's last mean step takes each
-sample row by the centroids before it while a copy row takes its nearest final one, so
-the build moves a training's centroids to the means of their clusters' rows before the
-generation serves, and a re-centre and a split take their
+`chunk_ivf.recentre` step waits out every fill of the index builds, and every statement
+of the fill or re-stamp of a derived shadow's copy, which records its start on the
+target's `copy/documents/derived` row, that began before `chunks.supersede` ended. Then,
+for each namespace that holds an erased row, under its clusters lease (60 s at most, or
+the step fails and runs again): each cluster of the serving generation that holds an
+erased row moves to the mean of its rows left, read while the erased rows are still
+there and leaving them out, and a new generation with the same ids is written whole and
+named; a cluster with no row left becomes an emptied one, which every read probes. Every
+other generation is deleted next, among them any a training sampled before the erasure,
+so a build under way trains again; only then are the erased rows deleted. A user erasure
+does the same for each namespace whose `ivf` build is under way and where the user wrote
+a document, though it holds no copy row of the user, and the generation delete is sent
+only to a namespace that holds a generation other than the serving one. A step that
+stops anywhere finds the erased rows again and runs the same sequence, or finds none.
+Each centroid a generation serves with is a mean of rows its id holds: a training's last
+mean step takes each sample row by the centroids before it while a copy row takes its
+nearest final one, so the build moves a training's centroids to the means of their
+clusters' rows before the generation serves, and a re-centre and a split take their
 means by id; the `generation` row names such a generation in its `of_members` key. So
 re-centring each cluster an erased row was in leaves no centroid computed from it, and
 the clusters it did not touch keep theirs. A generation the row does not name so, which
@@ -3790,21 +3790,23 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   table's deleted mask ([the coded copy](#the-coded-copy-of-document-vectors)). The
   re-stamp of a derived shadow's copy (`vector_copy.DELETE_RESTAMPED`) deletes the set-0
   rows it inserted again in their label set, by literal key, `RESTAMP_BATCH` keys a
-  statement, waiting until every replica applied it before the next batch reads
-  ([the shadow's copy](vector-index-methods.md#the-shadows-copy)). The
-  `ivf` build's rewrite and the assignment of the fresh tier delete the rows they
-  inserted again under their cluster, by literal key and former `cid`, the rewrite the
-  rows of consecutive batches in one delete up to 512 KiB of keys: each begins no batch
-  while 8 of a namespace's deletes are unapplied, and a row whose key a cluster already
-  holds is not inserted again; the rewrite checks recall only once all are applied. A
-  split deletes the rows it copied from the cluster they left, by literal key, once no
-  search routes by the generation before, or deletes its copies when it stopped before
-  reads switched to it. Each runs with `lightweight_deletes_sync = 0`, but the
-  assignment's last delete of a pass and a split's last moved-row delete, which wait
-  until every replica applied them, so every delete before is applied before the next
-  pass, and before the split's re-centre and its row is cleared. A copy row these
-  inserted again for a row a purge took meanwhile is deleted by key the same way, also
-  waiting for every replica, before a mean reads it.
+  statement, waiting until every replica applied it before the next batch reads, and the
+  fill and the re-stamp delete the copy rows they wrote of a chunk deleted while they
+  ran (`vector_copy.DELETE_GONE`), by literal key ([the shadow's
+  copy](vector-index-methods.md#the-shadows-copy)). The `ivf` build's rewrite and the
+  assignment of the fresh tier delete the rows they inserted again under their cluster,
+  by literal key and former `cid`, the rewrite the rows of consecutive batches in one
+  delete up to 512 KiB of keys: each begins no batch while 8 of a namespace's deletes
+  are unapplied, and a row whose key a cluster already holds is not inserted again; the
+  rewrite checks recall only once all are applied. A split deletes the rows it copied
+  from the cluster they left, by literal key, once no search routes by the generation
+  before, or deletes its copies when it stopped before reads switched to it. Each runs
+  with `lightweight_deletes_sync = 0`, but the assignment's last delete of a pass and a
+  split's last moved-row delete, which wait until every replica applied them, so every
+  delete before is applied before the next pass, and before the split's re-centre and
+  its row is cleared. A copy row these inserted again for a row a purge took meanwhile
+  is deleted by key the same way, also waiting for every replica, before a mean reads
+  it.
 
 - **The memory coded copies** (`memory_ivf`, `memory_chunk_ivf`) lose their rows by
   lightweight deletes, never by a partition drop. The `ivf` build's rewrite and the move

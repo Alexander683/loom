@@ -6887,10 +6887,11 @@ has the statements and the rule for when an index is read.
 
 A scan ranks the copy rows of its namespaces and reads the chunk row of each hit. A
 readable derived shadow is read beside them, from the copy by the label sets the caller
-holds there once its copy is filled, by a scan of its chunks before. When the copy's nearest rows are of chunks the search no longer
-reads, such as those of an erasure stopped before it deleted their copy rows, the scan
-ranks the copy once more, 16 times as deep; a page still short then is served short,
-with `knowledge: copy_page_short` in `degraded`.
+holds there once its copy is filled, by a scan of its chunks before. When the copy's
+nearest rows are of chunks the search no longer reads, such as those of an erasure
+stopped before it deleted their copy rows, the scan ranks the copy once more, 16 times
+as deep; a page still short then is served short, with `knowledge: copy_page_short` in
+`degraded`.
 
 ### Searching named live sources
 

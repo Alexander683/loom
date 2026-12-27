@@ -3139,15 +3139,22 @@ async def test_a_brute_force_request_scans_every_shadow_at_full_precision(
     assert "vector_search_use_quantized_codes" not in _shadow_statements(ch)[shadow]
 
 
-def _hold_shadow_copied(namespace: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Mark `namespace`'s shadow's copy filled, its target's row `ready`, with every live
-    process at the shadow copy's migration."""
+def _hold_shadow_copied(
+    namespace: str, monkeypatch: pytest.MonkeyPatch, *, model: str = MODEL
+) -> None:
+    """Mark `namespace`'s shadow's copy filled, its target's row `ready` for `model`, with
+    every live process at the shadow copy's migration."""
 
     async def at(migration: int) -> bool:
         return True
 
     monkeypatch.setattr(instances, "fleet_at_cached", at)
-    row = {"namespace": namespace, "slot": methods.SHADOW_COPY_SLOT, "value": vi.READY}
+    row = {
+        "namespace": namespace,
+        "slot": methods.SHADOW_COPY_SLOT,
+        "value": vi.READY,
+        "model": model,
+    }
     _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (
         math.inf,
@@ -3195,6 +3202,26 @@ async def test_a_filled_shadow_is_ranked_from_the_copy_within_its_label_sets(
     assert "scan" not in ch.kinds()
     _sql, params, _ = ch.of("clustered")
     assert shadow not in params.values() and shadow not in params["nss"]
+
+
+async def test_a_shadow_filled_for_another_model_is_scanned(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow whose row says `ready` for a model other than the search's, as one a fill
+    of the model an embedding rebuild replaced marked, has no copy rows of the search's
+    model: its chunks are scanned."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _hold()
+    _hold_copied("kb")
+    _hold_shadow_copied("kb", monkeypatch, model="older-model")
+    ch = _CopiedShadow(
+        clustered=[_candidate("doc://k", 0.1, namespace="kb")],
+        scan=[_scanned("doc://d", 0.15, shadow)],
+    )
+
+    await _search(_q(namespaces=("kb",)), ch)
+
+    assert "shadow copy" not in ch.kinds() and "scan" in ch.kinds()
 
 
 async def test_a_brute_force_request_scans_a_filled_shadows_chunks(

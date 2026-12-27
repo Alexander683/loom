@@ -11,9 +11,9 @@ probes. A row's `set_id` is its access set in an access mirror and its label set
 derived shadow (`vi.copy_set_id`), so a reader's sets are key ranges of the copy.
 
 A shadow's copy is complete only once its fill has run (`server/knowledge/app/
-shadow_copy.py`): no build before `SHADOW_COPY_MIGRATION` wrote a shadow's copy rows. So
-a shadow keeps its chunks' vectors (`drops_vector`) and its state rows are its target's
-(`complete`).
+shadow_copy.py`): no build before `SHADOW_COPY_MIGRATION` writes a shadow's copy rows. So
+a shadow keeps its chunks' vectors (`drops_vector`), and a read of a vector by its key
+takes a shadow's from its chunks (`complete`).
 
 Pure: no I/O.
 """
@@ -37,10 +37,11 @@ from server.core.vectors.index.ivf import Assigned
 # every live replica of every deployment runs it: an older build reads the chunks'
 # vectors. Tied to the file by tests/unit/test_vector_copy_rows.py.
 VECTORS_IN_COPY_MIGRATION: Final = 441
-# The migration from which every chunk write of a derived shadow takes its copy row,
-# stamped with its label set (schemas/migrations/479_shadow_chunks_in_copy.sql): a shadow's
-# copy is filled, and read, only while every live process runs it, since an older build
-# writes a shadow's chunks with none. Tied to the file by tests/unit/test_vector_copy_rows.py.
+# The migration from which a chunk write of a derived shadow takes its copy row, stamped
+# with its label set (schemas/migrations/479_shadow_chunks_in_copy.sql), and a shadow's
+# copy is filled and read, each only while every live process runs it: an older build
+# writes a shadow's chunks with none, and ranks a shadow's copy rows beside its chunks.
+# Tied to the file by tests/unit/test_vector_copy_rows.py.
 SHADOW_COPY_MIGRATION: Final = 479
 # The count of the migration ledger's rows of that file: 1 once the runner applied it,
 # so every copy is complete.
@@ -100,12 +101,11 @@ TABLE: Final = "loom.chunk_ivf"
 
 
 def complete(namespace: str) -> bool:
-    """Whether the copy holds every chunk of a namespace that carries a vector by
-    construction, so a read takes the namespace's vectors from it alone, and the
-    namespace keeps index state of its own (its `copy/documents` row, its clusters):
-    every namespace's but a derived shadow's. A shadow's chunks written before every
-    process ran `SHADOW_COPY_MIGRATION` reach the copy only through its fill, so a read
-    of their vectors takes them from the chunks, and its state rows are its target's."""
+    """Whether the copy holds every chunk of a namespace that carries a vector, so a read
+    takes the namespace's vectors from it alone: every namespace's but a derived
+    shadow's. A shadow's chunks written while a process below `SHADOW_COPY_MIGRATION` was
+    live reach the copy only through its fill, so a read of their vectors takes them from
+    the chunks."""
     return not naming.is_shadow(namespace)
 
 

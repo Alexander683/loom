@@ -24,6 +24,7 @@ Skips without LOOM_CH_HOST.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -281,14 +282,15 @@ async def _shadow_copy_rows(s: Served) -> list[tuple[int, int]]:
 
 
 async def _mark_filled(s: Served) -> None:
-    """The target's row of its shadow's copy, `ready`, as a fill writes it."""
+    """The target's row of its shadow's copy, `ready` for the serving model, as a fill
+    writes it."""
     await index_state.write_slot(
         DOCUMENT_INDEX,
         s.org,
         s.c,
         methods.SHADOW_COPY_SLOT,
         vi.READY,
-        detail="{}",
+        detail=json.dumps({"model": get_embedder().model_name}),
         stamp=(vi.READY_AT,),
         actor=DOCUMENT_INDEX.actor,
     )
@@ -326,9 +328,10 @@ async def test_a_filled_shadow_is_read_from_the_copy_by_the_readers_label_sets(
     assert rows and all(set_id == label != 0 for set_id, label in rows), rows
     width = await copy_repo.copy_width()
     model = get_embedder().model_name
-    assert await shadow_copy.fill_one(s.org, s.c + SHADOW, model=model, width=width, mark=True) == (
-        "shadow.filled"
+    done = await shadow_copy.fill_one(
+        s.org, s.c + SHADOW, model=model, width=width, after=shadow_copy.START, spent=lambda: False
     )
+    assert done == shadow_copy.FILLED
     assert await _shadow_copy_rows(s) == rows  # every chunk had its row: nothing copied
     index_state.forget(DOCUMENT_INDEX, s.org)
     read = _ranges_read(monkeypatch)
@@ -345,10 +348,10 @@ async def test_a_filled_shadow_is_read_from_the_copy_by_the_readers_label_sets(
 async def test_a_shadows_set_0_rows_are_served_before_the_restamp_and_stamped_after(
     served: Served, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A copy row an older writer left in set 0, such as an embedding rebuild's of a build
-    before the shadow copy, is served to a reader of every input through the range of set
-    0, to no other reader, before the re-stamp; the re-stamp moves it into its label set,
-    where it is served the same."""
+    """A copy row the copy back-fill of a build before derived shadows left in set 0 is
+    served to a reader of every input through the range of set 0, to no other reader,
+    before the re-stamp; the re-stamp moves it into its label set, where it is served the
+    same."""
     s = served
     await _labelled_page(s)
     stamped = await _shadow_copy_rows(s)

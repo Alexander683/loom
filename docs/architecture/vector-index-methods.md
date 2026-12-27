@@ -515,40 +515,48 @@ A search reads the shadow by its own method, whatever the target's, at full prec
 where the shadow's method is `exact` or the request asks for brute force, and codes
 first otherwise. A document search reads a readable shadow beside whatever reads its
 target, from the coded copy once the shadow's copy is filled, else by a scan of its
-chunks, which keep their vectors ([the shadow's copy](#the-shadows-copy)). A conversation search reads the shadow's turns in its target's
-statement, which reads at full precision where either method is `exact`
-(`class_index.nearest`).
+chunks, which keep their vectors ([the shadow's copy](#the-shadows-copy)). A
+conversation search reads the shadow's turns in its target's statement, which reads at
+full precision where either method is `exact` (`class_index.nearest`).
 
 ### The shadow's copy
 
-Every chunk write copies a shadow's chunks into `loom.chunk_ivf` as any other's, each
-copy row in its chunk's label set (`chunk_ivf.set_id`, `vi.copy_set_id`): a mirror's
-row takes its document's access set, a shadow's its label set, any other set 0. So the
-label sets a reader holds in a shadow are key ranges of the copy. A search of a filled
-shadow ranks its copy rows within the ranges of set 0 and of each label set the reader
-holds there (`access_sets.shadow_ranges`), beside the label condition the copy rows
-carry, which decides. Past 1,024 sets, and for a shadow whose sets the loader could not
-read whole, it reads the shadow's copy rows whole under that condition, and it reads no
-shadow whose sets the reader holds none of. The namespaces' own reads of the copy name
-no shadow (`label_scope.without_shadows`), so each chunk is ranked once.
+Once every live process runs migration 479 (`vector_copy.SHADOW_COPY_MIGRATION`, a gate
+with no statement; `chunk_writes.shadow_copied`), every chunk write copies a shadow's
+chunks into `loom.chunk_ivf` as any other's, each copy row in its chunk's label set
+(`chunk_ivf.set_id`, `vi.copy_set_id`): a mirror's row takes its document's access set,
+a shadow's its label set, any other set 0. So the label sets a reader holds in a shadow
+are key ranges of the copy. A search of a filled shadow ranks its copy rows within the
+ranges of set 0 and of each label set the reader holds there
+(`access_sets.shadow_ranges`), beside the label condition the copy rows carry, which
+decides. Past 1,024 sets, and for a shadow whose sets the loader could not read whole,
+it reads the shadow's copy rows whole under that condition, and it reads no shadow whose
+sets the reader holds none of. The namespaces' own reads of the copy name no shadow
+(`label_scope.without_shadows`), so each chunk is ranked once.
 
-No build before migration 479 (`vector_copy.SHADOW_COPY_MIGRATION`, a gate with no
-statement) wrote a shadow's copy rows, so the copy holds every chunk of a shadow only
-once a fill has copied what it lacks (`shadow_copy.fill`). The fill runs after the daily
-copy count, for each counted shadow of an org that takes work, while no process below
-the migration is live. It copies the rows the shadow's chunks lack, `FILL_ROWS` chunk
-rows a statement along their key, then re-stamps: the shadow's copy rows that no writer
-stamped (set 0, such as those an embedding rebuild of an older build wrote) move into
-their label set, `RESTAMP_BATCH` keys a turn, inserted again in it and then deleted from
-set 0 by literal key, applied on every replica before the next read. Both run under the
-query tag `vector.shadow.restamp`. Then the target's `copy/documents/derived` row says
-`ready` (`methods.SHADOW_COPY_SLOT`). Each statement records its start on that row first
-(`vi.FILL_STARTED_AT`), which an erasure waits out before it deletes copy rows, as it
-waits out the copy back-fill. A search reads a shadow through its copy where that row
-says `ready` and every live process runs the migration, and scans its chunks otherwise.
-A filled shadow is filled again at a count after a process below the migration beat,
-since such a process writes a shadow's chunks with no copy row
-([rolling upgrades](rolling-upgrades.md), rule 933).
+A build before the migration writes a shadow's chunks with no copy row and ranks a
+shadow's copy rows beside its chunks, so no writer copies a shadow's chunks while such a
+process is live, and the copy holds every chunk of a shadow only once a fill has copied
+what it lacks (`shadow_copy.fill`). The fill runs after the daily copy count, for each
+counted shadow of an org that takes work, once no process below the migration has beaten
+within its live window and the fleet read's cache. It copies the rows the shadow's
+chunks lack, `FILL_ROWS` chunk rows a statement along their key, then re-stamps: the
+shadow's copy rows that no writer stamped (set 0, such as those the copy back-fill of a
+build before derived shadows wrote) move into their label set, `RESTAMP_BATCH` keys a
+turn, inserted again in it and then deleted from set 0 by literal key, applied on every
+replica before the next read. A copy row either writes of a chunk deleted while it ran
+is deleted after it. Both run under the query tag `vector.shadow.restamp`. Then the
+target's `copy/documents/derived` row says `ready` for the serving model
+(`methods.SHADOW_COPY_SLOT`). Each statement records its start on that row first
+(`vi.FILL_STARTED_AT`), with the place the walk goes on from, which an erasure waits out
+before it deletes copy rows, as it waits out the copy back-fill. A pass stops at the
+index worker's pass budget or its stop, and the count comes back after
+`COUNT_RETRY_SECONDS` to go on from each place. A search reads a shadow through its copy
+where that row says `ready` for its model and every live process runs the migration, and
+scans its chunks otherwise. An embedding rebuild's publication marks every shadow
+unfilled (`shadow_copy.unmark`), since the copy it publishes holds no shadow's rows. A
+filled shadow is filled again from the start at a count after a process below the
+migration beat ([rolling upgrades](rolling-upgrades.md), rule 933).
 
 ## The upgrade
 

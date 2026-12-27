@@ -80,8 +80,8 @@ _FIELDS = source_candidates.HIT_FIELDS
 # What the exact-key leg's row read returns: the query's keys the chunk holds too.
 _KEY_FIELDS = f"{_FIELDS}, {lexical.KEYS_MATCHED} AS matched"
 
-# The exact distance a row read of a readable shadow, which has no copy and keeps its
-# chunks' own vectors, returns beside its columns.
+# The exact distance a row read of a readable shadow returns beside its columns: its copy
+# may lack rows until its fill, so its vectors are its chunks' own.
 _CHUNK_DISTANCE = "cosineDistance(embedding, {q:Array(Float32)}) AS distance"
 # The distance of a hit ranked without its row, until a tie or the page needs the exact one,
 # and of a key whose copy row is missing: it orders last, never first.

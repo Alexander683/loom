@@ -22,12 +22,14 @@ names no list leaves set 0, which every such read includes, for a sync turn's au
 stamp. A row of a derived shadow carries its chunk's label set there, and a copy into a
 shadow stamps the label set of the rows it copies (`vi.copy_set_id`).
 
-Every write takes its copy rows, with no gate: the runner applies the migration
-`VECTORS_IN_COPY_MIGRATION` only once every copy is complete, and the build before this
-one, which serves beside it during a rolling upgrade, erases the copy too. That build
-writes a shadow's chunks with no copy row, which the shadow's fill copies once no process
-below `SHADOW_COPY_MIGRATION` is live (`shadow_copy`). A restore writes no copy row: the
-copy keeps the rows of retired versions.
+Every write takes its copy rows, with no gate but a derived shadow's: the runner applies
+the migration `VECTORS_IN_COPY_MIGRATION` only once every copy is complete, and the build
+before this one, which serves beside it during a rolling upgrade, erases the copy too.
+That build writes a shadow's chunks with no copy row, and ranks a shadow's copy rows
+beside its chunks, so a write copies a shadow's chunks only once every live replica runs
+`SHADOW_COPY_MIGRATION` (`shadow_copied`), and the shadow's fill copies the chunks written
+before (`shadow_copy`). A restore writes no copy row: the copy keeps the rows of retired
+versions.
 
 Once every live replica of every deployment runs `VECTORS_IN_COPY_MIGRATION`
 (`vectors_dropped`), a chunk of a namespace that drops its vector
@@ -59,7 +61,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import governance_journal, instances
+from server.core import governance_journal, instances, naming
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
@@ -93,6 +95,20 @@ async def vectors_dropped() -> bool:
     older build that comes back closes it again; a fleet that cannot be read is closed,
     which only stores bytes."""
     return await instances.fleet_at_cached(vector_copy.VECTORS_IN_COPY_MIGRATION)
+
+
+async def shadow_copied() -> bool:
+    """Whether a write copies a derived shadow's chunks: every live replica of every
+    deployment runs `SHADOW_COPY_MIGRATION`, so none ranks a shadow's copy rows beside its
+    chunks. Kept `instances.FLEET_CACHE_S`, as `vectors_dropped`; a fleet that cannot be
+    read is closed, and the shadow's fill copies what a write left out."""
+    return await instances.fleet_at_cached(vector_copy.SHADOW_COPY_MIGRATION)
+
+
+async def _takes_copy(namespace: str) -> bool:
+    """Whether a write to `namespace` takes its copy rows: every namespace's, a derived
+    shadow's once `shadow_copied`."""
+    return not naming.is_shadow(namespace) or await shadow_copied()
 
 
 @asynccontextmanager
@@ -150,25 +166,28 @@ async def _assigned(rows: list[ChunkInsertRow]) -> dict[tuple[str, str, str], iv
 async def insert_chunks(
     rows: list[ChunkInsertRow], *, lists: Mapping[mirror_access_sets.Address, str] | None = None
 ) -> int:
-    """Insert a chunk batch: first its copy rows, each with its cluster in a clustered
-    namespace (`_assigned`), in an access mirror the access set of the list `lists` gives
-    its document by (org, namespace, source_uri), whose set row goes in before it, and in
-    a derived shadow its label set; then the index rows of its namespaces whose index takes
-    rows (`index_state.indexed_namespaces`: the rows of the serving document model, at
-    the width the index is declared for), then the chunks, each copied one without its
-    vector once the fleet stores none (`vectors_dropped`)."""
+    """Insert a chunk batch: first its copy rows (`_takes_copy`), each with its cluster in
+    a clustered namespace (`_assigned`), in an access mirror the access set of the list
+    `lists` gives its document by (org, namespace, source_uri), whose set row goes in
+    before it, and in a derived shadow its label set; then the index rows of its
+    namespaces whose index takes rows (`index_state.indexed_namespaces`: the rows of the
+    serving document model, at the width the index is declared for), then the chunks,
+    each copied one without its vector once the fleet stores none (`vectors_dropped`)."""
     if not rows:
         return 0
-    sets = mirror_access_sets.copy_sets(rows, lists or {})
-    copies = vector_copy.copy_rows(
-        rows,
-        clusters=await _assigned(rows),
-        sets={at: set_id for at, (set_id, _keys) in sets.items()},
-    )
-    if copies:
-        async with _copy_write({c["namespace"] for c in copies}):
-            await mirror_access_sets.ensure(sets)
-            await vector_copy_repo.insert_copy_rows(copies)
+    taken = {ns: await _takes_copy(ns) for ns in {r["namespace"] for r in rows}}
+    copied = [r for r in rows if taken[r["namespace"]]]
+    if copied:
+        sets = mirror_access_sets.copy_sets(copied, lists or {})
+        copies = vector_copy.copy_rows(
+            copied,
+            clusters=await _assigned(copied),
+            sets={at: set_id for at, (set_id, _keys) in sets.items()},
+        )
+        if copies:
+            async with _copy_write({c["namespace"] for c in copies}):
+                await mirror_access_sets.ensure(sets)
+                await vector_copy_repo.insert_copy_rows(copies)
     index_rows: list[dict[str, Any]] = []
     # The org and namespace of the batch's own rows, never a caller's value.
     for org in sorted({r["org"] for r in rows}):
@@ -185,7 +204,7 @@ async def insert_chunks(
     if index_rows:
         async with _index_write(index_rows[0]["namespace"]):
             await vector_index_repo.insert_index_rows(index_rows)
-    if any(vector_copy.drops_vector(r["namespace"]) for r in rows) and await vectors_dropped():
+    if any(vector_copy.drops_vector(r["namespace"]) for r in copied) and await vectors_dropped():
         # The copy row holds the vector; the width stays the vector's. The caller's rows
         # keep theirs, so a retry of the write takes its copy rows again.
         rows = [
@@ -212,24 +231,25 @@ async def copy_revision(
 ) -> bool:
     """A move's copy of a document's chunks into `to_namespace`, or a revision's chunks
     re-flagged with `flags` or relabelled with `labels` (`chunks.copy_revision`): its copy
-    rows first, then its index rows when that namespace's method is `hnsw`, then the
-    chunks, without their vectors once the fleet stores none (`vectors_dropped`). Whether
-    every chunk landed."""
+    rows first (`_takes_copy`), then its index rows when that namespace's method is
+    `hnsw`, then the chunks, without their vectors once the fleet stores none
+    (`vectors_dropped`). Whether every chunk landed."""
     stamp, created_at = await _copy_stamp(org, to_namespace)
-    async with _copy_write([to_namespace]):
-        await vector_copy_repo.copy_revision_rows(
-            org,
-            namespace,
-            source_uri,
-            revision=revision,
-            upto_version=upto_version,
-            to_namespace=to_namespace,
-            to_version=to_version,
-            stamp=stamp,
-            created_at=created_at,
-            flags=flags,
-            labels=labels,
-        )
+    if await _takes_copy(to_namespace):
+        async with _copy_write([to_namespace]):
+            await vector_copy_repo.copy_revision_rows(
+                org,
+                namespace,
+                source_uri,
+                revision=revision,
+                upto_version=upto_version,
+                to_namespace=to_namespace,
+                to_version=to_version,
+                stamp=stamp,
+                created_at=created_at,
+                flags=flags,
+                labels=labels,
+            )
     width = await _width_of_index(org, to_namespace)
     if width:
         shown = (
@@ -273,16 +293,17 @@ async def copy_revisions(
     org: str, namespace: str, moves: Sequence[chunks_repo.RevisionMove]
 ) -> bool:
     """A tag rewrite's copy of many documents' chunks to their new versions with their new
-    tags (`chunks.copy_revisions`): their copy rows first, then their index rows when the
-    namespace's method is `hnsw`, then the chunks, without their vectors once the fleet
-    stores none (`vectors_dropped`). Whether every chunk landed."""
+    tags (`chunks.copy_revisions`): their copy rows first (`_takes_copy`), then their index
+    rows when the namespace's method is `hnsw`, then the chunks, without their vectors
+    once the fleet stores none (`vectors_dropped`). Whether every chunk landed."""
     if not moves:
         return True
     stamp, created_at = await _copy_stamp(org, namespace)
-    async with _copy_write([namespace]):
-        await vector_copy_repo.copy_revisions_rows(
-            org, namespace, moves, stamp=stamp, created_at=created_at
-        )
+    if await _takes_copy(namespace):
+        async with _copy_write([namespace]):
+            await vector_copy_repo.copy_revisions_rows(
+                org, namespace, moves, stamp=stamp, created_at=created_at
+            )
     width = await _width_of_index(org, namespace)
     if width:
         async with _index_write(namespace):

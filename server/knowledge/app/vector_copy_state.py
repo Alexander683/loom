@@ -16,8 +16,9 @@ after the count instead, and its row is its target's (`shadow_copy`).
   one read of the deployment, each but a derived shadow written `ready` with its count
   where its row is of no such count: none, another model's, another count, or a walk an
   earlier build left, `WRITES_AT_ONCE` rows at a time; then the shadows it lists are
-  filled (`shadow_copy.fill`), and while one waits for every live process to run their
-  migration, or when their pass fails, the next count comes after `COUNT_RETRY_SECONDS`.
+  filled (`shadow_copy.fill`), inside the pass's budget, and while one waits for every
+  live process to run their migration or is left unfilled, or when their pass fails or
+  is stopped, the next count comes after `COUNT_RETRY_SECONDS`.
   Every other key of the row is kept: a generation an earlier build's back-fill trained
   stays for the erasure (`trained_namespaces`). An org that takes no work is skipped. A
   count that cannot be read is tried again after `COUNT_RETRY_SECONDS`. The pass runs at
@@ -47,7 +48,7 @@ from collections import Counter
 from collections.abc import Collection, Mapping
 from typing import Any, Final
 
-from server.core import org_registry
+from server.core import naming, org_registry
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client, own_write_reads, set_query_tag
 from server.core.error_summary import error_summary
@@ -144,10 +145,11 @@ def counted(value: str, detail: Mapping[str, Any], *, model: str, rows: int) -> 
 
 async def run_once(after: build.AfterPass) -> dict[str, int]:
     """The count, when it is due, after the `hnsw` and `ivf` turns, for the orgs that take
-    work (`build.AfterPass`), and the fill of the shadows it lists. Its outcomes are named
-    `copy.<outcome>`: the rows written (`copy.counted`) and those whose write failed
-    (`copy.failed`); and `shadow.<outcome>`: the shadows filled (`shadow.filled`), those
-    whose fill failed (`shadow.failed`) and those that wait (`shadow.waiting`)."""
+    work (`build.AfterPass`), and the fill of the shadows it lists, inside the pass's
+    budget. Its outcomes are named `copy.<outcome>`: the rows written (`copy.counted`) and
+    those whose write failed (`copy.failed`); and `shadow.<outcome>`: the shadows filled
+    (`shadow.filled`), those the budget left (`shadow.pending`), those whose fill failed
+    (`shadow.failed`) and those that wait (`shadow.waiting`)."""
     global _due
     refused = after.refused
     if refused is None or time.monotonic() < _due:
@@ -161,17 +163,21 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         pass_context.note_failure(e, "copy count")
         log.warning("copy count: not read: %s", error_summary(e))
         return {}
-    _due = time.monotonic() + COUNT_SECONDS
+    counted_at = time.monotonic()
+    _due = counted_at + COUNT_SECONDS
     outcome = await _write(model, rows, held, refused)
+    # Until the fill ends: a pass stopped inside it comes back for the shadows it left.
+    _due = time.monotonic() + COUNT_RETRY_SECONDS
     try:
-        shadows = await shadow_copy.fill(model, rows, refused)
+        shadows = await shadow_copy.fill(
+            model, rows, refused, started=after.started, between_counts_s=COUNT_SECONDS
+        )
     except Exception as e:  # noqa: BLE001 — an unread fill must not fail the worker's pass
-        _due = time.monotonic() + COUNT_RETRY_SECONDS
         pass_context.note_failure(e, "shadow copy")
         log.warning("shadow copy: not filled: %s", error_summary(e))
         return dict(outcome)
-    if shadows.waiting:
-        _due = time.monotonic() + COUNT_RETRY_SECONDS
+    if not (shadows.waiting or shadows.pending):
+        _due = counted_at + COUNT_SECONDS
     return dict(outcome + shadows.outcome)
 
 
@@ -217,7 +223,7 @@ async def _write(
 
     writes = []
     for (org, ns), n in sorted(rows.items()):
-        if not vector_copy.complete(ns) or not org_registry.takes_work(org, refused):
+        if naming.is_shadow(ns) or not org_registry.takes_work(org, refused):
             continue
         row = held.get((org, ns)) or {}
         detail = counted(str(row.get("value") or ""), row.get("detail") or {}, model=model, rows=n)

@@ -738,7 +738,7 @@ async def _shadow_parts(q: HybridSearchQuery) -> list[tuple[HybridSearchQuery, b
         return []
     values = None if q.brute_force else await index_state.slot_values(DOCUMENT_INDEX, q.org)
     targets = {naming.target_of(shadow): shadow for shadow in readable}
-    filled = await shadow_copy.filled(q.org, values, targets)
+    filled = await shadow_copy.filled(q.org, values, targets, model=q.embedding_model)
     how = {
         target: (
             q.brute_force or methods.method_from(values, shadow, "documents").serving == "exact",

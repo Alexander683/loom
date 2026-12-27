@@ -1447,18 +1447,18 @@ compares and supersedes the key's versions under both names ([one current versio
 key](#one-current-version-per-key)). A document stored in a shadow keeps its head and
 effects there and takes the target's source claim; a `derived_from` entry that names no
 namespace still names the target; a write that sends `replaces` is refused 422, and a
-write the review would hold as a draft is refused 403 `review_required`, since no reviewer
-of the target reads a draft stored apart. A labelled `memory.set` the review rule would
-hold as a proposal, or that sends `proposed`, is refused 403 `review_required` for the
-same reason, and every other labelled write the rule covers is refused so at its commit: a
-shadow has no rules of its own, and its rows answer to the target's review rule, its
-[memory protection](security.md#memory-protection) and its
-[required suites](regression-suites.md#every-write-of-a-memory-row). A document at the address the caller is
-not served is written over as none, and the reply's `chunks_superseded` counts none of its
-chunks.
-No index is built, and no method or cluster kept, for a shadow: `state.write_build`,
-`write_method` and `write_slot` refuse one, so no index or cluster holds its rows. A
-chunk write takes a copy row of a shadow's chunk in its label set, and the chunk keeps
+write the review would hold as a draft is refused 403 `review_required`, since no
+reviewer of the target reads a draft stored apart. A labelled `memory.set` the review
+rule would hold as a proposal, or that sends `proposed`, is refused 403
+`review_required` for the same reason, and every other labelled write the rule covers is
+refused so at its commit: a shadow has no rules of its own, and its rows answer to the
+target's review rule, its [memory protection](security.md#memory-protection) and its
+[required suites](regression-suites.md#every-write-of-a-memory-row). A document at the
+address the caller is not served is written over as none, and the reply's
+`chunks_superseded` counts none of its chunks. No index is built, and no method or
+cluster kept, for a shadow: `state.write_build`, `write_method` and `write_slot` refuse
+one, so no index or cluster holds its rows. A chunk write takes a copy row of a shadow's
+chunk in its label set once every live process runs migration 479, and the chunk keeps
 its own vector ([the shadow's copy](vector-index-methods.md#the-shadows-copy)). A
 knowledge search that reads a target through its index, clusters or copy, whose
 statements name no shadow, reads the target's readable shadow beside it

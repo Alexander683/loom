@@ -8,9 +8,9 @@ written after its copy statement failed, a failed copy whose log names one names
 batch, a copy statement that takes a stub's row or another pick than the chunk copy's, a
 chunk stored without its vector before every replica runs the build that reads none, a
 mirror's or a shadow's chunk stored without its vector, a shadow's chunk with no copy
-row or one outside its label set, and a write that empties the vectors of its caller's
-rows. CH-free; tests/unit/test_vector_copy_rows.py checks the rows
-a batch takes.
+row or one outside its label set once every replica copies them, one with a copy row
+while an older replica may serve, and a write that empties the vectors of its caller's
+rows. CH-free; tests/unit/test_vector_copy_rows.py checks the rows a batch takes.
 """
 
 from __future__ import annotations
@@ -37,8 +37,9 @@ from server.knowledge.store import vector_copy as vector_copy_repo
 # Each test's chunk writes insert their copy rows on the client it installs.
 pytestmark = pytest.mark.copy_rows
 
-# Taken at collection, before tests/unit/conftest.py replaces it for each test.
+# Taken at collection, before tests/unit/conftest.py replaces them for each test.
 _REAL_VECTORS_DROPPED = chunk_writes.vectors_dropped
+_REAL_SHADOW_COPIED = chunk_writes.shadow_copied
 
 MODEL, WIDTH = "fake-ngram-4", 4
 COPY = "loom.chunk_ivf"
@@ -150,6 +151,20 @@ def install(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
+def shadows_copied(monkeypatch: pytest.MonkeyPatch):
+    """`shadows_copied(open)`: whether every replica of every deployment runs the build
+    that copies a derived shadow's chunks."""
+
+    def _copied(is_open: bool) -> None:
+        async def answer() -> bool:
+            return is_open
+
+        monkeypatch.setattr(chunk_writes, "shadow_copied", answer)
+
+    return _copied
+
+
+@pytest.fixture
 def dropped(monkeypatch: pytest.MonkeyPatch):
     """`dropped(open)`: whether every replica of every deployment stores no chunk vector."""
 
@@ -228,10 +243,14 @@ async def test_a_clustered_namespaces_rows_take_their_cluster_off_the_event_loop
     assert asked == [("o", "docs", MODEL), ("o", "other", MODEL)]
 
 
-async def test_a_shadows_chunks_take_copy_rows_in_their_label_sets(install: Any) -> None:
+async def test_a_shadows_chunks_take_copy_rows_in_their_label_sets(
+    install: Any, shadows_copied: Any
+) -> None:
     """A search reads a filled derived shadow from the copy by the reader's label sets, so
-    a batch, a move and a tag rewrite into a shadow write its copy rows, a batch's each in
-    its chunk's label set, a target's beside it in set 0."""
+    once every replica runs the build that copies them, a batch, a move and a tag rewrite
+    into a shadow write its copy rows, a batch's each in its chunk's label set, a
+    target's beside it in set 0."""
+    shadows_copied(True)
     ch = install(_CH())
     move = chunks_repo.RevisionMove("doc://a", revision=3, upto_version=9, to_version=11, tags=[])
 
@@ -248,6 +267,45 @@ async def test_a_shadows_chunks_take_copy_rows_in_their_label_sets(install: Any)
         ("docs", 0, 0),
         ("docs~derived", 1, 42),
     ]
+
+
+async def test_a_shadows_chunks_take_no_copy_row_while_an_older_replica_serves(
+    install: Any, shadows_copied: Any
+) -> None:
+    """A replica of the build before ranks a shadow's copy rows beside its chunks, so
+    while one may serve, a batch, a move and a tag rewrite into a shadow write none, and
+    the shadow's fill copies them later; a target's chunk beside one in a batch takes its
+    row."""
+    shadows_copied(False)
+    ch = install(_CH())
+    move = chunks_repo.RevisionMove("doc://a", revision=3, upto_version=9, to_version=11, tags=[])
+
+    await chunk_writes.insert_chunks([_chunk("docs~derived", label_set_id=41)])  # type: ignore[list-item]
+    shadow = {**MOVE, "to_namespace": "docs~derived"}
+    assert await chunk_writes.copy_revision("o", "docs~derived", "doc://a", **shadow)  # type: ignore[arg-type]
+    assert await chunk_writes.copy_revisions("o", "docs~derived", [move])
+    assert COPY not in ch.writes() and "loom.chunks" in ch.writes()
+
+    await chunk_writes.insert_chunks([_chunk(), _chunk("docs~derived", idx=1)])  # type: ignore[list-item]
+    assert [(r["namespace"], r["chunk_idx"]) for r in ch.rows[COPY]] == [("docs", 0)]
+
+
+async def test_the_shadow_gate_reads_the_fleet_through_its_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every write of a shadow's chunks asks the fleet's cache again, at the migration of
+    the build that copies them, so a replica of an older build that comes back closes it
+    at the next period; a write of no shadow asks nothing."""
+    answers = [True, False]
+    asked: list[int] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        asked.append(migration)
+        return answers.pop(0)
+
+    monkeypatch.setattr(chunk_writes.instances, "fleet_at_cached", fleet_at_cached)
+    assert [await _REAL_SHADOW_COPIED() for _ in range(2)] == [True, False]
+    assert asked == [vector_copy.SHADOW_COPY_MIGRATION] * 2
 
 
 async def test_a_failed_copy_insert_fails_the_write_before_anything_else(install: Any) -> None:
@@ -414,13 +472,14 @@ async def test_a_deleted_versions_copy_rows_go_after_its_chunks(install: Any) ->
 
 
 async def test_a_chunk_of_a_namespace_whose_vector_is_in_the_copy_is_written_without_it(
-    install: Any, dropped: Any
+    install: Any, dropped: Any, shadows_copied: Any
 ) -> None:
     """Once every replica stores no chunk vector, a chunk whose namespace drops it is
     written with an empty vector beside its width; an access mirror's and a derived
     shadow's keep theirs, as does a stub. The copy and index rows hold the vector, and the
     caller's rows keep theirs for a retry."""
     dropped(True)
+    shadows_copied(True)
     ch = install(_CH([_method("docs")]))
     mirror = "acl-" + "0" * 24
     rows = [
