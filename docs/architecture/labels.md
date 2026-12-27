@@ -155,8 +155,10 @@ they check the head's writer's row too (`pg_records.heads_by_ids`,
 `pg_records.hidden_heads`). The other reads of the projection (the search's records leg,
 the counts, the history of a record no head holds) judge such a version by the label it
 carries, and the decision reads of the history that take no `FINAL`
-(`records._DECISION_RECORD_HISTORY`, `_FIRST_VERSIONS`) may judge a version
-`loom reconcile` sent again by the copy sent first until a merge folds the two.
+(`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`, `_FIRST_VERSIONS`) may
+judge a version `loom reconcile` sent again by the copy sent first until a merge folds the
+two. A restamp copies the label columns of the version it rewrites, so it publishes a
+version this build did not label with the defaults it carries.
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -2704,17 +2706,18 @@ by the `run` that wrote them (`''` for the rows written in no run), or by a `fil
 (tags, `source_class`, writer, run, a time range, and `lapsed` for rows carrying a removal
 entry that lapsed). It rewrites the three tables a labelled write stores rows in:
 `memory`, `working_memory` and `documents`. A record's versions in `memory_records` carry
-the label of its writer's memory row (every version under the Postgres authority, a
-decision's removals in both modes), and the declassification rewrites the row alone: under
-the Postgres authority it rewrites `memory_current`, so a read of the record's head, which
-judges the head by that row, serves the record, while `memory.record.query` and
-`memory.record.history` leave its published versions out until the record is written
-again or a `loom reconcile` over its key sends its head again with the row's label. The
-record stays hidden, never served sooner than its row. The other labelled tables keep the
-label columns of the head they are built from, so no selection finds a labelled row there
-(`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
-[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
-alone, so it would serve the row to readers its items refuse.
+the label of its writer's memory row (every version a write, a close or `loom reconcile`
+publishes under the Postgres authority, where a restamp keeps the label of the version it
+rewrites; a decision's removals in both modes), and the declassification rewrites the row
+alone: under the Postgres authority it rewrites `memory_current`, so a read of the
+record's head, which judges the head by that row, serves the record, while
+`memory.record.query` and `memory.record.history` leave its published versions out until
+the record is written again or a `loom reconcile` over its key sends its head again with
+the row's label. The record stays hidden, never served sooner than its row. The other
+labelled tables keep the label columns of the head they are built from, so no selection
+finds a labelled row there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row
+whose label carries [per-item entries](#per-item-entries) is never selected: a narrowed
+label holds entries alone, so it would serve the row to readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read

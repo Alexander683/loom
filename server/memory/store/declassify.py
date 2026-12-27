@@ -145,9 +145,10 @@ _NO_LABELLED_WRITE = (
     "no write path stores a labelled row here: its rows keep the default label columns, so "
     "no selection finds one"
 )
-# A record's versions carry the label of its writer's memory row (every version under the
-# Postgres authority, a decision's removals in both modes), and a declassification
-# rewrites the row alone.
+# A record's versions carry the label of its writer's memory row (every version a write, a
+# close or a reconcile publishes under the Postgres authority, where a restamp keeps the
+# label of the version it rewrites; a decision's removals in both modes), and a
+# declassification rewrites the row alone.
 _RECORD_VERSIONS = (
     "a record's versions carry the label of its writer's memory row, which a "
     "declassification rewrites (memory_current under the Postgres authority, whose head "

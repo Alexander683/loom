@@ -22925,9 +22925,9 @@ in ClickHouse as before.
      decode gives each row the label it holds itself (a restamped row), else its entry's,
      else the defaults, so the rows of a batch N's publisher sends share their columns
      whichever build enqueued each job. N-1's publisher still refuses a batch in which a
-     restamped row carries its label columns beside bare rows, as it does before N. **Rollback**: the versions N published
-     keep their label columns, which N-1 reads; N-1's next write of such a record
-     publishes its versions without them. `tests/unit/test_pg_records.py` checks N's side;
+     restamped row carries its label columns beside bare rows, as it did before N.
+     **Rollback**: the versions N published keep their label columns, which N-1 reads;
+     N-1's next write of such a record publishes its versions without them. `tests/unit/test_pg_records.py` checks N's side;
      the mixed-version gate does not check this rule.
 
 ## What checks them
