@@ -19,7 +19,6 @@ from loom.file_options import (
     _parser,
     _rebound,
     _receiver,
-    _stays_live,
     _stored_call,
     _text,
     go_package,
@@ -238,6 +237,8 @@ def _scan(fn: Node, imports: set[str]) -> bool:
         or not (args := _inputs(steps, loop[:-6], params[1], params[2], imports))
         or _rebound(fn, "url", "strings", "bytes", "string", "len", "true", "false", "nil")
         or _rebound(steps[-2], params[2])
+        # A short declaration can assign to a name already bound by the split.
+        or _rebound(loop[-6], args[1].removeprefix("string(").removesuffix(")"))
     ):
         return False
     key = _decode(loop[-6], loop[-5], args[0])
@@ -317,6 +318,11 @@ def _initial(fn: Node, value: str) -> str:
     if not value.isidentifier():
         return ""
     for step in reversed(_body(fn)[:-1]):
+        if any(
+            _child(expr, "operator") == "&" and _child(expr, "operand").strip("() ") == value
+            for expr in _nodes(step, "unary_expression")
+        ):
+            return ""
         if _rebound(step, value):
             if step.type != "short_var_declaration" or _child(step, "left") != value:
                 return ""
@@ -326,26 +332,69 @@ def _initial(fn: Node, value: str) -> str:
     return value
 
 
-def _unchanged(steps: list[Node], tag: str, name: str, mode: str) -> bool:
-    """A different mode may prepare the same parameter for a different consumer."""
-    for step in steps:
-        if _rebound(step, tag):
-            return False
-        if not _rebound(step, name):
+def _siblings(root: Node | None, selected: str, scripts: Mapping[str, str]) -> set[str]:
+    """Only successive implicit values in one iota block prove distinct modes."""
+    # A package declaration can hide iota even from a different file.
+    if any(re.search(r"(?<!= )\biota\b", text) for text in scripts.values()):
+        return set()
+    for block in _items(root):
+        if block.type != "const_declaration":
             continue
+        specs = _items(block)
+        if not specs or not re.fullmatch(r"\w+(?: \w+)? = iota", _text(specs[0])):
+            continue
+        names = {_child(specs[0], "name"), *map(_text, specs[1:])}
+        if selected in names and all(name.isidentifier() for name in names):
+            return names - {selected, "_"}
+    return set()
+
+
+def _unchanged(steps: list[Node], recv: str, tag: str, siblings: set[str]) -> bool:
+    """Allow a pending error check or a branch confined to other modes."""
+    for step in steps:
         if (
             step.type != "if_statement"
             or step.child_by_field_name("initializer")
             or step.child_by_field_name("alternative")
         ):
             return False
-        for condition in _child(step, "condition").split(" || "):
-            if not (test := re.fullmatch(rf"{tag} == (\w+)", condition)) or test[1] == mode:
+        guard = _child(step, "condition")
+        if error := re.fullmatch(rf"({recv}\.\w+) != nil", guard):
+            if [_text(n) for n in _body(step, "consequence")] != ["return " + error[1]]:
+                return False
+        elif not all(
+            (test := re.fullmatch(rf"{tag} == (\w+)", condition)) and test[1] in siblings
+            for condition in guard.split(" || ")
+        ):
+            return False
+    return True
+
+
+def _accepts(fn: Node, tag: str, selected: str) -> bool:
+    """The constructor may inspect the mode, but a mode-dependent exit defeats the link."""
+    for step in _body(fn)[:-1]:
+        if not re.search(rf"\b(?:{tag}|{selected})\b", _text(step)):
+            continue
+        if re.search(r"\b(?:return|panic)\b", _text(step)):
+            return False
+        for ident in _nodes(step, "identifier"):
+            if _text(ident) != tag:
+                continue
+            test = ident.parent
+            if (
+                not test
+                or not test.parent
+                or test.parent.type != "if_statement"
+                or test.parent.child_by_field_name("condition") != test
+                or not re.fullmatch(rf"{tag} (?:==|!=) \w+", _text(test))
+            ):
                 return False
     return True
 
 
-def _forwarded(decls: dict[str, _Decl], link: Link, owner: str, mode: _Mode) -> _Slots | None:
+def _forwarded(
+    decls: dict[str, _Decl], link: Link, owner: str, mode: _Mode, siblings: set[str]
+) -> _Slots | None:
     """Trace the mode and selector back to the method that stores the constructed result."""
     caller = decls.get(link.caller.qualified.partition("::")[2])
     ctor = decls.get(link.target.name)
@@ -366,7 +415,11 @@ def _forwarded(decls: dict[str, _Decl], link: Link, owner: str, mode: _Mode) -> 
     value = _initial(ctor.node, fields.get(mode.field, ""))
     selector = _initial(ctor.node, fields.get(mode.selector, ""))
     slots = _slots(ctor.node, value, typ, selector)
-    if not slots or not (stored := _stored_call(decls, bridge, caller.node, ctor.row.name, obj)):
+    if (
+        not slots
+        or not _accepts(ctor.node, value, mode.value)
+        or not (stored := _stored_call(decls, bridge, caller.node, ctor.row.name, obj))
+    ):
         return None
     args, before = stored
     if len(args) != slots.arity:
@@ -374,7 +427,9 @@ def _forwarded(decls: dict[str, _Decl], link: Link, owner: str, mode: _Mode) -> 
     tag, key = _text(args[slots.mode]), _text(args[slots.selector])
     if not (params := _slots(caller.node, tag, typ, key)):
         return None
-    return params if _unchanged(before, tag, key, mode.value) else None
+    recv, _ = _receiver(caller.node)
+    local = {_child(p, "name") for p in _items(caller.node.child_by_field_name("parameters"))}
+    return params if _unchanged(before, recv, tag, siblings - local - {recv}) else None
 
 
 def _direct_call(step: Node) -> Node | None:
@@ -407,16 +462,26 @@ def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> bool:
     for i, step in enumerate(steps):
         if step.type == "for_statement":
             clause = _text(_items(step)[0])
-            loop = re.fullmatch(r"(\w+) := 0; \1 < (\w+); \1(?:\+\+| \+= [1-9]\d*)", clause)
+            loop = re.fullmatch(r"(\w+) := 0; \1 < (\w+); \1(?:\+\+| \+= ([1-9]\d*))", clause)
             if (
                 not loop
+                or i not in (1, 2)
                 or len(_body(step)) != 1
-                or f"{loop[2]} := len({source})" not in map(_text, steps[:i])
-                or any(_rebound(n, loop[2]) for n in steps[1:i])
+                or _text(steps[0]) != f"{loop[2]} := len({source})"
+            ):
+                return False
+            if i == 2 and (
+                not loop[3]
+                or steps[1].type != "if_statement"
+                or steps[1].child_by_field_name("initializer")
+                or steps[1].child_by_field_name("alternative")
+                or _child(steps[1], "condition") != f"{loop[2]}%{loop[3]} != 0"
             ):
                 return False
             source += f"[{loop[1]}]"
             step = _body(step)[0]
+        elif i:
+            continue
         if not (call := _direct_call(step)) or _child(call, "function") != target:
             continue
         args = _items(call.child_by_field_name("arguments"))
@@ -430,7 +495,7 @@ def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> bool:
             )
         ):
             return False
-        return _stays_live(steps[:i])
+        return True
     return False
 
 
@@ -492,13 +557,14 @@ def query_sites(
         return {}
     reader, mode = readers[0]
     owner = _receiver(reader.node)[1]
+    siblings = _siblings(fn.parent, mode.value, scripts)
     stages = _stages(decls, owner, reader.row.name)
     found: dict[bytes, str] = {}
     for link in catalog._links:
         if (
             link.kind != "calls"
             or link.target.path != path
-            or not (slots := _forwarded(decls, link, owner, mode))
+            or not (slots := _forwarded(decls, link, owner, mode, siblings))
         ):
             continue
         host = link.caller.qualified.split("::")[-2]

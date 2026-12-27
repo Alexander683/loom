@@ -337,3 +337,82 @@ def test_a_saved_selector_can_be_packed_with_a_second_field():
     _check(public=public, internal=internal, answer=("reading.go",))
     _check(public=public, internal=internal.replace("[0]", "[1]"))
     _check(public=public, internal=internal.replace("initial := field", 'initial := "fixed"'))
+
+
+def test_decoding_the_key_must_not_replace_the_remaining_value():
+    source = _INTERNAL.replace("name, e :=", "right, e :=").replace("if name !=", "if right !=")
+    _check(internal=source)
+    _check(
+        internal=source.replace("right, e :=", "left, e :=").replace("if right !=", "if left !="),
+        answer=("reading.go",),
+    )
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "if mode == scoreMode { return nil }",
+        "mode++",
+        "b = &Board{}",
+        "changed := &mode; *changed = nameMode",
+        'if mode == 1 { field = "other" }',
+        'if mode == scoreAlias { field = "other" }',
+        "if mode != nameMode { return nil }",
+        "if mode == scoreMode { panic(mode) }",
+    ],
+)
+def test_registration_cannot_exit_or_change_receiver_mode_or_key(step):
+    _check(
+        public=_PUBLIC.replace("rule, err :=", step + "; rule, err :="),
+        internal=_INTERNAL + "\nconst scoreAlias = scoreMode\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "if kind == scoreMode { return nil, http.ErrAbortHandler }",
+        "if kind != nameMode { return nil, http.ErrAbortHandler }",
+        "if kind == 1 { panic(kind) }",
+        "other := kind; if other == scoreMode { return nil, http.ErrAbortHandler }",
+        "reject := kind == scoreMode; if reject { return nil, http.ErrAbortHandler }",
+        "kind++",
+        "kind--",
+        "ptr := &kind; *ptr = nameMode",
+        'ptr := &field; *ptr = "fixed"',
+    ],
+)
+def test_constructor_must_accept_and_keep_the_selected_mode(step):
+    _check(internal=_INTERNAL.replace("return &Rule", step + "; return &Rule"))
+
+
+def test_only_distinct_members_of_one_constant_sequence_can_prepare_another_mode():
+    source = _INTERNAL.replace(
+        "const scoreMode = 1\nconst nameMode = 2",
+        "const (\n    nameMode int = iota\n    scoreMode\n)",
+    )
+    public = _PUBLIC.replace(
+        "rule, err :=", 'if mode == nameMode { field = "other" }; rule, err :='
+    )
+    _check(internal=source, public=public, answer=("reading.go",))
+    _check(internal=source.replace("    scoreMode\n", "    scoreMode = nameMode\n"), public=public)
+    _check(internal=source, public=public.replace("mode == nameMode", "mode == 1"))
+    _check(internal=source, public=public, extra="package stats\nconst iota = 1\n")
+    _check(
+        internal=source,
+        public=public.replace("mode int) error", "mode int, nameMode int) error")
+        .replace("install(field, scoreMode)", "install(field, scoreMode, scoreMode)")
+        .replace("install(field, nameMode)", "install(field, nameMode, nameMode)"),
+    )
+    _check(
+        internal=source, public=public.replace("if mode ==", "nameMode := scoreMode; if mode ==")
+    )
+
+
+def test_a_registration_cannot_return_before_the_named_call():
+    _check(
+        public=_PUBLIC.replace(
+            "return b.install(field, scoreMode)",
+            "if scoreMode == 1 { return nil }; return b.install(field, scoreMode)",
+        )
+    )
