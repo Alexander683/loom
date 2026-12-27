@@ -1,8 +1,8 @@
 """The fill of the migration from which a document chunk's vector is stored once, in its
 copy (`prechecks.copy_backfill_complete`). A namespace that holds chunk vectors of a model
 the copies are for, and has no `ready` copy of that model, has the copy rows its chunks
-lack copied inside ClickHouse, an access mirror's too and no derived shadow's, of the
-coded copy's width alone, under the decision settings and with lines of progress; a dry
+lack copied inside ClickHouse, an access mirror's and a derived shadow's too, a shadow's
+each in its chunk's label set, of the coded copy's width alone, under the decision settings and with lines of progress; a dry
 run copies nothing and reports, against a store from before the copy too. The runner
 calls it before the file, in a dry run too. On clickhouse-local against the real tables,
 the copy holds one row per chunk row no erasure stamped that carries a vector, a retired
@@ -46,7 +46,7 @@ local = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not ins
 class _CH:
     """The statements the fill sends: the tables present, the `ready` copy rows, the
     models of the chunk vectors, for each model the namespaces whose live chunks hold one
-    (`COPY_NAMESPACES`, which leaves out a derived shadow), the copy's codec, the chunk
+    (`COPY_NAMESPACES`, a derived shadow's too), the copy's codec, the chunk
     vectors of another width than the codec's, by namespace (`other`), and the fill's
     walk, whose namespaces hold one chunk each, whose statement copies `written` rows.
     Every read of the chunks and every statement of the walk sends `READS`."""
@@ -437,7 +437,7 @@ _STORED = [
     _chunk("docs", "doc://w", 0, embedding_model="m-0", embedding_dim=8, embedding=[0.5] * 8),
     _chunk(MIRROR, "doc://m", 0),
     _chunk(MIRROR, "", 0),  # no address: the walk starts before the first
-    _chunk("docs~derived", "doc://s", 0),  # a derived shadow: the copy holds none
+    _chunk("docs~derived", "doc://s", 0),  # a derived shadow: copied in its label set
     _chunk("held", "doc://h", 0),  # a namespace whose copy is `ready`
 ]
 _COPIED = (
@@ -508,6 +508,7 @@ def _row(
     hidden: int = 0,
     version: int = 3,
     created_at: datetime = datetime(2026, 1, 2, 3, 4, 5),
+    set_id: int = 0,
 ) -> dict[str, Any]:
     return {
         "namespace": ns,
@@ -515,7 +516,7 @@ def _row(
         "source_uri": uri,
         "chunk_idx": idx,
         "doc_version": version,
-        "set_id": 0,
+        "set_id": set_id,
         "cid": 0,
         "band": 0,
         "hidden": hidden,
@@ -571,8 +572,9 @@ async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
 ) -> None:
     """Every chunk row no erasure stamped that carries a vector and has no copy row gets
     one, in the fresh tier with the chunk's key, identity, labels, hidden flag, stamps and
-    vector, a retired version's too: a stub, an erased chunk, a shadow's and a namespace
-    whose copy is `ready` get none, and a key held twice gets one. The run says how many
+    vector, a retired version's too, and a derived shadow's in its chunk's label set: a
+    stub, an erased chunk and a namespace whose copy is `ready` get none, and a key held
+    twice gets one. The run says how many
     it copied. A second run copies nothing more, and a walk of one or two chunk rows a
     statement, across the address's partitions, copies the same rows."""
     monkeypatch.setattr(prechecks, "FILL_ROWS", rows)
@@ -586,6 +588,7 @@ async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
         _row("docs", "doc://b", 0),
         _row(MIRROR, "doc://m", 0),
         _row(MIRROR, "", 0),
+        _row("docs~derived", "doc://s", 0, set_id=7),
     ]
     order = ("namespace", "embedding_model", "source_uri", "chunk_idx", "doc_version")
     assert await ch.query_all(_COPIED) == sorted(expected, key=lambda r: tuple(r[c] for c in order))
@@ -622,7 +625,7 @@ async def test_a_statement_ends_at_a_chunk_after_so_many_rows(
     _fill(cast(Any, runner))
     assert [(uri, idx) for ns, uri, idx in runner.bounds if ns == "docs"] == bounds
     assert runner.reads.count("docs") == len(bounds)  # none after the short last batch
-    assert len(await ch.query_all(_COPIED)) == 6
+    assert len(await ch.query_all(_COPIED)) == 7
 
 
 @local
@@ -646,6 +649,7 @@ async def test_with_no_ready_copy_the_fill_copies_every_model(
         ("docs", "m-0", "doc://e"),
         (MIRROR, "m-1", "doc://m"),
         (MIRROR, "m-1", ""),
+        ("docs~derived", "m-1", "doc://s"),
         ("held", "m-1", "doc://h"),
     }
 

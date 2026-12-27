@@ -5,7 +5,8 @@ ranges a reader's search reads, and the set rows a write, a list change and a sy
 keep.
 
 A defect these fail on: a set id that is not the one set id of `set_ids`; a copy row
-outside a mirror with a set; ranges read past the cut, past the set cap or with no cut,
+outside a mirror or a shadow with a set, or a shadow's row in another set than its label
+set; a shadow's ranges without set 0, or read by ranges past the cap; ranges read past the cut, past the set cap or with no cut,
 or without set 0; a mirror with no set row read by ranges; an unreadable cut that fails
 the search; a set row a write needs written after its copy rows, or a fresh one written
 again; a list change whose copy rows stay in the old set, or one of a changed text moved;
@@ -22,10 +23,11 @@ from typing import Any
 
 import pytest
 
-from server.core import set_ids
+from server.core import naming, set_ids
 from server.core.ch import decision_settings
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import access_sets as sets
+from server.core.vectors.index.domain import copy_set_id, copy_set_id_sql
 from server.erasure.store import steps_access_sets as erasure
 from server.knowledge.app import mirror_access_sets as app
 from server.knowledge.domain import access_list
@@ -36,6 +38,9 @@ ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
 OTHER_MIRROR = "acl-89abcdef0123456789abcdef"
 OWNER = "team"
+SHADOW = "team~derived"
+OTHER_SHADOW = "ops~derived"
+CAPPED = "eng~derived"
 URI = "drive:plan#src-1"
 
 
@@ -81,11 +86,35 @@ def test_the_access_set_id_is_the_one_set_id() -> None:
     assert sets.access_set_id_sql is set_ids.set_id_sql
 
 
-def test_a_copy_row_carries_its_lists_set_in_a_mirror_alone() -> None:
+def test_a_copy_row_carries_its_lists_set_in_a_mirror_and_its_label_set_in_a_shadow() -> None:
     keys = _keys(emails=["ana@example.com"], owner="ana@example.com")
-    assert sets.copy_set_id(MIRROR, keys=keys) == set_ids.set_id(keys) != 0
-    assert sets.copy_set_id(OWNER, keys=keys) == 0
-    assert sets.copy_set_id(MIRROR) == 0
+    assert copy_set_id(MIRROR, keys=keys) == set_ids.set_id(keys) != 0
+    assert copy_set_id(MIRROR, keys=keys, label_set_id=9) == set_ids.set_id(keys)
+    assert copy_set_id(MIRROR) == 0
+    assert copy_set_id(SHADOW, label_set_id=9) == 9
+    assert copy_set_id(SHADOW, keys=keys) == 0
+    assert copy_set_id(OWNER, keys=keys, label_set_id=9) == 0
+
+
+def test_the_sql_set_id_takes_the_label_set_in_a_shadow_alone() -> None:
+    """The statements' form of the rule: the row's label set in a shadow, the statement's
+    own rule elsewhere."""
+    term = copy_set_id_sql("ns", label="label_set_id", other="7")
+    assert term == f"if({naming.shadow_name_sql('ns')}, label_set_id, 7)"
+
+
+def test_a_shadows_ranges_hold_set_0_and_each_readable_set() -> None:
+    """Set 0 holds rows no writer stamped; a shadow past the cap, or whose sets the loader
+    could not read whole, is read whole; one with no readable set is in neither."""
+    readable = {SHADOW: (11, 9, 9), OTHER_SHADOW: (), CAPPED: (5,)}
+    pairs, whole = sets.shadow_ranges(readable, [SHADOW, OTHER_SHADOW, CAPPED], capped={CAPPED})
+    assert pairs == [(SHADOW, 0), (SHADOW, 9), (SHADOW, 11)]
+    assert whole == [CAPPED]
+    many = {SHADOW: tuple(range(1, sets.MAX_SET_RANGES + 2))}
+    assert sets.shadow_ranges(many, [SHADOW]) == ([], [SHADOW])
+    at_cap = {SHADOW: tuple(range(1, sets.MAX_SET_RANGES + 1))}
+    pairs, whole = sets.shadow_ranges(at_cap, [SHADOW])
+    assert (len(pairs), whole) == (sets.MAX_SET_RANGES + 1, [])
 
 
 @pytest.mark.parametrize(

@@ -161,6 +161,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.vector_copy:delete_copies": "knowledge.vector_upkeep",
     "server.knowledge.store.vector_copy:delete_moved": "knowledge.vector_upkeep",
     "server.knowledge.store.vector_copy:delete_rewritten": "vector_index.ivf_build",
+    "server.knowledge.store.vector_copy:restamp_shadow": "knowledge.shadow_copy",
     "server.memory.app.code_links:sweep_unlinkable": "store.derived",
     "server.memory.app.entity_communities:retire_passes": "store.derived",
     "server.memory.app.extraction_queue:clear_queue": "store.settled",

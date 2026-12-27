@@ -2,8 +2,9 @@
 the twin of `loom.chunk_ivf`, and its verification refuses a copy twin short of a row
 for each staged vector.
 
-A defect these fail on: a copy row of a chunk with no vector or of a derived shadow's, a
-copy row outside the fresh tier, a column of the copy left to no source, a vector read
+A defect these fail on: a copy row of a chunk with no vector, a derived shadow's chunk
+left out or copied outside its label set, a copy row outside the fresh tier, a column of
+the copy left to no source, a vector read
 from the staged chunks (which a page may stage without it) rather than from the page, a
 page out of its bounds, a statement for a page with nothing to copy, a copy twin that
 publishes short of the vectors its chunks carry, a count that misses a chunk whose vector
@@ -90,11 +91,13 @@ def test_the_copy_twin_is_filled_from_the_chunks_and_staged_before_them() -> Non
 
 
 async def test_each_column_is_the_chunks_own_or_the_live_default_in_the_fresh_tier() -> None:
-    read = {c: f"source.`{c}`" for c in COPIED}
+    """A shadow's chunk takes its label set as its set (`vi.copy_set_id`), any other set 0."""
+    read = {c: f"source.`{c}`" for c in (*COPIED, "label_set_id")}
+    shadow = naming.shadow_name_sql("source.`namespace`")
     assert await twin.copy_columns(COPY, SCHEMA, read, _CH()) == [  # type: ignore[arg-type]
         ("org", "source.`org`"),
         ("namespace", "source.`namespace`"),
-        ("set_id", "0"),
+        ("set_id", f"if({shadow}, source.`label_set_id`, 0)"),
         ("cid", "0"),
         ("band", "0"),
         ("source_uri", "source.`source_uri`"),
@@ -110,12 +113,12 @@ async def test_a_copy_column_with_no_source_refuses() -> None:
         await twin.copy_columns(COPY, SCHEMA, dict.fromkeys(COPIED, "x"), ch)  # type: ignore[arg-type]
 
 
-async def test_a_page_copies_its_rows_that_carry_a_vector_outside_a_shadow_from_the_page(
+async def test_a_page_copies_its_rows_that_carry_a_vector_from_the_page(
     _owned: list[StagingNames],
 ) -> None:
     """The vector comes from the page, which may stage its chunks without it, and every
-    other column from the chunks' snapshot; a mirror's chunk is copied, a derived
-    shadow's and a stub are not."""
+    other column from the chunks' snapshot; a mirror's chunk and a derived shadow's are
+    copied, a stub is not."""
     ch = _CH()
     rows = [
         _row(513),
@@ -128,7 +131,7 @@ async def test_a_page_copies_its_rows_that_carry_a_vector_outside_a_shadow_from_
     assert _owned == [COPY]
     assert sql.startswith(f"INSERT INTO loom.{COPY.target} (`{_ORDINAL}`, `org`, ")
     assert f"SELECT source.`{_ORDINAL}`, source.`org` AS `org`, " in sql
-    assert "0 AS `set_id`" in sql and "toYYYYMM(now()) AS `month`" in sql
+    assert ", 0) AS `set_id`" in sql and "toYYYYMM(now()) AS `month`" in sql
     assert "updates.`embedding` AS `embedding`" in sql
     assert f" FROM loom.{CHUNKS.snapshot} AS source INNER JOIN provider_updates AS updates " in sql
     assert f"ON source.`{_ORDINAL}` = updates.`{_ORDINAL}` " in sql
@@ -136,6 +139,7 @@ async def test_a_page_copies_its_rows_that_carry_a_vector_outside_a_shadow_from_
     [external] = updates.files
     assert [json.loads(line) for line in external.data.splitlines()] == [
         {_ORDINAL: 513, "embedding": [0.6, 0.8], "embedding_dim": 2},
+        {_ORDINAL: 514, "embedding": [0.6, 0.8], "embedding_dim": 2},
         {_ORDINAL: 516, "embedding": [0.8, 0.6], "embedding_dim": 2},
     ]
     assert "org" not in external.structure
@@ -145,7 +149,7 @@ async def test_a_page_with_nothing_to_copy_sends_no_statement(
     _owned: list[StagingNames],
 ) -> None:
     ch = _CH()
-    await _write(ch, [_row(1, naming.shadow_of("docs")), _row(2, vector=())])
+    await _write(ch, [_row(1, naming.shadow_of("docs"), vector=()), _row(2, vector=())])
     assert ch.executed == [] and _owned == []
 
 
@@ -161,8 +165,9 @@ async def test_a_pages_copy_rows_take_its_vectors_and_the_snapshots_other_column
 ) -> None:
     """On clickhouse-local against the real tables: each copy row takes its vector and
     model from the page, every other column of the chunk from the `chunks` snapshot, the
-    fresh tier, and the partition key the live table's default gives it, whose expression
-    reads the columns the statement names."""
+    fresh tier, the set a derived shadow's label set gives it, and the partition key the
+    live table's default gives it, whose expression reads the columns the statement
+    names."""
     monkeypatch.setattr(twin, "_DEFAULTS", twin._DEFAULTS.replace("currentDatabase()", "'loom'"))
     copy, snapshot = f"loom.{COPY.target}", f"loom.{CHUNKS.snapshot}"
     ch = KeptCH(
@@ -189,6 +194,7 @@ async def test_a_pages_copy_rows_take_its_vectors_and_the_snapshots_other_column
                     "embedding_model": "old-model",
                     "embedding_dim": 2,
                     "embedding": [0.6, 0.8],
+                    "label_set_id": 7,
                     "created_at": "2026-01-02 03:04:05",
                 }
             ],
@@ -216,13 +222,13 @@ async def test_a_pages_copy_rows_take_its_vectors_and_the_snapshots_other_column
             "doc_version": 2,
             "embedding_model": "new-model",
             "embedding": [0.5, 0.25 * o],
-            "set_id": 0,
+            "set_id": set_id,
             "cid": 0,
             "band": 0,
             "created_at": rows[0]["created_at"],
             "keyed": 1,
         }
-        for o, ns in ((1, "docs"), (3, MIRROR))
+        for o, ns, set_id in ((1, "docs", 0), (2, naming.shadow_of("docs"), 7), (3, MIRROR, 0))
     ]
 
 
@@ -248,8 +254,7 @@ async def test_the_verification_counts_a_chunk_whose_page_emptied_its_vector() -
     ch = _CH()
     await twin.verify_copy_twin(COPY, SCHEMA, uuid4(), uuid4(), "fp", ch=ch)  # type: ignore[arg-type]
     [sql] = ch.asked
-    counted = f"embedding_dim > 0 AND NOT {naming.shadow_name_sql()}) AS vectors"
-    assert f"FROM loom.{CHUNKS.target} FINAL WHERE {counted}" in sql
+    assert f"FROM loom.{CHUNKS.target} FINAL WHERE embedding_dim > 0) AS vectors" in sql
     assert "length(embedding)" not in sql
 
 

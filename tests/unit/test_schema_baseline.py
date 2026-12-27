@@ -576,6 +576,7 @@ def test_the_journal_files() -> None:
         "464_memory_scope_builds.sql",
         "465_memory_ivf.sql",
         "466_vector_access_sets.sql",
+        "479_shadow_chunks_in_copy.sql",
     ]
 
 

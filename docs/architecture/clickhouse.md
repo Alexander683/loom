@@ -2361,8 +2361,9 @@ access mirror's and a derived shadow's chunks alone. A namespace whose method is
 is read through its clusters
 ([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
 of another width (code 190), so a chunk stored without a vector has no copy row. A
-derived shadow's chunks have none either: a search scans a shadow's chunks beside
-whatever reads its target ([labels](labels.md#storing-a-labelled-write)).
+derived shadow's chunks have copy rows too, which a search reads by the reader's label
+sets once the shadow's copy is filled, and scans the chunks before
+([the shadow's copy](vector-index-methods.md#the-shadows-copy)).
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
 chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
@@ -2372,7 +2373,9 @@ in one of 64 partitions it shares with other namespaces, and a namespace with a 
 the 8 partitions from it (`band + cid % 8`), so the number of tenants adds no partition.
 A row of a clustered namespace carries its cluster id (`cid`, 1 or more) and the
 namespace's band; every other row is in the fresh tier (`cid` 0, `band` 0), which every
-clustered read probes. Every write leaves `set_id` at 0.
+clustered read probes. A row of an access mirror carries its document's access set in
+`set_id`, a row of a derived shadow its chunk's label set (`vi.copy_set_id`), and every
+other row set 0.
 `tests/unit/test_schema_baseline.py` fails on a table whose partition default places
 each tenant in its own partition, unless it is one of a bounded number of buckets.
 
@@ -2403,7 +2406,7 @@ an access mirror and a derived shadow) stores an empty `embedding` beside its
 `embedding_dim`, and a copy of chunks takes the vectors of its copy and index rows from
 the copy rows of the chunks it copies (`vector_copy.keyed_copy_sql`). An access
 mirror's chunks keep their vectors for its per-item read, and a derived shadow's for its
-scans, since it has no copy. A fresh install creates `chunks.embedding` plain; on one
+scans, since its copy holds every chunk only once filled. A fresh install creates `chunks.embedding` plain; on one
 still coded, the empty array is padded to the coded width once a probe or a refused
 insert read it (`placeholders.PAD_WHEN_CODED`), and
 `scripts/ops/vector_codec_rebuild.py --plain` rebuilds the column plain.
@@ -2450,7 +2453,8 @@ four slots' rows
 ### Reads of a chunk's vector
 
 The reads that take a chunk's vector take it from the copy, for every namespace but a
-derived shadow: from migration 441 on, every namespace's copy is complete.
+derived shadow: from migration 441 on, every namespace's copy is complete, and a
+shadow's once a fill has copied what it lacks.
 
 | Read                                      | From the copy                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2511,13 +2515,13 @@ stopped between its chunk and copy steps, and each deeper ranking would read 16 
 many chunk rows.
 
 The copy is ranked codes first where its own column carries the codec, with the same
-BFloat16 values the chunks held. A derived shadow has no copy. A scan, those of the
-namespaces whose rows it reads only to count them as withheld from the caller's audience
-included, ranks the copy rows and, beside them, the chunks of the readable shadows, each
-at the precision of its own method
-([derived shadows](vector-index-methods.md#derived-shadows)), merged by distance; a tie
-group and the near-duplicate check read a readable shadow's chunks beside the copy the
-same way. The scan that answers a failed or short read of an index, the clusters or a
+BFloat16 values the chunks held. A scan, those of the namespaces whose rows it reads
+only to count them as withheld from the caller's audience included, ranks the
+namespaces' copy rows and, beside them, the readable shadows, each at the precision of
+its own method ([derived shadows](vector-index-methods.md#derived-shadows)), merged by
+distance: a filled shadow's copy rows within the key ranges of the reader's label sets,
+an unfilled one's chunks. A tie group and the near-duplicate check read a readable
+shadow's chunks beside the copy. The scan that answers a failed or short read of an index, the clusters or a
 whole copy ranks the copy rows too. A failed statement of a read of the copy fails that
 read, as a failed statement on `chunks` does
 ([failure and recovery](failure-and-recovery.md#known-limits)). An access mirror's
@@ -2675,8 +2679,10 @@ with no band keeps every row in its shared bucket.
 
 **Erasure.** A build batch that writes copy rows first stamps `fill_started_at` on its
 `build` row and reads the state again, and stops at a newer reset. The
-`chunk_ivf.recentre` step waits out every fill of the index builds that began before
-`chunks.supersede` ended. Then, for each namespace that
+`chunk_ivf.recentre` step waits out every fill of the index builds, and every
+statement of the fill or re-stamp of a derived shadow's copy, which records its start on
+the target's `copy/documents/derived` row, that began before `chunks.supersede` ended.
+Then, for each namespace that
 holds an erased row, under its clusters lease (60 s at most, or the step fails and runs
 again): each cluster of the serving generation that holds an erased row moves to the
 mean of its rows left, read while the erased rows are still there and leaving them out,
@@ -3782,6 +3788,10 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   after its chunk rows; the `chunk_ivf.recentre` step deletes a namespace's rows, or a
   user's by `user_id`, under the legal-hold filter, and the compaction pass applies the
   table's deleted mask ([the coded copy](#the-coded-copy-of-document-vectors)). The
+  re-stamp of a derived shadow's copy (`vector_copy.DELETE_RESTAMPED`) deletes the set-0
+  rows it inserted again in their label set, by literal key, `RESTAMP_BATCH` keys a
+  statement, waiting until every replica applied it before the next batch reads
+  ([the shadow's copy](vector-index-methods.md#the-shadows-copy)). The
   `ivf` build's rewrite and the assignment of the fresh tier delete the rows they
   inserted again under their cluster, by literal key and former `cid`, the rewrite the
   rows of consecutive batches in one delete up to 512 KiB of keys: each begins no batch

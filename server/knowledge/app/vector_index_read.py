@@ -516,10 +516,11 @@ def _readable(scope: label_scope.LabelScope, namespace: str, params: dict[str, A
 async def copy_totals(org: str, namespaces: Iterable[str], *, model: str) -> dict[str, int]:
     """Each of `namespaces` whose `copy/documents` row counts its live chunk vectors of
     `model`, with that `total`: a search bounds the copies it reads whole by these totals.
-    One the copy holds (`vector_copy.holds`) but whose row counts none of `model` yet, as
-    after its first write or an embedding rebuild, is ranked by the scan, which reads its
-    copy too. A derived shadow, which has no copy, is never among them."""
-    held = [ns for ns in dict.fromkeys(namespaces) if vector_copy.holds(ns)]
+    One whose copy is complete (`vector_copy.complete`) but whose row counts none of
+    `model` yet, as after its first write or an embedding rebuild, is ranked by the scan,
+    which reads its copy too. A derived shadow, which keeps no copy row, is never among
+    them."""
+    held = [ns for ns in dict.fromkeys(namespaces) if vector_copy.complete(ns)]
     if not held:
         return {}
     rows = await index_state.slot_vectors(DOCUMENT_INDEX, org) or {}

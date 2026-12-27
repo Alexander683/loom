@@ -100,6 +100,8 @@ from tests.integration._resources import (
     register_rows,
     unique_org,
 )
+from tests.integration.test_derived_shadow_methods import Served as _ShadowServed
+from tests.integration.test_derived_shadow_methods import serving as _shadow_serving
 from tests.integration.test_entity_catalog import live_catalogue_stub as live_catalogue_stub
 from tests.integration.test_knowledge_github_boards import BOARD as GITHUB_BOARD
 from tests.integration.test_knowledge_github_boards import ISSUE as GITHUB_BOARD_ISSUE
@@ -26564,3 +26566,73 @@ async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
             await content_placement.check_target_shard(target, entry)
     with pytest.raises(ShardRefused, match="dedicated to another org"):
         await content_placement.check_target_shard(content_shards.dedicated, entry)
+
+
+@pytest.fixture
+async def shadow_served(
+    monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> AsyncIterator[_ShadowServed]:
+    """A restricted namespace and a target with its derived shadow, served in this process
+    (`test_derived_shadow_methods.serving`)."""
+    async with _shadow_serving(monkeypatch, mint_test_token) as s:
+        yield s
+
+
+async def test_shadow_label_ranges(shadow_served: _ShadowServed) -> None:
+    """A filled derived shadow is read codes first as key ranges of the coded copy, set 0
+    and each label set the reader holds there, under the label condition its copy rows
+    carry. A reader of the target alone, who lacks the input namespace, is served no row
+    of the shadow, a row an older writer left in set 0 included, and no search answer
+    carries its text; a reader of both is served it (the positive control)."""
+    from server.core import ch
+    from server.core.retention_stamps import STAMP_COLUMNS
+    from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import methods
+    from server.core.vectors.index import state as index_state
+    from server.knowledge.domain.vector_copy import COPY_COLUMNS
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+
+    s = shadow_served
+    nonce = f"heron-{uuid.uuid4().hex[:10]}"
+    bot = s.bot(s.r1, s.c)
+    page = {
+        "namespace": s.c,
+        "source_uri": "notes/ranges.md",
+        "title": "Ranges",
+        "content": f"The {nonce} review lists the follow-ups for the platform team.",
+    }
+    await s.ok(bot, "knowledge.upsert", {**page, "labels": [s.r1]})
+    # A second copy row of each chunk in set 0, as an older writer leaves one.
+    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
+    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
+    await ch.get_client().execute(
+        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": s.org, "ns": f"{s.c}~derived"},
+    )
+    await index_state.write_slot(
+        DOCUMENT_INDEX,
+        s.org,
+        s.c,
+        methods.SHADOW_COPY_SLOT,
+        vi.READY,
+        detail="{}",
+        stamp=(vi.READY_AT,),
+        actor=DOCUMENT_INDEX.actor,
+    )
+    index_state.forget(DOCUMENT_INDEX, s.org)
+    admin = s.token(s.c, role="admin")
+    r = await s.set(admin, "documents", "codes_first")
+    assert r.status_code == 200, r.text[:400]
+    asked = {"namespace": s.c, "query": f"{nonce} review", "top_k": 10}
+
+    async def answered(token: str) -> str:
+        return (await s.post(token, "knowledge.search", asked)).text
+
+    async def control() -> bool:
+        return nonce in await answered(both)
+
+    both, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
+    await eventually(control, max_wait=30.0, description="the control")
+    for token in (alone, s.token(s.c, role="writer")):
+        assert nonce not in await answered(token)

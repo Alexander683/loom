@@ -697,11 +697,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
     # An `ivf` scope's deletes. Of the coded copy (`COPY_TABLE`, loom.chunk_ivf): the rows
-    # its rewrite moved, the rows of the former cluster a split copied, and the copies of a
-    # split that stopped. Of whole centroid generations (`TABLE`, loom.vector_centroids):
-    # those below the serving one, and for a re-centre every other one or the one it
-    # replaced.
-    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 3},
+    # its rewrite moved, the rows of the former cluster a split copied, the copies of a
+    # split that stopped, and a derived shadow's set-0 rows its re-stamp copied into their
+    # label set. Of whole centroid generations (`TABLE`, loom.vector_centroids): those
+    # below the serving one, and for a re-centre every other one or the one it replaced.
+    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 4},
     "server/core/vectors/index/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 3},
     # The memory coded copies' build (`COPY_TABLE`, loom.memory_ivf; `CHUNK_COPY_TABLE`,
     # loom.memory_chunk_ivf): each copy's back-fill insert, and its deletes of the rows a

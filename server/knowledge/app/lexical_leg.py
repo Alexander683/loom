@@ -965,16 +965,16 @@ async def _rows(
 ) -> dict[source_candidates.VersionKey, dict[str, Any]]:
     """`fields` of each of `keys` the leg's scope still holds, `KEYED_BATCH` keys a
     statement, and with `distance` each one's exact distance from the query. The
-    distance of a key the copy holds (`vector_copy.holds`) is read from the copy, in
+    distance of a key whose copy is complete (`vector_copy.complete`) is read from it, in
     statements sent beside the rows' and, like them, one at a time; one the copy lacks
     takes `_UNREAD_DISTANCE`, and a readable shadow's key's is read with its row."""
     if not distance:
         return await _read_rows(ch, keys, where, common, fields)
-    measured = [key for key in keys if vector_copy.holds(key[0])]
+    measured = [key for key in keys if vector_copy.complete(key[0])]
     beside = f"{fields}, {_CHUNK_DISTANCE}" if fields else _CHUNK_DISTANCE
     if not measured:
         return await _read_rows(ch, keys, where, common, beside)
-    rest = [key for key in keys if not vector_copy.holds(key[0])]
+    rest = [key for key in keys if not vector_copy.complete(key[0])]
 
     async def read_both() -> dict[source_candidates.VersionKey, dict[str, Any]]:
         rows = await _read_rows(ch, measured, where, common, fields)

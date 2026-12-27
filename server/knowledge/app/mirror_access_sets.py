@@ -20,7 +20,7 @@ from server.core.ch import query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.naming import is_mirror_name
-from server.core.vectors.index.access_sets import copy_set_id
+from server.core.vectors.index.domain import copy_set_id
 from server.embedding import get_embedder
 from server.knowledge.domain import access_list
 from server.knowledge.store import access_sets as store

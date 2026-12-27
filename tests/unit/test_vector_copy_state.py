@@ -1,8 +1,9 @@
 """The `copy/documents` row of each document namespace: the index worker's pass counts
 every namespace's copy rows once a day, and an embedding rebuild's publication at once.
 
-A defect these fail on: a count written for a derived shadow, which has no copy, or for
-an org that takes no work; a row written again when it already says the count; a key
+A defect these fail on: a count written for a derived shadow, whose rows are its
+target's, or for an org that takes no work; a counted shadow left unfilled, or a fill
+that waits or fails without the count coming back sooner; a row written again when it already says the count; a key
 of the row lost to the count other than a walk's; the ready time stamped again on a
 row that was already ready; one namespace's failed write costing the others theirs; rows
 written one after another, or all at once; a count read every pass, or a failed read
@@ -12,6 +13,7 @@ retried every pass or failing the worker's pass.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -20,6 +22,7 @@ from server.core import org_registry
 from server.core.naming import shadow_of
 from server.core.vectors.index import build
 from server.core.vectors.index import domain as vi
+from server.knowledge.app import shadow_copy
 from server.knowledge.app import vector_copy_state as copy_state
 
 MODEL = "fake-ngram-4"
@@ -36,6 +39,9 @@ class _World:
         self.reads = 0
         self.fail_read: Exception | None = None
         self.fail_write: set[str] = set()
+        # The counted keys each shadow pass took, and what it answers or raises.
+        self.filled: list[list[tuple[str, str]]] = []
+        self.fill: shadow_copy.Filled | Exception = shadow_copy.Filled()
 
 
 @pytest.fixture
@@ -66,10 +72,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def nothing_refused() -> list[str]:
         return []
 
+    async def fill(model: str, counted: Any, refused: Any) -> shadow_copy.Filled:
+        assert model == MODEL
+        w.filled.append(sorted(counted))
+        if isinstance(w.fill, Exception):
+            raise w.fill
+        return w.fill
+
     monkeypatch.setattr(copy_state.copy_repo, "copy_namespaces", copy_namespaces)
     monkeypatch.setattr(copy_state.index_state, "read_slots", read_slots)
     monkeypatch.setattr(copy_state, "write_ready", write_ready)
     monkeypatch.setattr(copy_state, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(copy_state.shadow_copy, "fill", fill)
     monkeypatch.setattr(org_registry, "work_refused", nothing_refused)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: org not in refused)
     copy_state.reset()
@@ -112,6 +126,36 @@ async def test_a_shadow_and_an_org_that_takes_no_work_get_no_row(world: _World) 
     world.counts[("held", "docs")] = 5
     assert await copy_state.run_once(_after(["held"])) == {"copy.counted": 2}
     assert [(org, ns) for org, ns, _, _ in world.written] == [("o", "docs"), ("o", "notes")]
+
+
+async def test_the_counted_shadows_are_filled_after_the_count(world: _World) -> None:
+    """The shadow pass takes the count's read, and its outcomes join the count's."""
+    world.counts[("o", shadow_of("docs"))] = 4
+    world.fill = shadow_copy.Filled(Counter({"shadow.filled": 1}))
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 2, "shadow.filled": 1}
+    assert world.filled == [[("o", "docs"), ("o", shadow_of("docs")), ("o", "notes")]]
+
+
+@pytest.mark.parametrize(
+    "fill",
+    [shadow_copy.Filled(Counter({"shadow.waiting": 1}), waiting=True), RuntimeError("down")],
+)
+async def test_a_shadow_pass_that_waits_or_fails_brings_the_count_back_sooner(
+    world: _World, monkeypatch: pytest.MonkeyPatch, fill: shadow_copy.Filled | Exception
+) -> None:
+    """A process below the shadow copy's migration writes a shadow's chunks with no copy
+    row, and a failed pass filled nothing: the count comes back after its retry wait."""
+    now = [100.0]
+    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
+    world.fill = fill
+    counted = {"copy.counted": 2}
+    assert await copy_state.run_once(_after([])) == counted | dict(getattr(fill, "outcome", {}))
+    now[0] += copy_state.COUNT_RETRY_SECONDS - 1
+    assert await copy_state.run_once(_after([])) == {} and world.reads == 1
+    now[0] += 1
+    world.fill = shadow_copy.Filled()
+    await copy_state.run_once(_after([]))
+    assert world.reads == 2 and len(world.filled) == 2
 
 
 async def test_a_row_of_the_count_is_left_and_a_ready_one_keeps_its_time(world: _World) -> None:

@@ -24,7 +24,7 @@ from server.core.naming import (
     store_name_sql,
 )
 from server.core.schema.vector_codec_ddl import codec_width
-from server.core.vectors.index.domain import COPY_NAMESPACES, READY
+from server.core.vectors.index.domain import COPY_NAMESPACES, READY, copy_set_id_sql
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -215,8 +215,7 @@ _COPY_CODEC = (
 _OTHER_WIDTHS = (
     "SELECT org, namespace, embedding_model, embedding_dim, count() FROM loom.chunks "
     "WHERE embedding_model IN {models:Array(String)} AND embedding_dim NOT IN (0, {width:UInt16}) "
-    f"AND doc_superseded_at IS NULL AND NOT {shadow_name_sql()} "
-    "GROUP BY org, namespace, embedding_model, embedding_dim"
+    "AND doc_superseded_at IS NULL GROUP BY org, namespace, embedding_model, embedding_dim"
 )
 # The chunk rows one statement of the copy fill takes, and the other versions of its last
 # chunk: few enough that a statement ends well inside the runner's read timeout (at least
@@ -256,8 +255,9 @@ FILL_UPTO = (
 # a chunk write takes them (`vector_copy.copy_rows`): one a key, of each chunk row no
 # erasure stamped that carries a vector the copy can hold and has no copy row at its key,
 # a retired version's too, which a restore serves again with no copy row of its own
-# (`chunk_writes`), with the chunk's own retention stamps, in the fresh tier (`set_id`,
-# `cid` and `band` 0), which every read probes and the `ivf` turns place. A statement run
+# (`chunk_writes`), with the chunk's own retention stamps, in the fresh tier (`cid` and
+# `band` 0), which every read probes and the `ivf` turns place, and in a derived shadow
+# its chunk's label set, else set 0 (`vi.copy_set_id`). A statement run
 # twice copies nothing more. The target's columns are spelled out, those of the copy at
 # migration 441 that the fill writes (`part_key` takes its default), which the fill
 # precedes: a column a later migration adds keeps its default here, and that migration
@@ -267,7 +267,9 @@ FILL_COPY = (
     "source_uri, chunk_idx, doc_version, hidden, agent, user_id, session_id, label_set_id, "
     "reach_removed, embed_input_sha256, embedding, created_at, retention_days, "
     "org_retention_days, warm_days) "
-    "SELECT org, namespace, embedding_model, 0, 0, 0, source_uri, chunk_idx, doc_version, "
+    "SELECT org, namespace, embedding_model, "
+    f"{copy_set_id_sql('namespace', label='label_set_id', other='0')}, 0, 0, source_uri, "
+    "chunk_idx, doc_version, "
     "hidden, agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, "
     "embedding, created_at, retention_days, org_retention_days, warm_days "
     f"FROM loom.chunks WHERE {_FILL_NS} AND {_FILL_RANGE} AND {_FILL_WIDTH} "
@@ -333,9 +335,10 @@ def copy_backfill_complete(ch: Client, dry: bool, new_width: int | None) -> None
     `ready` copy at all, as on an upgrade from 1.4, whose builds keep no copy, every model
     the chunks hold is copied. An access mirror keeps its chunks' vectors but is copied
     all the same: from this migration on, every read and copy of a namespace's vectors but
-    a derived shadow's reads its copy. A shadow has no copy and is not listed. A coded
-    copy holds vectors of its codec's width alone: a chunk vector of another width, an
-    earlier model's, is left out and counted (`_OTHER_WIDTHS`).
+    a derived shadow's reads its copy. A shadow is copied too, each row in its label set,
+    since its search reads its copy once filled (`shadow_copy`). A coded copy holds
+    vectors of its codec's width alone: a chunk vector of another width, an earlier
+    model's, is left out and counted (`_OTHER_WIDTHS`).
 
     No chunk is written without its copy row while the fill runs: the first release after
     1.4 is a full stop (docs/operations/upgrades.md), and every later build writes a

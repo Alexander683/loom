@@ -8,19 +8,23 @@ write takes its copy row first (`chunk_writes`). So a search reads every such
 namespace's vectors from its copy, whatever its row says, and the row keeps what a
 read and the builds decide by: `ready` with `{model, copied, total, ready_at}`, where
 `total` is the namespace's live chunk rows that carry a vector of `model`, by which a
-search bounds the copies it reads whole (`vector_index_read`).
+search bounds the copies it reads whole (`vector_index_read`). A shadow's copy is filled
+after the count instead, and its row is its target's (`shadow_copy`).
 
 - **Count.** Once a day (`COUNT_SECONDS`), after the `ivf` turns of the index worker's
   pass, the namespaces that hold vectors of the serving model (`vi.COPY_NAMESPACES`),
-  one read of the deployment, each written `ready` with its count where its row is of
-  no such count: none, another model's, another count, or a walk an earlier build left,
-  `WRITES_AT_ONCE` rows at a time. Every other key of the row is kept: a generation an
-  earlier build's back-fill trained stays for the erasure (`trained_namespaces`). An org
-  that takes no work is skipped. A count that cannot be read is tried again after
-  `COUNT_RETRY_SECONDS`. The pass runs at the background traffic class the worker's task
-  is bound to. An embedding rebuild's publication counts the new model's rows at once
-  (`recount`), for at most `provider_rebuild_backend.RECOUNT_SECONDS` while writers are
-  drained; the daily count writes any row it left.
+  one read of the deployment, each but a derived shadow written `ready` with its count
+  where its row is of no such count: none, another model's, another count, or a walk an
+  earlier build left, `WRITES_AT_ONCE` rows at a time; then the shadows it lists are
+  filled (`shadow_copy.fill`), and while one waits for every live process to run their
+  migration, or when their pass fails, the next count comes after `COUNT_RETRY_SECONDS`.
+  Every other key of the row is kept: a generation an earlier build's back-fill trained
+  stays for the erasure (`trained_namespaces`). An org that takes no work is skipped. A
+  count that cannot be read is tried again after `COUNT_RETRY_SECONDS`. The pass runs at
+  the background traffic class the worker's task is bound to. An embedding rebuild's
+  publication counts the new model's rows at once (`recount`), for at most
+  `provider_rebuild_backend.RECOUNT_SECONDS` while writers are drained; the daily count
+  writes any row it left.
 - **Upgrade.** Before that migration, `loom doctor` counts the namespaces whose row
   says `ready` (`census`), the copies a previous build's back-fill completed, until the
   ledger records the migration (`copies_whole`). The migration's runner copies what the
@@ -53,7 +57,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.embedding import get_embedder
-from server.knowledge.app import vector_ivf_build, vector_ivf_maintenance
+from server.knowledge.app import shadow_copy, vector_ivf_build, vector_ivf_maintenance
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_copy as copy_repo
@@ -140,8 +144,10 @@ def counted(value: str, detail: Mapping[str, Any], *, model: str, rows: int) -> 
 
 async def run_once(after: build.AfterPass) -> dict[str, int]:
     """The count, when it is due, after the `hnsw` and `ivf` turns, for the orgs that take
-    work (`build.AfterPass`). Its outcomes are named `copy.<outcome>`: the rows written
-    (`copy.counted`) and those whose write failed (`copy.failed`)."""
+    work (`build.AfterPass`), and the fill of the shadows it lists. Its outcomes are named
+    `copy.<outcome>`: the rows written (`copy.counted`) and those whose write failed
+    (`copy.failed`); and `shadow.<outcome>`: the shadows filled (`shadow.filled`), those
+    whose fill failed (`shadow.failed`) and those that wait (`shadow.waiting`)."""
     global _due
     refused = after.refused
     if refused is None or time.monotonic() < _due:
@@ -156,7 +162,17 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         log.warning("copy count: not read: %s", error_summary(e))
         return {}
     _due = time.monotonic() + COUNT_SECONDS
-    return dict(await _write(model, rows, held, refused))
+    outcome = await _write(model, rows, held, refused)
+    try:
+        shadows = await shadow_copy.fill(model, rows, refused)
+    except Exception as e:  # noqa: BLE001 — an unread fill must not fail the worker's pass
+        _due = time.monotonic() + COUNT_RETRY_SECONDS
+        pass_context.note_failure(e, "shadow copy")
+        log.warning("shadow copy: not filled: %s", error_summary(e))
+        return dict(outcome)
+    if shadows.waiting:
+        _due = time.monotonic() + COUNT_RETRY_SECONDS
+    return dict(outcome + shadows.outcome)
 
 
 async def recount(model: str) -> dict[str, int]:
@@ -180,7 +196,8 @@ async def _write(
     refused: Collection[str] | None,
 ) -> Counter[str]:
     """Write each counted namespace's `ready` row where it says another count,
-    `WRITES_AT_ONCE` at a time, skipping a derived shadow and an org that takes no work."""
+    `WRITES_AT_ONCE` at a time, skipping a derived shadow, whose rows are its target's,
+    and an org that takes no work."""
     outcome: Counter[str] = Counter()
 
     async def write(org: str, ns: str, detail: dict[str, Any], stamp: tuple[str, ...]) -> None:
@@ -200,7 +217,7 @@ async def _write(
 
     writes = []
     for (org, ns), n in sorted(rows.items()):
-        if not vector_copy.holds(ns) or not org_registry.takes_work(org, refused):
+        if not vector_copy.complete(ns) or not org_registry.takes_work(org, refused):
             continue
         row = held.get((org, ns)) or {}
         detail = counted(str(row.get("value") or ""), row.get("detail") or {}, model=model, rows=n)

@@ -69,7 +69,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.core import naming
+from server.core import naming, set_ids
 from server.core.datetimes import to_naive_utc
 
 
@@ -570,17 +570,36 @@ SKIP_REASONS: Final = (
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 
 # The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
-# each with its rows: every namespace but a derived shadow (which the copy never holds,
-# `vector_copy.holds`) holding live chunk rows of the model bound as `{model:String}`
-# that carry a vector. The daily count of the copies reads these namespaces, and the
-# upgrade's fill copies the same ones (`prechecks.copy_backfill_complete`), so the
-# statement is one constant. It reads narrow columns only: no vector.
+# each with its rows: every namespace, a derived shadow's too, holding live chunk rows
+# of the model bound as `{model:String}` that carry a vector. The daily count of the
+# copies reads these namespaces, and fills each listed shadow's copy
+# (`shadow_copy.fill`); the upgrade's fill copies the same ones
+# (`prechecks.copy_backfill_complete`), so the statement is one constant. It reads
+# narrow columns only: no vector.
 COPY_NAMESPACES: Final = (
     "SELECT org, namespace, count() AS n FROM loom.chunks "
     "WHERE embedding_model = {model:String} AND embedding_dim > 0 "
-    f"AND doc_superseded_at IS NULL AND NOT {naming.shadow_name_sql()} "
-    "GROUP BY org, namespace"
+    "AND doc_superseded_at IS NULL GROUP BY org, namespace"
 )
+
+
+def copy_set_id(namespace: str, *, keys: Iterable[str] = (), label_set_id: int = 0) -> int:
+    """The set id a coded copy row of `namespace` carries, the column after the model in
+    the copy's sort key, so a reader's sets are key ranges of it: in a derived shadow its
+    chunk's `label_set_id`, the label set a reader is let in by; in an access mirror the
+    set id of its document's access `keys`; 0 in any other namespace, whose reads take
+    set 0 alone."""
+    if naming.is_shadow(namespace):
+        return int(label_set_id)
+    return set_ids.set_id(keys) if naming.is_mirror_name(namespace) else 0
+
+
+def copy_set_id_sql(namespace: str, *, label: str, other: str) -> str:
+    """`copy_set_id` as a ClickHouse expression over the namespace expression
+    `namespace`: `label`, the row's label set, in a derived shadow; `other` in any other
+    namespace, the statement's own rule for a mirror's set or 0."""
+    return f"if({naming.shadow_name_sql(namespace)}, {label}, {other})"
+
 
 # A pending window that closes this little after a request's `due_by` counts as no
 # later: two hosts' clocks never write a row a call.

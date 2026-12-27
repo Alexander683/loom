@@ -7,8 +7,9 @@ A defect these fail on: a chunk written before its copy row, a chunk or an index
 written after its copy statement failed, a failed copy whose log names one namespace of its
 batch, a copy statement that takes a stub's row or another pick than the chunk copy's, a
 chunk stored without its vector before every replica runs the build that reads none, a
-mirror's or a shadow's chunk stored without its vector, and a write that empties the
-vectors of its caller's rows. CH-free; tests/unit/test_vector_copy_rows.py checks the rows
+mirror's or a shadow's chunk stored without its vector, a shadow's chunk with no copy
+row or one outside its label set, and a write that empties the vectors of its caller's
+rows. CH-free; tests/unit/test_vector_copy_rows.py checks the rows
 a batch takes.
 """
 
@@ -227,23 +228,26 @@ async def test_a_clustered_namespaces_rows_take_their_cluster_off_the_event_loop
     assert asked == [("o", "docs", MODEL), ("o", "other", MODEL)]
 
 
-async def test_a_shadows_chunks_take_no_copy_row(install: Any) -> None:
-    """A search scans a derived shadow beside whatever reads its target, so a copy of its
-    chunks would be read by nothing: a batch, a move and a tag rewrite into a shadow write
-    none."""
+async def test_a_shadows_chunks_take_copy_rows_in_their_label_sets(install: Any) -> None:
+    """A search reads a filled derived shadow from the copy by the reader's label sets, so
+    a batch, a move and a tag rewrite into a shadow write its copy rows, a batch's each in
+    its chunk's label set, a target's beside it in set 0."""
     ch = install(_CH())
     move = chunks_repo.RevisionMove("doc://a", revision=3, upto_version=9, to_version=11, tags=[])
 
-    await chunk_writes.insert_chunks([_chunk("docs~derived")])  # type: ignore[list-item]
+    await chunk_writes.insert_chunks([_chunk("docs~derived", label_set_id=41)])  # type: ignore[list-item]
     shadow = {**MOVE, "to_namespace": "docs~derived"}
     assert await chunk_writes.copy_revision("o", "docs~derived", "doc://a", **shadow)  # type: ignore[arg-type]
     assert await chunk_writes.copy_revisions("o", "docs~derived", [move])
 
-    assert COPY not in ch.writes() and "loom.chunks" in ch.writes()
+    assert ch.writes().count(COPY) == 3
+    assert [(r["namespace"], r["set_id"]) for r in ch.rows[COPY]] == [("docs~derived", 41)]
 
-    # beside a target's chunk in one batch, only the target's takes its row
-    await chunk_writes.insert_chunks([_chunk(), _chunk("docs~derived", idx=1)])  # type: ignore[list-item]
-    assert [(r["namespace"], r["chunk_idx"]) for r in ch.rows[COPY]] == [("docs", 0)]
+    await chunk_writes.insert_chunks([_chunk(), _chunk("docs~derived", idx=1, label_set_id=42)])  # type: ignore[list-item]
+    assert [(r["namespace"], r["chunk_idx"], r["set_id"]) for r in ch.rows[COPY][1:]] == [
+        ("docs", 0, 0),
+        ("docs~derived", 1, 42),
+    ]
 
 
 async def test_a_failed_copy_insert_fails_the_write_before_anything_else(install: Any) -> None:
@@ -362,8 +366,9 @@ def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
     takes their vectors from their copy rows at their own key and width, leaves
     `part_key` to the table's default and writes `cid` and `band` as 0. A copy within
     its namespace keeps its row's access set (`set_id`) and one into another takes set
-    0. A re-flag's hidden flag is its flags', and a relabel's label columns are the label
-    it binds."""
+    0, but one into a derived shadow, which takes the label set it writes
+    (`vi.copy_set_id_sql`). A re-flag's hidden flag is its flags', and a relabel's label
+    columns are the label it binds."""
     statements = {
         vector_copy_repo.COPY_REVISION: chunks_repo.REVISION_PICK,
         vector_copy_repo.COPY_REVISION_FLAGGED: chunks_repo.REVISION_PICK,
@@ -373,11 +378,14 @@ def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
     for sql, pick in statements.items():
         columns, selected = sql.split(" SELECT ", 1)
         assert columns.startswith(f"INSERT INTO {COPY} (") and "part_key" not in columns
-        set_id = (
-            "c.set_id"
-            if sql == vector_copy_repo.COPY_REVISIONS
-            else "if({to_ns:String} = {ns:String}, c.set_id, 0)"
-        )
+        label = "{l_set:UInt64}" if sql == vector_copy_repo.COPY_REVISION_RELABELLED else ""
+        if sql == vector_copy_repo.COPY_REVISIONS:
+            set_id = vi.copy_set_id_sql("{ns:String}", label="k.label_set_id", other="c.set_id")
+        else:
+            kept = "if({to_ns:String} = {ns:String}, c.set_id, 0)"
+            set_id = vi.copy_set_id_sql(
+                "{to_ns:String}", label=label or "k.label_set_id", other=kept
+            )
         assert selected.startswith("k.org, ")
         assert f", k.embedding_model, {set_id}, 0, 0, " in selected
         assert ", c.embedding, " in selected and "FROM loom.chunk_ivf AS c INNER JOIN" in sql
@@ -429,7 +437,7 @@ async def test_a_chunk_of_a_namespace_whose_vector_is_in_the_copy_is_written_wit
     assert stored[(mirror, 1)]["embedding"] == [0.5] * WIDTH
     assert stored[("docs~derived", 2)]["embedding"] == [0.5] * WIDTH
     assert stored[("docs", 3)]["embedding"] == []
-    assert [r["embedding"] for r in ch.rows[COPY]] == [[0.5] * WIDTH] * 2
+    assert [r["embedding"] for r in ch.rows[COPY]] == [[0.5] * WIDTH] * 3
     assert [r["chunk_idx"] for r in ch.rows["loom.chunk_vectors"]] == [0]
     assert rows[0]["embedding"] == [0.5] * WIDTH
 

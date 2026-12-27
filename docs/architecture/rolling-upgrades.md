@@ -22791,6 +22791,30 @@ in ClickHouse as before.
      `tests/unit/test_vector_search_derived_scope.py` checks N's side, and that a
      `derived` row lists the scope after the whole namespace, as N-1 lists it; the
      mixed-version gate does not check this rule.
+933. **A derived shadow's chunks are copied by label set and read as key ranges of the
+     copy once every live process runs migration 479** (migration 479, a gate with no
+     statement; no setting, no wire field added or removed). N writes a copy row for
+     each chunk of a shadow, in its chunk's label set (`chunk_ivf.set_id`), from every
+     writer: a batch, a move, a re-flag, a tag rewrite and an embedding rebuild's twin.
+     N-1 writes a shadow's chunks with no copy row, scans them, and reads no shadow
+     row of the copy: its own copy reads name no shadow, and its counts and builds skip
+     one. So N reads a shadow through the copy only where the target's
+     `copy/documents/derived` row says `ready` and `instances.fleet_at_cached(479)` holds,
+     and scans its chunks, which keep their vectors, otherwise. N fills a shadow's copy,
+     then re-stamps its set-0 rows into their label sets and writes that row, after the
+     daily copy count and only while no process below 479 is live; while one is, the
+     count comes back after `COUNT_RETRY_SECONDS`. A row N-1 or an older writer left in
+     set 0 is served before the re-stamp and after it, since every read's ranges take
+     set 0. After a rollback ends, the processes below 479 have beaten since N's last
+     pass, so N's next count fills every marked shadow again, and until then a chunk
+     the older build wrote into a filled shadow is missing from its search; the row the
+     older build ignores needs no step. An erasure waits out each fill statement through
+     the start it records on that row (`saga_steps.wait_out_copy_fill`), which N-1's
+     erasure does not read; N-1 writes no shadow copy row, and its erasure deletes the
+     shadow's copy rows by namespace or by user as N's does.
+     `tests/unit/test_shadow_copy.py` and
+     `tests/integration/test_derived_shadow_methods.py` check N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

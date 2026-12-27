@@ -2474,8 +2474,9 @@ async def test_a_page_the_deeper_ranking_leaves_short_is_served_short_with_a_not
 
 
 class _ShadowedScan(_CH):
-    """A copy beside a readable shadow: the copy holds no shadow's rows, and a
-    scan of the chunks reads the namespaces its condition names, under `live`."""
+    """A copy beside a readable shadow whose copy is not filled: the copy's ranking
+    returns no shadow's rows, and a scan of the chunks reads the namespaces its condition
+    names, under `live`."""
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
         params = params or {}
@@ -2515,7 +2516,7 @@ async def test_a_scan_of_a_complete_copy_scans_a_readable_shadow_beside_it(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A request the copy page refuses, over a namespace beside its readable
-    shadow, which has no copy: the scan ranks the namespace's copy rows, the
+    shadow, whose copy is not filled: the scan ranks the namespace's copy rows, the
     shadow's chunks are scanned alone, and the two merge by distance. Fails when the
     shadow turns the namespace's ranking onto the chunks' vectors."""
     shadow = _shadow_readable(monkeypatch, "kb")
@@ -2733,7 +2734,7 @@ async def test_the_literal_leg_scans_a_cut_namespaces_readable_shadow_beside_the
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the literal leg's scan of the copies leaves out the readable shadow
-    of a namespace the audience cut, whose chunks no copy holds: the shadow's rows would
+    of a namespace the audience cut, whose copy is not filled: the shadow's rows would
     go uncounted. It is scanned on the chunks beside the copy's ranking."""
     shadow = _shadow_readable(monkeypatch, "cut")
     _hold()
@@ -3136,6 +3137,80 @@ async def test_a_brute_force_request_scans_every_shadow_at_full_precision(
 
     assert [h.source_uri for h in hits] == ["doc://a", "doc://d"]
     assert "vector_search_use_quantized_codes" not in _shadow_statements(ch)[shadow]
+
+
+def _hold_shadow_copied(namespace: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mark `namespace`'s shadow's copy filled, its target's row `ready`, with every live
+    process at the shadow copy's migration."""
+
+    async def at(migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(instances, "fleet_at_cached", at)
+    row = {"namespace": namespace, "slot": methods.SHADOW_COPY_SLOT, "value": vi.READY}
+    _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
+    index_state._cache[(DOCUMENT_INDEX, ORG)] = (
+        math.inf,
+        index_state._State(DOCUMENT_INDEX, [*held.rows, row], held.indexed, WIDTH),
+    )
+
+
+class _CopiedShadow(_CH):
+    """A shadow's copy rows ranked within its key ranges: the rows of the ranges'
+    shadows."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        params = params or {}
+        if "FROM loom.chunk_ivf" in sql and "shadow_ranges" in params:
+            self.calls.append(("shadow copy", sql, params, kw.get("settings")))
+            named = {ns for ns, _ in params["shadow_ranges"]}
+            rows = [r for r in self.scan if r["namespace"] in named]
+            return sorted(rows, key=lambda r: r["distance"])[: params["n"]]
+        return await super().query_all(sql, params, **kw)
+
+
+async def test_a_filled_shadow_is_ranked_from_the_copy_within_its_label_sets(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow whose copy is filled is ranked from the copy within the key ranges of set 0
+    and of each label set the reader holds there, under the label condition its copy rows
+    carry, and its chunks are not scanned; the namespace's own copy read names no shadow,
+    so no chunk is ranked twice."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _hold()
+    _hold_copied("kb")
+    _hold_shadow_copied("kb", monkeypatch)
+    ch = _CopiedShadow(
+        clustered=[_candidate("doc://k", 0.1, namespace="kb")],
+        scan=[_scanned("doc://d", 0.15, shadow)],
+    )
+
+    hits, _report = await _search(_q(namespaces=("kb",)), ch)
+
+    assert [(h.namespace, h.source_uri) for h in hits] == [("kb", "doc://k"), (shadow, "doc://d")]
+    sql, params, _ = ch.of("shadow copy")
+    assert params["shadow_ranges"] == [(shadow, 0), (shadow, 7)]
+    assert "(namespace, set_id) IN {shadow_ranges:Array(Tuple(String, UInt64))}" in sql
+    assert "label_set_id IN" in sql and "whole_shadows" not in params
+    assert "scan" not in ch.kinds()
+    _sql, params, _ = ch.of("clustered")
+    assert shadow not in params.values() and shadow not in params["nss"]
+
+
+async def test_a_brute_force_request_scans_a_filled_shadows_chunks(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brute force reads no index state, so it scans a shadow's chunks, filled or not."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _hold()
+    _hold_copied("kb")
+    _hold_shadow_copied("kb", monkeypatch)
+    ch = _ShadowedScan(scan=[_scanned("doc://a", 0.1, "kb"), _scanned("doc://d", 0.2, shadow)])
+
+    hits, _report = await _search(_q(namespaces=("kb",), top_k=2, brute_force=True), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://a", "doc://d"]
+    assert shadow in _shadow_statements(ch)
 
 
 async def test_a_namespace_with_a_withheld_source_is_scanned_not_read_in_its_copy(

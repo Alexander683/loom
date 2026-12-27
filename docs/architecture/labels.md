@@ -1456,13 +1456,14 @@ shadow has no rules of its own, and its rows answer to the target's review rule,
 [required suites](regression-suites.md#every-write-of-a-memory-row). A document at the address the caller is
 not served is written over as none, and the reply's `chunks_superseded` counts none of its
 chunks.
-No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
-`write_method` and `write_slot` refuse one, and a chunk write takes no copy row of a
-shadow's chunk (`vector_copy.holds`), which keeps its own vector, so no index, cluster or
-copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
-target through its index, clusters or copy, whose statements name no shadow, scans the
-target's readable shadow beside it (`search._shadow_scan`), and one that scans the target
-reads its shadow in the same statement, so each shadow chunk is ranked once. A search
+No index is built, and no method or cluster kept, for a shadow: `state.write_build`,
+`write_method` and `write_slot` refuse one, so no index or cluster holds its rows. A
+chunk write takes a copy row of a shadow's chunk in its label set, and the chunk keeps
+its own vector ([the shadow's copy](vector-index-methods.md#the-shadows-copy)). A
+knowledge search that reads a target through its index, clusters or copy, whose
+statements name no shadow, reads the target's readable shadow beside it
+(`search._shadow_scan`): from the copy by the reader's label sets once the shadow's copy
+is filled, by a scan of its chunks before, so each shadow chunk is ranked once. A search
 under a narrowed audience leaves out the shadow of each namespace the audience cuts with
 that namespace. A shadow counts as restricted (`authz.may_be_restricted`).
 

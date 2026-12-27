@@ -3,11 +3,12 @@
 The vector leg's scans, the lexical leg's distances and tie groups, a write's stored-vector
 lookup, the near-duplicate check and the `hnsw` build's recall check read the vectors of
 every namespace but a derived shadow from `loom.chunk_ivf`, and a readable shadow's own
-vectors, which no copy holds, from its chunks beside the copy. Every statement this guard
-lists is such a read, an access mirror's read, a copy of a revision's vectors from the copy
-rows of the chunk rows it picks, into the copy or the index, the clear pass's count of the
-vectors the chunks still hold, or the upgrade's fill of the copy rows a namespace's chunks
-lack, which completes before migration 441 is applied. The guard finds every string of the
+vectors, which its copy may lack until a fill copies them, from its chunks beside the copy.
+Every statement this guard lists is such a read, an access mirror's read, a copy of a
+revision's vectors from the copy rows of the chunk rows it picks, into the copy or the
+index, the clear pass's count of the vectors the chunks still hold, the upgrade's fill of
+the copy rows a namespace's chunks lack, which completes before migration 441 is applied,
+or the fill of those a derived shadow's chunks lack. The guard finds every string of the
 server, an f-string's text with each placeholder as `{}`, that names `FROM loom.chunks` and
 the `embedding` column, and every module-level string whose value, as its module renders
 it, names both: a statement composed of fragments, each of which names one. In a module
@@ -40,7 +41,7 @@ _KEYED_READ = re.compile(r"\b(?:chunks_at|rows_at)\(")
 _DISTANCE = re.compile(r"\bcosineDistance\(\s*embedding\b")
 _ANY_FROM = re.compile(r"\bFROM\b", re.IGNORECASE)
 
-_SHADOW = "reads the chunks' own vectors of a readable shadow, which has no copy"
+_SHADOW = "reads the chunks' own vectors of a readable shadow, whose copy may lack them"
 _COPY_MOVE = (
     "an INSERT ... SELECT that copies a revision's vectors into the copy from the copy rows "
     "of the chunk rows it picks"
@@ -55,12 +56,17 @@ _CLEAR = (
 )
 _KEYED_SHADOW = (
     "a column of a keyed read (`source_candidates.chunks_at`), which reads it FROM "
-    "loom.chunks: the distance of a key of a readable shadow, which has no copy"
+    "loom.chunks: the distance of a key of a readable shadow, whose copy may lack it"
 )
 _UPGRADE_FILL = (
     "an INSERT ... SELECT that copies, before migration 441, the vectors of the chunk rows "
     "with no copy row at their key into the copy: until it does, the chunks are the one "
     "place those vectors are kept"
+)
+_SHADOW_FILL = (
+    "an INSERT ... SELECT that copies the vectors of a derived shadow's chunk rows with no "
+    "copy row at their key into the copy: until it does, the chunks are the one place the "
+    "copy can take them from"
 )
 
 # (module path, function or module-level name): why it reads the chunks' vectors.
@@ -92,6 +98,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/store/chunk_vector_clear.py", "PENDING"): _CLEAR,
     # The fill `copy_backfill_complete` runs before the migration it guards.
     ("server/core/schema/prechecks.py", "FILL_COPY"): _UPGRADE_FILL,
+    # The fill of a derived shadow's copy (`shadow_copy`).
+    ("server/knowledge/store/vector_copy.py", "FILL_SHADOW"): _SHADOW_FILL,
 }
 
 

@@ -3,11 +3,17 @@ write takes one, what its row holds, and the answer to a write whose copy failed
 
 The copy holds one row per chunk row version that carries a vector, under the chunk's
 key and identity, with the chunk's label columns, its hidden flag and its retention
-stamps; a derived shadow's chunks take none (`holds`). Its vector column has a
-`Quantized` codec where the server has one, so a scan of it reads codes before full
-vectors. A namespace whose method is `ivf` is read through it; a row of a clustered
-namespace carries its cluster id and the namespace's band, and any other row the fresh
-tier (`cid` 0), which every read probes.
+stamps, a derived shadow's chunks too. Its vector column has a `Quantized` codec where
+the server has one, so a scan of it reads codes before full vectors. A namespace whose
+method is `ivf` is read through it; a row of a clustered namespace carries its cluster id
+and the namespace's band, and any other row the fresh tier (`cid` 0), which every read
+probes. A row's `set_id` is its access set in an access mirror and its label set in a
+derived shadow (`vi.copy_set_id`), so a reader's sets are key ranges of the copy.
+
+A shadow's copy is complete only once its fill has run (`server/knowledge/app/
+shadow_copy.py`): no build before `SHADOW_COPY_MIGRATION` wrote a shadow's copy rows. So
+a shadow keeps its chunks' vectors (`drops_vector`) and its state rows are its target's
+(`complete`).
 
 Pure: no I/O.
 """
@@ -20,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.core import label_scope, naming
+from server.core.vectors.index.domain import copy_set_id
 from server.core.vectors.index.ivf import Assigned
 
 # The migration from which the copy holds the one full-precision vector of a chunk whose
@@ -30,6 +37,11 @@ from server.core.vectors.index.ivf import Assigned
 # every live replica of every deployment runs it: an older build reads the chunks'
 # vectors. Tied to the file by tests/unit/test_vector_copy_rows.py.
 VECTORS_IN_COPY_MIGRATION: Final = 441
+# The migration from which every chunk write of a derived shadow takes its copy row,
+# stamped with its label set (schemas/migrations/479_shadow_chunks_in_copy.sql): a shadow's
+# copy is filled, and read, only while every live process runs it, since an older build
+# writes a shadow's chunks with none. Tied to the file by tests/unit/test_vector_copy_rows.py.
+SHADOW_COPY_MIGRATION: Final = 479
 # The count of the migration ledger's rows of that file: 1 once the runner applied it,
 # so every copy is complete.
 VECTORS_IN_COPY_RECORDED: Final = (
@@ -87,19 +99,22 @@ class CopyRows:
 TABLE: Final = "loom.chunk_ivf"
 
 
-def holds(namespace: str) -> bool:
-    """Whether the copy holds a namespace's chunks: every namespace's but a derived
-    shadow's. A shadow keeps no index state, and a search reads it by its scan alone,
-    whatever reads its target, so a copy of it would be read by nothing."""
+def complete(namespace: str) -> bool:
+    """Whether the copy holds every chunk of a namespace that carries a vector by
+    construction, so a read takes the namespace's vectors from it alone, and the
+    namespace keeps index state of its own (its `copy/documents` row, its clusters):
+    every namespace's but a derived shadow's. A shadow's chunks written before every
+    process ran `SHADOW_COPY_MIGRATION` reach the copy only through its fill, so a read
+    of their vectors takes them from the chunks, and its state rows are its target's."""
     return not naming.is_shadow(namespace)
 
 
 def drops_vector(namespace: str) -> bool:
     """Whether a chunk of `namespace` stores no vector in `loom.chunks`, its copy row
     holding it, once every live replica runs `VECTORS_IN_COPY_MIGRATION`: every
-    namespace's but a derived shadow's, which the copy does not hold, and an access
-    mirror's, whose per-item read ranks its chunks' own vectors."""
-    return holds(namespace) and not naming.is_mirror_name(namespace)
+    namespace's but a derived shadow's, whose copy may lack it (`complete`), and an
+    access mirror's, whose per-item read ranks its chunks' own vectors."""
+    return complete(namespace) and not naming.is_mirror_name(namespace)
 
 
 def keeps_vector_sql(column: str = "namespace") -> str:
@@ -150,10 +165,11 @@ def copy_rows(
     """One copy row per chunk row that carries a vector, whatever its namespace's search
     method. The org, namespace, key, identity, label columns and hidden flag are the
     chunk row's own. `set_id` is the access set `sets` gives the row's document, by
-    (org, namespace, source_uri), in an access mirror; 0 for any other row. A row whose
-    (org, namespace, model) is in `clusters` takes the next of its cluster ids, in the
-    order of those rows that carry a vector, and its band; any other row `cid` and
-    `band` 0, the fresh tier in its namespace's shared partition."""
+    (org, namespace, source_uri), in an access mirror, and the row's own label set in a
+    derived shadow (`vi.copy_set_id`); 0 for any other row. A row whose (org, namespace,
+    model) is in `clusters` takes the next of its cluster ids, in the order of those rows
+    that carry a vector, and its band; any other row `cid` and `band` 0, the fresh tier
+    in its namespace's shared partition."""
     clusters = clusters or {}
     sets = sets or {}
     taken: Counter[tuple[str, str, str]] = Counter()
@@ -167,7 +183,8 @@ def copy_rows(
         if assigned is not None:
             cid, band = int(assigned.cids[taken[key]]), assigned.band
             taken[key] += 1
-        set_id = sets.get((str(r["org"]), str(r["namespace"]), str(r["source_uri"])), 0)
+        at = (str(r["org"]), str(r["namespace"]), str(r["source_uri"]))
+        set_id = sets.get(at, copy_set_id(at[1], label_set_id=int(r.get("label_set_id") or 0)))
         out.append(_copy_row(r, cid, band, set_id))
     return out
 
@@ -179,8 +196,8 @@ def rewritten(row: Mapping[str, Any], cid: int, band: int) -> dict[str, Any]:
 
 
 def _copy_row(r: Mapping[str, Any], cid: int, band: int, set_id: int) -> dict[str, Any]:
-    """The copy row of the chunk row `r` in the access set `set_id`, under the cluster
-    `cid` and `band`."""
+    """The copy row of the chunk row `r` in the set `set_id`, under the cluster `cid` and
+    `band`."""
     return {
         "org": r["org"],
         "namespace": r["namespace"],

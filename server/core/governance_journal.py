@@ -761,6 +761,16 @@ _PATHS: dict[str, PathRule] = {
             "generations no read routes by"
         ),
     ),
+    # The re-stamp of a derived shadow's copy (`shadow_copy`).
+    "knowledge.shadow_copy": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf"}),
+        "worker",
+        reason=(
+            "moves a derived shadow's coded-copy rows that no writer stamped into their "
+            "chunk's label set, each deleted row written first under that set"
+        ),
+    ),
     # An access mirror's sets (`mirror_access_sets`): a stored list's re-stamp and a sync
     # turn's upkeep.
     "knowledge.mirror_access_sets": PathRule(
