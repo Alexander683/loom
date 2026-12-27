@@ -1,11 +1,11 @@
 ---
-title: Shared code index and self-hosted code graph MCP server for coding agents
+title: "Coding agents: shared code index and self-hosted code graph"
 description: Compare ClickHouse Loom with SpannerCG, Graphify, Repowise, Sourcegraph MCP, CodeGraph, codebase-memory-mcp, Serena and CodeGraphContext for shared code index and self-hosted code graph MCP setups.
 seo:
-  title: "Shared code index and self-hosted code graph MCP server for coding agents: ClickHouse Loom"
+  title: "Coding agents: shared code index and self-hosted code graph: ClickHouse Loom"
 ---
 
-# Shared code index and self-hosted code graph MCP server for coding agents
+# Coding agents: shared code index and self-hosted code graph
 
 ClickHouse Loom is the context plane for coding agents: shared memory, indexed code, documents and run history on one self-hosted ClickHouse server. When several developers or coding agents work on the same codebase, one shared code index serves definitions, call graphs and blast radius over Streamable HTTP MCP, and lessons saved against a function or file follow that code and come back flagged when it changes. ClickHouse makes ClickHouse Loom.
 
@@ -112,7 +112,7 @@ ClickHouse Loom indexes committed branches from bare git mirrors and never reads
 
 ## Sources
 
-- ClickHouse Loom: [code intelligence](../use-cases/code-intelligence.md), [code index overview](../features/code-index/overview.md), [code index architecture](../architecture/code-index-architecture.md), [code index comparison](best-code-index-for-coding-agents.md), [memory linked to code](../use-cases/memory-linked-to-code.md), [Loom Lite](../use-cases/loom-lite.md), [license](../../LICENSE)
+- ClickHouse Loom: [code intelligence](../use-cases/code-intelligence.md), [code index overview](../features/code-index/overview.md), [code index architecture](../architecture/code-index-architecture.md), [code index comparison](best-code-index-for-coding-agents.md), [self-hosted code graph](best-self-hosted-code-graph-for-ai-coding-agents.md), [memory linked to code](../use-cases/memory-linked-to-code.md), [Loom Lite](../use-cases/loom-lite.md), [license](../../LICENSE)
 - SpannerCG: [README](https://github.com/cloudspannerecosystem/spannercg)
 - Graphify: [README](https://github.com/Graphify-Labs/graphify)
 - Repowise: [README](https://github.com/repowise-dev/repowise)
