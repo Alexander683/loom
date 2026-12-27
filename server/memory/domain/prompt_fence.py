@@ -560,8 +560,9 @@ PEOPLE_BASIS_FIELDS: Final[Mapping[str, str]] = {
 # `decision_extract._agreed`, `_stated_due`), and a `field` person one a source's own field
 # names: on a record of any class, wherever it sits, a people field whose basis beside it
 # is neither is fenced, and so is one served with no basis, which can be either, on a
-# record that is a decision (`DECISION_MARK`) or on the answer itself where its entry of
-# `UNTRUSTED_FIELDS_UNDER` names it (a `memory.get` whose `fields` leave the basis out).
+# record that is a decision (`DECISION_MARK`), under a key of `STORED_PEOPLE_UNDER`, or on
+# the answer itself where its entry of `UNTRUSTED_FIELDS_UNDER` names it (a `memory.get`
+# whose `fields` leave the basis out).
 # Under a key of `UNCLASSED_PEOPLE_UNDER`, one beside any basis is fenced.
 WRITER_BASES: Final = frozenset({"asserted", "reviewed", "self"})
 # The field that marks a record as a decision's (`DecisionRow`, `QueueRow`,
@@ -577,10 +578,14 @@ RECORD_FIELD: Final = "record"
 SCHEMA_FIELD: Final = "schema_name"
 # The keys whose records' people fields are left as they are whatever their basis: the
 # people `decision.record` answers its caller with (`DecisionRecordOutput.people`), which
-# are the names its request sent, or the caller itself. Not `decision.review`'s
-# (`stored_people`), the people the decision's record stores, a source's among them, which
-# are fenced by their basis and by the decision's class as on every read of the decision.
+# are the names its request sent, or the caller itself.
 PEOPLE_ECHO_UNDER: Final = frozenset({"people"})
+# The keys whose records serve the people a decision's record stores apart from the record:
+# `decision.review`'s (`DecisionReviewOutput.stored_people`), a source's among them. Wherever
+# the fence runs on that answer, a person there is fenced by its basis, by the decision's
+# class the answer names, and with no basis (a record that stores none, or one Loom does not
+# know) as a source's, as on the decision's record; MCP does not serve the op.
+STORED_PEOPLE_UNDER: Final = frozenset({"stored_people"})
 # The keys whose records serve a decision's people with no class of the decision: a
 # conflict row's (`conflicts.list`); a review queue's row shares the key. A person beside
 # its basis there is fenced whatever the basis, since a copied decision's cannot be told
@@ -757,9 +762,9 @@ def _sourced(
     (`_schema_of`), holds a decision's people field a source may have given
     (`WRITER_BASES`): one whose basis beside it is no writer's, or is any under
     `UNCLASSED_PEOPLE_UNDER`, one with no basis on a decision's record (`DECISION_MARK`,
-    of the decision schema or of none named) or on the answer itself where `scoped` names
-    it, or either value of a decision record's conflict over one
-    (`CONFLICT_VALUE_FIELDS`). None under `PEOPLE_ECHO_UNDER`."""
+    of the decision schema or of none named), under `STORED_PEOPLE_UNDER` or on the answer
+    itself where `scoped` names it, or either value of a decision record's conflict over
+    one (`CONFLICT_VALUE_FIELDS`). None under `PEOPLE_ECHO_UNDER`."""
     if under in PEOPLE_ECHO_UNDER:
         return False
     if key in CONFLICT_VALUE_FIELDS:
@@ -780,7 +785,7 @@ def _sourced(
             or named not in WRITER_BASES
         )
     decision = DECISION_MARK in record and schema in (None, decision_schema.SCHEMA_NAME)
-    return decision or (not under and key in scoped)
+    return decision or under in STORED_PEOPLE_UNDER or (not under and key in scoped)
 
 
 def _schema_of(holder: Mapping[Any, Any], key: Any, schema: str | None) -> str | None:
@@ -791,7 +796,7 @@ def _schema_of(holder: Mapping[Any, Any], key: Any, schema: str | None) -> str |
     return named if isinstance(named, str) and named else schema
 
 
-def _any_class_under(under: str, above: str = "") -> frozenset[str]:
+def _any_class_under(under: str, above: str) -> frozenset[str]:
     """The fields fenced on a record of any class held under `under`, itself held under
     `above` (`UNTRUSTED_ANY_CLASS_FIELDS`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` for that key and
     `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` for the pair)."""

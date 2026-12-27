@@ -204,7 +204,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `changed` | `bool` | False when no review record was written: a repeat of the same action by the same caller (a confirm at the same content, the rejecter's or the withdrawer's retry), which still finishes any write an earlier attempt left undone. |
 | `memory_id` | `str` |  |
 | `namespace` | `str` | The decision's namespace (the audit row is filed under it). |
-| `source_class` | `str` | `imported` or `external` for a decision copied from outside Loom, `imported` too for one whose row stores no class Loom knows, whose people MCP fences as data; '' otherwise. |
+| `source_class` | `str` | `imported` or `external` for a decision copied from outside Loom, `imported` too for one whose row stores no class Loom knows, so the prompt fence reads its people as it reads them on the decision; '' otherwise. |
 | `version` | `int` | The row's version and content hash after the action. |
 | `content_sha256` | `str` |  |
 | `status` | `str` | The decision's status: active, or rejected after a reject. |

@@ -430,7 +430,8 @@ class DecisionReviewOutput(AudienceEcho):
     # The decision's namespace (the audit row is filed under it).
     namespace: str
     # `imported` or `external` for a decision copied from outside Loom, `imported` too for
-    # one whose row stores no class Loom knows, whose people MCP fences as data; '' otherwise.
+    # one whose row stores no class Loom knows, so the prompt fence reads its people as it
+    # reads them on the decision; '' otherwise.
     source_class: str = ""
     # The row's version and content hash after the action.
     version: int
@@ -460,8 +461,9 @@ class DecisionReviewOutput(AudienceEcho):
     as_admin: bool = False
     # After confirm, correct and accept: the decision's people fields as its record now
     # stores them, each with its basis, and which of them name no person (`unlinked`); null
-    # otherwise. A person a source gave (`stated`, `field`) is fenced over MCP, as on every
-    # read of the decision.
+    # otherwise. Wherever the prompt fence runs on this answer, a person a source gave
+    # (`stated`, `field`, or no basis) is fenced, as on every read of the decision; MCP
+    # does not serve this op.
     stored_people: DecisionPeopleOut | None = None
 
 

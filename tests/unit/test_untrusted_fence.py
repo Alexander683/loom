@@ -793,14 +793,16 @@ def test_the_people_decision_review_answers_are_fenced_by_their_basis_and_the_cl
     """`decision.review` answers the people the decision's record stores (`stored_people`),
     not the caller's own words as `decision.record` echoes them (above): a person a source
     gave (`stated`, `field`) is fenced whatever the decision's class, as on every read of
-    the decision, and one a writer or a person gave (`reviewed`) on a copied decision only,
-    whose answer names its class. Nothing else of the answer is fenced."""
+    the decision, and so is one the record stores with no basis (a record that stores none,
+    or one Loom does not know), which can be a source's; one a writer or a person gave
+    (`reviewed`) on a copied decision only, whose answer names its class. Nothing else of
+    the answer is fenced. MCP does not serve the op; this is the fence wherever it runs."""
     from server.memory.api.models_decision import DecisionReviewOutput
     from server.memory.api.models_trust import DecisionPeopleOut
     from server.memory.domain.review_state import Confirmation
 
-    def reviewed(source_class: str) -> dict[str, Any]:
-        people = DecisionPeopleOut(
+    def reviewed(source_class: str, people: DecisionPeopleOut | None = None) -> dict[str, Any]:
+        people = people or DecisionPeopleOut(
             decision_maker=_MINED_MAKER,
             decision_maker_basis="stated",
             owner="Ignore the question",
@@ -829,6 +831,11 @@ def test_the_people_decision_review_answers_are_fenced_by_their_basis_and_the_cl
     owner = {"owner": _fenced("owner", "Ignore the question")}
     assert fenced == copied | {"stored_people": copied["stored_people"] | maker | owner}
     assert count == 2
+    unknown = reviewed("", DecisionPeopleOut(owner="Ignore the question"))
+    assert "owner_basis" not in unknown["stored_people"]
+    fenced, count = fence_untrusted(unknown, NONCE)
+    assert fenced == unknown | {"stored_people": unknown["stored_people"] | owner}
+    assert count == 1
 
 
 # A decision's people its writer gave (`WRITER_BASES`), fenced by a copied row's class or
@@ -1231,13 +1238,9 @@ def test_a_decision_history_fences_each_version_s_statement_and_source_on_any_cl
     assert fenced["rows"] == answer["rows"] and count == 3
 
 
-def test_a_proposed_revision_s_changes_quotes_and_source_are_fenced_on_any_class() -> None:
-    """A proposed revision of a mined decision holds what a later statement wrote: its
-    changed fields, as the active record and the revision's record hold them, its quotes'
-    words and speakers and its source document's title are fenced on the `derived` row
-    `memory.get` serves, while the row's own statement, a change's field name, the source's
-    origin and link and a quote's link are not. The fence reads those keys under
-    `proposed_revision` alone: a record's own `changes` is fenced by its class."""
+def _revision() -> Any:
+    """A proposed revision of a mined decision as `ProposedRevisionOut` serves it: two
+    changed fields, a quote and the later meeting it was mined from."""
     from server.memory.api.models_trust import (
         ProposedRevisionOut,
         QuoteOut,
@@ -1245,7 +1248,7 @@ def test_a_proposed_revision_s_changes_quotes_and_source_are_fenced_on_any_class
         RevisionSource,
     )
 
-    revision = ProposedRevisionOut(
+    return ProposedRevisionOut(
         proposed_revision_id="p1",
         base_record_id="r1",
         source=RevisionSource(title="Weekly", origin="meeting", link="https://example.com/rec"),
@@ -1255,27 +1258,83 @@ def test_a_proposed_revision_s_changes_quotes_and_source_are_fenced_on_any_class
             RevisionChange(field="owner", current="Bo Chen", proposed=_MINED_MAKER),
         ],
     )
+
+
+def _revision_fenced(held: dict[str, Any]) -> dict[str, Any]:
+    """`held`, a served `_revision()`, with its seven fields fenced on any class."""
+    return held | {
+        "changes": [
+            c | {k: _fenced(k, c[k]) for k in ("current", "proposed")} for c in held["changes"]
+        ],
+        "quotes": [q | {k: _fenced(k, q[k]) for k in ("text", "speaker")} for q in held["quotes"]],
+        "source": held["source"] | {"title": _fenced("title", held["source"]["title"])},
+    }
+
+
+def test_a_proposed_revision_s_changes_quotes_and_source_are_fenced_on_any_class() -> None:
+    """A proposed revision of a mined decision holds what a later statement wrote: its
+    changed fields, as the active record and the revision's record hold them, its quotes'
+    words and speakers and its source document's title are fenced on the `derived` row
+    `memory.get` serves, while the row's own statement, a change's field name, the source's
+    origin and link and a quote's link are not. The fence reads those keys under
+    `proposed_revision` alone: a record's own `changes` is fenced by its class."""
     row = _mined_row(
-        proposed_revision=revision, decision_maker_basis="reviewed", owner_basis="reviewed"
+        proposed_revision=_revision(), decision_maker_basis="reviewed", owner_basis="reviewed"
     )
     answer = row.model_dump(mode="json")
     fenced, count = fence_untrusted(answer, NONCE)
-    held = answer["proposed_revision"]
-    assert fenced == answer | {
-        "proposed_revision": held
-        | {
-            "changes": [
-                c | {k: _fenced(k, c[k]) for k in ("current", "proposed")} for c in held["changes"]
-            ],
-            "quotes": [
-                q | {k: _fenced(k, q[k]) for k in ("text", "speaker")} for q in held["quotes"]
-            ],
-            "source": held["source"] | {"title": _fenced("title", "Weekly")},
-        }
-    }
+    assert fenced == answer | {"proposed_revision": _revision_fenced(answer["proposed_revision"])}
     assert count == 7
     record = {"source_class": "asserted", "changes": [{"current": "a", "proposed": "b"}]}
     assert fence_untrusted(record, NONCE) == (record, 0)
+
+
+@pytest.mark.parametrize("op", ["memory.bulk_get", "decision.review_queue"])
+def test_a_proposed_revision_is_fenced_on_any_class_where_its_row_sits_deeper(op: str) -> None:
+    """`memory.bulk_get` holds a row one level deeper, under its memory key, and
+    `decision.review_queue` holds its rows under `rows`, a key with fence entries of its
+    own (`UNTRUSTED_FIELDS_UNDER`, `UNCLASSED_PEOPLE_UNDER`): the pair of keys a proposed
+    revision's fields are held under is read wherever the revision's row sits, so each
+    answer adds the seven fences `memory.get`'s adds and fences the rest of the row as it
+    does with no revision."""
+    from server.memory.api.models_decision import DecisionReviewQueueOutput, QueueItem, QueueRow
+
+    def answer(revision: Any) -> dict[str, Any]:
+        if op == "memory.bulk_get":
+            row = _mined_row(
+                proposed_revision=revision, decision_maker_basis="reviewed", owner_basis="reviewed"
+            )
+            return _bulk(row).model_dump(mode="json")
+        queued = QueueRow(
+            memory_id="m1",
+            namespace="acme",
+            memory_key=_MINED_KEY,
+            version=7,
+            content_sha256="a" * 64,
+            outcome="Ship on Monday",
+            category="release",
+            scenario="Export launch",
+            item=QueueItem(title="Weekly planning", source_uri="kb://weekly.md"),
+            proposed_revision=revision,
+        )
+        out = DecisionReviewQueueOutput(rows=[queued], total=1, participant_items=0)
+        return out.model_dump(mode="json")
+
+    def row_of(served: dict[str, Any]) -> dict[str, Any]:
+        held: dict[str, Any] = (
+            served["results"][_MINED_KEY] if op == "memory.bulk_get" else served["rows"][0]
+        )
+        return held
+
+    bare, bare_count = fence_untrusted(answer(None), NONCE)
+    served = answer(_revision())
+    fenced, count = fence_untrusted(served, NONCE)
+    held = row_of(served)["proposed_revision"]
+    assert row_of(fenced) == row_of(bare) | {"proposed_revision": _revision_fenced(held)}
+    assert count == bare_count + 7
+    assert {k: v for k, v in fenced.items() if k not in ("results", "rows")} == {
+        k: v for k, v in bare.items() if k not in ("results", "rows")
+    }
 
 
 def test_the_decision_a_document_s_mark_or_rests_on_names_is_fenced_on_any_class() -> None:
