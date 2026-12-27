@@ -165,13 +165,13 @@ inverse is written as the closure reads it, its arrow naming the inverse:
 `document` for `export`, the starters for `starters`, the plan for `apply`, `accept` and
 `retire` with a subtypes flag without --apply and the apply's answer with it, the `files`
 list for `applied` (with --source its one file, or null), for a run without --apply
-`{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer for the
-term, null from a server that cannot try one), `preview_without` (the fields a server a
-release behind could not try, which the preview leaves out; absent when none) and `new`
-for `set`, with `preview`, the org register's dry run, for `retire` and `restore` with
---scope org, and for `stale` `{"namespace": ..., "terms": [...]}`, each term as listed with
-its `confirm_command`, or null and the `confirm_refusal` that says why the server would
-refuse it.
+`{"register_ontology": <the body --apply sends>}`, with `new` for `set`, and with
+`preview`, which is the try answer for the term for `set` in a namespace (null from a
+server that cannot try one, and beside it `preview_without`, the fields a server a release
+behind could not try, which the preview leaves out; absent when none) and the org
+register's dry run for `set`, `retire` and `restore` with --scope org, and for `stale`
+`{"namespace": ..., "terms": [...]}`, each term as listed with its `confirm_command`, or
+null and the `confirm_refusal` that says why the server would refuse it.
 
 Exit 0 when the command did what it printed, a run without --apply, a save that changes
 nothing and a prompt that delivers nothing included; 1 when the server refused or did not
@@ -1788,12 +1788,13 @@ async def _set_dry_run(
     """`set` without --apply: what the register would change and the line agents would
     read, or with --json the body and the try answer, naming the fields it leaves out;
     then the notes of `listing` and of the try answer, each once. At the org scope the try
-    is the org register's dry run, which says which namespaces the change reaches."""
+    is the org register's dry run, which refuses as --apply would and says which
+    namespaces the change reaches."""
     org = isinstance(agent, _OrgScope)
     tried: dict[str, Any] | None
     untried: tuple[str, ...] = ()
     if org:
-        tried = await agent.call(REGISTER_OP, {**body, "dry_run": True})
+        tried = await _registered(agent, args, {**body, "dry_run": True})
     else:
         tried, untried = await _tried(agent, body)
     if args.json:

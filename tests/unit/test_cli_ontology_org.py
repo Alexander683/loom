@@ -115,6 +115,35 @@ def test_the_org_set_dry_run_is_the_org_registers_and_prints_its_reach(
     assert REACH["lines"][0] in out.splitlines()
 
 
+def test_the_org_set_dry_run_refuses_with_the_commands_apply_prints(
+    org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an org `set` without --apply prints the register's own refusal text in
+    place of the CLI's commands: the subtypes flags of a type with subtypes, and the `show`
+    of a term changed after it was read."""
+    server = org_wired(INVOICE)
+    text = "Not registered: invoice is the parent type of bill; choose another ..."
+    detail = {"code": "VALIDATION_FAILED", "reason": "type_has_children", "message": text}
+    server.refusal = (422, {"detail": detail | {"children": ["bill"]}})
+    code, out, err = _run(capsys, "set", "invoice", "--status", "retired", "--scope", "org")
+    assert (code, out) == (1, "")
+    assert server.bodies(REGISTER)[-1]["dry_run"] is True
+    assert (
+        "retire them with it, `loom ontology retire invoice --with-subtypes --apply --org acme "
+        "--scope org`, or make them top-level first, `loom ontology retire invoice "
+        "--detach-subtypes --apply --org acme --scope org`"
+    ) in err
+    moved = {"code": "PRECONDITION_FAILED", "reason": "ontology_entry_moved", "message": "x"}
+    server.refusal = (409, {"detail": moved | {"changed_by": "ann@example.com"}})
+    code, out, err = _run(capsys, "set", "invoice", "--description", "A bill.", "--scope", "org")
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom ontology set: invoice changed in org acme after it was read (ann@example.com); "
+        "read it with `loom ontology show invoice --kind entity_type --org acme --scope org`, "
+        "then run this command again\n"
+    )
+
+
 def test_an_org_write_prints_what_it_saved_and_no_reach(
     org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str]
 ) -> None:
