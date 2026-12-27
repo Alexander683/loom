@@ -256,10 +256,12 @@ async def copy_fields(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
 
 async def head_keys_since(after: datetime) -> list[tuple[str, str, str, str]]:
     """(org, namespace, schema_name, memory_key) of each key a head of was written at or
-    after `after`: a scan of the table, which `loom reconcile` runs once."""
+    after `after`, or holds a head that stores no published label, which a build before
+    `pg_records._PUBLISHED` wrote and `store_published` fills, whenever it was written: a
+    scan of the table, which `loom reconcile` runs once."""
     rows = await pg.fetch(
         "SELECT DISTINCT org, namespace, schema_name, memory_key FROM loom.records "
-        "WHERE updated_at >= $1",
+        f"WHERE updated_at >= $1 OR {_PUBLISHED} IS NULL",
         as_aware_utc(after),
     )
     return [(r["org"], r["namespace"], r["schema_name"], r["memory_key"]) for r in rows]
@@ -269,8 +271,10 @@ async def heads_of_keys(
     org: str, namespace: str, keys: Sequence[tuple[str, str]], *, conn: Any = None
 ) -> dict[tuple[str, ...], pg_records.Prior]:
     """The heads of the (schema_name, memory_key) pairs, with their field rows, their
-    writers' labels (`pg_records._WRITER_LABEL`) and the labels their closes carry
-    (`pg_records._close_label`), by `pg_records.head_key`; read in `conn` when given."""
+    writers' labels (`pg_records._WRITER_LABEL`) and the labels they store as published,
+    which their closes carry (`pg_records._close_label`), None for a head that stores
+    none, whose close takes its writer's, by `pg_records.head_key`; read in `conn` when
+    given."""
     fetch = pg.fetch if conn is None else conn.fetch
     rows = await fetch(
         f"SELECT {_SELECT_HEAD}, {_PUBLISHED}, w.* FROM loom.records r {_WRITER_LABEL} "
@@ -295,10 +299,36 @@ async def heads_of_keys(
             fields.setdefault(f["rid"], []).append(_field({k: f[k] for k in _FIELD[2:]}))
     return {
         pg_records.head_key(r): pg_records.Prior(
-            _record(r), fields.get(r["record_id"], []), _writer_label(r), _close_label(r)
+            _record(r),
+            fields.get(r["record_id"], []),
+            _writer_label(r),
+            None if r[_PUBLISHED] is None else _close_label(r),
         )
         for r in rows
     }
+
+
+async def store_published(
+    org: str, namespace: str, heads: Sequence[tuple[pg_records.Prior, Mapping[str, Any]]]
+) -> None:
+    """The reconcile's backfill of one namespace's heads that store no published label,
+    each with the projection's active row of it at its version: in one transaction under
+    the keys' record locks, each stores that row's label columns as the ones its version
+    was published with, as the boot's copy stores those of the row it copies, while it is
+    still that version and stores none. Nothing is sent: the projection carries that label
+    already."""
+    if not heads:
+        return
+    async with pg.transaction() as conn:
+        await pg_records.lock_keys(conn, org, namespace, [_key_of(p.record) for p, _ in heads])
+        await conn.executemany(
+            f"UPDATE loom.records SET {_PUBLISHED} = $5 WHERE org = $1 AND namespace = $2 "
+            f"AND record_id = $3::uuid AND version = $4 AND {_PUBLISHED} IS NULL",
+            [
+                (org, namespace, p.record["record_id"], p.record["version"], _label_value(row))
+                for p, row in heads
+            ],
+        )
 
 
 async def republish(

@@ -23973,18 +23973,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      version with the label the head stores, and with its writer's memory row's, as rule
      952 says, where the column is NULL. N-1 names its columns in every statement on the
      table, so it never reads the column, and every head it inserts (a write, a restamp,
-     its first boot's copy) leaves it NULL: N closes such a head as N-1 does. N-1 closes a
-     head N wrote with its writer's row's label, so while N-1 serves, a close it publishes
-     after that row lost a removal reaches the readers the removal left out, as before N.
-     N-1's `loom reconcile` sends a head again without storing the label it sends, which
+     its first boot's copy) leaves it NULL: N closes such a head as N-1 does. N's
+     `loom reconcile` covers the key of every head whose column is NULL, whenever it was
+     written, and stores on one the projection holds at its version with its writer's
+     row's label the label columns of that row, which its version was published with,
+     sending nothing; one the projection holds at another version stays NULL. So a head
+     that exists when the deployment upgrades, or that N-1 inserts during the rollout,
+     keeps NULL, and closes as N-1 closes it, until it is rewritten or a
+     `loom reconcile` from N covers it, and the first such run reads every head the
+     deployment held before the upgrade. N-1 closes a head N wrote with its writer's
+     row's label, so while N-1 serves, a close it publishes after that row lost a
+     removal reaches the readers the removal left out, as before N. N-1's
+     `loom reconcile` sends a head again without storing the label it sends, which
      leaves the head's label apart from the projection's version, as nothing else N-1
      does; N's `loom reconcile` sends such a head again at its version and stores the
-     label. So when `loom reconcile` ran from N-1 during the rollout (after a restore), run
-     it again from N with the same `--point` once no N-1 process serves; no other rollout
-     needs a step. **Rollback**: the column and its values stay, and N-1 ignores them; the
-     heads N-1 writes leave it NULL, which N reads as before the column once rolled
-     forward. `tests/unit/test_pg_records.py` and `tests/unit/test_records_boot.py` check
-     N's side; the mixed-version gate does not check this rule.
+     label. So when `loom reconcile` ran from N-1 during the rollout (after a restore),
+     run it again from N with the same `--point` once no N-1 process serves; no other
+     rollout needs a step. **Rollback**: the column and its values stay, and N-1 ignores
+     them; the heads N-1 writes leave it NULL, which N reads as before the column once
+     rolled forward. `tests/unit/test_pg_records.py` and
+     `tests/unit/test_records_boot.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

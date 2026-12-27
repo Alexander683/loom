@@ -130,8 +130,8 @@ def fields_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
 
 # The steps of this module, in the order they run (`boot.MODE_STEPS` holds them too).
 STEPS = {"heads_copied:records": heads_step, "heads_copied:record_fields": fields_step}
-# Keys per round of the reconcile: one Postgres read, two ClickHouse reads and one
-# Postgres transaction.
+# Keys per round of the reconcile: one Postgres read, two ClickHouse reads and at most two
+# Postgres transactions.
 _RECONCILE_KEYS = 1000  # not a setting: an operator command's page
 
 
@@ -142,9 +142,13 @@ async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> t
     writer's row carries, or than the head stores as published, is sent again at that
     version with its writer's row's label, which the head then stores, and an active
     record no head holds is closed (`records_copy.republish` checks each again under the
-    keys' record locks). Nothing is deleted. Under `apply` the copy steps run first when a
-    restore undid them; a dry run of such a restore counts nothing. Returns the heads sent
-    and the records closed (to send and to close, in a dry run)."""
+    keys' record locks). A head that stores no published label, which a build before that
+    column wrote, is covered whenever it was written: one the projection holds at its
+    version with its writer's row's label columns stores them, and is not sent
+    (`_unlabelled`). Nothing is deleted. Under `apply` the copy steps run first when a
+    restore undid them; a dry run of such a restore counts nothing, and a dry run stores
+    no label. Returns the heads sent and the records closed (to send and to close, in a
+    dry run)."""
     if apply:
         for name, make in STEPS.items():
             await mode_steps.run_once(name, make(ch, Unfinished()))
@@ -166,11 +170,13 @@ async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> t
             stale, closing, relabelled = _repairs(heads, active, newest)
             if not apply:
                 sent, closed = sent + len(stale) + len(relabelled), closed + len(closing)
-            elif stale or closing or relabelled:
+                continue
+            if stale or closing or relabelled:
                 raised, shut = await records_copy.republish(
                     org, namespace, stale, closing, relabelled
                 )
                 sent, closed = sent + raised, closed + shut
+            await records_copy.store_published(org, namespace, _unlabelled(heads, active))
     return sent, closed
 
 
@@ -224,8 +230,30 @@ def _repairs(
     return stale, closing, relabelled
 
 
+def _unlabelled(
+    heads: dict[tuple[str, ...], pg_records.Prior], active: list[dict[str, Any]]
+) -> list[tuple[pg_records.Prior, dict[str, Any]]]:
+    """The heads that store no published label (`Prior.published` None), each with the
+    projection's active row of it at its version, whose label columns that version was
+    published with (`records_copy.store_published`). A head `_repairs` sends again is left
+    out, since the send stores the label it sends."""
+    shown = {str(r["record_id"]): r for r in active}
+    # One the projection holds at another version stays NULL, its close taking its
+    # writer's row's label: no row shows the label its own version was published with.
+    return [
+        (head, row)
+        for head in heads.values()
+        if head.published is None
+        and (row := shown.get(head.record["record_id"])) is not None
+        and int(row["version"]) == head.record["version"]
+        and not _label_drifted(row, head)
+    ]
+
+
 def _label_drifted(row: dict[str, Any], head: pg_records.Prior) -> bool:
     """Whether the projection's active row of `head` carries other label columns than its
-    writer's row (`Prior.label`) or than its close would (`Prior.published`)."""
+    writer's row (`Prior.label`) or than its close would (`Prior.published`, its writer's
+    row's for a head that stores none)."""
     shown = label_scope.carried(row)
-    return any(shown != label_scope.carried(held or {}) for held in (head.label, head.published))
+    closes = head.label if head.published is None else head.published
+    return any(shown != label_scope.carried(held or {}) for held in (head.label, closes))

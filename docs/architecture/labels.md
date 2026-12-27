@@ -141,7 +141,12 @@ their own labels; a removal the row has taken since is not added, since the vers
 close copies stays served without it. A head a build before Postgres migration
 `188_record_published_label.sql` wrote stores none, and its close takes the columns of its
 writer's row as it is at the close, which a write and a retirement read with the head
-(`pg_records._WRITER_LABEL`). A restamp's head stores the columns of the version it
+(`pg_records._WRITER_LABEL`), until a `loom reconcile` stores them. The reconcile covers
+the key of every head that stores none, whenever it was written: such a head the
+projection holds at its version with its writer's row's columns stores those of that row,
+which its version was published with, and is not sent (`records_copy.store_published`).
+One the projection holds at another version keeps none, since no row shows the columns
+its own version was published with. A restamp's head stores the columns of the version it
 rewrites, which its row carries, and a head the first boot copies those of the ClickHouse
 row it copies. A head `loom reconcile` sends again takes those of its writer's row, which
 it then stores: it is sent above the projection's newest version of the record when the
@@ -158,17 +163,17 @@ A published version keeps the label it was published with, which can differ from
 writer's row. A writer's row that takes a removal after its record was published leaves
 the published active version as it was, as does a build whose record jobs carried no
 label, whose versions carry the defaults, until the record is written again or a
-`loom reconcile` after a restore covers its key (one written since the restore point) and
-sends it again. While the record's head stands, `memory.record.query`, at present and at a
-past time, and `memory.record.history` still leave it out for a reader that row hides:
-they check the head's writer's row too (`pg_records.heads_by_ids`,
-`pg_records.hidden_heads`). The other reads of the projection (the search's records leg,
-the counts, the history of a record no head holds) judge such a version by the label it
-carries, and the decision reads of the history that take no `FINAL`
-(`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`, `_FIRST_VERSIONS`) may
-judge a version `loom reconcile` sent again by the copy sent first until a merge folds the
-two. A restamp copies the label columns of the version it rewrites, so it publishes a
-version this build did not label with the defaults it carries.
+`loom reconcile` after a restore covers its key (one written since the restore point, or
+one whose head stores no label) and sends it again. While the record's head stands,
+`memory.record.query`, at present and at a past time, and `memory.record.history` still
+leave it out for a reader that row hides: they check the head's writer's row too
+(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). The other reads of the projection
+(the search's records leg, the counts, the history of a record no head holds) judge such a
+version by the label it carries, and the decision reads of the history that take no
+`FINAL` (`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`,
+`_FIRST_VERSIONS`) may judge a version `loom reconcile` sent again by the copy sent first
+until a merge folds the two. A restamp copies the label columns of the version it
+rewrites, so it publishes a version this build did not label with the defaults it carries.
 
 Under the ClickHouse authority a record carries its label columns itself, and a record
 write at a key stores the removals of its writer's memory row there on the record and its
