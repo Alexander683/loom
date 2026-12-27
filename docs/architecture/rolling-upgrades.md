@@ -23027,6 +23027,19 @@ in ClickHouse as before.
      `tests/unit/test_review_queue_kinds.py` check N's side; the mixed-version gate does
      not check this rule.
 
+941. **A record row names its schema, and over MCP a person with no basis is fenced on a
+     decision's record alone** (no migration, nothing stored): nothing is gated. N's
+     `memory.record.query` and `memory.record.history` serve `schema_name` on each row,
+     and N fences a record's people field that names no basis (`decision_maker`,
+     `decision_maker_ref`, `owner`, `owner_ref`, `due_text`) only when its row names the
+     decision schema or names none. N-1 serves rows without `schema_name`, which a client
+     reads as `""`, and over MCP fences such a field on a record of any schema that holds
+     a `scenario`, so the same record of another schema can come back fenced from N-1 and
+     as written from N; HTTP and the SDKs serve its text the same on both. A rollback
+     needs no step. `tests/unit/test_untrusted_fence.py` and
+     `tests/unit/test_memory_record_versions.py` check N; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
