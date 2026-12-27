@@ -37,7 +37,10 @@ Until then a search scans the shadow's chunks, which keep their vectors
 - **Read.** A search reads a shadow through its copy, by its key ranges, where its
   target's row says `ready` for the search's model and is not stale (`filled`), and scans
   its chunks elsewhere. An embedding rebuild's publication marks every shadow unfilled
-  (`unmark`): the copy it publishes holds no shadow's rows.
+  (`unmark`): the copy it publishes holds no shadow's rows. It stamps its time on the
+  row (`UNMARKED_AT`), which every later write keeps, so the row of a walk that began
+  before it, as one a pass under way goes on with, is `stale`: the rows behind its place
+  went into the copy the publication replaced, and the pass walks it again from the start.
 
 The fill's statements run under the tag `vector.shadow.fill`, the re-stamp's under
 `vector.shadow.restamp`.
@@ -54,7 +57,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from server.core import governance_journal, instances, naming, org_registry, write_deadline
-from server.core.ch import get_client, query_tag, write_limit_s
+from server.core.ch import get_client, query_tag, unscoped_write_limit_s
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
@@ -77,11 +80,15 @@ SLOT: Final = methods.SHADOW_COPY_SLOT
 CURSOR: Final = "cursor"
 # The place a walk starts from.
 START: Final[copy_repo.Walk] = ("", -1)
+# The key of the row's detail that holds when an embedding rebuild's publication last
+# marked it unfilled (`unmark`), on the store's clock.
+UNMARKED_AT: Final = "unmarked_at"
 # The times the row keeps from the one before.
-_TIMES: Final = (vi.STARTED_AT, vi.FILL_STARTED_AT, vi.READY_AT)
+_TIMES: Final = (vi.STARTED_AT, vi.FILL_STARTED_AT, vi.READY_AT, UNMARKED_AT)
 FILLED: Final = "shadow.filled"
 PENDING: Final = "shadow.pending"
 FAILED: Final = "shadow.failed"
+WAITING: Final = "shadow.waiting"
 
 # The (target, model) of each org's shadows a search reads through the copy, as this
 # process last read them (`_readable`).
@@ -105,23 +112,30 @@ def lag_ms() -> int:
     """How long after a process below the migration last beat a shadow's chunk may still
     be written with no copy row: its live window, then a writer's fleet read kept from
     before its end (`chunk_writes.shadow_copied`), then the time that writer takes from its
-    read to its chunks' commit, which its write deadline and the insert's limit bound."""
+    read to its chunks' commit, which its write deadline and the insert's limit bound: the
+    writer's own limit, whatever statement bound the caller's scope sets."""
     lag_s = instances.live_window_s() + instances.FLEET_CACHE_S
-    return int((lag_s + write_deadline.DEADLINE_S + write_limit_s()) * 1000)
+    return int((lag_s + write_deadline.DEADLINE_S + unscoped_write_limit_s()) * 1000)
 
 
 def stale(row: Mapping[str, Any], below_ms: int) -> bool:
-    """Whether the copy of the shadow whose target's row is `row` may lack a chunk written
-    with no copy row: the newest beat of a process below the migration, `below_ms` old
-    (`instances.read_below`, read before the row), came less than `lag_ms` before the
-    start of the walk that filled the copy or fills it, or after; or the row records no
-    such start. A live process beat within the lag, so every row is stale while one is.
-    The row's own write stamped its mark or its walk's last statement, so the start's age
-    on the store's clock is the row's age plus the time between the two."""
+    """Whether the copy of the shadow whose target's row is `row` may lack a chunk: the
+    row records no start of the walk that filled the copy or fills it; that walk began
+    before an embedding rebuild's publication marked the row unfilled (`UNMARKED_AT`), so
+    the rows behind its place went into the copy the publication replaced; or the newest
+    beat of a process below the migration, `below_ms` old (`instances.read_below`, read
+    before the row), came less than `lag_ms` before that start, or after, so a chunk may
+    have been written with no copy row. A live process beat within the lag, so every row
+    is stale while one is. The row's own write stamped its mark or its walk's last
+    statement, so the start's age on the store's clock is the row's age plus the time
+    between the two."""
     detail = row["detail"]
     began = vi.stamp_ms(detail.get(vi.STARTED_AT))
     wrote = vi.stamp_ms(detail.get(vi.READY_AT if row["value"] == vi.READY else vi.FILL_STARTED_AT))
     if began is None or wrote is None:
+        return True
+    unmarked = vi.stamp_ms(detail.get(UNMARKED_AT))
+    if unmarked is not None and began <= unmarked:
         return True
     return below_ms <= int(row["age_ms"]) + wrote - began + lag_ms()
 
@@ -202,7 +216,7 @@ async def fill(
     below_ms, live = await instances.read_below(get_client(), vector_copy.SHADOW_COPY_MIGRATION)
     if live or below_ms <= lag_ms():
         out.waiting = True
-        out.outcome["shadow.waiting"] = len(shadows)
+        out.outcome[WAITING] = len(shadows)
         return out
     held = {
         (str(r["org"]), str(r["namespace"])): r
@@ -311,9 +325,10 @@ async def fill_one(
 
 
 async def unmark(*, actor: str, ch: _CHClient | None = None) -> None:
-    """Mark every shadow's copy unfilled, its place dropped and its times kept: an
-    embedding rebuild's publication, whose copy holds no shadow's rows. Each shadow's
-    search scans its chunks until the next count fills it again."""
+    """Mark every shadow's copy unfilled, its place dropped, its times kept and the
+    store's clock stamped under `UNMARKED_AT`: an embedding rebuild's publication, whose
+    copy holds no shadow's rows. Each shadow's search scans its chunks until the next
+    count fills it again, by a walk begun after the stamp (`stale`)."""
     for row in await index_state.read_slots(DOCUMENT_INDEX, [SLOT], ch=ch):
         if _walked(row):
             await index_state.write_slot(
@@ -324,6 +339,7 @@ async def unmark(*, actor: str, ch: _CHClient | None = None) -> None:
                 "",
                 detail="{}",
                 keep=_TIMES,
+                stamp=(UNMARKED_AT,),
                 actor=actor,
                 ch=ch,
             )

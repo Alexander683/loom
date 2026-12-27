@@ -150,8 +150,9 @@ def own_vectors_sql(columns: str, pick: str) -> str:
     """`keyed_copy_sql` for a copy out of a derived shadow, whose copy may lack a chunk
     (`complete`) and whose chunks keep their vectors (`drops_vector`): a ClickHouse
     SELECT of `columns` over the chunk rows `pick` selects that hold a whole vector, one
-    row a key. `pick` is `keyed_copy_sql`'s, with the chunks' `embed_input_sha256` and
-    `embedding` as well, and every column is `k.<column>`."""
+    row a key. `pick` is `keyed_copy_sql`'s with the chunks' `embedding` as well, and any
+    other chunk column `columns` names, such as the copy's `embed_input_sha256`; every
+    column is `k.<column>`."""
     return (
         f"SELECT {columns} FROM ({pick}) AS k WHERE length(k.embedding) = k.embedding_dim "
         "LIMIT 1 BY k.source_uri, k.chunk_idx, k.doc_version"

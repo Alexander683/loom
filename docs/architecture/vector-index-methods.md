@@ -569,7 +569,11 @@ search reads a shadow through its copy where that row says `ready` for its model
 not stale, read with the beats first and kept `vi.STATE_CACHE_SECONDS`, and scans its
 chunks otherwise. An embedding rebuild's publication marks every shadow unfilled
 (`shadow_copy.unmark`), since the copy it publishes holds no shadow's rows
-([rolling upgrades](rolling-upgrades.md), rule 933).
+([rolling upgrades](rolling-upgrades.md), rule 933), and stamps its time on the row
+(`shadow_copy.UNMARKED_AT`), which every later write keeps. A walk that began before
+that stamp, such as one a pass under way goes on with, copied the rows behind its place
+into the copy the publication replaced: its row is stale, so no search reads it, and the
+next fill walks it again from the start.
 
 ## The upgrade
 

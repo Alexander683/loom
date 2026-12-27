@@ -12,7 +12,8 @@ sent before its start and the walk's place are recorded on the target's row, or 
 whose start is not; a pass that starts a statement past its deadline, or that starts a
 shadow's walk over instead of going on from its place; a row marked `ready` before the
 re-stamp; one shadow's failed fill costing the others theirs; a fill or re-stamp outside
-its query tag; a publication that leaves a shadow marked.
+its query tag; a publication that leaves a shadow marked, or a walk it overlapped that
+marks a copy a search reads; a lag a caller's statement bound shortens.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from server.core import instances, org_registry, ttl_cache, write_deadline
+from server.core import ch, instances, org_registry, ttl_cache, write_deadline
 from server.core.ch import current_query_tag
 from server.core.naming import shadow_of
 from server.core.vectors.index import copy_fill, methods
@@ -118,7 +119,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def write_slot(spec: Any, org: str, ns: str, slot: str, value: str, **kw: Any) -> None:
         """The store's layers: the kept times, the writer's detail, the stamps."""
         assert slot == methods.SHADOW_COPY_SLOT
-        assert kw["keep"] == (vi.STARTED_AT, vi.FILL_STARTED_AT, vi.READY_AT)
+        assert kw["keep"] == (
+            vi.STARTED_AT,
+            vi.FILL_STARTED_AT,
+            vi.READY_AT,
+            shadow_copy.UNMARKED_AT,
+        )
         held = w.rows.get((org, ns), {}).get("detail", {})
         stamp = kw.get("stamp", ())
         detail = {k: held[k] for k in kw["keep"] if held.get(k)}
@@ -159,7 +165,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(instances, "live_window_s", lambda: 30.0)
     monkeypatch.setattr(instances, "FLEET_CACHE_S", 30.0)
     monkeypatch.setattr(write_deadline, "DEADLINE_S", 30.0)
-    monkeypatch.setattr(shadow_copy, "write_limit_s", lambda: 10.0)
+    monkeypatch.setattr(shadow_copy, "unscoped_write_limit_s", lambda: 10.0)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(shadow_copy.copy_repo, "shadow_fill_upto", fill_upto)
@@ -220,6 +226,17 @@ def test_a_copy_is_stale_after_a_beat_less_than_the_lag_before_its_walk_began(
     assert shadow_copy.stale(row, 5 * _MS)  # a live process's beat
     del row["detail"][vi.STARTED_AT]
     assert shadow_copy.stale(row, 10**12)
+
+
+@pytest.mark.parametrize("value", [vi.READY, ""])
+def test_a_walk_begun_before_a_publication_is_stale_whatever_the_beats(value: str) -> None:
+    """A walk that began before a publication marked its row unfilled, or as it did, copied
+    the rows behind its place into the copy the publication replaced; one begun after it
+    copies into the copy a search reads."""
+    row = _row(value, age_s=600, began_s=100, wrote_s=400)
+    for unmarked_s, is_stale in [(99, False), (100, True), (300, True)]:
+        row["detail"][shadow_copy.UNMARKED_AT] = _stamp(unmarked_s)
+        assert shadow_copy.stale(row, 10**12) is is_stale, unmarked_s
 
 
 async def test_a_search_reads_a_shadow_through_its_copy_once_marked_for_its_model(
@@ -291,7 +308,7 @@ async def test_each_unmarked_shadow_is_filled_then_restamped_then_marked(world: 
     the row says `ready` once the re-stamp is done."""
     counted = {("o", DOCS), ("held", NOTES)}
     done = await _fill(world, counted, ["held"])
-    assert dict(done.outcome) == {"shadow.filled": 1}
+    assert dict(done.outcome) == {shadow_copy.FILLED: 1}
     assert not done.waiting and not done.pending
     assert world.events == _walked("docs", DOCS)
     assert world.tags == {"fill": {shadow_copy.FILL_TAG}, "restamp": {shadow_copy.RESTAMP_TAG}}
@@ -310,7 +327,7 @@ async def test_a_walk_with_no_statement_records_its_start_with_its_mark(
 
     monkeypatch.setattr(shadow_copy.copy_repo, "shadow_fill_upto", no_range)
     monkeypatch.setattr(shadow_copy.copy_repo, "restamp_shadow", nothing)
-    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {"shadow.filled": 1}
+    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {shadow_copy.FILLED: 1}
     assert world.events == [("row", "docs", vi.READY, None, (vi.READY_AT, vi.STARTED_AT))]
 
 
@@ -325,7 +342,7 @@ async def test_nothing_is_filled_while_a_writer_may_still_skip_a_shadows_copy(
     world.below_live = live
     world.beat(age_s)
     done = await _fill(world, {("o", DOCS)})
-    assert done.waiting and dict(done.outcome) == {"shadow.waiting": 1}
+    assert done.waiting and dict(done.outcome) == {shadow_copy.WAITING: 1}
     assert world.events == []
 
 
@@ -336,7 +353,7 @@ async def test_a_stale_shadow_is_walked_again_from_the_start(world: _World) -> N
     which no such beat makes stale."""
     world.ready("o", "docs", began_ago_s=600)
     world.beat(300)
-    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {"shadow.filled": 1}
+    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {shadow_copy.FILLED: 1}
     assert world.events == _walked("docs", DOCS)
 
     world.events.clear()
@@ -367,7 +384,7 @@ async def test_a_failed_refill_is_tried_again_at_the_next_pass(world: _World) ->
     world.beat(300)
     world.failing = {DOCS}
     done = await _fill(world, {("o", DOCS)})
-    assert dict(done.outcome) == {"shadow.failed": 1} and done.pending
+    assert dict(done.outcome) == {shadow_copy.FAILED: 1} and done.pending
     assert world.events == []
     values = index_state.SlotValues({("docs", methods.SHADOW_COPY_SLOT): vi.READY})
     assert await shadow_copy.filled("o", values, ["docs"], model=MODEL) == set()
@@ -375,7 +392,7 @@ async def test_a_failed_refill_is_tried_again_at_the_next_pass(world: _World) ->
     world.failing.clear()
     world.events.clear()
     world.now += 900
-    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {"shadow.filled": 1}
+    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {shadow_copy.FILLED: 1}
     assert world.events == _walked("docs", DOCS)
 
 
@@ -387,7 +404,7 @@ async def test_a_pass_stops_at_its_deadline_and_the_next_goes_on_from_the_place(
     pass goes on from that place, its walk's start kept."""
     world.spend_at = 2  # the walk's last statement passes it, before the re-stamp
     done = await _fill(world, {("o", DOCS), ("o", NOTES)})
-    assert dict(done.outcome) == {"shadow.pending": 2} and done.pending
+    assert dict(done.outcome) == {shadow_copy.PENDING: 2} and done.pending
     assert world.events == [
         _started("docs", shadow_copy.START, begins=True),
         ("fill", DOCS, shadow_copy.START),
@@ -403,7 +420,7 @@ async def test_a_pass_stops_at_its_deadline_and_the_next_goes_on_from_the_place(
     world.events.clear()
     world.now += 900
     done = await _fill(world, {("o", DOCS)})
-    assert dict(done.outcome) == {"shadow.filled": 1} and not done.pending
+    assert dict(done.outcome) == {shadow_copy.FILLED: 1} and not done.pending
     assert world.events == _walked("docs", DOCS, start=_UPTO[0])
     assert world.rows[("o", "docs")]["detail"][vi.STARTED_AT] == began
 
@@ -416,7 +433,7 @@ async def test_a_beat_during_an_unfinished_walk_starts_it_over(world: _World) ->
     world.events.clear()
     world.now += 900
     world.beat(800)  # after the walk began, and gone since
-    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {"shadow.filled": 1}
+    assert dict((await _fill(world, {("o", DOCS)})).outcome) == {shadow_copy.FILLED: 1}
     assert world.events == _walked("docs", DOCS)
 
 
@@ -432,7 +449,7 @@ async def test_a_stopped_pass_stops_the_fill(
 async def test_one_shadows_failed_fill_costs_no_other_its_fill(world: _World) -> None:
     world.failing = {DOCS}
     done = await _fill(world, {("o", DOCS), ("o", NOTES)})
-    assert dict(done.outcome) == {"shadow.failed": 1, "shadow.filled": 1} and done.pending
+    assert dict(done.outcome) == {shadow_copy.FAILED: 1, shadow_copy.FILLED: 1} and done.pending
     assert _marked("docs") not in world.events
     assert world.events[-1] == _marked("notes")
 
@@ -454,5 +471,67 @@ async def test_a_publication_unmarks_every_shadow_and_keeps_its_times(world: _Wo
     }
     world.rows[("o", "wiki")] = {"value": "", "detail": {}, "written": world.now}
     await shadow_copy.unmark(actor="process:embedding-rebuild")
-    assert world.events == [("row", "docs", "", None, ()), ("row", "notes", "", None, ())]
-    assert set(world.rows[("o", "docs")]["detail"]) == {vi.STARTED_AT, vi.READY_AT}
+    unmarked = (shadow_copy.UNMARKED_AT,)
+    assert world.events == [
+        ("row", "docs", "", None, unmarked),
+        ("row", "notes", "", None, unmarked),
+    ]
+    assert set(world.rows[("o", "docs")]["detail"]) == {
+        vi.STARTED_AT,
+        vi.READY_AT,
+        shadow_copy.UNMARKED_AT,
+    }
+
+
+async def test_a_walk_a_publication_overlapped_marks_no_copy_a_search_reads(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A publication between two statements of a pass empties the copy: the rows behind the
+    place of a walk under way, and of one that goes on from a place kept before, went into
+    the copy it replaced. Each walk still ends `ready`, which no search reads, and the next
+    pass walks both from the start, whose marks a search reads."""
+    world.rows[("o", "notes")] = {
+        "value": "",
+        "detail": {
+            "model": MODEL,
+            shadow_copy.CURSOR: list(_UPTO[0]),
+            vi.STARTED_AT: _stamp(world.now - 600),
+            vi.FILL_STARTED_AT: _stamp(world.now - 500),
+        },
+        "written": world.now - 500,
+    }
+    fill_shadow = shadow_copy.copy_repo.fill_shadow
+
+    async def published_after_the_first(*args: Any, **kw: Any) -> int:
+        copied = await fill_shadow(*args, **kw)
+        if world.statements == 1:
+            await shadow_copy.unmark(actor="process:embedding-rebuild")
+        return copied
+
+    monkeypatch.setattr(shadow_copy.copy_repo, "fill_shadow", published_after_the_first)
+    counted = {("o", DOCS), ("o", NOTES)}
+    assert dict((await _fill(world, counted)).outcome) == {shadow_copy.FILLED: 2}
+    assert {world.rows[("o", t)]["value"] for t in ("docs", "notes")} == {vi.READY}
+    values = index_state.SlotValues(
+        {(t, methods.SHADOW_COPY_SLOT): vi.READY for t in ("docs", "notes")}
+    )
+    assert await shadow_copy.filled("o", values, ["docs", "notes"], model=MODEL) == set()
+
+    world.events.clear()
+    world.now += 900
+    ttl_cache.clear_all()
+    assert dict((await _fill(world, counted)).outcome) == {shadow_copy.FILLED: 2}
+    assert world.events == [*_walked("docs", DOCS), *_walked("notes", NOTES)]
+    assert await shadow_copy.filled("o", values, ["docs", "notes"], model=MODEL) == {
+        "docs",
+        "notes",
+    }
+
+
+def test_the_lag_is_the_writers_whatever_bound_the_callers_scope_sets() -> None:
+    """The lag bounds another process's write, which runs under its own limit: a statement
+    bound the caller's scope sets, as a search's, does not shorten it."""
+    lag = shadow_copy.lag_ms()
+    with ch.statement_timeout(1):
+        assert ch.write_limit_s() == 1
+        assert shadow_copy.lag_ms() == lag

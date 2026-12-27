@@ -6,20 +6,21 @@ every namespace but a derived shadow from `loom.chunk_ivf`, and a readable shado
 vectors, which its copy may lack until a fill copies them, from its chunks beside the copy.
 Every statement this guard lists is such a read, an access mirror's read, a copy of a
 revision's vectors from the copy rows of the chunk rows it picks, into the copy or the
-index, or out of a derived shadow from those chunk rows, the clear pass's count of the vectors the chunks still hold, the upgrade's fill of
-the copy rows a namespace's chunks lack, which completes before migration 441 is applied,
-or the fill of those a derived shadow's chunks lack. The guard finds every string of the
-server, an f-string's text with each placeholder as `{}`, that names `FROM loom.chunks` and
-the `embedding` column, and every module-level string whose value, as its module renders
-it, names both: a statement composed of fragments, each of which names one. In a module
-that calls a keyed read (`source_candidates.chunks_at`, and `rows_at` over it), which adds
-`FROM loom.chunks` to the columns its caller passes, it also finds every string that
-measures a distance from `embedding` and names no table: a column of such a read. It fails
-on one whose module and function (or module-level name) `ALLOWED` does not list with its
-reason. A docstring is prose and is not read. The guard is a fast proxy over the text: it
-cannot see any other statement a function composes at call time from fragments that each
-name only one of the two, and a function that holds both a copy read and a shadow's read is
-listed for the shadow's.
+index, or out of a derived shadow from those chunk rows, the clear pass's count of the
+vectors the chunks still hold, the upgrade's fill of the copy rows a namespace's chunks
+lack, which completes before migration 441 is applied, or the fill of those a derived
+shadow's chunks lack. The guard finds every string of the server, an f-string's text with
+each placeholder as `{}`, that names `FROM loom.chunks` and the `embedding` column, and
+every module-level string whose value, as its module renders it, names both: a statement
+composed of fragments, each of which names one. In a module that calls a keyed read
+(`source_candidates.chunks_at`, and `rows_at` over it), which adds `FROM loom.chunks` to
+the columns its caller passes, it also finds every string that measures a distance from
+`embedding` and names no table: a column of such a read. It fails on one whose module and
+function (or module-level name) `ALLOWED` does not list with its reason. A docstring is
+prose and is not read. The guard is a fast proxy over the text: it cannot see any other
+statement a function composes at call time from fragments that each name only one of the
+two, and a function that holds both a copy read and a shadow's read is listed for the
+shadow's.
 """
 
 from __future__ import annotations

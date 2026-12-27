@@ -26651,7 +26651,9 @@ async def test_shadow_label_ranges(
     asked = {"namespace": s.c, "query": f"{nonce} review", "top_k": 10}
 
     async def answered(token: str) -> str:
-        return (await s.post(token, "knowledge.search", asked)).text
+        r = await s.post(token, "knowledge.search", asked)
+        assert r.status_code == 200, r.text[:400]
+        return r.text
 
     async def control() -> bool:
         return nonce in await answered(both)

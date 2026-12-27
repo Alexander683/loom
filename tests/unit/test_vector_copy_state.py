@@ -148,8 +148,8 @@ async def test_the_counted_shadows_are_filled_after_the_count(world: _World) -> 
     """The shadow pass takes the shadows of the count's read, and its outcomes join the
     count's; a count with no shadow fills nothing."""
     world.counts[("o", shadow_of("docs"))] = 4
-    world.fill = shadow_copy.Filled(Counter({"shadow.filled": 1}))
-    assert await copy_state.run_once(_after([])) == {"copy.counted": 2, "shadow.filled": 1}
+    world.fill = shadow_copy.Filled(Counter({shadow_copy.FILLED: 1}))
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 2, shadow_copy.FILLED: 1}
     assert world.filled == [[("o", shadow_of("docs"))]]
 
     copy_state.reset()
@@ -180,8 +180,8 @@ async def test_the_fill_leaves_the_upkeep_its_end_and_runs_at_least_its_least(
 @pytest.mark.parametrize(
     "fill",
     [
-        shadow_copy.Filled(Counter({"shadow.waiting": 1}), waiting=True),
-        shadow_copy.Filled(Counter({"shadow.pending": 1}), pending=True),
+        shadow_copy.Filled(Counter({shadow_copy.WAITING: 1}), waiting=True),
+        shadow_copy.Filled(Counter({shadow_copy.PENDING: 1}), pending=True),
         RuntimeError("down"),
     ],
 )
@@ -202,8 +202,8 @@ async def test_a_shadow_pass_that_waits_leaves_or_fails_brings_the_fill_back_soo
     now[0] += copy_state.COUNT_RETRY_SECONDS - 1
     assert await copy_state.run_once(_after([])) == {} and len(world.filled) == 1
     now[0] += 1
-    world.fill = shadow_copy.Filled(Counter({"shadow.filled": 1}))
-    assert await copy_state.run_once(_after([])) == {"shadow.filled": 1}
+    world.fill = shadow_copy.Filled(Counter({shadow_copy.FILLED: 1}))
+    assert await copy_state.run_once(_after([])) == {shadow_copy.FILLED: 1}
     assert world.reads == 1 and world.filled[1] == [("o", shadow_of("docs"))]
     now[0] += copy_state.COUNT_RETRY_SECONDS
     assert await copy_state.run_once(_after([])) == {} and len(world.filled) == 2
