@@ -17,6 +17,11 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.file_branches import copy_setting, returned_copies
+from loom.file_delegation import Evidence, delegated_error, error_operations
+from loom.file_limits import limit_checks
+from loom.file_links import Link
+from loom.file_ordering import OrderSite, order_operands, order_request
 from loom.file_scopes import LocalFunction, leading_error
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -254,15 +259,101 @@ def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
     return left, right
 
 
-def _can_use_single(query: str, paths: tuple[str, ...]) -> bool:
-    return bool(_locations(query, paths[:1])) and _source_query(query) is not None
+_LIMIT = re.compile(
+    r"(?:[Ww]hy|[Ww]here) (?:can|does|would) ([a-z][a-zA-Z]+) (?:still )?"
+    r"(?:hit|reach|exceed|trigger|throw) ([a-z ]+?) ((?:in|on|for|when|while) [a-z ]+)"
+    r"(?:[?.] (?:[Tt]race|[Ff]ollow) (?:what happens )?([a-z ,]+) (?:throws|fails))?[.?]?"
+)
 
 
-def can_use_sources(query: str, paths: tuple[str, ...]) -> bool:
+class _Limit(NamedTuple):
+    name: str
+    path: str
+    bound: tuple[bytes, ...]
+    argument: tuple[bytes, ...]
+    context: set[bytes]
+
+
+def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
+    """One named operation, a specific limit and a qualified choice of owner."""
+    if len(query) > 256 or not (match := _LIMIT.fullmatch(query)):
+        return None
+    name, limit, detail, trace = match.groups("")
+    rows = catalog._owners.get(name, ())
+    paths = {d.path for d in rows}
+    if (
+        not _SPELLED.search(name)
+        or len(paths) < 2
+        or len(paths) != len(rows)
+        or any(not p.endswith(".java") for p in paths)
+        or any(d.kind != "function" or d.tier != "treesitter" for d in rows)
+        or _SKIP.intersection(re.findall("[a-z]+", query.lower()))
+        or re.search(
+            r"\b(?:and|or|not|no|never|other|before|after|prior|later|earlier|both|either"
+            r"|override\w*|compare\w*|test\w*|doc\w*|except|instead|without)\b",
+            query,
+        )
+    ):
+        return None
+    bound = tuple(_terms(limit))
+    if len(set(bound)) < 2:
+        return None
+    context = {
+        t for w in _WORD.findall(detail + " " + trace) if _root(w) not in _COMMON for t in _terms(w)
+    }
+    words = tuple(_terms(trace or detail))
+    terms = set(words).difference(_terms(name)).difference(bound)
+    owners = {p: terms.intersection(_terms(p[:-5])) for p in paths}
+    path = max(paths, key=lambda p: len(owners[p]))
+    scope = owners[path]
+    stem = scope.intersection(_terms(path.rsplit("/", 1)[-1][:-5]))
+    if (
+        not any(a in scope and b in stem and a != b for a, b in pairwise(words))
+        or any(not scope > other for p, other in owners.items() if p != path)
+        or (not trace and set(words) != scope)
+    ):
+        return None
+    # A description of the bound can precede the item. All other qualifiers
+    # must match the same argument, in order, even when mentioned elsewhere.
+    argument = tuple(_terms(detail)) if trace else ()
+    if trace:
+        if (
+            len(argument) > 2
+            and argument[1] in bound
+            and re.match(r"\w+ (?:an? |the )?\w+ly ", detail)
+        ):
+            argument = argument[1:]
+        if len(argument) > 1 and argument[0] in bound:
+            argument = argument[1:]
+        if not argument:
+            return None
+    return _Limit(name, path, bound, argument, context)
+
+
+def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, ...]] | None:
+    if catalog._orders and len(query) <= 256 and (request := order_request(query, catalog._orders)):
+        return request if _question(query) else None
+    return None
+
+
+def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    return bool(_locations(query, paths[:1])) and (
+        _source_query(query) is not None
+        or _limit_request(catalog, query) is not None
+        or _ordering(query, catalog) is not None
+        or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
+    )
+
+
+def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    return _can_use_single(query, paths, catalog) or delegated_error(catalog, query) is not None
+
+
+def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     # A live pair can use source even when a single-file hint cannot.
     if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
         return True
-    return _can_use_single(query, paths)
+    return _can_use_local(query, paths, catalog)
 
 
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
@@ -371,6 +462,19 @@ _REFERENCE = re.compile(
 _CONTRAST = re.compile(r"\b(?:even +though|though|whereas|but|yet)\b", re.I)
 
 
+_LimitIndex = Mapping[tuple[str, str, tuple[bytes, ...]], frozenset[tuple[bytes, ...]]]
+
+
+def _limit_terms(catalog: FileCatalog, sources: Mapping[str, str]) -> _LimitIndex:
+    limits: dict[tuple[str, str, tuple[bytes, ...]], set[tuple[bytes, ...]]] = defaultdict(set)
+    for name, path, bound, argument in limit_checks(catalog, sources):
+        args = limits[name, path, tuple(_terms(bound))]
+        if tokens := tuple(_terms(argument.rsplit(".", 1)[-1])):
+            args.add(tokens)
+            args.add(tokens[-1:])
+    return MappingProxyType({k: frozenset(v) for k, v in limits.items()})
+
+
 def source_catalog(
     catalog: FileCatalog, sources: Mapping[str, str], expected_commit: str
 ) -> SourceCatalog | None:
@@ -394,13 +498,27 @@ def source_catalog(
     frequency: Counter[bytes] = Counter()
     # Reuse hashes across files in this checkout. Never retain source words in the catalog.
     memo: dict[str, _Spelling] = {}
+    # Reuse the exact strings checked by _document. A reader may supply a lazy mapping.
+    verified: dict[str, str] = {}
+    python_only = all(p.endswith(".py") for p in paths)
     pending = _guard_candidates(catalog)
     errors: dict[str, tuple[str, frozenset[bytes]]] = {}
+    sites: dict[str, list[OrderSite]] = defaultdict(list)
+    for site in catalog._orders:
+        sites[site.path].append(site)
+    orders: dict[OrderSite, frozenset[bytes]] = {}
+    scripts: dict[str, str] = {}
     for module in catalog._modules:
         source = sources[module.path]
         doc = _document(module, source, names[module.path], _TOTAL_TERMS - total, memo)
         if doc is None:
             return None
+        if module.path in sites:
+            for site, operands in order_operands(source, sites[module.path]):
+                orders[site] = frozenset(_terms(operands))
+        verified[module.path] = source
+        if catalog._links and module.path.endswith(".go"):
+            scripts[module.path] = source
         if module.path in pending:
             lines = source.split("\n")
             for name, item in pending[module.path]:
@@ -424,6 +542,10 @@ def source_catalog(
         max(1, total / count),
         owners,
         MappingProxyType(errors),
+        MappingProxyType(orders),
+        MappingProxyType(returned_copies(verified if python_only else {}, names)),
+        MappingProxyType(error_operations(catalog, scripts, _digest)),
+        _limit_terms(catalog, verified),
     )
 
 
@@ -581,7 +703,7 @@ class DeferredSources:
         if not query or len(query) > 256:
             return ()
         paths = self._catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or not _can_use_single(query, self._paths):
+        if paths or not _can_use_local(query, self._paths, self._catalog):
             return paths
         local = self._load().result().unwrap()
         return local.shortlist(query, expected_commit=expected_commit) if local else ()
@@ -612,6 +734,31 @@ class SourceCatalog:
     _owners: Mapping[tuple[bytes, ...], frozenset[str]] = field(repr=False)
 
     _errors: Mapping[str, tuple[str, frozenset[bytes]]] = field(repr=False)
+    _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
+
+    _copies: Mapping[bytes, str] = field(repr=False)
+    _delegated: Mapping[Link, Evidence] = field(repr=False)
+    _limits: _LimitIndex = field(repr=False)
+
+    def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
+        name, path, bound, argument, context = request
+        args = self._limits.get((name, path, bound))
+        if args is None or (argument and argument not in args):
+            return ()
+        best, *others = self._ranked(query)
+        if (
+            best.doc.path != path
+            or best.lead != _LEAD
+            or not context.issubset(best.doc.positions)
+            or any(
+                best.passage <= _LEAD * m.passage
+                or best.document <= _LEAD * m.document
+                or best.score <= _LEAD * m.score
+                for m in others
+            )
+        ):
+            return ()
+        return _locations(query, (path,))
 
     def _match(
         self,
@@ -839,15 +986,18 @@ class SourceCatalog:
         request = _pair_request(self.catalog, query, org, namespace, preview)
         return self._confirm_pair(query, request) if request else ()
 
-    def _confirm_pair(self, query: str, request: _Pair) -> tuple[str, ...]:
-        paths, stages, anchors = request
+    def _ranked(self, query: str) -> list[_Match]:
         words = tuple(_terms(query))
         terms = sorted(set(words))
         adjacent = {(a, b) for a, b in pairwise(words) if a != b}
-        ranked = sorted(
+        return sorted(
             (self._match(doc, terms, adjacent, b"", 0) for doc in self._documents),
             key=lambda m: -m.score,
         )
+
+    def _confirm_pair(self, query: str, request: _Pair) -> tuple[str, ...]:
+        paths, stages, anchors = request
+        ranked = self._ranked(query)
         if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):
             return ()
         pair = ranked[0].doc, ranked[1].doc
@@ -862,16 +1012,32 @@ class SourceCatalog:
         return paths
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Use the original catalog first, then require agreement on one source path."""
+        """Check the original catalog, then a witnessed delegation or one source path."""
         if type(query) is not str or expected_commit != self.catalog.commit:
             return ()
         query = query.strip()
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
-        request = _source_query(query)
-        if request is None:
-            return ()
+        if self._limits and (limit := _limit_request(self.catalog, query)):
+            return self._checked_limit(query, limit)
+        if self._delegated and (handoff := delegated_error(self.catalog, query)):
+            return handoff.paths(self._delegated, _digest)
+        if self._copies and (key := copy_setting(query)) is not None:
+            chosen = self._copies.get(key)
+            return _locations(query, (chosen,)) if chosen else ()
+        if request := _source_query(query):
+            if paths := self._single(query, request):
+                return paths
+        if order := _ordering(query, self.catalog):
+            site, operands = order
+            if site in self._orders and all(
+                self._orders[site].intersection(_terms(operand)) for operand in operands
+            ):
+                return _locations(query, (site.path,))
+        return ()
+
+    def _single(self, query: str, request: _SourceQuery) -> tuple[str, ...]:
         parts, modifiers, terms, anchor, prose = request
         literal = _digest("@" + anchor) if anchor else b""
         span = max(1, len(tuple(_terms(anchor)))) if anchor else 0
