@@ -370,3 +370,39 @@ def test_unrelated_logging_does_not_change_a_comparison():
     ):
         assert source != _RIGHT
         _active(_CHECK, ("view.go", "support.go"), source=source)
+
+
+def test_the_width_comparison_can_follow_a_modified_input():
+    caller = _LEFT.replace("if err :=", 'text = append(text, "extra"); if err :=')
+    _active(_CHECK, ("view.go", "support.go"), source=_RIGHT, caller=caller)
+
+
+@pytest.mark.parametrize(
+    "style",
+    (
+        "var text = c.title",
+        "text := append([]string(nil), c.title...)",
+        "text := c.title",
+        "text := copyOf(c.title)",
+    ),
+)
+def test_a_new_local_cannot_represent_both_sides_of_the_comparison(style):
+    caller = _LEFT.replace("SaveText(text []string)", "SaveText()").replace(
+        "if err :=", style + "; if err :="
+    )
+    _active(_ACTIVE, caller=caller)
+
+
+def test_an_enclosing_initializer_can_shadow_the_new_value():
+    caller = _LEFT.replace("if err :=", "if text := c.title; text != nil { if err :=").replace(
+        "c.captions = text", "c.captions = text }"
+    )
+    _active(_ACTIVE, caller=caller)
+
+
+@pytest.mark.parametrize(
+    "negative",
+    ("not_duplicate_name", "noDuplicateName", "NOT_DUPLICATE_NAME", "non-duplicate name"),
+)
+def test_spelling_cannot_hide_a_negation(negative):
+    _active(_ACTIVE, source=_COMPARE.replace("duplicate variable", negative))

@@ -190,8 +190,11 @@ class Operation(NamedTuple):
     action: frozenset[bytes]
     fields: frozenset[bytes]
     copies: tuple[frozenset[bytes], ...]
+    independent: bool
 
     def supports(self, req: _Request, terms: _Terms) -> bool:
+        if req.active and not self.independent:
+            return False
         if self.stored != req.stored or self.action != frozenset(terms(req.effect)):
             return False
         item = set(terms(req.item))
@@ -268,39 +271,78 @@ def _stored(fn: Node, helper: str, decls: dict[str, _Decl]) -> Iterator[tuple[st
 
 
 def _separate(fn: Node, check: Node, new: str, old: str) -> bool:
-    """The first argument must reach the call independently of the stored field."""
+    """An ordered comparison needs two distinct inputs at the call."""
     receiver = old.partition(".")[0]
     if new == receiver:
         return False
-    # Only inspect preceding statements in enclosing blocks. A write in the
-    # other arm of the same if cannot reach this comparison.
+    declared = {
+        _text(name)
+        for param in _items(fn.child_by_field_name("parameters"))
+        for name in param.children_by_field_name("name")
+    }
+    # A new value can be a parameter or the result of a single independent call.
+    for step in _body(fn):
+        if step.start_byte > check.start_byte:
+            break
+        if _rebound(step, receiver):
+            return False
+        if not _rebound(step, new):
+            continue
+        values = _items(step.child_by_field_name("right"))
+        if (
+            new in declared
+            or step.type != "short_var_declaration"
+            or step.end_byte >= check.start_byte
+            or new not in {_text(lhs) for lhs in _items(step.child_by_field_name("left"))}
+            or len(values) != 1
+            or values[0].type != "call_expression"
+            or any(
+                _text(n) == receiver
+                and (
+                    not n.parent
+                    or n.parent.type != "selector_expression"
+                    or old == _text(n.parent)
+                    or old.startswith(_text(n.parent) + ".")
+                )
+                for n in _nodes(values[0], "identifier")
+            )
+        ):
+            return False
+        declared.add(new)
+    return new in declared and not _overwritten(fn, check, new, old)
+
+
+def _overwritten(fn: Node, check: Node, new: str, old: str) -> bool:
+    # A write in the other arm of the same if cannot reach this comparison.
     node = check
     while (scope := node.parent) and scope != fn:
         if scope.type == "statement_list":
             for before in _items(scope):
                 if before == node:
                     break
-                for write in _nodes(before, "assignment_statement", "short_var_declaration"):
-                    for lhs in _items(write.child_by_field_name("left")):
-                        dest = _text(lhs)
-                        if old == dest or old.startswith(dest + "."):
-                            return False
-                        if dest != new and not dest.startswith(new + "."):
-                            continue
-                        # A freshly computed value can be checked before storage.
-                        values = _items(write.child_by_field_name("right"))
-                        if (
-                            write != before
-                            or write.type != "short_var_declaration"
-                            or len(values) != 1
-                            or values[0].type != "call_expression"
-                        ):
-                            return False
+                if _writes_input(before, new, old):
+                    return True
+        elif scope.type == "if_statement" and (init := scope.child_by_field_name("initializer")):
+            if _writes_input(init, new, old):
+                return True
         node = scope
-    return True
+    return False
 
 
-def _checked(fn: Node, helper: str) -> Iterator[tuple[str, str]]:
+def _writes_input(step: Node, new: str, old: str) -> bool:
+    for write in _nodes(step, "assignment_statement"):
+        for lhs in _items(write.child_by_field_name("left")):
+            dest = _text(lhs)
+            if (
+                old == dest
+                or old.startswith(dest + ".")
+                or dest.startswith((old + ".", old + "[", new + ".", new + "["))
+            ):
+                return True
+    return False
+
+
+def _checked(fn: Node, helper: str) -> Iterator[tuple[str, str, bool]]:
     """Look just past the error check or its enclosing presence check."""
     recv, _ = _receiver(fn)
     if (
@@ -338,14 +380,13 @@ def _checked(fn: Node, helper: str) -> Iterator[tuple[str, str]]:
             following = guard.next_named_sibling
         if not following or following.type not in ("assignment_statement", "if_statement"):
             continue
-        if _rebound(following, match[2], recv) or not _separate(
-            fn, branch, match[2], recv + "." + match[3]
-        ):
+        if _rebound(following, match[2], recv):
             continue
+        independent = _separate(fn, branch, match[2], recv + "." + match[3])
         for write in _nodes(following, "assignment_statement"):
             field = _child(write, "left")
             if field.startswith(recv + ".") and _child(write, "right") == match[2]:
-                yield field.rsplit(".", 1)[-1], match[3]
+                yield field.rsplit(".", 1)[-1], match[3], independent
 
 
 def _diagnostic(fn: Node, check: Node, terms: _Terms) -> str:
@@ -389,7 +430,9 @@ def _diagnostic(fn: Node, check: Node, terms: _Terms) -> str:
         if (
             _child(condition, "operator") != "=="
             or _child(condition, "left") not in inputs
-            or re.search(r"\b(?:not|never|no|non|without)\b", message, re.I)
+            or not {"not", "never", "no", "non", "without"}.isdisjoint(
+                _spelling(message, all_words=True)
+            )
         ):
             return ""
         # An equality check on two elements can report a duplicate name.
@@ -474,10 +517,10 @@ def operation_sites(catalog: FileCatalog, load: GoLoader, terms: _Terms) -> tupl
         if not targets:
             continue
         for stored, entries in (
-            (True, _stored(caller.node, link.target.name, decls)),
+            (True, ((a, b, False) for a, b in _stored(caller.node, link.target.name, decls))),
             (False, _checked(caller.node, link.target.name)),
         ):
-            for name, context in entries:
+            for name, context, independent in entries:
                 inputs = frozenset(terms(context))
                 if inputs:
                     result.append(
@@ -489,6 +532,7 @@ def operation_sites(catalog: FileCatalog, load: GoLoader, terms: _Terms) -> tupl
                             frozenset(terms(action)),
                             targets,
                             tuple(_field_terms(f, terms) for f in fields.split()) if stored else (),
+                            independent,
                         )
                     )
     return tuple(result)
