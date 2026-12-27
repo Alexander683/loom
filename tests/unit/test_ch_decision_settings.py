@@ -96,6 +96,7 @@ from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index import vector_centroids
 from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import (
     label_reach,
@@ -215,7 +216,6 @@ from server.knowledge.store import (
     source_retirements,
     speaker_matches,
     transcribed_audio,
-    vector_centroids,
     vector_copy,
     vector_recentre,
 )
@@ -2626,6 +2626,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A namespace's person grouping decides whether a facet count is refused.
     "person grouping": lambda c: namespaces_repo.person_grouping(
+        "acme",
+        ["team"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A collection's per-item limits decide whether a clamped read serves its content.
+    "per-item limits": lambda c: namespaces_repo.per_item_limits(
         "acme",
         ["team"],
         ch=c,  # type: ignore[arg-type]
