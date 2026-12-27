@@ -665,7 +665,7 @@ server/memory/app/declassify_places.py::_memory::1                              
 server/memory/app/digest_chain.py::link_digest::1                                      write
 server/memory/app/disclosure.py::may_disclose::1                                       fail_closed  # the disclosure rights on the items (their collections, the declassify role, their lists): unread, none is held, so a preview or confirm is refused and a row offers no Publish
 server/memory/app/disclosure.py::prime_row_facts::1                                    cache_fallback  # a page's disclosure facts read at once: unread, each row's own read decides
-server/memory/app/disclosure.py::row_facts::1                                          fail_closed  # a row's disclosure facts (its item set, the target's writer check, the rights): unread, the row offers neither Publish nor Share
+server/memory/app/disclosure.py::row_facts::1                                          fail_closed  # a row's item set or the target's writer check: unread, the row offers neither Publish nor Share
 server/memory/app/drops.py::_count::1                                                  telemetry
 server/memory/app/drops.py::_flush_and_rearm::1                                        telemetry
 server/memory/app/drops.py::flush_drops::1                                             telemetry
