@@ -7,10 +7,10 @@ server sends (its fetch multiplier, raised to rescore at least
 `vector_search_quantized_min_shortlist` rows), with the LIMIT the read binds by default.
 By default the query vectors are cached query embeddings of the namespace's own org
 (`loom.embedding_cache`): a stored row as the query would find itself through the codes.
-The two reads that serve with a stored row's own vector as the query, its row left out,
-are probed with sampled stored rows and the same exclusion. A read passes when each of
-at least PROBES counting probes keeps MIN_RECALL of the exact top hits and their mean is
-at least MEAN_RECALL.
+The reads whose query is a memory's own vector, a write's or a stored row's, its key left
+out, are probed with sampled stored rows and the same exclusion. A read passes when each
+of at least PROBES counting probes keeps MIN_RECALL of the exact top hits and their mean
+is at least MEAN_RECALL.
 
     uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
     …  --cache-model <label> --org <org> --namespace <ns>     # one namespace
@@ -79,10 +79,12 @@ EXACT_SETTINGS: dict[str, Any] = {"vector_search_use_quantized_codes": 0}
 # rows label's chunk table (`code_vector_table`), or a field of a record parameter, one
 # site per record of its class the module holds at module level (`module record`). A
 # private function's table parameter is followed to each caller in its module, the site
-# named by the caller. The census reads a record's table from the module's own records,
-# so it fails when a server file builds one anywhere else: by calling its class, or by
-# `_replace` on a record's name or on a name annotated with its class. It does not see a
-# record copied through a name of no stated type.
+# named by the caller, and the census fails when another server file names the function.
+# It reads a record's table from the module's own records, so it fails when a server file
+# builds one anywhere else: by calling its class, or by `_replace` on a record's name, on
+# a name annotated with its class, or on a field annotated with it of a class the file
+# names (`kind.copy`). It does not see a record copied through a name of no stated type,
+# or through such a field where the file does not name the field's class.
 Resolution = Literal["literal", "module constant", "code_vector_table", "module record"]
 
 
@@ -112,8 +114,10 @@ def meets_bar(recalls: list[float]) -> bool:
 
 @dataclass(frozen=True, kw_only=True)
 class Site:
-    """A call of `vector_search_settings(` under server/: its file, its enclosing
-    function, and the table and column it names."""
+    """A call of `vector_search_settings(` under server/: its file, the function that
+    makes it, and the table and column it names. Where a private function takes the
+    table as a parameter, a site is each of its callers and what that caller passes, one
+    site per record of a record's field."""
 
     name: str
     file: str
@@ -128,9 +132,11 @@ class Read(Site):
     """A codes-first read: `read_filter` is the site's live-row predicates with only
     {org}, {ns}, {model} and {dim} bound, so a read set is every row the read could
     reach in a namespace. `filter_from` names (`path:function`) the helpers the site
-    takes predicates from. A read that serves with a stored row's vector as its query
-    names the site's predicate that leaves that row out in `self_excluded`. `model` is
-    the label the read is probed under, the rows label when empty. `served_in` is a term
+    takes predicates from. A read whose query is a memory's own vector names the
+    predicate that leaves that memory out in `self_excluded`: the site's, or, where its
+    caller drops the memory's key from the rows the statement returns, the probe's, and
+    `self_dropped_by` names that caller (`path:function`). `model` is the label the read
+    is probed under, the rows label when empty. `served_in` is a term
     over the namespace column that a read set's namespace meets: the read serves only
     those namespaces, every other one's rows holding no vector it ranks."""
 
@@ -141,6 +147,7 @@ class Read(Site):
     alias: str = ""
     filter_from: tuple[str, ...] = ()
     self_excluded: str = ""
+    self_dropped_by: str = ""
     model: str = ""
     served_in: str = ""
 
@@ -185,6 +192,10 @@ _MEMORY = "vector_codes_first_multiplier_memory"
 _DOCUMENTS = "vector_codes_first_multiplier_documents"
 _CONVERSATIONS = "vector_codes_first_multiplier_conversations"
 _CODE = "vector_codes_first_multiplier_code"
+# The shortlist multiplier of a memory copy's read, which reads only for a scope whose
+# method is `ivf` (`memory_vector_leg._probes`): this one, or the higher one the `ivf`
+# build's recall check settled on for the scope, so the probe reads at the least sent.
+_IVF = "vector_ivf_codes_multiplier"
 
 CODED_READS: tuple[Read, ...] = (
     Read(
@@ -353,11 +364,9 @@ CODED_READS: tuple[Read, ...] = (
         resolved="module record",
         final=False,
         # a standard search's fact statement of 120 rows asks the ceiling's candidates,
-        # over both legs of every scope of a namespace whose memory method is `ivf`;
-        # through clusters the same statement runs at the multiplier the `ivf` build
-        # checked on the namespace's own vectors
+        # over both legs of every scope of a namespace whose memory method is `ivf`
         limit=1000,
-        multiplier=_MEMORY,
+        multiplier=_IVF,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String}"
             " AND embedding_model = {model:String} AND set_id = 0"
@@ -372,15 +381,20 @@ CODED_READS: tuple[Read, ...] = (
         table="loom.memory_ivf",
         resolved="module constant",
         final=False,
-        # a memory.set conflict read of 50 candidates asks the clusters for twice as many
-        # value rows (`memory_vector_leg._peer_count`), over a namespace whose memory
-        # method is `ivf`, at the multiplier the `ivf` build checked
+        # a memory.set conflict read of memory_conflict_candidates_max candidates asks
+        # the clusters of the `private` scope of a namespace whose memory method is `ivf`
+        # for twice as many value rows (`memory_vector_leg._peer_count`, `served_reads`)
         limit=100,
-        multiplier=_MEMORY,
+        multiplier=_IVF,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String}"
-            " AND embedding_model = {model:String} AND set_id = 0 AND leg = 'value'"
+            " AND embedding_model = {model:String} AND scope = 'private' AND set_id = 0"
+            " AND leg = 'value'"
         ),
+        # the write's own vector is the query; its caller drops the write's key from the
+        # rows the read returns
+        self_excluded="memory_key != {self_key:String}",
+        self_dropped_by="server/memory/app/retrieval/memory_vector_leg.py:_peer_page",
     ),
     Read(
         name="memory_chunk_copy",
@@ -391,7 +405,7 @@ CODED_READS: tuple[Read, ...] = (
         final=False,
         # the chunk leg's stage 1 of 30 rows asks a graph's or the copy's 240 candidates
         limit=240,
-        multiplier=_MEMORY,
+        multiplier=_IVF,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String}"
             " AND embedding_model = {model:String} AND set_id = 0"
@@ -805,14 +819,22 @@ class Probe:
         reads["knowledge_copy"] = [
             self.knowledge_limit(reads["knowledge_copy"][0], spare=CANDIDATE_SPARE_KEYS)
         ]
+        candidates = int(settings.memory_conflict_candidates_max)
         reads["memory_set_peer_scan"] = [
-            dataclasses.replace(
-                reads["memory_set_peer_scan"][0],
-                limit=int(settings.memory_conflict_candidates_max),
-            )
+            dataclasses.replace(reads["memory_set_peer_scan"][0], limit=candidates)
         ]
+        reads["memory_copy_conflict"] = self.copy_conflict(reads["memory_copy_conflict"][0])
         reads["code_chunks"] += self.alias_reads(reads["code_chunks"][0])
         return [r for name, rs in reads.items() if self.args.read in ("", name) for r in rs]
+
+    def copy_conflict(self, read: Read) -> list[Read]:
+        """The conflict read of a memory copy's clusters at the rows a write's conflict
+        check of memory_conflict_candidates_max candidates asks for, or none: past half
+        `vector_index_candidate_ceiling` the check scans and sends no index read."""
+        from server.memory.app.retrieval.memory_vector_leg import _peer_count
+
+        rows = _peer_count(int(settings.memory_conflict_candidates_max), clustered=True)
+        return [] if rows is None else [dataclasses.replace(read, limit=rows)]
 
     def alias_reads(self, code_chunks: Read) -> list[Read]:
         """code_chunks under each served alias label, at the LIMIT that label's served

@@ -10,7 +10,7 @@ import functools
 import importlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -755,7 +755,9 @@ def test_a_codec_of_another_width_exits_2(capsys: Any) -> None:
 # -- stored-row probes, the cache sample and errors ----------------------------------
 
 
-@pytest.mark.parametrize("name", ["memory_set_peer_scan", "conflict_resolver_nearest"])
+@pytest.mark.parametrize(
+    "name", ["memory_set_peer_scan", "conflict_resolver_nearest", "memory_copy_conflict"]
+)
 def test_a_read_that_serves_a_stored_rows_vector_is_probed_with_stored_rows(
     name: str, capsys: Any
 ) -> None:
@@ -763,7 +765,7 @@ def test_a_read_that_serves_a_stored_rows_vector_is_probed_with_stored_rows(
     serves it: no cached vector is read, and a peer at distance 0 counts."""
     read = _entry(name)
     ch = FakeCH()
-    counting(ch)
+    counting(ch, read.table)
     ch.exact = lambda params: [0.0] + [0.1 + i / 1000 for i in range(31)]
     rc, out = run(ch, "--read", name, capsys=capsys)
     assert rc == 0 and lines(out)[name]["probes"] == vcr.PROBES
@@ -885,6 +887,28 @@ def test_the_knowledge_limits_follow_a_default_reranker(
     assert ch.probes(1) and all(sql.endswith(f"LIMIT {limit}") for sql, _, _ in ch.probes(1))
 
 
+@pytest.mark.parametrize(("candidates", "rows"), [(200, 400), (600, None)])
+def test_the_copy_conflict_read_follows_the_conflict_candidates(
+    capsys: Any, monkeypatch: pytest.MonkeyPatch, candidates: int, rows: int | None
+) -> None:
+    """A write's conflict check of `memory_conflict_candidates_max` candidates asks an
+    `ivf` scope's clusters for twice as many value rows; past half
+    `vector_index_candidate_ceiling` it scans and sends no clustered read, so none is
+    probed."""
+    monkeypatch.setattr(
+        runtime_overrides, "load", _snapshot({"memory_conflict_candidates_max": candidates})
+    )
+    ch = FakeCH()
+    counting(ch, "loom.memory_ivf")
+    rc, out = run(ch, "--read", "memory_copy_conflict", capsys=capsys)
+    if rows is None:
+        assert "memory_copy_conflict" not in lines(out) and not ch.probes(1)
+        assert rc == 2 and out.splitlines()[-1] == "verdict NO READ SET"
+    else:
+        assert rc == 0 and lines(out)["memory_copy_conflict"]["limit"] == rows
+        assert ch.probes(1) and all(sql.endswith(f"LIMIT {rows}") for sql, _, _ in ch.probes(1))
+
+
 # -- the ceiling ---------------------------------------------------------------------
 
 
@@ -935,6 +959,8 @@ def test_the_ceiling_prints_only_after_a_pass(
 
 # -- the census ----------------------------------------------------------------------
 
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+
 
 def _canonical(text: str) -> str:
     """Text with its whitespace and braces gone: a bound `{org:String}` and an f-string's
@@ -942,23 +968,61 @@ def _canonical(text: str) -> str:
     return re.sub(r"[\s{}]", "", text)
 
 
-def _own_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+def _own_nodes(fn: _Function) -> list[ast.AST]:
     """The nodes of `fn`, those of a function nested in it left out: a call there is not
     `fn`'s own."""
     nested = {
         id(n)
         for inner in ast.walk(fn)
-        if inner is not fn and isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef)
+        if inner is not fn and isinstance(inner, _Function)
         for n in ast.walk(inner)
     }
     return [n for n in ast.walk(fn) if id(n) not in nested]
 
 
-_Function = ast.FunctionDef | ast.AsyncFunctionDef
+def _dotted(rel: str) -> str:
+    return rel.removesuffix(".py").replace("/", ".")
 
 
-def _module_of(rel: str) -> Any:
-    return importlib.import_module(rel.removesuffix(".py").replace("/", "."))
+def _server_files(pattern: re.Pattern[str]) -> Iterator[tuple[str, ast.Module]]:
+    """Each file under server/ whose text `pattern` matches, parsed."""
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        text = path.read_text()
+        if pattern.search(text):
+            yield path.relative_to(ROOT).as_posix(), ast.parse(text)
+
+
+def _names_one_of(
+    rel: str, tree: ast.Module, module: str, wanted: set[str]
+) -> Callable[[ast.AST], bool]:
+    """The check of whether an expression of `rel` names one of `wanted`, names `module`
+    defines: by its own name in `module` itself, by the name `rel` imports it as, or as an
+    attribute of a name `rel` binds the module to (a dotted path for a bare `import`)."""
+    parent, _, leaf = module.rpartition(".")
+    local = set(wanted) if rel == f"{module.replace('.', '/')}.py" else set()
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == module:
+            local |= {a.asname or a.name for a in node.names if a.name in wanted}
+        elif isinstance(node, ast.ImportFrom) and node.module == parent:
+            modules |= {a.asname or a.name for a in node.names if a.name == leaf}
+        elif isinstance(node, ast.Import):
+            modules |= {a.asname or a.name for a in node.names if a.name == module}
+
+    def names(expr: ast.AST) -> bool:
+        if isinstance(expr, ast.Name):
+            return expr.id in local
+        return (
+            isinstance(expr, ast.Attribute)
+            and expr.attr in wanted
+            and ast.unparse(expr.value) in modules
+        )
+
+    return names
+
+
+def _annotated_with(annotation: ast.expr | None, names_class: Callable[[ast.AST], bool]) -> bool:
+    return annotation is not None and any(names_class(n) for n in ast.walk(annotation))
 
 
 def _record_tables(rel: str, fn: _Function, table: ast.Attribute) -> list[str]:
@@ -972,7 +1036,7 @@ def _record_tables(rel: str, fn: _Function, table: ast.Attribute) -> list[str]:
     annotated = {a.arg: a.annotation for a in args}
     record = annotated.get(table.value.id)
     assert isinstance(record, ast.Name), f"{rel}:{fn.name}: {table.value.id} names no record"
-    module = _module_of(rel)
+    module = importlib.import_module(_dotted(rel))
     of_class = getattr(module, record.id)
     held = {k: v for k, v in vars(module).items() if isinstance(v, of_class)}
     assert held, f"{rel} holds no {record.id} at module level"
@@ -981,87 +1045,127 @@ def _record_tables(rel: str, fn: _Function, table: ast.Attribute) -> list[str]:
     return sorted({str(getattr(v, table.attr)) for v in held.values()})
 
 
+def _record_fields(rel: str, tree: ast.Module, module: str, of_class: str) -> dict[str, set[str]]:
+    """The fields annotated with `of_class` of each class `rel` defines that has one
+    (`Kind.copy: copy_repo.Copy`), by class."""
+    names_class = _names_one_of(rel, tree, module, {of_class})
+    found = {
+        c.name: {
+            n.target.id
+            for n in c.body
+            if isinstance(n, ast.AnnAssign)
+            and isinstance(n.target, ast.Name)
+            and _annotated_with(n.annotation, names_class)
+        }
+        for c in ast.walk(tree)
+        if isinstance(c, ast.ClassDef)
+    }
+    return {name: fields for name, fields in found.items() if fields}
+
+
 def _builds_in(
-    rel: str, tree: ast.Module, module: str, of_class: str, records: set[str]
+    rel: str,
+    tree: ast.Module,
+    module: str,
+    of_class: str,
+    records: set[str],
+    fields: Collection[str] = (),
 ) -> list[str]:
     """`rel:line` of each call in `tree` that builds a record of `of_class`, the class
     `module` defines, other than the value of a module-level assignment in `module`
     itself, which the module then holds: a call of the class or of its `_make`, or a
-    `_replace` or `dataclasses.replace` of one of `module`'s `records` or of a name
-    annotated with the class. A record copied through a name of no stated type is not
-    seen."""
-    parent, _, leaf = module.rpartition(".")
-    own = rel == module.replace(".", "/") + ".py"
-    classes, held, modules = ({of_class}, set(records), set()) if own else (set(), set(), set())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == module:
-            classes |= {a.asname or a.name for a in node.names if a.name == of_class}
-            held |= {a.asname or a.name for a in node.names if a.name in records}
-        elif isinstance(node, ast.ImportFrom) and node.module == parent:
-            modules |= {a.asname or a.name for a in node.names if a.name == leaf}
-        elif isinstance(node, ast.Import):
-            modules |= {a.asname or a.name for a in node.names if a.name == module}
-
-    def names(expr: ast.expr, local: set[str], attrs: set[str]) -> bool:
-        if isinstance(expr, ast.Name):
-            return expr.id in local
-        return (
-            isinstance(expr, ast.Attribute)
-            and expr.attr in attrs
-            and ast.unparse(expr.value) in modules
-        )
-
-    typed = {
-        a.arg
+    `_replace` or `dataclasses.replace` of one of `module`'s `records`, of a name
+    annotated with the class, or of an attribute named one of `fields`, those a class
+    `rel` names holds a record in. A record copied through a name of no stated type, or
+    through a field of a class `rel` does not name, is not seen."""
+    names_class = _names_one_of(rel, tree, module, {of_class})
+    names_record = _names_one_of(rel, tree, module, records)
+    params = [
+        a
         for fn in ast.walk(tree)
         if isinstance(fn, _Function)
         for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
-        if a.annotation is not None
-        and any(
-            names(n, classes, {of_class}) for n in ast.walk(a.annotation) if isinstance(n, ast.expr)
-        )
-    } | {
+    ]
+    assigned = [n for n in ast.walk(tree) if isinstance(n, ast.AnnAssign)]
+    typed = {a.arg for a in params if _annotated_with(a.annotation, names_class)} | {
         n.target.id
-        for n in ast.walk(tree)
-        if isinstance(n, ast.AnnAssign)
-        and isinstance(n.target, ast.Name)
-        and any(
-            names(x, classes, {of_class}) for x in ast.walk(n.annotation) if isinstance(x, ast.expr)
-        )
+        for n in assigned
+        if isinstance(n.target, ast.Name) and _annotated_with(n.annotation, names_class)
     }
 
     def a_record(expr: ast.expr) -> bool:
-        return names(expr, held, records) or (isinstance(expr, ast.Name) and expr.id in typed)
+        if isinstance(expr, ast.Name) and expr.id in typed:
+            return True
+        return names_record(expr) or (isinstance(expr, ast.Attribute) and expr.attr in fields)
 
+    own = rel == f"{module.replace('.', '/')}.py"
     kept = {id(n.value) for n in tree.body if own and isinstance(n, ast.Assign | ast.AnnAssign)}
     found = []
     for call in ast.walk(tree):
         if not isinstance(call, ast.Call) or id(call) in kept:
             continue
         func = call.func
-        built = names(func, classes, {of_class}) or (
-            isinstance(func, ast.Attribute)
-            and (
-                (func.attr == "_make" and names(func.value, classes, {of_class}))
-                or (func.attr == "_replace" and a_record(func.value))
-            )
+        attr = func.attr if isinstance(func, ast.Attribute) else ""
+        source = func.value if isinstance(func, ast.Attribute) else func
+        built = (
+            names_class(func)
+            or (attr == "_make" and names_class(source))
+            or (attr == "_replace" and a_record(source))
         )
-        replaced = ast.unparse(func) in ("replace", "dataclasses.replace")
-        if built or (replaced and call.args and a_record(call.args[0])):
+        copied = ast.unparse(func) in ("replace", "dataclasses.replace") and bool(call.args)
+        if built or (copied and a_record(call.args[0])):
             found.append(f"{rel}:{call.lineno}")
     return found
 
 
 @functools.cache
 def _record_builds(module: str, of_class: str, records: tuple[str, ...]) -> tuple[str, ...]:
-    """`_builds_in` over every file under server/ that names the class or a record."""
+    """`_builds_in` over every file under server/ that names the class, a record or a
+    class with a field that holds one, each with the fields of those it names."""
     named = re.compile(rf"\b({'|'.join(map(re.escape, (of_class, *records)))})\b")
-    found: list[str] = []
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        text = path.read_text()
-        if named.search(text):
-            rel = path.relative_to(ROOT).as_posix()
-            found += _builds_in(rel, ast.parse(text), module, of_class, set(records))
+    trees = dict(_server_files(named))
+    holders = {
+        (_dotted(rel), cls): fields
+        for rel, tree in trees.items()
+        for cls, fields in _record_fields(rel, tree, module, of_class).items()
+    }
+    if holders:
+        by_name = re.compile(rf"\b({'|'.join(re.escape(cls) for _, cls in holders)})\b")
+        trees |= dict(_server_files(by_name))
+
+    def fields(rel: str, tree: ast.Module) -> set[str]:
+        return {
+            field
+            for (home, cls), held in holders.items()
+            if any(map(_names_one_of(rel, tree, home, {cls}), ast.walk(tree)))
+            for field in held
+        }
+
+    return tuple(
+        built
+        for rel, tree in sorted(trees.items())
+        for built in _builds_in(rel, tree, module, of_class, set(records), fields(rel, tree))
+    )
+
+
+@functools.cache
+def _named_elsewhere(module: str, name: str) -> tuple[str, ...]:
+    """`rel:line` of each place a file under server/ other than `module`'s own imports
+    `name` from it or reads it as an attribute of the module."""
+    found = []
+    for rel, tree in _server_files(re.compile(rf"\b{re.escape(name)}\b")):
+        if rel != f"{module.replace('.', '/')}.py":
+            names = _names_one_of(rel, tree, module, {name})
+            found += [
+                f"{rel}:{n.lineno}"
+                for n in ast.walk(tree)
+                if (isinstance(n, ast.Attribute) and names(n))
+                or (
+                    isinstance(n, ast.ImportFrom)
+                    and n.module == module
+                    and any(a.name == name for a in n.names)
+                )
+            ]
     return tuple(found)
 
 
@@ -1069,10 +1173,12 @@ def _arguments(
     rel: str, tree: ast.Module, fn: _Function, name: str
 ) -> list[tuple[_Function, ast.expr]]:
     """Each call of `fn` in `rel`, by the function it is made in, with what it passes as
-    `fn`'s parameter `name`, by keyword or by position. Only a private function called
-    by its name from functions of `rel` is followed: a public one's callers in other
-    modules, or a caller handed the function itself, would go unseen."""
+    `fn`'s parameter `name`, by keyword or by position. Only a private function that no
+    other server file names and that `rel` calls by its name from its functions is
+    followed: a caller elsewhere, or one handed the function itself, would go unseen."""
     assert fn.name.startswith("_"), f"{rel}:{fn.name} takes its table as a public parameter"
+    elsewhere = _named_elsewhere(_dotted(rel), fn.name)
+    assert not elsewhere, f"{rel}:{fn.name} is named outside its module: {elsewhere}"
     called = {id(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call)}
     refs = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == fn.name]
     assert all(id(n) in called for n in refs), f"{rel} hands {fn.name} on uncalled"
@@ -1122,13 +1228,15 @@ def _tables(
         bound = scopes[id(fn)][table.id]
         assert isinstance(bound, ast.Call) and bound.func.id == "code_vector_table"  # type: ignore[attr-defined]
         return [(fn.name, "code_vector_table", "")]
-    value = getattr(_module_of(rel), table.id, None)
+    value = getattr(importlib.import_module(_dotted(rel)), table.id, None)
     assert isinstance(value, str), f"{rel}:{fn.name}: {table.id} names no table"
     return [(fn.name, "module constant", value)]
 
 
 def _calls() -> list[tuple[str, str, str, str, str]]:
-    """(file, enclosing function, resolution, table, column) of each call. Each call
+    """(file, function, resolution, table, column) of each site of a call: the function
+    that makes it, or where a private function takes the table as a parameter, each
+    caller that passes it, one site per record of a record's field (`_tables`). Each call
     passes its statement's `limit`, which sets the shortlist floor's multiplier."""
     found = []
     for path in sorted((ROOT / "server").rglob("*.py")):
@@ -1222,21 +1330,47 @@ def moved(copy: v.Copy | None) -> object:
     return dataclasses.replace(copy, table="loom.i")
 def untyped(found):
     return found._replace(table="loom.j"), v.FACTS.table, F.table
+class Kind(NamedTuple):
+    copy: v.Copy
+    scope: str
+def kinded(t):
+    return t.kind.copy._replace(table="loom.k")
+"""
+# A file that reaches a record through a field of a class it does not name.
+_RECORD_UNNAMED = """
+def planned(plan):
+    return plan.copy._replace(table="loom.l")
 """
 
 
 def test_a_record_built_outside_its_module_level_names_fails_the_census() -> None:
     """The census reads a record parameter's tables from the records its module holds
-    (`vars(module)`), so every other build of the class fails it, wherever it is made;
-    a copy through a name of no stated type is not seen."""
+    (`vars(module)`), so every other build of the class fails it, wherever it is made.
+    A copy through a name of no stated type, or through a field of a class the file does
+    not name, is not seen."""
     own = "server/memory/store/vector_copy.py"
     built = _builds_in(own, ast.parse(_RECORD_MODULE), _RECORDS, "Copy", {"FACTS", "MORE"})
     assert built == [f"{own}:7", f"{own}:9"]
     rel = "server/memory/app/copies.py"
-    built = _builds_in(rel, ast.parse(_RECORD_CALLERS), _RECORDS, "Copy", {"FACTS"})
-    assert built == [f"{rel}:{line}" for line in (6, 7, 8, 9, 11)]
-    # the module's own records are the only ones built today
+    tree = ast.parse(_RECORD_CALLERS)
+    fields = _record_fields(rel, tree, _RECORDS, "Copy")
+    assert fields == {"Kind": {"copy"}}
+    built = _builds_in(rel, tree, _RECORDS, "Copy", {"FACTS"}, fields["Kind"])
+    assert built == [f"{rel}:{line}" for line in (6, 7, 8, 9, 11, 18)]
+    unnamed = ast.parse(_RECORD_UNNAMED)
+    assert _builds_in("server/memory/app/plans.py", unnamed, _RECORDS, "Copy", {"FACTS"}) == []
+    # the module's own records are the only ones built today, `vector_ivf_build.Kind`'s
+    # field included
     assert _record_builds(_RECORDS, "Copy", ("CHUNKS", "FACTS")) == ()
+
+
+def test_a_followed_parameter_s_function_named_elsewhere_fails_the_census() -> None:
+    """A private function whose table parameter the census follows to its callers in its
+    module may not be named by another server file, whose calls it would not see."""
+    assert _named_elsewhere(_RECORDS, "_nearest") == ()
+    # a public read of the module is named by its caller
+    found = _named_elsewhere(_RECORDS, "value_rows")
+    assert [f.split(":")[0] for f in found] == ["server/memory/app/retrieval/memory_vector_leg.py"]
 
 
 def test_every_coded_column_is_ranked_or_says_why_not() -> None:
@@ -1328,9 +1462,7 @@ def _definitions(rel: str) -> tuple[str, dict[str, ast.AST]]:
     and module-level assignments."""
     text = _read(rel)
     tree = ast.parse(text)
-    found: dict[str, ast.AST] = {
-        n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
-    }
+    found: dict[str, ast.AST] = {n.name: n for n in ast.walk(tree) if isinstance(n, _Function)}
     for n in tree.body:
         targets = n.targets if isinstance(n, ast.Assign) else []
         targets = [n.target] if isinstance(n, ast.AnnAssign) else targets
@@ -1355,11 +1487,24 @@ def _source_with_references(rel: str, name: str) -> str:
 
 
 def _built_where() -> dict[str, str]:
-    """The WHERE of a site whose text picks its operator at run time, as built."""
+    """The WHERE of a site whose text picks its operator at run time, or that binds what
+    its one caller always passes, as built."""
     from server.knowledge.app.search import HybridSearchQuery, _common_where
+    from server.memory.app.retrieval.memory_vector_leg import PEER_SCOPE
+    from server.memory.store.vector_copy import FACT_VALUES
 
     knowledge = HybridSearchQuery("o", ("n",), "m", [0.1], 5)
-    return {"knowledge_scan": " AND ".join(asyncio.run(_common_where(knowledge))[0])}
+    # The copy's conflict read is sent by `_peer_copy_rows` alone, for the scope a write's
+    # conflict read reads.
+    leg = "server/memory/app/retrieval/memory_vector_leg.py"
+    assert [f.split(":")[0] for f in _named_elsewhere(_RECORDS, "value_rows")] == [leg]
+    assert re.search(
+        r"value_rows\([^)]*\bscope=PEER_SCOPE,", _function_source(leg, "_peer_copy_rows")
+    )
+    return {
+        "knowledge_scan": " AND ".join(asyncio.run(_common_where(knowledge))[0]),
+        "memory_copy_conflict": FACT_VALUES.replace("{scope:String}", f"'{PEER_SCOPE}'"),
+    }
 
 
 def test_each_read_filter_binds_only_the_scope_and_holds_the_sites_predicates() -> None:
@@ -1379,7 +1524,9 @@ def test_each_read_filter_binds_only_the_scope_and_holds_the_sites_predicates() 
             f"{read.alias + '.' if read.alias else ''}org = {{org:String}}",
             f"{read.alias + '.' if read.alias else ''}namespace = {{ns:String}}",
         ], read.name
-        for part in [*parts[2:], *([read.self_excluded] if read.self_excluded else [])]:
+        # a key the site's caller drops from the rows is left out by the probe alone
+        excluded = [read.self_excluded] if read.self_excluded and not read.self_dropped_by else []
+        for part in [*parts[2:], *excluded]:
             assert _canonical(part) in sources, (read.name, part)
 
 
@@ -1387,12 +1534,19 @@ def test_the_self_excluded_reads_are_the_ones_on_their_own_rows() -> None:
     assert {r.name for r in vcr.CODED_READS if r.self_excluded} == {
         "memory_set_peer_scan",
         "conflict_resolver_nearest",
+        "memory_copy_conflict",
     }
     assert all(
-        r.table == "loom.memory_embeddings" and not r.alias
+        r.table in ("loom.memory_embeddings", "loom.memory_ivf") and not r.alias
         for r in vcr.CODED_READS
         if r.self_excluded
     )
+    # A caller that drops the write's key from the rows drops it by the key alone, as
+    # the probe's term leaves it out.
+    for read in (r for r in vcr.CODED_READS if r.self_dropped_by):
+        rel, function = read.self_dropped_by.split(":")
+        assert 'r["memory_key"] in skipped' in _function_source(rel, function), read.name
+        assert read.self_excluded == "memory_key != {self_key:String}", read.name
 
 
 def _function_source(rel: str, name: str) -> str:
@@ -1405,7 +1559,7 @@ def _passes_shadows_only(rel: str, caller: str, callee: str) -> bool:
     calls `callee`, each call with that `shadows_only` as the keyword of that name. A call
     in a function nested in `caller` is not its own, as for `_calls`."""
     fn = _definitions(rel)[1][caller]
-    assert isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef), caller
+    assert isinstance(fn, _Function), caller
     own = _own_nodes(fn)
     calls = [
         n
@@ -1560,20 +1714,46 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
     assert _limit("derived_date_seed") == 3
 
 
-def test_the_conflict_read_limits_are_the_ones_the_sites_bind() -> None:
+def test_the_conflict_read_limits_are_the_ones_the_sites_bind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import instances
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.app import conflicts
+    from server.memory.app.retrieval import memory_vector_leg
     from server.memory.domain import fact_scope
-    from server.memory.store import conflict_resolver
+    from server.memory.store import conflict_resolver, vector_copy
 
     ch = _Capture()
     params = {"org": "o", "ns": "n", "max_dist": 0.5}
     asyncio.run(conflicts.nearest_peer_rows(ch, params, write_scope=fact_scope.EVERYWHERE_KEY))
     assert ch.sent[0]["k"] == _limit("memory_set_peer_scan")
-    # the clusters' value rows a namespace-wide writer's read of the same candidates asks
-    from server.memory.app.retrieval.memory_vector_leg import _peer_count
 
-    candidates = settings.memory_conflict_candidates_max
-    assert _peer_count(candidates, clustered=True) == _limit("memory_copy_conflict")
+    # the value rows a namespace-wide writer's read of the same candidates asks the
+    # clusters of an `ivf` scope for
+    async def fleet_at(_migration: str) -> bool:
+        return True
+
+    async def probes(*_: Any) -> tuple[list[int], int, None]:
+        return [1, 2], int(settings.vector_ivf_codes_multiplier), None
+
+    ch = _Capture()
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(memory_vector_leg, "_probes", probes)
+    monkeypatch.setattr(vector_copy, "_default_client", lambda: ch)
+    asyncio.run(
+        memory_vector_leg.peer_keys(
+            f"o-{uuid4().hex}",
+            "n",
+            "ivf",
+            model="m",
+            vector=[0.1],
+            limit=int(settings.memory_conflict_candidates_max),
+            read_scope=WHOLE_NAMESPACE,
+            skipped=(),
+        )
+    )
+    assert ch.sent[0]["c"] == _limit("memory_copy_conflict")
 
     ch = _Capture()
     row = {
