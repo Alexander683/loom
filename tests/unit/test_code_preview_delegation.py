@@ -295,6 +295,7 @@ def dispatch_page(queue_page):
     [
         _FILES,
         "Trace the dispatch process. Which file schedules a job and which saves its receipt?",
+        "Which file handles dispatch and which implements the save of its receipt?",
     ],
 )
 async def test_preview_can_use_a_duplicate_test_slot_for_the_second_file(dispatch_page, query):
@@ -314,6 +315,12 @@ async def test_preview_can_use_a_duplicate_test_slot_for_the_second_file(dispatc
         "Which file handles dispatch or which saves the receipt?",
         "Which file handles dispatch and which saves the receipt instead of saving it?",
         "Which file handles dispatch and which file skips the receipt?",
+        "Which file handles dispatch and which file omits the receipt?",
+        "Which file handles dispatch and which file cannot save the receipt?",
+        "Which file handles dispatch and which file deletes the receipt?",
+        "Which file handles dispatch and which field contains the receipt?",
+        "Which file handles dispatch and which file asserts the receipt was saved?",
+        "Which file handles dispatch and which file asserts the receipt?",
         "Which file handles dispatch and which saves the invoice?",
         "Which file accepts the message and which saves the receipt?",
         "Which file handles dispatch and which saves the receipt and sends a message?",
@@ -337,6 +344,9 @@ async def test_a_test_keeps_its_slot_for_other_intents(dispatch_page, query):
         (1, "path", "src/other/job_test.go"),
         (1, "kind", "other"),
         (2, "kind", "function"),
+        (3, "symbol", "jobs::deleteReceipt"),
+        (3, "symbol", "jobs::loadReceipt"),
+        (3, "symbol", "jobs::receiptExists"),
         (3, "path", "src/nested/save.go"),
         (3, "path", "src/save_test.go"),
         (3, "path", "src/save.ts"),

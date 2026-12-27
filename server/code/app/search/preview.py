@@ -86,11 +86,12 @@ def _file_pair(query: str) -> tuple[frozenset[str], frozenset[str]] | None:
         len(query) > 512
         or not re.fullmatch(r"[A-Za-z ,.-]+\??", query)
         or re.search(
-            r"\.\w|\b(?:only|neither|nor|unless|skips|ignores|excludes|avoids|never|fails)\b",
+            r"\.\w|\b(?:only|neither|nor|unless|skips|ignores|excludes|avoids|omits|verify|verifies|asserts)\b",
             query,
             re.I,
         )
         or _OTHER_INTENT.search(query)
+        or mentions_incident(query)
     ):
         return None
     parts = re.split(r"\band\s+which\s+", query, flags=re.I)
@@ -99,12 +100,20 @@ def _file_pair(query: str) -> tuple[frozenset[str], frozenset[str]] | None:
     parts[0] = parts[0][: first.start()] + " " + parts[0][first.end() :]
     if any(_TRACE_EXCLUSION.search(part) for part in parts):
         return None
-    left, right = (
-        frozenset(re.findall(r"\b[a-z]{4,}\b", part.lower()))
-        - {"file", "implements", "implementation", "from", "with", "code", "that", "this"}
-        for part in parts
-    )
-    return left - right, right - left
+    # A shared noun alone cannot distinguish saveReceipt from deleteReceipt.
+    second = parts[1].rstrip("?").lower()
+    if action := re.fullmatch(
+        r"(?:file )?(?!implements |class )([a-z]{3,})s (?:an? |the |its )([a-z]{4,})", second
+    ):
+        needed = frozenset(action.groups())
+    elif operation := re.fullmatch(
+        r"(?:file )?implements (?:an? |the )?([a-z]{4,})(?: of [a-z ,]+)?", second
+    ):
+        needed = frozenset({operation[1]})
+    else:
+        return None
+    left, right = (frozenset(re.findall(r"\b[a-z]{4,}\b", part.lower())) for part in parts)
+    return (left - right, needed) if needed.isdisjoint(left) else None
 
 
 def set_preview_intent(
@@ -240,7 +249,7 @@ def _mirrored_test(
         or not _source_function(other)
         or name not in left
         or not target.isidentifier()
-        or right.isdisjoint(code_tokens(target))
+        or not right.issubset(code_tokens(target))
         or any(_source_function(u) for u in files[1:])
         or sum(bare_name(u.symbol).lower() == name for u in units) != 1
     ):
