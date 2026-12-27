@@ -4017,11 +4017,11 @@ process with its switch on sets it again at its boot
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` asks for per-item paths; a replica serves them
 only while mirror readiness is green as well (`server/knowledge/app/mirror_readiness.py`).
 The paths are every one that reads, adds or assigns a source whose copies live in a
-namespace's mirror: a mirrored, observed or member-access add, update and assignment
-(`sources.mirror_refusal`), a live or connected mirror read, a crawl and a worker's
-protected source, the source sync's mirrored turns, `access.explain`, and the
-`mirrored_sources` answer of `ops.capabilities`. Readiness is green while every
-prerequisite holds:
+namespace's mirror: a mirrored or member-access add, update and assignment
+(`sources.mirror_refusal`), an observed add (`sources._require_observed_mirror`), a live
+or connected mirror read, a crawl and a worker's protected source, the source sync's
+mirrored turns, `access.explain`, and the `mirrored_sources` answer of
+`ops.capabilities`. Readiness is green while every prerequisite holds:
 
 | Prerequisite        | Holds while                                                                                                                      |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
