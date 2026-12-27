@@ -1,8 +1,8 @@
 """`loom ontology --scope org` against a fake server: each vocabulary op is sent as its org
 op, an action the org scope does not take is refused before any call, `--reach` adds the
-REACH column and is refused outside the org scope, an org write and each org dry run and
-plan print the lines of its reach, a plan's under each row too, and in a namespace an org
-term is hidden and shown, never retired."""
+REACH column and is refused outside the org scope, each org dry run and plan print the
+lines of its reach, a plan's under each row too, and in a namespace an org term is hidden
+and shown, never retired."""
 
 from __future__ import annotations
 
@@ -28,24 +28,31 @@ REACH = {
 }
 
 
+def _as_namespace_request(ops: list[str], request: httpx.Request) -> tuple[str, httpx.Request]:
+    """The org op `request` names, recorded in `ops`, and the request sent as its
+    namespace op, which the namespace fakes answer."""
+    op = request.url.path.removeprefix("/v1/")
+    ops.append(op)
+    inner = NAMESPACE_OP.get(op, op)
+    return op, httpx.Request("POST", f"http://example.invalid/v1/{inner}", content=request.content)
+
+
 class OrgServer(Server):
-    """`Server` under the org ops: each answered as its namespace op, the writes with
-    `REACH`. Records the op each request named."""
+    """`Server` under the org ops: each answered as its namespace op, a register or
+    set_inherited dry run with `REACH`, as the org handlers answer `reach` on a dry run
+    alone. Records the op each request named."""
 
     def __init__(self, *terms: dict[str, Any]) -> None:
         super().__init__(*terms)
         self.ops: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        op = request.url.path.removeprefix("/v1/")
-        self.ops.append(op)
-        inner = NAMESPACE_OP.get(op, op)
-        response = super().__call__(
-            httpx.Request("POST", f"http://example.invalid/v1/{inner}", content=request.content)
-        )
-        if op not in ("org.register_ontology", "org.set_inherited_ontology"):
+        op, inner = _as_namespace_request(self.ops, request)
+        response = super().__call__(inner)
+        reached = op in ("org.register_ontology", "org.set_inherited_ontology")
+        if not (reached and response.is_success and json.loads(request.content).get("dry_run")):
             return response
-        return httpx.Response(response.status_code, json={**response.json(), "reach": REACH})
+        return httpx.Response(200, json={**response.json(), "reach": REACH})
 
 
 @pytest.fixture
@@ -65,12 +72,7 @@ class OrgFileServer(files.Server):
         self.ops: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        op = request.url.path.removeprefix("/v1/")
-        self.ops.append(op)
-        inner = NAMESPACE_OP.get(op, op)
-        return super().__call__(
-            httpx.Request("POST", f"http://example.invalid/v1/{inner}", content=request.content)
-        )
+        return super().__call__(_as_namespace_request(self.ops, request)[1])
 
 
 @pytest.fixture
@@ -113,15 +115,20 @@ def test_the_org_set_dry_run_is_the_org_registers_and_prints_its_reach(
     assert REACH["lines"][0] in out.splitlines()
 
 
-def test_an_org_write_prints_its_reach(
+def test_an_org_write_prints_what_it_saved_and_no_reach(
     org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    server = org_wired(INVOICE)
+    """Fails when an org write asks a dry run, or prints more than the term it saved: the
+    org register and set_inherited answer no reach on a write."""
+    server = org_wired(INVOICE, BLOCKS)
     code, out, _ = _run(
         capsys, "set", "invoice", "--description", "A bill.", "--scope", "org", "--apply"
     )
     assert code == 0 and "dry_run" not in server.bodies(REGISTER)[-1]
-    assert out.splitlines()[-1] == REACH["lines"][0]
+    assert out == "Registered entity type invoice (accepted).\n"
+    code, out, _ = _run(capsys, "hide", "blocks", "--scope", "org", "--apply")
+    assert code == 0 and "dry_run" not in server.bodies(SET_INHERITED)[-1]
+    assert out == "Hid blocks in org acme.\n"
 
 
 @pytest.mark.parametrize(
@@ -178,8 +185,13 @@ def test_an_org_retire_or_restore_dry_run_is_the_org_registers_with_its_reach(
     text = "Not registered: invoice is the parent type of bill; choose another ..."
     detail = {"code": "VALIDATION_FAILED", "reason": "type_has_children", "message": text}
     server.refusal = (422, {"detail": detail | {"children": ["bill"]}})
-    code, out, _ = _run(capsys, "retire", "invoice", "--scope", "org")
+    code, out, err = _run(capsys, "retire", "invoice", "--scope", "org")
     assert (code, out) == (1, "")
+    assert (
+        "retire them with it, `loom ontology retire invoice --with-subtypes --apply --org acme "
+        "--scope org`, or make them top-level first, `loom ontology retire invoice "
+        "--detach-subtypes --apply --org acme --scope org`"
+    ) in err
 
 
 def test_an_org_plan_prints_each_rows_reach_under_it_and_the_plans_after_the_totals(

@@ -820,8 +820,8 @@ def status_word(entry: Mapping[str, Any]) -> str:
 
 
 def reach_lines(answer: Mapping[str, Any]) -> list[str]:
-    """The lines an org write's `reach` says about the namespaces it changes; none for a
-    namespace write, which has no reach."""
+    """The sentences of an org dry run's, plan's or apply's `reach`; none for a namespace
+    answer, which has no reach."""
     return [_line(line) for line in (answer.get("reach") or {}).get("lines") or ()]
 
 
@@ -1767,7 +1767,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
             line += f" Code: {', '.join(shown)}"
         elif refs := entry.get("code_refs"):
             line += f" Code: {', '.join(map(_line, refs))}"
-        print("\n".join([line, *reach_lines(answer)]))
+        print(line)
         if entry.get("possibly_stale"):
             print(_still_stale(args, agent, entry, await _role(agent)))
     cli_output.print_notes(listing, answer)
@@ -1891,7 +1891,7 @@ async def _set_inherited(
             lines.append(f"spellings: {', '.join(map(_line, folds))}")
         print("\n".join([*lines, *reach_lines(answer), APPLY_HINT]))
     else:
-        print("\n".join([_INHERITED_DONE[action].format(**words), *reach_lines(answer)]))
+        print(_INHERITED_DONE[action].format(**words))
     cli_output.print_notes(answer)
     return 0
 
@@ -2625,7 +2625,7 @@ def render_plan(
             continue
         r = shown[i - 1]
         # an org plan's row: where its change reaches, read as part of its consequence
-        lines += [f"    {_line(said)}" for said in r.get("reach_lines") or ()]
+        lines += [f"    {_line(sentence)}" for sentence in r.get("reach_lines") or ()]
         if r.get("action") in ("change", "conflict"):
             lines += [_field_line(f, r, with_base) for f in r.get("fields") or ()]
         if r.get("action") == "conflict":
