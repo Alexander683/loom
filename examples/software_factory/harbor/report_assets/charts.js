@@ -405,12 +405,15 @@ function render() {
     `Solver spend across all observed primary attempts: ${format(spend, "cost")}. ` +
     "This includes unmatched attempts; the comparison table uses matched attempts only. Setup and judging are separate.";
   attemptsTable(rows);
-  const stopped = rows.filter((row) => row.budget_stopped === true).length;
+  const stopped = data.attempts.filter((row) => row.budget_stopped === true).length;
   const group = data.cohorts.groups[byId("cohort").value];
   byId("study-disclosure").textContent = [
     data.study_role ? `Study role: ${data.study_role}.` : "",
     data.loom_schema_profile ? `All Loom arms use the ${data.loom_schema_profile} MCP catalog.` : "",
     data.loom_source_verified === false ? "At least one Loom session ended without recorded indexed source." : "",
+    data.attempt_budget_usd
+      ? `Each coding session had a per-attempt budget cap of ${data.attempt_budget_usd} USD.`
+      : "",
     stopped ? `The per-attempt budget cap ended ${stopped} coding session(s).` : "",
     ...Object.values(data.memory_treatment || {}),
     `${group.task_ids.length} distinct issues; repeats are not additional issues.`,

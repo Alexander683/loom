@@ -177,6 +177,7 @@ def chart_data(protocol, entries, views_manifest):
         "schema_version": 1,
         "name": output.parent.name if output.name == "study" else output.name,
         "model": protocol.get("model_id"),
+        "attempt_budget_usd": protocol.get("attempt_budget_usd"),
         "study_role": protocol.get("public_reproduction", {}).get("study_role"),
         "loom_schema_profile": protocol.get("loom_mcp", {}).get("schema_profile"),
         "memory_treatment": protocol.get("public_reproduction", {}).get("memory_treatment", {}),

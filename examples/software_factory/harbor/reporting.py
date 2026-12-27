@@ -727,6 +727,7 @@ def _generate(
         "loom_source_verified": loom_source_verified,
         "prompt_cache_isolation": views_manifest["prompt_cache_isolation"],
         "prompt_cache_verified": views_manifest["prompt_cache_verified"],
+        "attempt_budget_usd": protocol.get("attempt_budget_usd"),
         "pending_orders": sorted(set(slots_by_order) - set(observed)),
         "scenario_count": len(scenarios),
         "expected_primary_pair_rows": len(rows),
@@ -765,6 +766,11 @@ def _generate(
         text += "At least one Loom session ended without recorded indexed source.\n\n"
     if report["prompt_cache_verified"] is False:
         text += "Provider receipts failed the configured prompt-cache verification.\n\n"
+    if protocol.get("attempt_budget_usd") is not None:
+        text += (
+            f"Each coding session had a per-attempt budget cap of "
+            f"{protocol['attempt_budget_usd']} USD.\n\n"
+        )
     stopped = sum(entry["result"].get("budget_stopped") is True for entry in observed.values())
     if stopped:
         text += f"The per-attempt budget cap ended {stopped} coding session(s).\n\n"

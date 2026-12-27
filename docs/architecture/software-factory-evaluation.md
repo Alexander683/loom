@@ -31,7 +31,8 @@ the flag, coding sessions have no dollar cap.
   Claude Code can stop before it runs a tool its last response asked for, so after a
   stop, a tool call counts only when the main stream or the trajectory records its
   result. The attempt's whole cost still counts in the paired cost targets, so the
-  cap, like the model, defines its own cohort.
+  cap, like the model, defines its own cohort; the run summary and every report
+  state it.
 - The cap never covers the blind judge, Loom's own model calls or setup.
 - The corrections study refuses the flag and stops between attempts with
   `--max-spend-usd`. `plan` and `run` refuse it with `--disable-prompt-caching`, and
