@@ -14,8 +14,8 @@ one, after its kind and class, which hold none.
 `method_for` reads every value a newer build may store and serves what this build can:
 
 - a method this build does not serve for the class (`SERVED`: `ivf` is served for
-  documents alone) reads as the class's scan method and names `method_not_served`; any
-  other string reads as the scan and names `unknown_method`;
+  documents and memory) reads as the class's scan method and names
+  `method_not_served`; any other string reads as the scan and names `unknown_method`;
 - a stored `brute_force`, the word `knowledge.vector_search_set` writes for a scan,
   reads as the class's scan method;
 - a stored `default` is a cleared override: the class default, with no fallback to the
@@ -31,7 +31,12 @@ one, after its kind and class, which hold none.
   the namespace-wide `build` row; so do a conversation's agent scopes
   (`agent:<agent>`), whose partitions one build of the namespace fills too;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
-  cluster, a scan of the whole coded copy. Its phase is its `build` row's;
+  cluster, a scan of the whole coded copy. Its phase is its `build` row's. The memory
+  copies hold the rows of `ivf` scopes alone, filled by the scope's build, so a memory
+  scope serves `ivf` only once its `build` row is the `ivf` build's own and `ready`
+  (`state.SlotValues.clustered`), and the scan until then. Its `generation` row is that
+  of its `build` row's scope (`build_scope`): the memory scopes `private` and `shared`
+  read the namespace-wide one, one generation clustering both;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
   keeps the method it moves from serving until the index build's check of it passes
   (`state.SlotValues.moves`): queued, verifying or failed, its `build` row names what
@@ -120,8 +125,12 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
     {
         **{c: frozenset({"exact", "codes_first", "hnsw"}) for c in VECTOR_CLASSES},
         "documents": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
+        "memory": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
     }
 )
+# The classes whose copy holds every namespace's rows, so `ivf` serves there in every
+# phase, as one cluster before a generation serves.
+_WHOLE_COPY: Final = frozenset({"documents"})
 # The memory scopes whose rows one graph table holds, a partition each: one build of the
 # namespace fills both, under the namespace-wide `build` row.
 _MEMORY_GRAPH_SCOPES: Final = frozenset({"private", "shared"})
@@ -261,11 +270,11 @@ def class_default(cls: VectorClass) -> Method:
     raise ValueError(f"unknown vector class {cls!r}")
 
 
-def _build_scope(cls: VectorClass, scope: str) -> str:
-    """The scope whose `build` row says whether a scope's graph is ready: the
-    namespace-wide one for a memory scope and for a conversation's agent scope, since
-    one build of the namespace fills every such scope's partition; the scope's own for
-    any other."""
+def build_scope(cls: VectorClass, scope: str) -> str:
+    """The scope whose `build` row says whether a scope's graph or clusters are ready,
+    and whose `generation` row an `ivf` scope reads: the namespace-wide one for a memory
+    scope and for a conversation's agent scope, since one build of the namespace fills
+    every such scope's partition or rows; the scope's own for any other."""
     if cls == "memory" and scope in _MEMORY_GRAPH_SCOPES:
         return ""
     if cls == "conversations" and scope.startswith(AGENT_SCOPE):
@@ -304,10 +313,10 @@ class MethodState:
     fallback: Literal["copy", "exact"] = "exact"
 
     def graph_skip(self) -> str | None:
-        """Why a search names the scan for a scope whose method is `hnsw` and whose graph
-        does not serve: `building`; None when no graph is planned for it, its `hnsw` the
-        class default, since a build begins only for a namespace whose `method` row says
-        `hnsw`."""
+        """Why a search names the scan for a scope whose method is `hnsw` or `ivf` and
+        whose graph or clusters do not serve: `building`; None when none is planned for
+        it, its method the class default, since a build begins only for a namespace whose
+        `method` row names the method."""
         return None if self.source == "default" else vi.SKIP_BUILDING
 
 
@@ -350,9 +359,9 @@ def method_from(
     method, reason = _configured(raw, cls)
     serving: Method = method
     phase: MethodPhase = "ready"
-    # The `build` row that says whether the scope's method is ready (`_build_scope`): a
-    # move and `ivf` are of documents scopes alone, whose own row it is.
-    build_slot = (ns, slot("build", cls, _build_scope(cls, scope)))
+    # The `build` row that says whether the scope's method is ready (`build_scope`): a
+    # move is of the documents namespace-wide scope alone, whose own row it is.
+    build_slot = (ns, slot("build", cls, build_scope(cls, scope)))
     build = values.get(build_slot, "")
     move = values.moves.get(build_slot) if moves_checked(cls, scope) else None
     if method not in SERVED[cls]:
@@ -373,8 +382,21 @@ def method_from(
                 serving = scan
     elif method == "ivf":
         phase = _IVF_PHASES.get(build, "queued")
+        if cls not in _WHOLE_COPY and (build != vi.READY or build_slot not in values.clustered):
+            # The scope's copy holds its rows only once its build filled it; a `ready`
+            # row of no `ivf` build is a graph's.
+            serving = scan
+            if phase == "ready":
+                phase = "queued"
+            reason = (
+                "failed"
+                if build == vi.FAILED
+                else "building"
+                if build in (vi.CLUSTERING, vi.VERIFYING)
+                else "not_built"
+            )
     generation = (
-        generation_of(values.get((ns, slot("generation", cls, scope)), ""))
+        generation_of(values.get((ns, slot("generation", cls, build_scope(cls, scope))), ""))
         if serving == "ivf"
         else 0
     )

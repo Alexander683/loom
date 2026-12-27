@@ -565,6 +565,7 @@ def test_the_journal_files() -> None:
         "454_class_index_tables.sql",
         "455_content_screen_terms.sql",
         "456_memory_chunk_vectors.sql",
+        "460_memory_ivf.sql",
     ]
 
 
@@ -693,7 +694,8 @@ TENANT_BUCKETED = {"chunk_terms": "cityHash64(org, namespace) % 16"}
 # Tables partitioned by a column whose default places the tenant: a tenant shares one of
 # a fixed number of hashed buckets until it is given a band of its own, which owns a fixed
 # number of partitions. The partitions follow the bands given, never the tenants.
-TENANT_BANDED = {"chunk_ivf": "if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 8))"}
+_BAND = "if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 8))"
+TENANT_BANDED = {"chunk_ivf": _BAND, "memory_ivf": _BAND, "memory_chunk_ivf": _BAND}
 _BAND_RULE = re.compile(
     r"if\(band = 0, cityHash64\(org, namespace\) % (\d+), band \+ \(cid % (\d+)\)\)"
 )
