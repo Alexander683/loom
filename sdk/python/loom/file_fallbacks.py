@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_endpoints import (
@@ -167,14 +166,15 @@ class Fallback(NamedTuple):
     unit: bytes
     field: bytes
     width: int
-    readers: frozenset[bytes]
+    settings: frozenset[tuple[bytes, bytes]]
     output: bytes
     marker: bytes
 
-    def explains(self, report: _Observation, digest: Callable[[str], bytes]) -> bool:
+    def explains(self, ask: _Request, digest: Callable[[str], bytes]) -> bool:
+        if not (report := ask.observation):
+            return digest(ask.attempts) in self.attempts
         return (
-            bool(self.readers)
-            and (not report.subject or digest(report.subject) in self.readers)
+            (digest(report.subject), digest(ask.attempts)) in self.settings
             and digest(report.output) == self.output
             and digest(report.marker) == self.marker
             and self.width in report.widths
@@ -194,12 +194,11 @@ def fallback_paths(
         for site in sites
         if site.owner == ask.target
         and digest(ask.role) in site.actor
-        and digest(ask.attempts) in site.attempts
         and digest(ask.unit) == site.unit
         and (not ask.field or digest(ask.field) == site.field)
         and (not ask.result or digest(ask.result) in site.results)
         and (not ask.amount or ask.amount > site.width)
-        and (not ask.observation or site.explains(ask.observation, digest))
+        and site.explains(ask, digest)
     ]
     return _locations(query, pairs[0]) if len(pairs) == 1 else ()
 
@@ -521,26 +520,52 @@ class _Destination(NamedTuple):
     marker: str = ""
 
 
-def _suffix(tail: list[Node], value: str, cursor: str) -> str:
-    """Match a marker tested where the scan stopped, before any further advance."""
-    for step, guard in pairwise(tail):
-        if any(_written(n) == cursor for n in _walk(step)):
-            break
-        if guard.type != "if_statement":
-            continue
-        char = re.fullmatch(rf"char (\w+) = {value}\.charAt\({cursor}\);", _text(step))
-        if not char:
-            continue
-        condition = _text(guard.child_by_field_name("condition"))
-        test = re.fullmatch(rf"\({char[1]} == '(.)'\)", condition)
-        accepted = _statements(guard.child_by_field_name("consequence"))
-        if (
-            test
-            and not any(n.type == "throw_statement" for n in accepted)
-            and any(_text(n) == f"{cursor} += 1;" for n in accepted)
-        ):
-            return test[1]
-    return ""
+def _rejects(guard: Node, condition: str) -> bool:
+    rejected = _statements(guard.child_by_field_name("consequence"))
+    return (
+        guard.type == "if_statement"
+        and _text(guard.child_by_field_name("condition")) == f"({condition})"
+        and not guard.child_by_field_name("alternative")
+        and len(rejected) == 1
+        and rejected[0].type == "throw_statement"
+    )
+
+
+def _suffix(tail: list[Node], value: str, cursor: str, position: str) -> str | None:
+    """An empty suffix is proved only when no further input is required."""
+    steps = [
+        step
+        for step in tail
+        if _text(step) != position
+        and any(
+            n.type == "throw_statement" or (n.type == "identifier" and _text(n) in {value, cursor})
+            for n in _walk(step)
+        )
+    ]
+    if not steps:
+        return ""
+    if _rejects(steps[0], f"{value}.length() <= {cursor}"):
+        steps.pop(0)
+    if len(steps) != 2 or steps[1].type != "if_statement":
+        return None
+    read, guard = steps
+    if tail.index(guard) != tail.index(read) + 1:
+        return None
+    char = re.fullmatch(rf"char (\w+) = {value}\.charAt\({cursor}\);", _text(read))
+    condition = _text(guard.child_by_field_name("condition"))
+    if not char or not (test := re.fullmatch(rf"\({char[1]} == '(.)'\)", condition)):
+        return None
+    accepted = _statements(guard.child_by_field_name("consequence"))
+    if accepted and re.fullmatch(r"\w+ = [\w.]+;", _text(accepted[0])):
+        accepted.pop(0)
+    if not accepted or _text(accepted.pop(0)) != f"{cursor} += 1;":
+        return None
+    # After consuming the reported marker, the cursor equals the input length.
+    if accepted and (
+        len(accepted) != 1 or not _rejects(accepted[0], f"{value}.length() > {cursor}")
+    ):
+        return None
+    return test[1]
 
 
 def _assembled(
@@ -598,7 +623,8 @@ def _assembled(
     if bool(write[1]) == bool(write[2]):
         return _Destination()
     field = (write[2] or write[1]).rsplit(".", 1)[-1]
-    return _Destination(_root(field), _suffix(tail, value, cursor))
+    marker = _suffix(tail, value, cursor, position)
+    return _Destination(_root(field), marker) if marker is not None else _Destination()
 
 
 def _advanced(
@@ -719,42 +745,167 @@ def _setting_names(name: str) -> set[str]:
     return {words[-1], " ".join(words)} if words else set()
 
 
-def _settings(cls: _Class, items: str) -> set[str]:
-    """A configured pattern must feed a parser in the collection being retried."""
-    settings = _setting_names(items)
+def _parameters(method: Node) -> list[Node]:
+    return _statements(method.child_by_field_name("parameters"))
+
+
+def _configured(ctor: Node, items: str) -> tuple[int, str] | None:
+    """Keep a constructor parameter only if it populates the live collection."""
     add = re.compile(rf"{items}\.add\(new \w+\((\w+)(?:, [\w.]+)*\)\);")
-    for ctor in _body(cls.node):
-        if ctor.type != "constructor_declaration":
+    names = {m[1] for step in _body(ctor) if (m := add.fullmatch(_text(step)))}
+    if len(names) != 1:
+        return None
+    for n in _walk(ctor):
+        if _written(n) in names or n.type in {"throw_statement", "return_statement"}:
+            return None
+        if n.type != "identifier" or _text(n) != items:
             continue
-        names = {
-            _name(n)
-            for n in _statements(ctor.child_by_field_name("parameters"))
-            if _text(n.child_by_field_name("type")) == "String"
-        }
-        for step in _body(ctor):
-            names.difference_update(_written(n) for n in _walk(step))
-            if (match := add.fullmatch(_text(step))) and match[1] in names:
-                settings.update(_setting_names(match[1]))
-    return settings
-
-
-def _readers(cls: _Class, imports: set[str]) -> set[str]:
-    """A named front end may construct the reader or supply it through a factory."""
-    owner = _name(cls.node)
-    readers = {owner}
-    for method in _walk(cls.node):
-        if method.type not in {"method_declaration", "constructor_declaration"}:
-            continue
-        params = _statements(method.child_by_field_name("parameters"))
-        if not params or (name := _text(params[0].child_by_field_name("type"))) not in imports:
-            continue
-        if _name(method) == owner or any(
-            n.type == "object_creation_expression"
-            and _text(n.child_by_field_name("type")).partition("<")[0] == owner
-            for n in _walk(method)
+        # No shadowing, reassignment, clearing or escape through another reference.
+        call = n.parent
+        if (
+            not call
+            or call.child_by_field_name("object") != n
+            or not add.fullmatch(_text(call.parent))
         ):
-            readers.add(name)
-    return readers
+            return None
+    for i, param in enumerate(_parameters(ctor)):
+        if _name(param) in names and _text(param.child_by_field_name("type")) == "String":
+            return i, _name(param)
+    return None
+
+
+def _factory_inputs(
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    parser: Parser,
+    cls: _Class,
+    imports: set[str],
+    budget: int,
+) -> dict[str, str]:
+    """A returned factory can name the reader in its single interface method."""
+    inputs = {}
+    results = {
+        _text(m.child_by_field_name("type"))
+        for m in _walk(cls.node)
+        if m.type == "method_declaration"
+    }
+    outputs = {_name(cls.node)}
+    if base := cls.node.child_by_field_name("superclass"):
+        outputs.add(_text(base).removeprefix("extends ").partition("<")[0])
+    for name in results & imports:
+        row = _type(catalog, name)
+        if not row or row.kind != "interface":
+            continue
+        text = sources[row.path].encode()
+        budget -= len(text)
+        if budget < 0 or len(text) > _MAX_FILE or b"\\u" in text:
+            return {}
+        root = parser.parse(text).root_node
+        types = [n for n in _statements(root) if n.type == "interface_declaration"]
+        if (
+            root.has_error
+            or len(types) != 1
+            or _name(types[0]) != name
+            or not _matches_span(types[0], row)
+        ):
+            continue
+        methods = _body(types[0])
+        if len(methods) != 1 or methods[0].type != "method_declaration":
+            continue
+        method = methods[0]
+        if method.child_by_field_name("body") or not (params := _parameters(method)):
+            continue
+        declared = [
+            d
+            for d in catalog._owners.get(_name(method), ())
+            if d.qualified == row.qualified + "." + _name(method)
+        ]
+        if (
+            len(declared) != 1
+            or declared[0].kind != "function"
+            or declared[0].tier != "treesitter"
+            or declared[0].path != row.path
+            or not _matches_span(method, declared[0])
+        ):
+            continue
+        reader = _text(params[0].child_by_field_name("type"))
+        if (
+            reader in imports
+            and _text(method.child_by_field_name("type")).partition("<")[0] in outputs
+            and cls.imports[reader].rpartition(".")[0] == cls.imports[name].rpartition(".")[0]
+            and not any(_text(n).endswith("." + reader + ";") for n in _statements(root))
+        ):
+            inputs[name] = reader
+    return inputs
+
+
+def _forwarded(method: Node, wrapper: str, owner: str, result: str) -> bool:
+    """A local wrapper must pass the configured instance to the returned factory."""
+    if not method.parent:
+        return False
+    methods = [n for n in _statements(method.parent) if _name(n) == wrapper]
+    if len(methods) != 1 or _text(methods[0].child_by_field_name("type")) != result:
+        return False
+    args, steps = _parameters(methods[0]), _body(methods[0])
+    return bool(
+        len(args) == len(steps) == 1
+        and _text(args[0].child_by_field_name("type")).partition("<")[0] == owner
+        and re.fullmatch(rf"return \w+\.\w+\((?:[\w.]+, )*{_name(args[0])}\);", _text(steps[0]))
+    )
+
+
+def _settings(
+    cls: _Class,
+    items: str,
+    imports: set[str],
+    factories: Mapping[str, str],
+) -> Iterator[tuple[str, str]]:
+    """Only a constructor and callers of that overload share a setting."""
+    owner = _name(cls.node)
+    ctors = [n for n in _body(cls.node) if n.type == "constructor_declaration"]
+    arities = Counter(len(_parameters(n)) for n in ctors)
+    configured = {}
+    for ctor in ctors:
+        if not (setting := _configured(ctor, items)):
+            continue
+        index, pattern = setting
+        params = _parameters(ctor)
+        settings = _setting_names(items) | _setting_names(pattern)
+        reader = _text(params[0].child_by_field_name("type"))
+        for subject in {"", owner} | ({reader} & imports):
+            for name in settings:
+                yield subject, name
+        if arities[len(params)] == 1:
+            configured[len(params)] = index, settings
+
+    for method in _walk(cls.node):
+        if method.type != "method_declaration" or not (params := _parameters(method)):
+            continue
+        body = _body(method)
+        if len(body) != 1 or not (
+            call := re.fullmatch(
+                rf"return (?:(\w+)\()?new {owner}(?:<>)?\((\w+(?:, \w+)*)\)(?(1)\));",
+                _text(body[0]),
+            )
+        ):
+            continue
+        args = call[2].split(", ")
+        if len(args) not in configured:
+            continue
+        index, settings = configured[len(args)]
+        if not any(_text(n) == f"String {args[index]}" for n in params):
+            continue
+        result = _text(method.child_by_field_name("type"))
+        if call[1]:
+            if result not in factories or not _forwarded(method, call[1], owner, result):
+                continue
+            reader = factories[result]
+        else:
+            reader = _text(params[0].child_by_field_name("type"))
+            if result != owner or reader not in imports:
+                continue
+        for name in settings:
+            yield reader, name
 
 
 def _sites(
@@ -764,6 +915,7 @@ def _sites(
     root: Node,
     caller: _Declaration,
     target: _Declaration,
+    budget: int,
     digest: Callable[[str], bytes],
 ) -> Iterator[Fallback]:
     cls = _class(catalog, root, caller)
@@ -801,18 +953,24 @@ def _sites(
             continue
         actor, attempts, primary, operation = via
         parsers = _root("parse") in _parts(primary) & _parts(operation)
+        settings: frozenset[tuple[bytes, bytes]] = frozenset()
+        if parsers:
+            factories = _factory_inputs(catalog, sources, parser, cls, imports, budget)
+            settings = frozenset(
+                (digest(reader), digest(setting))
+                for reader, setting in _settings(cls, attempts, imports, factories)
+            )
         for unit, field, width, dest in _consumed(helper, target, operation, result):
-            readers = _readers(cls, imports) if parsers and dest.unit else set()
             yield Fallback(
                 (caller.path, target.path),
                 target.name,
                 frozenset(map(digest, _parts(actor))),
-                frozenset(map(digest, _settings(cls, attempts))),
+                frozenset(map(digest, _setting_names(attempts))),
                 frozenset(map(digest, (result, cls.imports[result]))),
                 digest(unit),
                 digest(field),
                 width,
-                frozenset(map(digest, readers)),
+                settings if dest.unit else frozenset(),
                 digest(dest.unit),
                 digest(dest.marker),
             )
@@ -841,9 +999,10 @@ def java_fallbacks(
     files = [sources[p] for path, target in routes for p in (path, target.path)]
     # Reserve a file for each possible superclass before parsing the first caller.
     inherited = sum(_MAX_FILE for path, _ in routes if "extends" in sources[path])
+    budget = _BUDGET - inherited - sum(len(text.encode()) for text in files)
     if (
         any(len(text.encode()) > _MAX_FILE or "\\u" in text for text in files)
-        or inherited + sum(len(text.encode()) for text in files) > _BUDGET
+        or budget < 0
         or not (parser := _parser())
     ):
         return ()
@@ -865,5 +1024,7 @@ def java_fallbacks(
         if counts[target.name] == 1
         and (owner := _type(catalog, path.rsplit("/", 1)[-1][:-5]))
         and owner.path == path
-        for site in _sites(catalog, sources, parser, roots[path], owner, target, digest)
+        for site in _sites(
+            catalog, sources, parser, roots[path], owner, target, budget // len(routes), digest
+        )
     )

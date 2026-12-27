@@ -50,12 +50,12 @@ def _file(path: str, text: str) -> dict[str, Any]:
     lines = text.splitlines()
     declarations = []
     for i, line in enumerate(lines, start=1):
-        if " class " in line:
-            key, kind, end = name, "class", len(lines)
+        if " class " in line or " interface " in line:
+            key, kind, end = name, "interface" if " interface " in line else "class", len(lines)
         elif line.startswith(("  public ", "  private ")) and "(" in line:
             key = line.partition("(")[0].split()[-1]
             kind = "function"
-            end = lines.index("  }", i) + 1
+            end = i if line.endswith(";") else lines.index("  }", i) + 1
         else:
             continue
         declarations.append(
@@ -293,6 +293,7 @@ def test_a_decimal_needs_a_matching_source_path() -> None:
         (_HELPER, "default: ticks = part;", "case 3: ticks = 0; break; default: ticks = part;"),
         (_HELPER, "Unit.MILLISECOND", "Unit.MICROSECOND"),
         (_HELPER, "tag == 'Q'", "tag == 'X'"),
+        (_HELPER, "if (tag", "tag = 'X'; if (tag"),
         (_HELPER, "char tag", "cursor += 1; char tag"),
         (_HELPER, "cursor += 1; }", "throw new IllegalArgumentException(); }"),
     ):
@@ -312,11 +313,94 @@ def test_an_imported_front_end_must_be_tied_to_the_reader() -> None:
     )
     for body, expected in (
         ("return new Envelope(spec);", (_CALLER, _HELPER)),
+        ('return new Envelope("fixed");', ()),
+        ("return new Envelope();", ()),
         ("return null; // new Envelope(spec)", ()),
     ):
         texts = {**_DECIMAL, _CALLER: source.replace("return new Envelope(spec);", body)}
         local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
         assert local and local.shortlist(_OBSERVED, expected_commit=_HEAD) == expected
+
+
+def test_the_returned_factory_must_receive_the_configured_constructor() -> None:
+    contract = "code/demo/api/Channel.java"
+    source = (
+        _DECIMAL[_CALLER]
+        .replace("import demo.api.Engine;", "import demo.api.Engine;\nimport demo.api.Channel;")
+        .replace(
+            "private Envelope(Engine engine, String timePattern)",
+            """public static Channel create(String spec) {
+    return wrap(new Envelope(spec));
+  }
+  private static Channel wrap(Envelope reader) {
+    return Registry.bind(reader);
+  }
+  private Envelope(String timePattern)""",
+        )
+    )
+    texts = {
+        **_DECIMAL,
+        _CALLER: source,
+        contract: """package demo.api;
+import demo.Envelope;
+public interface Channel {
+  public Envelope open(Engine engine);
+}
+""",
+    }
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and local.shortlist(_OBSERVED, expected_commit=_HEAD) == (_CALLER, _HELPER)
+    for path, old, new in (
+        (_CALLER, "bind(reader)", "bind(other)"),
+        (_CALLER, "new Envelope(spec)", "new Envelope()"),
+        (contract, "Engine engine", "Other engine"),
+        (contract, "Envelope open", "String open"),
+    ):
+        changed = {**texts, path: texts[path].replace(old, new)}
+        local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
+        assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (
+            "Engine engine, String timePattern",
+            "Engine engine) {}\n  private Envelope(String timePattern",
+        ),
+        ("timeFormats.add", "List<Format> timeFormats = new ArrayList<>(); timeFormats.add"),
+        ("timeFormats.add", "var alias = timeFormats; timeFormats.add"),
+        ("new Format(timePattern));", "new Format(timePattern)); timeFormats.clear();"),
+        ("new Format(timePattern));", "new Format(timePattern)); timeFormats = replacement;"),
+    ],
+)
+def test_the_setting_must_reach_the_readers_collection(old: str, new: str) -> None:
+    texts = {**_DECIMAL, _CALLER: _DECIMAL[_CALLER].replace(old, new)}
+    assert texts != _DECIMAL
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
+
+
+def test_a_missing_marker_requires_a_path_that_accepts_the_bare_fraction() -> None:
+    query = _OBSERVED.replace(".04589Q", ".04589")
+    marker = "char tag = text.charAt(cursor);\n    if (tag == 'Q') { cursor += 1; }"
+    for replacement, expected in (
+        ("", (_CALLER, _HELPER)),
+        (marker.replace("cursor += 1;", "throw new IllegalArgumentException();"), ()),
+        ("char tag = text.charAt(cursor);", ()),
+    ):
+        texts = {**_DECIMAL, _HELPER: _DECIMAL[_HELPER].replace(marker, replacement)}
+        local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+        assert local and local.shortlist(query, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize("operator,accepted", [(">", True), ("==", False), ("<=", False)])
+def test_the_marker_must_not_reject_the_reported_end(operator: str, accepted: bool) -> None:
+    suffix = f"if (text.length() {operator} cursor) {{ throw new IllegalArgumentException(); }}"
+    helper = _DECIMAL[_HELPER].replace("cursor += 1; }", "cursor += 1; " + suffix + " }")
+    texts = {**_DECIMAL, _HELPER: helper}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and bool(local.shortlist(_OBSERVED, expected_commit=_HEAD)) == accepted
 
 
 @pytest.mark.parametrize(
