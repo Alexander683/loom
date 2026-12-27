@@ -1281,12 +1281,12 @@ async def test_the_reconcile_raises_a_head_above_the_projection_unless_it_was_re
     assert lock[2][3] == heads[2][3] == ["a", "b"]
     raised = [s[2] for s in _statements(written) if s[1].startswith("UPDATE loom.records")]
     # Above the projection's version, with the label sent.
-    sent = label_scope.carried(_label_with(_REMOVAL))
-    assert [(a[2], a[3], a[4]) for a in raised] == [(PRIOR, 51, sent)]
+    carried = label_scope.carried(_label_with(_REMOVAL))
+    assert [(a[2], a[3], a[4]) for a in raised] == [(PRIOR, 51, carried)]
     (job,) = [s for s in _statements(written) if "INSERT INTO loom.jobs" in s[1]]
     records, fields, _ = pg_records.decode_payload(_jsonb(_payload_of(job)))
     assert [(r["record_id"], r["version"]) for r in records] == [(PRIOR, 51)]
-    assert label_scope.carried(records[0]) == label_scope.carried(_label_with(_REMOVAL))
+    assert label_scope.carried(records[0]) == carried
     assert [(f["record_id"], f["version"]) for f in fields] == [(PRIOR, 51)]
 
 
