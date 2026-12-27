@@ -44,12 +44,12 @@ def install(model):
 
 
 def _check(
-    expected, *, query=_QUESTION, owner=_CLASS, helper=_HELPER, stale="", extra="", reads=None
+    expected, *, query=_QUESTION, owner=_CLASS, helper=_HELPER, stale="", extra=None, reads=None
 ):
     files = []
     sources = dict(zip(_PATHS, (owner, helper), strict=True))
     if extra:
-        sources["lib/other.py"] = extra
+        sources.update(extra)
     for path, text in sources.items():
         rows = []
         for node in ast.parse(text).body:
@@ -115,7 +115,7 @@ def test_restore_follows_the_imported_decorator():
         ),
         reads=1,
     )
-    _check(_PATHS, extra="def install(cls): return cls\n")
+    _check(_PATHS, extra={"lib/other.py": "def install(cls): return cls\n"})
     _check(
         _PATHS,
         query="Where does Parcel install __setstate__ and where does the hook check "
@@ -205,4 +205,28 @@ def test_unrelated_and_conflicting_requests_skip_the_read(before, after):
 
 
 def test_an_ambiguous_owner_cannot_choose_the_hook():
-    _check((), extra="class Parcel: pass\n", reads=0)
+    _check((), extra={"lib/other.py": "class Parcel: pass\n"}, reads=0)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    ['setattr(Parcel, "__setstate__", replace)', 'delattr(Parcel, "__setstate__")'],
+)
+def test_the_installed_hook_cannot_be_replaced_or_removed(operation):
+    _check(
+        (),
+        owner=_CLASS + f"from .other import replace\n{operation}\n",
+        extra={"lib/other.py": "def replace(record, data): pass\n"},
+    )
+
+
+def test_an_unrelated_attribute_or_package_does_not_hide_the_hook():
+    _check(
+        _PATHS,
+        owner=_CLASS + 'setattr(Parcel, "description", "outbound")\n',
+        extra={"lib/other/__init__.py": "def install(cls): return cls\n"},
+    )
+
+
+def test_the_sibling_package_takes_precedence_over_the_module():
+    _check((), extra={"lib/rebuild/__init__.py": "def install(cls): return cls\n"})

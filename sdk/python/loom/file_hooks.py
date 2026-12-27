@@ -209,7 +209,7 @@ def _decorator(tree: ast.Module, cls: ast.ClassDef, names: Counter[str]) -> tupl
     ref = inner.func if isinstance(inner, ast.Call) else inner
     module = _dataclasses(tree, "dataclass", ref, cls.lineno)
     alias = _name(wrapper)
-    if not module or not alias or names["*"] or names["__setstate__"]:
+    if not module or not alias or names["*"]:
         return None
     if any(names[n] != 1 for n in (module, alias, cls.name)):
         return None
@@ -226,6 +226,18 @@ def _decorator(tree: ast.Module, cls: ast.ClassDef, names: Counter[str]) -> tupl
                 if (item.asname or item.name) == alias:
                     return stmt.module, item.name
     return None
+
+
+def _changes_hook(tree: ast.Module) -> bool:
+    # Calls that mutate an attribute have no store or delete node for _bindings.
+    for node in ast.walk(tree):
+        match node:
+            case ast.Call(
+                ast.Name("setattr" | "delattr") | ast.Attribute(_, "setattr" | "delattr"),
+                [_, ast.Constant("__setstate__"), *_],
+            ):
+                return True
+    return False
 
 
 def hook_sites(
@@ -260,6 +272,8 @@ def hook_sites(
     checked: dict[tuple[str, str], bool] = {}
     for path in owners:
         names = _bindings(trees[path])
+        if names["__setstate__"] or _changes_hook(trees[path]):
+            continue
         for cls in trees[path].body:
             if not isinstance(cls, ast.ClassDef) or len(cls.decorator_list) != 2:
                 continue
@@ -273,8 +287,10 @@ def hook_sites(
             if not (target := _decorator(trees[path], cls, names)):
                 continue
             module, name = target
-            sibling = path.rpartition("/")[0] + "/" + module + ".py"
-            if sibling not in helpers or sibling == path:
+            stem = path.rpartition("/")[0] + "/" + module
+            sibling = stem + ".py"
+            # Python resolves a sibling package before a same-named module.
+            if sibling not in helpers or sibling == path or stem + "/__init__.py" in sources:
                 continue
             if (sibling, name) not in checked:
                 checked[sibling, name] = _installs(catalog, trees[sibling], sibling, name)
