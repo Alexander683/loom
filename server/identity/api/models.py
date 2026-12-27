@@ -15,6 +15,7 @@ from server.core.field_classes import MAX_GRANT_CLASSES
 from server.core.input_bounds import ClosedModel
 from server.core.label_scope import RemovalRule, is_person_entry, removal_parts
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.per_item_scope import StoredLimit
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
     AttributionPreviewField,
@@ -38,12 +39,18 @@ from server.identity.api.models_labels import (
 from server.identity.domain.clean_up import CleanUpAuto
 from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
 from server.memory.domain.curator import Mode as CuratorMode
+from server.memory.domain.decision_categories import (
+    CATEGORIES_MAX,
+    CATEGORY_CHARS,
+    CATEGORY_PATTERN,
+)
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
@@ -88,6 +95,23 @@ PreferredNamespacesField = Annotated[
         "null keeps them. Readers see only those they can reach.",
     ),
 ]
+# The categories decisions mined from the namespace's conversations take, set by
+# namespace.register and collection.settings_set; a field left out keeps the stored list.
+DecisionCategoriesField = Annotated[
+    list[
+        Annotated[
+            str,
+            StringConstraints(min_length=1, max_length=CATEGORY_CHARS, pattern=CATEGORY_PATTERN),
+        ]
+    ]
+    | None,
+    Field(
+        max_length=CATEGORIES_MAX,
+        description="The categories decisions mined from this namespace's conversations "
+        "take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and "
+        "null keeps the stored list.",
+    ),
+]
 DownRankFactorField = Annotated[
     float | None,
     Field(
@@ -96,6 +120,16 @@ DownRankFactorField = Annotated[
         description="The factor, 0 to 1, a search with lifecycle down_rank multiplies this "
         "namespace's archived hits by; null uses the server's "
         "search_archived_down_rank_factor.",
+    ),
+]
+# A namespace's default answer set, set by namespace.register and collection.settings_set;
+# a field left out keeps the stored value.
+AnswerDefaultsField = Annotated[
+    NamedNamespaces | None,
+    Field(
+        description="Namespaces an answer here also reads when its request names none, at "
+        "most assistant_max_namespaces with this one; [] reads this one only and null keeps "
+        "the set.",
     ),
 ]
 
@@ -107,6 +141,37 @@ FacetPersonGroupingField = Annotated[
         description="`deny` refuses facet counts and facets group_by over person-typed "
         "fields in this namespace, while a filter on one person still works; a new "
         "namespace allows them, and null keeps the stored value."
+    ),
+]
+
+# A collection's limits on the per-item content (documents read through their own access
+# lists) an agent, a bot, a token or a CLI login is served when it asks for it, set by
+# collection.settings_set: a person's decision, refused on MCP, since they bind agents.
+# Neither binds a caller's own rows, a question or keyed read an agent calls deliberately,
+# a person's dashboard reads or a person's data export.
+RecallPerItemField = Annotated[
+    StoredLimit | None,
+    Field(
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Per-item content the recall reads (context.pack, memory.for_file, "
+            "session.brief_get) and the reads a client makes on its own serve from this "
+            "collection to an agent, bot, token or CLI login that asks for it: `any`, "
+            "`people` (a person's own calls) or `off`; '' takes the deployment's "
+            "knowledge_recall_per_item_default. Null keeps the stored value."
+        ),
+    ),
+]
+BulkPerItemField = Annotated[
+    StoredLimit | None,
+    Field(
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, "
+            "memory.export_evidence) serve from this collection to an agent, bot, token or "
+            "CLI login that asks for it: `any`, `people` or `off`; '' takes the "
+            "deployment's knowledge_bulk_per_item_default. Null keeps the stored value."
+        ),
     ),
 ]
 
@@ -201,9 +266,9 @@ class NamespaceRegisterInput(BaseModel):
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
     tags: list[str] | None = Field(default=None, fail_fast=True)
     # "restricted" makes this registered namespace restricted: a read or write then needs a
-    # token that names it and a live direct grant of the caller's own. Only a person who
-    # would pass those checks at admin may send it. Narrowing only: no value returns a
-    # namespace to standard.
+    # live direct grant of the caller's own, and a token that names it or the caller's own
+    # sign-in. Only a person who would pass those checks at admin may send it. Narrowing
+    # only: no value returns a namespace to standard.
     classification: Literal["restricted"] | None = None
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
@@ -420,6 +485,10 @@ class NamespaceRegisterInput(BaseModel):
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    decision_categories: DecisionCategoriesField = None
+    # Changed once every replica runs its migration (503 `OVERLOADED` until then).
+    assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
     # each written once every replica runs its migration (503 `OVERLOADED` until then).
     attribution_opt_out_add: OptOutAddField = None
@@ -698,6 +767,16 @@ class NamespaceGetOutput(AudienceEcho):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; None
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
+    # The categories its mined decisions take; [] when it stores none, which mines into
+    # the defaults.
+    decision_categories: list[str] | None = None
+    # The namespaces an answer here reads when its request names none: whole to an admin
+    # of the namespace outside a narrowed audience, else only those the caller reaches;
+    # None when not found.
+    assistant_default_namespaces: list[str] | None = None
+    # The most namespaces one answer reads, this one included (the server's
+    # assistant_max_namespaces); None when not found.
+    assistant_max_namespaces: int | None = None
     attribution_opt_out: OptOutReadField = None
     # `deny` when facet counts and facets group_by over person-typed fields are refused
     # here (a stored value this build does not know reads as deny), else `allow`; None
@@ -707,6 +786,11 @@ class NamespaceGetOutput(AudienceEcho):
     # (`label_person_writes`); None when not found, or when the label settings could not
     # be read.
     label_person_writes: bool | None = None
+    # A collection's limits on the per-item content a clamped read serves
+    # (`collection.settings_set`): `any`, `people` or `off`, '' for the deployment default
+    # (a stored value this build does not know reads as off); None when not found.
+    recall_per_item: StoredLimit | None = None
+    bulk_per_item: StoredLimit | None = None
     label_settings: LabelSettingsReadField = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None

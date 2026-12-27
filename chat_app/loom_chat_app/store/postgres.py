@@ -26,6 +26,7 @@ from loom_chat_app.store.base import (
     VERIFIER_KEEP,
     Delivery,
     DueTurns,
+    FeedbackValue,
     MarkKey,
     NewTurn,
     PersonVerdict,
@@ -132,21 +133,40 @@ UPDATE chat_turns
            @> jsonb_build_array(jsonb_build_object('key', $2::jsonb->>'key'))
 """
 
+_CLEAR_POSTED = """
+UPDATE chat_turns
+   SET marks = jsonb_set(marks, '{posted}', COALESCE((
+         SELECT jsonb_agg(e) FROM jsonb_array_elements(COALESCE(marks->'posted', '[]'::jsonb)) e
+          WHERE NOT (e->>'key' = ANY($2::text[]))), '[]'::jsonb)),
+       updated_at = now()
+ WHERE turn_id = $1
+"""
+
+_FEEDBACK_FALLBACK = """
+INSERT INTO chat_feedback_fallback (run_id, voter, platform, workspace, value, created_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (run_id, voter) DO UPDATE SET value = EXCLUDED.value, created_at = EXCLUDED.created_at
+"""
+
 # Sets open[key] only when it is absent. `jsonb_set` never creates a missing parent, so
-# the open object is merged instead.
+# the open object is merged instead. Recording, replacing or dropping a signal leaves
+# updated_at alone: a dead turn keeps the time it died, which `dead` lists by.
 _CLAIM_MARK = """
 UPDATE chat_turns
    SET marks = marks || jsonb_build_object('open',
-                 COALESCE(marks->'open', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb)),
-       updated_at = now()
+                 COALESCE(marks->'open', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb))
  WHERE turn_id = $1 AND NOT (COALESCE(marks->'open', '{}'::jsonb) ? $2)
 RETURNING turn_id
 """
 
+_REPLACE_MARK = """
+UPDATE chat_turns SET marks = jsonb_set(marks, ARRAY['open', $2::text], $3::jsonb)
+ WHERE turn_id = $1 AND marks->'open' ? $2
+"""
+
 _DROP_MARK = """
 UPDATE chat_turns
-   SET marks = marks || jsonb_build_object('open', COALESCE(marks->'open', '{}'::jsonb) - $2::text),
-       updated_at = now()
+   SET marks = marks || jsonb_build_object('open', COALESCE(marks->'open', '{}'::jsonb) - $2::text)
  WHERE turn_id = $1
 """
 
@@ -185,27 +205,29 @@ WHERE platform = $1 AND workspace = $2 AND conversation = $3 AND state = 'runnin
 LIMIT 1
 """
 
-# The predicate is the partial index's. The claim moves updated_at and the attempt
-# count, then commits: no platform call runs under the row lock.
+# The predicate is the partial index's. An ended turn waits 5 seconds after it ended, for
+# its own replica's settle, then next_attempt_at, which no pick reads once a turn ended,
+# holds the sweep's backoff. The claim moves it and the attempt count, then commits: no
+# platform call runs under the row lock.
 _CLAIM_UNSETTLED = """
 UPDATE chat_turns t
    SET marks = jsonb_set(t.marks, '{settle_attempts}',
                          to_jsonb(COALESCE((t.marks->>'settle_attempts')::int, 0) + 1)),
-       updated_at = now()
+       next_attempt_at = now() + make_interval(secs => LEAST(600,
+           5 * power(2, COALESCE((t.marks->>'settle_attempts')::int, 0) + 1)))
  WHERE t.turn_id IN (
        SELECT turn_id FROM chat_turns
         WHERE state IN ('posted', 'failed', 'dead') AND marks->'open' <> '{}'::jsonb
           AND COALESCE((marks->>'settle_attempts')::int, 0) < $2
-          AND updated_at < now() - make_interval(secs => LEAST(600,
-                  5 * power(2, COALESCE((marks->>'settle_attempts')::int, 0))))
-        ORDER BY updated_at
+          AND next_attempt_at <= now() AND updated_at < now() - interval '5 seconds'
+        ORDER BY next_attempt_at
         LIMIT $1
         FOR UPDATE SKIP LOCKED)
-RETURNING t.*
+RETURNING t.turn_id
 """
 
 _ABANDON_UNSETTLED = """
-UPDATE chat_turns SET marks = jsonb_set(marks, '{open}', '{}'::jsonb), updated_at = now()
+UPDATE chat_turns SET marks = jsonb_set(marks, '{open}', '{}'::jsonb)
 WHERE state IN ('posted', 'failed', 'dead') AND marks->'open' <> '{}'::jsonb
   AND COALESCE((marks->>'settle_attempts')::int, 0) >= $1
 RETURNING turn_id
@@ -238,6 +260,14 @@ UPDATE chat_turns SET state = 'running', lease_holder = $2,
     lease_until = now() + make_interval(secs => $3), updated_at = now()
 WHERE turn_id = $1 AND state IN ('stored', 'admitted', 'running')
   AND (lease_holder = $2 OR lease_holder = '' OR lease_until IS NULL OR lease_until < now())
+RETURNING turn_id
+"""
+
+# A turn that waits holds no lease, and the first caller's update makes it `running`.
+_TAKE_WAITING = """
+UPDATE chat_turns SET state = 'running', lease_holder = $2,
+    lease_until = now() + make_interval(secs => $3), updated_at = now()
+WHERE turn_id = $1 AND state IN ('stored', 'admitted')
 RETURNING turn_id
 """
 
@@ -322,9 +352,18 @@ WHERE turn_id IN (SELECT turn_id FROM chat_turns
 RETURNING state, {_ORDER_KEY}
 """
 
+# A replay starts afresh: no Stop, no settle attempts, and the replay's own end mark in
+# place of one the dead turn had still to place. The mark a dead turn ends on, `failed`,
+# is recorded for the replay's start mark to replace.
 _REPLAY = """
 UPDATE chat_turns SET state = 'stored', attempts = 0, reason = $2, outcome = '',
     next_attempt_at = now(), queued_since = now(), lease_holder = '', lease_until = NULL,
+    stop_requested_at = NULL,
+    marks = marks || jsonb_build_object(
+        'settle_attempts', 0,
+        'open', (COALESCE(marks->'open', '{}'::jsonb) - 'end') || jsonb_build_object(
+            'replayed', jsonb_build_object(
+                'conversation', conversation, 'key', message_key, 'mark', 'failed'))),
     updated_at = now()
 WHERE turn_id = $1 AND state = 'dead'
 RETURNING turn_id
@@ -431,6 +470,21 @@ SELECT count(*) AS turns,
        coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 AS oldest
 FROM chat_turns
 WHERE state IN ('stored', 'admitted') AND next_attempt_at <= now()
+"""
+
+# The longest wait for a slot, of the turns `_EXPIRE_QUEUED` takes; a retry's wait starts
+# at its next attempt.
+_SLOT_WAIT = """
+SELECT coalesce(extract(epoch FROM now() - min(t.queued_since)), 0)::float8
+FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since <= now()
+  AND NOT EXISTS (
+      SELECT 1 FROM chat_turns e
+      WHERE e.platform = t.platform AND e.workspace = t.workspace
+        AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+        AND e.requester = t.requester
+        AND e.state IN ('stored', 'admitted', 'running')
+        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
 """
 
 
@@ -559,6 +613,16 @@ class PostgresStore:
         async with self._conn() as conn:
             await conn.execute(_ADD_POSTED, turn_id, dict(item), POSTED_MAX)
 
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_CLEAR_POSTED, turn_id, list(keys))
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_FEEDBACK_FALLBACK, run_id, voter, platform, workspace, value)
+
     async def turn(self, turn_id: str) -> Turn | None:
         async with self._conn() as conn:
             row = await conn.fetchrow("SELECT * FROM chat_turns WHERE turn_id = $1", turn_id)
@@ -567,6 +631,10 @@ class PostgresStore:
     async def claim_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_CLAIM_MARK, turn_id, key, dict(value)) is not None
+
+    async def replace_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_REPLACE_MARK, turn_id, key, dict(value))
 
     async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
         async with self._conn() as conn:
@@ -611,10 +679,10 @@ class PostgresStore:
             )
         return found is not None
 
-    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[str]:
         async with self._conn() as conn:
             rows = await conn.fetch(_CLAIM_UNSETTLED, limit, max_attempts)
-        return [_turn(row) for row in rows]
+        return [row["turn_id"] for row in rows]
 
     async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
         async with self._conn() as conn:
@@ -655,6 +723,10 @@ class PostgresStore:
     async def fence(self, turn_id: str, holder: str, ttl_s: int) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_FENCE, turn_id, holder, float(ttl_s)) is not None
+
+    async def take_waiting(self, turn_id: str, holder: str, ttl_s: int) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_TAKE_WAITING, turn_id, holder, float(ttl_s)) is not None
 
     async def settle(
         self,
@@ -883,3 +955,7 @@ class PostgresStore:
         async with self._conn() as conn:
             row = await conn.fetchrow(_DUE)
         return DueTurns(int(row["turns"]), float(row["oldest"]))
+
+    async def slot_wait(self) -> float:
+        async with self._conn() as conn:
+            return float(await conn.fetchval(_SLOT_WAIT))

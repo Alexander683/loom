@@ -38,6 +38,7 @@ from server.memory.app.read_receipts import history_items, records_receipts, tim
 from server.memory.app.recall import handle_memory_recall
 from server.memory.domain.read_receipts import RECEIPT_COVERAGE_MIGRATION
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import OFFSET, TEXT_FIELDS, ReplyShape
 
 # ============================================================
 # Operation declarations
@@ -86,6 +87,16 @@ memory_history = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Past its budget the oldest rows are cut first, then a decision's newest versions,
+    # and a version too long alone is clipped in its statement; a cut continues by replay,
+    # since only the first page lists the versions. `limit` narrows the rows.
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("decision_versions", "rows"),
+        narrow=("limit",),
+        resume=OFFSET,
+        clip=(*TEXT_FIELDS, "statement"),
+    ),
 )
 
 memory_changes = Operation(

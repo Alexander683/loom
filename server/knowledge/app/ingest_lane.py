@@ -15,19 +15,22 @@ the card's tags once, each entry planned (its access list, its fields, its paylo
 source's retention and first-run window, a document type extracted), one read of the
 person erasures' keep-out entries, one screen of every text to write, then the address
 another writer holds, the source's copy cap, the unchanged rule and each entry's label,
-as put decides them. The planned texts hold at most `BATCH_TEXT_BYTES_MAX` bytes,
-however far their payloads inflate: the entry past it answers `failed` with
-`BATCH_SPLIT`. A source with an unfurl option then quotes the pages each entry's links
-point to after its text, under one deadline for the batch, less each page the keep-out
-entries it read hold, and screens the entries that quote one again. The entries left
-are written by one chunks insert and one documents commit; a whole-call failure of that
-write (the turn's guard, a store, the provider) writes none of them, and its first
-entry answers `failed`.
+as put decides them. The texts the call inflates or extracts, those of entries answered
+without a write included, hold at most `BATCH_TEXT_BYTES_MAX` bytes, however far their
+payloads inflate: the entry past it answers `failed` with `BATCH_SPLIT`. A source with
+an unfurl option then quotes the pages each entry's links point to after its text, under
+one deadline for the batch, less each page the keep-out entries it read hold, and
+screens the entries that quote one again. The entries left are written by one chunks
+insert and one documents commit; a whole-call failure of that write (the turn's guard, a
+store, the provider) writes none of them, and its first entry answers `failed`.
 
 A copy a person erasure's keep-out holds is retired as the keep-out entries are read,
 before any entry is decided, as a put retires it before its screen. It stays retired
 when an earlier entry then ends the batch: that entry answers `not_attempted`, and
 `unchanged` when it is sent again.
+
+An issue thread's record (`worker_threads`) is composed as it is planned and written
+alone, in its place, once the entries before it are: the bulk write stores no turn map.
 
 A document type the deployment's extractor converts (a PDF, an office file) is sent as
 base64 of its bytes. A copy that holds the same bytes (`source_bytes_sha256`), revision
@@ -57,22 +60,18 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
+from server.auth import machines
 from server.core import document_formats
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
-    BACKEND_NOT_NOW,
     ClaimLostError,
-    EmbedTimeoutError,
-    HoldsUnreadableError,
     LoomServerError,
     ModelCallDeferred,
     ModelCallRefused,
-    ProviderUnavailableError,
     SecretRefusedError,
     ValidationError,
 )
-from server.core.pg import PostgresUnavailableError
 from server.embedding import EmbedderInputTooLarge
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput, _KnowledgeBulkEntry
 from server.knowledge.api.models_source_worker import (
@@ -88,13 +87,21 @@ from server.knowledge.app import (
     screening,
     source_push_turns,
     suppression,
+    worker_threads,
     writes,
 )
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list, card_tags, convert, hidden_text
+from server.knowledge.domain import (
+    access_list,
+    card_tags,
+    convert,
+    failures,
+    hidden_text,
+    issue_thread,
+)
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
@@ -118,15 +125,6 @@ Result = KnowledgeSourceWorkerBatchResult
 # The wait an entry that stopped on an extractor, a provider or a store that cannot answer
 # now asks for, when the failure names none.
 DEPENDENCY_RETRY_S = 30  # not a setting: the put_batch op's wire contract
-# The failures of a dependency that answers again later, as a document ingestion retries
-# them; an extractor's (ExtractorUnavailable) is answered apart.
-_DEPENDENCY = (
-    *BACKEND_NOT_NOW,
-    EmbedTimeoutError,
-    ProviderUnavailableError,
-    PostgresUnavailableError,
-    HoldsUnreadableError,
-)
 
 
 class Answered(Exception):
@@ -137,19 +135,23 @@ class Answered(Exception):
         self.result = Result(status=status, reason=reason, source_uri=source_uri)
 
 
+class _Split(Exception):
+    """The entry whose text takes the call past `BATCH_TEXT_BYTES_MAX`: it and every
+    entry after it go again in smaller batches."""
+
+
 @dataclass(frozen=True)
 class Planned:
     """One entry decoded and checked, before any write: its place in the call, its copy's
-    address in the turn's home and the document's in the namespace, its text and the
-    text's size in UTF-8 bytes, its checked fields, the list its copy stores (None for a
-    namespace source's), an extraction's hidden passages, the tags and metadata its copy
-    stores and the label declaration it is labelled from."""
+    address in the turn's home and the document's in the namespace, its text, its checked
+    fields, the list its copy stores (None for a namespace source's), an extraction's
+    hidden passages, the tags and metadata its copy stores, the label declaration it is
+    labelled from, and an issue thread's record composed (None for any other entry)."""
 
-    i: int
+    place: int
     uri: str
     address: str
     text: str
-    size: int
     upload: turns.Upload
     revision: str
     permissions: access_list.AccessList | None
@@ -157,6 +159,7 @@ class Planned:
     tags: list[str]
     metadata: dict[str, Any]
     declared: write_labels.Declared
+    thread: issue_thread.Thread | None = None
 
 
 class _Lane:
@@ -199,6 +202,10 @@ class _Lane:
         # the counts of each copy the write derived, by its address.
         self.invalid: dict[int, tuple[int, int]] = {}
         self.derive_counts: dict[str, WriteCounts] = {}
+        # Bytes of the texts the call inflated or extracted, an entry's answered without
+        # a write included: reading one costs the call the same whether or not it is
+        # written, and a gzip payload inflates far past its size.
+        self.text_bytes = 0
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
         self._private = private
@@ -213,10 +220,11 @@ class _Lane:
         with sequential_reads():  # a replica behind a person's write would say free
             self.held = await store.documents_at(turn.src.org, turn.home, self._read)
 
-    def holds(self, i: int) -> bool:
+    async def holds(self, i: int) -> bool:
         """Whether the source holds entry `i`'s document: a copy at its address, or the
         source's own copy at the listed id a moved document names (`moved_from`), which
-        the commit retires once the moved one is stored."""
+        the commit retires once the moved one is stored. Read from the batch's held
+        copies, with no statement; async as `turns.kept_by_controls` awaits it."""
         if self.uris[i] in self.held:
             return True
         moved_from = self.entries[i].moved_from
@@ -240,6 +248,13 @@ class _Lane:
         ):
             raise failure
         self.results[i], self.stop = _failed(failure), i
+
+    def count_text(self, size: int) -> None:
+        """Count `size` bytes of text the call read: _Split past `BATCH_TEXT_BYTES_MAX`,
+        never at the first text, which the live text bound keeps under it."""
+        self.text_bytes += size
+        if self.text_bytes > BATCH_TEXT_BYTES_MAX:
+            raise _Split
 
     def defer(self, i: int) -> None:
         """End the batch before entry `i`: it and every entry after it answer
@@ -313,23 +328,30 @@ async def handle_knowledge_source_worker_put_batch(
 
 async def _put_batch(lane: _Lane) -> None:
     planned: list[Planned] = []
-    text_bytes = 0  # of the planned texts, which the call holds until its write
     for i, entry in enumerate(lane.entries):
+        if lane.stop < i:  # a write ended the batch before this entry
+            break
         try:
             p = await _plan(lane, i, entry)
         except Answered as a:
             lane.results[i] = a.result
             continue
+        except _Split:
+            lane.results[i], lane.stop = _split(), i
+            break
         except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
             lane.fail(i, failure)
             break
-        text_bytes += p.size
-        if text_bytes > BATCH_TEXT_BYTES_MAX:
-            # Never the first planned entry, which the live text bound keeps under it:
-            # the worker sends this entry and the rest again in smaller batches.
-            lane.results[i], lane.stop = _split(), i
-            break
-        planned.append(p)
+        if p.thread is None:
+            planned.append(p)
+            continue
+        # An issue thread's copy is written alone, in its place, after the entries before
+        # it: the bulk write stores no turn map.
+        if planned:
+            await _write_planned(lane, planned)
+            planned = []
+        if lane.stop >= i:
+            await _write_thread(lane, p, p.thread)
     if planned:
         await _write_planned(lane, planned)
     # An entry answered before the batch stopped at an earlier one answers not_attempted,
@@ -347,11 +369,11 @@ async def _write_planned(lane: _Lane, planned: list[Planned]) -> None:
             lane.turn, [(p.address, p.uri, p.upload.title, p.text) for p in planned]
         )
     except Exception as failure:  # noqa: BLE001 — an unreadable keep-out list ends the batch at its first planned entry
-        lane.fail(planned[0].i, failure)
+        lane.fail(planned[0].place, failure)
         return
     for p in planned:
         if p.uri in kept_out:
-            lane.results[p.i] = Result(status="unchanged", source_uri=p.uri)
+            lane.results[p.place] = Result(status="unchanged", source_uri=p.uri)
             lane.admitted.append(p.uri)
     planned = [p for p in planned if p.uri not in kept_out]
     if not planned:
@@ -363,14 +385,49 @@ async def _write_planned(lane: _Lane, planned: list[Planned]) -> None:
         await _write(lane, to_write)
 
 
+async def _write_thread(lane: _Lane, p: Planned, thread: issue_thread.Thread) -> None:
+    """Entry `p`, an issue thread's record, written alone as a put writes one
+    (`worker_threads.write`), its copy's derive counted with the batch's; a failure ends
+    the batch at it."""
+    copy = turns.Copy(
+        uri=p.uri,
+        home=lane.home,
+        title=p.upload.title,
+        text="",
+        revision=p.revision,
+        tags=p.tags,
+        metadata=p.metadata,
+        access=p.permissions,
+    )
+    document_id = lane.entries[p.place].document_id
+    try:
+        with turns.derive_counted(lane.turn, lane.derive_counts):
+            answer = await worker_threads.write(
+                lane.turn, copy, document_id, thread, p.declared, lane.now
+            )
+    except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
+        lane.fail(p.place, failure)
+        return
+    lane.results[p.place] = Result(
+        status=answer.status, reason=answer.reason, source_uri=answer.source_uri
+    )
+
+
 async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> Planned:
     """Entry `i` decoded and checked, writing nothing: Answered for an entry answered
-    without a write, ValidationError for invalid input (no field echoed) and for any
-    entry but the access probe of a turn bound to a revision (`revision_turn`), and a
-    derived source's entry that declares nothing refused (DerivationRequiredError)
-    before anything of it is read. The first list a mirrored source with no mirror
-    accepts makes the mirror, as a put of it does, and the call's copies live there."""
+    without a write (`invalid_format` for an issue thread's record the format refuses,
+    which is composed here; 503 `rollout_incomplete` before every live process composes
+    one), ValidationError for invalid input (no field echoed) and for any entry but the
+    access probe of a turn bound to a revision (`revision_turn`), a derived source's
+    entry that declares nothing refused (DerivationRequiredError) before anything of it
+    is read, and _Split once its text, inflated or extracted, takes the call past its
+    text bound. The first list a mirrored source with no mirror accepts makes the
+    mirror, as a put of it does, and the call's copies live there."""
     turns.refuse_revision_put(lane.turn, entry.document_id)
+    shaped = entry.mime_type == issue_thread.MEDIA_TYPE
+    if shaped:
+        # An older build would store the record's JSON as text.
+        await machines.require_fleet_cached(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION)
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
     try:
@@ -387,11 +444,13 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     lane.invalid[i] = (upload.links_invalid, upload.facets_invalid)
     address = assigned_uri(src.source_id, entry.document_id)
     hidden: hidden_text.HiddenMarks | None = None
+    thread: issue_thread.Thread | None = None
     textual = entry.mime_type in observations.MIME_TYPES
     if textual:
-        if (inflated := turns.upload_text(entry)) is None:
-            raise Answered("too_large")
-        text, size = inflated
+        text = _inflated(lane, entry)
+        if shaped:
+            thread = await _thread_of(text)
+            upload = worker_threads.upload_of(upload, thread)
     else:
         data = _bytes_of(entry)
     if turns.list_past_bound(turn, permissions, lane.now):
@@ -402,7 +461,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     # As a put answers it: a copy past retention is left to the governance pass.
-    if await turns.kept_by_controls(turn, upload.date, held=lane.holds(i)):
+    if await turns.kept_by_controls(turn, upload.date, copy_held=functools.partial(lane.holds, i)):
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     if textual:
@@ -414,18 +473,17 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         fmt = document_formats.format_of_media_type(entry.mime_type)
         if not fmt:
             raise Answered("no_extractor")
-        text, hidden, size = await _extracted(data, fmt, entry.mime_type, upload.title)
+        text, hidden = await _extracted(lane, data, fmt, entry.mime_type, upload.title)
     tags, metadata = turns.upload_fields(
         turn, entry, upload, uri, await lane.wanted(), ingested_format=fmt
     )
     if not textual:
         metadata[BYTES_KEY] = entry.text_sha256
     return Planned(
-        i=i,
+        place=i,
         uri=uri,
         address=address,
         text=text,
-        size=size,
         upload=upload,
         revision=entry.revision,
         permissions=permissions,
@@ -433,7 +491,28 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         tags=tags,
         metadata=metadata,
         declared=declared,
+        thread=thread,
     )
+
+
+def _inflated(lane: _Lane, entry: KnowledgeSourceWorkerBatchEntry) -> str:
+    """The entry's text, counted against the call's text bound; Answered `too_large` past
+    the live bound."""
+    if (inflated := turns.upload_text(entry)) is None:
+        lane.count_text(MAX_LIVE_TEXT_BYTES)  # inflated up to the live bound
+        raise Answered("too_large")
+    text, size = inflated
+    lane.count_text(size)
+    return text
+
+
+async def _thread_of(text: str) -> issue_thread.Thread:
+    """The issue thread's record `text` composed; Answered `invalid_format`, naming the
+    first key the format refused, for one it refuses."""
+    try:
+        return await worker_threads.composed(text)
+    except issue_thread.RecordInvalid as e:
+        raise Answered("invalid_format", reason=e.location) from None
 
 
 def _bytes_of(entry: KnowledgeSourceWorkerBatchEntry) -> bytes:
@@ -470,15 +549,16 @@ def _holds_bytes(
 
 
 async def _extracted(
-    data: bytes, fmt: str, media_type: str, title: str
-) -> tuple[str, hidden_text.HiddenMarks, int]:
+    lane: _Lane, data: bytes, fmt: str, media_type: str, title: str
+) -> tuple[str, hidden_text.HiddenMarks]:
     """The extractor's reading of a document type's bytes as Markdown, with the passages
-    the original hid and its size in UTF-8 bytes, as a source's sync reads a file
-    (`extractors.read_source_file`): no_extractor when no extractor of the deployment
-    converts it or the one it goes to refuses the server's credential, both the
-    deployment's configuration, which no wait mends; extraction_failed with the
-    extractor's code; too_large past the live text bound. An extractor that cannot take it
-    now raises (ExtractorUnavailable)."""
+    the original hid, as a source's sync reads a file (`extractors.read_source_file`),
+    its size in UTF-8 bytes counted against the call's text bound (`_Lane.count_text`):
+    no_extractor when no extractor of the deployment converts it or the one it goes to
+    refuses the server's credential, both the deployment's configuration, which no wait
+    mends; extraction_failed with the extractor's code; too_large past the live text
+    bound, counted up to that bound as an inflated text is. An extractor that cannot take
+    it now raises (ExtractorUnavailable)."""
     try:
         read = await extractors.read_source_file(
             data, name=title or fmt, fmt=fmt, media_type=media_type
@@ -487,9 +567,11 @@ async def _extracted(
         raise Answered("no_extractor") from None
     except extractors.ExtractionFailed as e:
         raise Answered("extraction_failed", reason=e.code) from None
-    if (size := len(read.content.encode("utf-8"))) > MAX_LIVE_TEXT_BYTES:
+    size = len(read.content.encode("utf-8"))
+    lane.count_text(min(size, MAX_LIVE_TEXT_BYTES))
+    if size > MAX_LIVE_TEXT_BYTES:
         raise Answered("too_large")
-    return read.content, read.hidden, size
+    return read.content, read.hidden
 
 
 async def _screened(lane: _Lane, planned: list[Planned]) -> list[screening.Screened]:
@@ -505,10 +587,10 @@ async def _screened(lane: _Lane, planned: list[Planned]) -> list[screening.Scree
             await turns.screen_policy(turn),
         )
     except Exception as failure:  # noqa: BLE001 — the screen's failure ends the batch at its first entry
-        lane.fail(planned[0].i, failure)
+        lane.fail(planned[0].place, failure)
         return []
     if refused is not None:
-        lane.fail(planned[len(screens)].i, refused)
+        lane.fail(planned[len(screens)].place, refused)
     return screens
 
 
@@ -545,7 +627,7 @@ async def _decided(
             held = lane.held.get(p.uri)
             try:
                 if not await room.takes(p.uri, held):
-                    lane.results[p.i] = Result(status="over_cap")
+                    lane.results[p.place] = Result(status="over_cap")
                     continue
                 # A document type's copy also names the bytes it was read from: new bytes
                 # with the same text are written once, so the next batch skips extraction.
@@ -555,7 +637,7 @@ async def _decided(
                     and turns.same_copy(turn.bound_s, held, p.revision, p.permissions, lane.now)
                     and held["bytes_sha256"] == p.metadata.get(BYTES_KEY, "")
                 ):
-                    lane.results[p.i] = Result(status="unchanged", source_uri=p.uri)
+                    lane.results[p.place] = Result(status="unchanged", source_uri=p.uri)
                     lane.admitted.append(p.uri)
                     continue
                 label = await turns.upload_label(
@@ -565,7 +647,7 @@ async def _decided(
                     src.org, lane.home, label, actor=writer_actor() or ""
                 )
             except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
-                lane.fail(p.i, failure)
+                lane.fail(p.place, failure)
                 break
             out.append(_ToWrite(p, seen, label))
     return out
@@ -588,7 +670,7 @@ async def _unfurled(
     try:
         controls = await turns.turn_controls(turn)
     except Exception as failure:  # noqa: BLE001 — unreadable controls end the batch at its first entry to write
-        lane.fail(to_write[0].p.i, failure)
+        lane.fail(to_write[0].p.place, failure)
         return []
     if controls.unfurl is None:
         return to_write
@@ -612,9 +694,9 @@ async def _unfurled(
                 for (w, _), s in zip(quoting, screens, strict=True)
             }
         except Exception as failure:  # noqa: BLE001 — the screen's failure ends the batch with a status for every entry
-            first = quoting[0][0].p.i
+            first = quoting[0][0].p.place
             lane.fail(first, failure)
-            pages = [(w, u) for w, u in pages if w.p.i < first]
+            pages = [(w, u) for w, u in pages if w.p.place < first]
     return [
         dataclasses.replace(w, stored=stored.get(w.p.uri), unfurled=u.sections) for w, u in pages
     ]
@@ -653,10 +735,10 @@ async def _with_pages(
             try:
                 kept.append((w, await task))
             except unfurl_app.UnfurlDeferred:
-                lane.defer(w.p.i)
+                lane.defer(w.p.place)
                 break
             except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
-                lane.fail(w.p.i, failure)
+                lane.fail(w.p.place, failure)
                 break
     finally:
         for t in tasks:
@@ -672,7 +754,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     that one answers `over_budget`. Any other failure of the write, a call not sent for
     its endpoint (MODEL_ENDPOINT_INSECURE) included, ends the batch at its first entry."""
     turn, src = lane.turn, lane.turn.src
-    first = to_write[0].p.i
+    first = to_write[0].p.place
     entries = []
     for w in to_write:
         entry = _KnowledgeBulkEntry(
@@ -732,20 +814,20 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
         if o is None:
             break  # after the entry that ended the write: not attempted
         if o.written:
-            lane.results[w.p.i] = Result(status="stored", source_uri=w.p.uri)
+            lane.results[w.p.place] = Result(status="stored", source_uri=w.p.uri)
             stored.append(w)
             continue
         refused = o.refused
         if refused is not None and refused.code == ModelCallRefused.code:
             # The model gateway refused the embedding call for the namespace's identity,
             # over its budget or not allowed: nothing was written.
-            lane.results[w.p.i] = Result(status="over_budget")
+            lane.results[w.p.place] = Result(status="over_budget")
             continue
         code = refused.code if refused is not None else LoomServerError.code
-        lane.results[w.p.i] = Result(
+        lane.results[w.p.place] = Result(
             status="failed", error_code=code, reason=refused.reason if refused else ""
         )
-        lane.stop = w.p.i
+        lane.stop = w.p.place
         lane.held_back += _held_of(done.admission, w.p.uri)
         break
     lane.admitted.extend(w.p.uri for w in stored)
@@ -786,19 +868,18 @@ async def _audited(lane: _Lane, stored: list[_ToWrite]) -> None:
 
 def _failed(failure: BaseException) -> Result:
     """The result of the entry `failure` stopped: a Loom error's code, reason and wait,
-    `DEPENDENCY_RETRY_S` for a dependency's failure that names none, and a value the
-    source's policy refuses as its put answers it (VALIDATION_FAILED, `secret_refused`);
-    VALIDATION_FAILED for a window the embedder refused as too long; EXTRACTOR_UNAVAILABLE
-    for an extractor that cannot take the document now, with the wait it asked for; and
-    INTERNAL_ERROR for anything else, logged by its type alone."""
-    if isinstance(failure, SecretRefusedError):  # as a put answers it
-        failure = ValidationError(
-            failure.message, reason="secret_refused", kinds=failure.extra["kinds"]
-        )
+    `DEPENDENCY_RETRY_S` for a dependency's failure (`failures.dependency_of`) that names
+    none, and a value the source's policy refuses as its put answers it
+    (`turns.secret_refusal`); VALIDATION_FAILED for a window the embedder refused as too
+    long; EXTRACTOR_UNAVAILABLE for an extractor that cannot take the document now, with
+    the wait it asked for; and INTERNAL_ERROR for anything else, logged by its type
+    alone."""
+    if isinstance(failure, SecretRefusedError):
+        failure = turns.secret_refusal(failure)
     if isinstance(failure, LoomServerError):
         code = failure.code
         wait = failure.extra.get("retry_after_s")
-        if not wait and isinstance(failure, _DEPENDENCY):
+        if not wait and failures.dependency_of(failure) is not None:
             wait = DEPENDENCY_RETRY_S
         return Result(
             status="failed",

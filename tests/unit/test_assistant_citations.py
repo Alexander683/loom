@@ -11,10 +11,9 @@ from typing import Any
 
 from server.assistant.app import evidence
 from server.assistant.app.tools import Receipt
-from server.assistant.domain import live_cites
+from server.assistant.domain import context, live_cites
 from server.assistant.domain.citations import parse
 from server.insights.domain.doc_sets import statement_of
-from server.live.domain.model import Operation
 from server.observability.event_args import text_digest
 
 SQL = "SELECT agent, count() FROM memory GROUP BY agent"
@@ -217,8 +216,10 @@ def test_a_live_marker_of_12_to_64_hex_digits_parses_and_a_shorter_one_does_not(
     assert [c.digest for c in parse(f"[live:{'a' * 64}]")] == ["a" * 64]
 
 
-def _live_receipt(*calls: dict[str, Any]) -> Receipt:
-    result = live_cites.annotate({"request_id": "r", "calls": list(calls)})
+def _live_receipt(*calls: dict[str, Any], titles: dict[str, str] | None = None) -> Receipt:
+    """A `live.query` receipt of `calls`, each marked as the answer's tools mark it, with
+    the title of its operation when `titles` names one."""
+    result = live_cites.annotate({"request_id": "r", "calls": list(calls)}, titles)
     return Receipt("live.query", {"calls": []}, result, "model_tool", 1)
 
 
@@ -240,11 +241,9 @@ def _live_call(status: str, digest: str | None, **extra: Any) -> dict[str, Any]:
 
 def test_a_live_citation_verifies_against_the_one_call_it_names_and_carries_its_facts() -> None:
     digest = "0123456789ab" + "c" * 52
-    status = Operation(id="status", kind="query", title="Ticket\n status", description="d")
+    titles = {"acme-handbook/tickets/status": context.live_title({"title": "Ticket\n status"})}
     (cited,) = evidence.verify(
-        "[live:0123456789ab]",
-        [_live_receipt(_live_call("partial", digest))],
-        live_operations={"acme-handbook/tickets/status": status},
+        "[live:0123456789ab]", [_live_receipt(_live_call("partial", digest), titles=titles)]
     )
     assert cited.model_dump(include=set(_LIVE_FIELDS)) == {
         "kind": "live",
@@ -252,7 +251,7 @@ def test_a_live_citation_verifies_against_the_one_call_it_names_and_carries_its_
         "reason": "",
         "ref": "acme-handbook/tickets/status",
         "operation": "acme-handbook/tickets/status",
-        # The offered operation's title, on one line.
+        # The offered operation's title, on one line, as its call carries it.
         "operation_title": "Ticket status",
         "namespace": "acme-handbook",
         "parameter_digest": "9f2c",
@@ -262,7 +261,7 @@ def test_a_live_citation_verifies_against_the_one_call_it_names_and_carries_its_
         # A partial call answered some rows, not every one.
         "complete": False,
     }
-    # An operation the answer did not offer has no title.
+    # A call that carries no title cites none.
     (whole,) = evidence.verify("[live:0123456789ab]", [_live_receipt(_live_call("ok", digest))])
     assert (whole.complete, whole.operation_title) == (True, "")
 

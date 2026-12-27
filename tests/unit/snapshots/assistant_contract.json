@@ -16,6 +16,9 @@
         "loom.text_done"
       ],
       [
+        "loom.chart"
+      ],
+      [
         "loom.citations"
       ],
       [
@@ -43,10 +46,13 @@
       "X-Request-Id"
     ],
     "whole_keys": [
+      "charts",
+      "charts_dropped",
       "choices",
       "citations",
       "completion",
       "coverage",
+      "decision_history",
       "history_used",
       "id",
       "model",
@@ -146,6 +152,12 @@
           "description": "Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read",
           "title": "Audience"
         },
+        "charts": {
+          "default": true,
+          "description": "Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries.",
+          "title": "Charts",
+          "type": "boolean"
+        },
         "effort": {
           "default": "",
           "description": "How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort.",
@@ -209,7 +221,7 @@
             }
           ],
           "default": null,
-          "description": "Live data in this answer: false offers no live operation; null or true offers the named live operations of the namespaces it reads, when they hold any.",
+          "description": "Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither.",
           "title": "Live"
         },
         "namespace": {
@@ -232,7 +244,7 @@
             }
           ],
           "default": null,
-          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only.",
+          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only.",
           "title": "Namespaces"
         },
         "org": {
@@ -271,10 +283,93 @@
       "title": "AssistantAskInput",
       "type": "object"
     },
-    "maturity": "experimental",
+    "maturity": "stable",
     "name": "assistant.ask",
     "output": {
       "$defs": {
+        "AssistantChart": {
+          "description": "A chart an answer declared over the rows of one of its own query results.",
+          "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The result column that splits the rows into series; null for one series.",
+              "title": "Color"
+            },
+            "lower_bound": {
+              "description": "True when a document set or dataset the result read was cut, or its live call answered partial: its counts are at least those shown.",
+              "title": "Lower Bound",
+              "type": "boolean"
+            },
+            "mark": {
+              "description": "How the rows are drawn: bar, line, point or arc.",
+              "enum": [
+                "bar",
+                "line",
+                "point",
+                "arc"
+              ],
+              "title": "Mark",
+              "type": "string"
+            },
+            "points": {
+              "description": "The rows plotted, nulls included.",
+              "minimum": 0,
+              "title": "Points",
+              "type": "integer"
+            },
+            "receipt": {
+              "description": "The digest of the query result the chart plots, as the answer read it: an insights.query sql_digest, a live call's receipt.digest, or a knowledge.query loom_receipt.",
+              "maxLength": 100,
+              "title": "Receipt",
+              "type": "string"
+            },
+            "spec": {
+              "additionalProperties": true,
+              "description": "A Vega-Lite v5 spec whose inline values are the result's rows, in order and unchanged; it names no URL, dataset or transform.",
+              "title": "Spec",
+              "type": "object"
+            },
+            "title": {
+              "description": "The chart's title, ending ' (lower bound)' when `lower_bound` is true.",
+              "maxLength": 134,
+              "title": "Title",
+              "type": "string"
+            },
+            "x": {
+              "description": "The result column on the x axis; an arc's slices.",
+              "maxLength": 64,
+              "title": "X",
+              "type": "string"
+            },
+            "y": {
+              "description": "The result column of numbers on the y axis; an arc's angles.",
+              "maxLength": 64,
+              "title": "Y",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "mark",
+            "x",
+            "y",
+            "receipt",
+            "points",
+            "lower_bound",
+            "spec"
+          ],
+          "title": "AssistantChart",
+          "type": "object"
+        },
         "AssistantCitation": {
           "description": "One citation an answer wrote, as Loom checked it when the answer ended.",
           "properties": {
@@ -303,13 +398,13 @@
             },
             "date": {
               "default": "",
-              "description": "The date to show, ISO UTC: the modified date, else the created one.",
+              "description": "The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one.",
               "title": "Date",
               "type": "string"
             },
             "date_kind": {
               "default": "",
-              "description": "Which date `date` is: created, modified, or '' for none.",
+              "description": "Which date `date` is: created, modified (for a decision, its said time), or '' for none.",
               "enum": [
                 "created",
                 "modified",
@@ -317,6 +412,18 @@
               ],
               "title": "Date Kind",
               "type": "string"
+            },
+            "decision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CitationDecision"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a citation of a decision, where it came from, its quote, who decided it and owns it, and the line to show; null for any other."
             },
             "discussion": {
               "default": "",
@@ -365,13 +472,13 @@
             },
             "link": {
               "default": "",
-              "description": "The item's https link at its source.",
+              "description": "The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens.",
               "title": "Link",
               "type": "string"
             },
             "modified_at": {
               "default": "",
-              "description": "When the item last changed at its source, ISO UTC.",
+              "description": "When the item last changed at its source, ISO UTC; for a decision, its `decision.said_at`.",
               "title": "Modified At",
               "type": "string"
             },
@@ -489,7 +596,7 @@
             },
             "title": {
               "default": "",
-              "description": "The cited item's title.",
+              "description": "The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves.",
               "title": "Title",
               "type": "string"
             },
@@ -559,7 +666,7 @@
             },
             "feedback_recorded": {
               "default": false,
-              "description": "Whether the answer's record was stored, so assistant.feedback.submit can label its run.",
+              "description": "Whether the answer's record was stored, so its run takes a label.",
               "title": "Feedback Recorded",
               "type": "boolean"
             },
@@ -741,6 +848,187 @@
             "cache_write"
           ],
           "title": "AssistantUsage",
+          "type": "object"
+        },
+        "ChartDropped": {
+          "description": "A chart an answer declared and left out, with why.",
+          "properties": {
+            "reason": {
+              "description": "Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the outbound screen masked something in it, for an audience wider than the asker).",
+              "enum": [
+                "unknown_receipt",
+                "missing_column",
+                "non_numeric",
+                "too_many_points",
+                "too_many_series",
+                "too_many_charts",
+                "rows_cut",
+                "screened"
+              ],
+              "title": "Reason",
+              "type": "string"
+            },
+            "title": {
+              "description": "The title it was declared with.",
+              "maxLength": 120,
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "reason"
+          ],
+          "title": "ChartDropped",
+          "type": "object"
+        },
+        "CitationDecision": {
+          "description": "The decision a verified memory citation names, as the read it matched served it.",
+          "properties": {
+            "decision_maker": {
+              "default": "",
+              "description": "Who made the decision, as its row names them.",
+              "title": "Decision Maker",
+              "type": "string"
+            },
+            "decision_maker_basis": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stated",
+                    "field",
+                    "asserted",
+                    "reviewed",
+                    "self"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the decision maker is known: stated, field, asserted, reviewed or self; field and asserted are leads no person confirmed. Null with no decision maker.",
+              "title": "Decision Maker Basis"
+            },
+            "decision_maker_resolved": {
+              "default": false,
+              "description": "Whether the decision maker resolved to a person the reader can read; the line quotes a name that did not.",
+              "title": "Decision Maker Resolved",
+              "type": "boolean"
+            },
+            "line": {
+              "default": "",
+              "description": "The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters.",
+              "title": "Line",
+              "type": "string"
+            },
+            "offset_ms": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Milliseconds into the recording where the quote starts; null for none.",
+              "title": "Offset Ms"
+            },
+            "origin": {
+              "description": "Where the decision came from: meeting, chat, document or recorded.",
+              "enum": [
+                "meeting",
+                "chat",
+                "email",
+                "issue",
+                "document",
+                "recorded"
+              ],
+              "title": "Origin",
+              "type": "string"
+            },
+            "owner": {
+              "default": "",
+              "description": "Who carries the decision out, as its row names them.",
+              "title": "Owner",
+              "type": "string"
+            },
+            "owner_basis": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stated",
+                    "field",
+                    "asserted",
+                    "reviewed",
+                    "self"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the owner is known: stated, field, asserted or reviewed; field and asserted are leads no person confirmed. Null with no owner.",
+              "title": "Owner Basis"
+            },
+            "owner_resolved": {
+              "default": false,
+              "description": "Whether the owner resolved to a person the reader can read; the line quotes a name that did not.",
+              "title": "Owner Resolved",
+              "type": "boolean"
+            },
+            "recording_file": {
+              "default": 0,
+              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote.",
+              "minimum": 0,
+              "title": "Recording File",
+              "type": "integer"
+            },
+            "said_at": {
+              "default": "",
+              "description": "When the quote was said, else when the decision was made, ISO UTC.",
+              "title": "Said At",
+              "type": "string"
+            },
+            "source_title": {
+              "default": "",
+              "description": "The title of the source the decision's quote is from, on one line.",
+              "title": "Source Title",
+              "type": "string"
+            },
+            "speaker": {
+              "default": "",
+              "description": "Who said the decision's quote, as the source labels them.",
+              "title": "Speaker",
+              "type": "string"
+            },
+            "state": {
+              "default": "",
+              "description": "Whether the version is the decision's current one or a later one superseded it, as a memory.history read gives it; '' when no read the citation matched says.",
+              "enum": [
+                "current",
+                "superseded",
+                ""
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "version": {
+              "default": "",
+              "description": "The memory version the citation names, as a decimal string.",
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "origin"
+          ],
+          "title": "CitationDecision",
           "type": "object"
         },
         "CitationDocSet": {
@@ -1140,7 +1428,8 @@
                   "labelled_namespace",
                   "changed_since_page",
                   "unplaceable",
-                  "recheck_unavailable"
+                  "recheck_unavailable",
+                  "screen"
                 ]
               },
               "title": "Withheld",
@@ -1152,6 +1441,22 @@
             "summary"
           ],
           "title": "Coverage",
+          "type": "object"
+        },
+        "DecisionHistory": {
+          "description": "The cited versions of one decision, which the answer's citations name by one memory\nkey or by keys a decision link it read joins.",
+          "properties": {
+            "versions": {
+              "description": "The versions in the order they were said, one with no said time last, at most 50.",
+              "items": {
+                "$ref": "#/$defs/HistoryVersion"
+              },
+              "maxItems": 50,
+              "title": "Versions",
+              "type": "array"
+            }
+          },
+          "title": "DecisionHistory",
           "type": "object"
         },
         "DocSetWindow": {
@@ -1261,6 +1566,63 @@
             "reason"
           ],
           "title": "HeldBack",
+          "type": "object"
+        },
+        "HistoryVersion": {
+          "description": "One cited version of a decision in its change history.",
+          "properties": {
+            "citation": {
+              "description": "The 1-based number of the citation it rests on in `citations`.",
+              "minimum": 1,
+              "title": "Citation",
+              "type": "integer"
+            },
+            "line": {
+              "default": "",
+              "description": "The line every client shows: `Version <n>[, <state>]: <decision line>`.",
+              "title": "Line",
+              "type": "string"
+            },
+            "memory_key": {
+              "description": "The decision's memory key.",
+              "title": "Memory Key",
+              "type": "string"
+            },
+            "namespace": {
+              "default": "",
+              "description": "The namespace the version was read in.",
+              "title": "Namespace",
+              "type": "string"
+            },
+            "said_at": {
+              "default": "",
+              "description": "When the version's quote was said, ISO UTC; '' when unknown.",
+              "title": "Said At",
+              "type": "string"
+            },
+            "state": {
+              "default": "",
+              "description": "current or superseded, as its read gave it; '' when it did not.",
+              "enum": [
+                "current",
+                "superseded",
+                ""
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "version": {
+              "default": "",
+              "description": "The memory version cited, as a decimal string.",
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "citation",
+            "memory_key"
+          ],
+          "title": "HistoryVersion",
           "type": "object"
         },
         "KindCoverage": {
@@ -1766,6 +2128,22 @@
           "default": null,
           "title": "Audience"
         },
+        "charts": {
+          "description": "The charts the answer declared over its query results, in order.",
+          "items": {
+            "$ref": "#/$defs/AssistantChart"
+          },
+          "title": "Charts",
+          "type": "array"
+        },
+        "charts_dropped": {
+          "description": "The charts it declared and left out, each once, with why.",
+          "items": {
+            "$ref": "#/$defs/ChartDropped"
+          },
+          "title": "Charts Dropped",
+          "type": "array"
+        },
         "citations": {
           "items": {
             "$ref": "#/$defs/AssistantCitation"
@@ -1796,6 +2174,15 @@
           ],
           "default": null,
           "description": "The union of the coverage blocks of the answer's searches; null when it made no search that reports one."
+        },
+        "decision_history": {
+          "description": "The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default.",
+          "items": {
+            "$ref": "#/$defs/DecisionHistory"
+          },
+          "maxItems": 20,
+          "title": "Decision History",
+          "type": "array"
         },
         "history_used": {
           "$ref": "#/$defs/AssistantHistoryUsed",
@@ -1864,6 +2251,17 @@
         "run_id": {
           "default": "",
           "title": "Run Id",
+          "type": "string"
+        },
+        "screen_withheld": {
+          "default": "",
+          "description": "Why the outbound screen withheld the answer, for an audience wider than the asker: block (it holds what the org keeps out of shared conversations) or unavailable (the screen could not run); '' when it did not. A withheld answer has no text, citation or chart.",
+          "enum": [
+            "",
+            "block",
+            "unavailable"
+          ],
+          "title": "Screen Withheld",
           "type": "string"
         },
         "searched": {
@@ -2219,6 +2617,19 @@
       ]
     },
     {
+      "category": "configuration",
+      "next_step": "This namespace's default answer set is longer than the limit of {limit}; an admin must shorten it.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "default_namespaces",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "default_namespaces_over_limit"
+        ]
+      ]
+    },
+    {
       "category": "input",
       "next_step": "The request's turn key is invalid.",
       "outcome": "misconfigured",
@@ -2267,6 +2678,435 @@
     }
   ],
   "streams": {
+    "chart": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "insights.query",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 2,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Drawing a chart",
+            "ok": true,
+            "op": "loom_chart",
+            "origin": "model_tool",
+            "phase": "charting"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "loom_chart",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Drawing a chart",
+            "ok": true,
+            "op": "loom_chart",
+            "origin": "model_tool",
+            "phase": "charting"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Most freezes fall on a Friday.\n\n```sql\nSELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday\n```"
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 3,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [
+          {
+            "delta": {},
+            "finish_reason": "stop",
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "completion_tokens": 30,
+          "prompt_tokens": 300,
+          "total_tokens": 330
+        }
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_done"
+      },
+      {
+        "chart": {
+          "color": null,
+          "lower_bound": false,
+          "mark": "bar",
+          "points": 2,
+          "receipt": "sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/80",
+          "spec": {
+            "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+            "data": {
+              "values": [
+                {
+                  "x": "Friday",
+                  "y": 3
+                },
+                {
+                  "x": "Monday",
+                  "y": 1
+                }
+              ]
+            },
+            "encoding": {
+              "x": {
+                "field": "x",
+                "sort": null,
+                "title": "weekday",
+                "type": "ordinal"
+              },
+              "y": {
+                "field": "y",
+                "title": "n",
+                "type": "quantitative"
+              }
+            },
+            "mark": {
+              "type": "bar"
+            },
+            "title": "Freezes per weekday"
+          },
+          "title": "Freezes per weekday",
+          "x": "weekday",
+          "y": "n"
+        },
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.chart"
+      },
+      {
+        "charts_dropped": [],
+        "choices": [],
+        "citations": [
+          {
+            "anchor": "",
+            "authority": "",
+            "complete": false,
+            "created_at": "",
+            "date": "",
+            "date_kind": "",
+            "decision": null,
+            "discussion": "",
+            "doc_sets": [],
+            "fetched_at": null,
+            "kind": "sql",
+            "link": "",
+            "modified_at": "",
+            "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
+            "origin": null,
+            "parameter_digest": "",
+            "reason": "",
+            "ref": "",
+            "row_count": null,
+            "snippet": "",
+            "source": "",
+            "source_kind": "",
+            "sql_digest": "sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/80",
+            "status": "",
+            "synced_at": "",
+            "tags": [],
+            "text": "```sql\nSELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday\n```",
+            "title": "",
+            "topic": "",
+            "verified": true
+          }
+        ],
+        "coverage": null,
+        "decision_history": [],
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
+        "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
+        "not_checked": [],
+        "object": "loom.citations",
+        "searched": [
+          "all sources"
+        ],
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Drawing a chart",
+            "ok": true,
+            "op": "loom_chart",
+            "origin": "model_tool",
+            "phase": "charting"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ],
+        "support": "supported",
+        "unknown_names": [],
+        "wrapped_up": false
+      },
+      {
+        "completion": {
+          "cost_status": "reported",
+          "cost_usd": 0.0,
+          "duration_ms": 0,
+          "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
+          "model": "fake-echo-1",
+          "outcome": "ok",
+          "queue_ms": 0,
+          "request_id": "",
+          "run_id": "<run_id>",
+          "steps": 3,
+          "tool_calls": 4,
+          "turn_key_checked": null,
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 300,
+            "output": 30,
+            "reasoning": null
+          }
+        },
+        "id": "<run_id>",
+        "object": "loom.done"
+      },
+      "[DONE]"
+    ],
     "duplicate": {
       "detail": {
         "category": "input",
@@ -2437,6 +3277,7 @@
         "object": "loom.text_done"
       },
       {
+        "charts_dropped": [],
         "choices": [],
         "citations": [],
         "coverage": {
@@ -2463,6 +3304,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -2719,6 +3561,7 @@
         "object": "loom.text_done"
       },
       {
+        "charts_dropped": [],
         "choices": [],
         "citations": [
           {
@@ -2728,6 +3571,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "decision": null,
             "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
@@ -2777,6 +3621,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3104,6 +3949,7 @@
         "object": "loom.text_done"
       },
       {
+        "charts_dropped": [],
         "choices": [],
         "citations": [
           {
@@ -3113,6 +3959,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "decision": null,
             "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
@@ -3162,6 +4009,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,

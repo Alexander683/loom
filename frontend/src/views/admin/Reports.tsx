@@ -109,7 +109,7 @@ function openedBy(row: ReportTarget): Opened | null {
 const readAddress = () => ({
   report: urlParam("report"),
   key: urlParam("key"),
-  answers: urlParam("view") === "answers",
+  answers: urlParam("reports_view") === "answers",
   answerRun: urlParam("answer_run"),
 });
 
@@ -133,10 +133,11 @@ const readAddress = () => ({
  * as the panel: a reload opens the list.
  *
  * "Answers", offered to an administrator, lists the namespace's labelled assistant answers
- * and the answer reports that wait (`AnswerLabels`). It is the address's (`view=answers`,
- * with `answer_run` for one answer), so a link reaches a panel that is already open, and a
- * link to a report or an item's reports shows the list. `startView` opens it as the panel
- * opens, as the Review queue does when only answer reports wait.
+ * and the answer reports that wait (`AnswerLabels`). It is the address's
+ * (`reports_view=answers`, with `answer_run` for one answer), so a link reaches a panel
+ * that is already open, and a link to a report or an item's reports shows the list.
+ * `startView` opens it as the panel opens, as the Review queue does when only answer
+ * reports wait.
  */
 export function ReportsPanel({ startView }: { startView?: "answers" } = {}) {
   const identity = useIdentity();
@@ -165,8 +166,11 @@ export function ReportsPanel({ startView }: { startView?: "answers" } = {}) {
     if (urlParam("filed") !== null) setViewParam("filed", null);
   }, []);
   const [view, setView] = useState<View>(() => (readAddress().answers || startView === "answers" ? "answers" : "list"));
+  // `startView` opens Answers while the Review queue's first count asks for it; once it
+  // asks no more, the list shows again, unless the address names Answers.
   useEffect(() => {
     if (startView === "answers") setView("answers");
+    else if (!readAddress().answers) setView((v) => (v === "answers" ? "list" : v));
   }, [startView]);
   // Answers shows only to an administrator: before the role is known, and below it, the list.
   const onScreen: View = view === "answers" && !administers ? "list" : view;
@@ -324,7 +328,7 @@ export function ReportsPanel({ startView }: { startView?: "answers" } = {}) {
   const choose = (next: View) =>
     filter(() => {
       setView(next);
-      setViewParam("view", next === "answers" ? "answers" : null);
+      setViewParam("reports_view", next === "answers" ? "answers" : null);
       if (next !== "answers") {
         setViewParam("answer_run", null);
         setAddress((a) => ({ ...a, answers: false, answerRun: null }));

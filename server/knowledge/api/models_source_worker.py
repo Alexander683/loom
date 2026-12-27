@@ -358,9 +358,9 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # under `removal_evidence`, and on what a complete listing leaves unnamed only under
     # `complete_enumeration`.
     proven: list[Word] = Field(default_factory=list)
-    # The turns in a row that may still keep the cursor on a page where a document failed
-    # with `upstream_unavailable` or `timeout`, so the next turn lists that page again; at
-    # 0 the turn moves on and the document stays counted failed.
+    # The turns that may still keep the cursor on a page where a document failed with
+    # `upstream_unavailable` or `timeout`, counted until a commit moves it, so the next turn
+    # lists that page again; at 0 the turn moves on and the document stays counted failed.
     cursor_hold_left: int = Field(default=0, ge=0, le=CURSOR_HOLD_PASSES)
     # The earliest item time a new copy is stored at, ISO 8601 in UTC: the later of the
     # source's retention cut-off and its first-run window's floor. The turn fetches no
@@ -477,8 +477,8 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         default=0,
         ge=0,
         description="Documents the worker kept back from a server that cannot store them: "
-        "one that carries an access list where the server stores none, or a file where the "
-        "server takes none.",
+        "one that carries an access list where the server stores none, a file where the "
+        "server takes none, or an issue thread's record where the server composes none.",
     )
     fields_dropped: int = Field(
         default=0,
@@ -1246,7 +1246,17 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     `extractor_unavailable`: put again later), an audio or video format is queued for
     transcription (`queued`) and its transcript stored as the copy once it is ready, and
     an upload whose size or SHA-256 is not the put's answers `object_mismatch`, storing
-    nothing. `format` names the format the file is read as."""
+    nothing. `format` names the format the file is read as.
+
+    Once the claim's `server_features` lists `issue_thread_put`, a text put may carry an
+    issue thread as one JSON record (`mime_type` application/vnd.loom.issue-thread+json:
+    its number, title, state, labels, author, body, comments and field changes), which
+    the server composes as a native tracker's issue: head lines, the body, a turn per
+    comment and, under a History line, a turn per field change. `text_sha256` is the
+    record's; a title of '' takes the issue's number and title, and an empty
+    `created_at` or `source_author` the record's. A record the format refuses answers
+    `invalid_format` with the first field it breaks as `reason`; before every live
+    process composes records, such a put is refused 503 `rollout_incomplete`."""
 
     model_config = _PRIVATE
 
@@ -1265,9 +1275,10 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     )
     mime_type: str = Field(
         "",
-        pattern=r"^(text/(plain|markdown))?$",
-        description="What the text is: text/plain or text/markdown; required with `text` "
-        "and refused with the other kinds.",
+        pattern=r"^(text/(plain|markdown)|application/vnd\.loom\.issue-thread\+json)?$",
+        description="What the text is: text/plain, text/markdown, or an issue thread's "
+        "record (application/vnd.loom.issue-thread+json); required with `text` and refused "
+        "with the other kinds.",
     )
     payload: str = Field(
         "",
@@ -1363,14 +1374,17 @@ _PUT_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 
 class KnowledgeSourceWorkerPutOutput(BaseModel):
     # `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`,
-    # and with an original or a transcript `queued`, `upload_required`, `object_mismatch`,
-    # `no_extractor`, `extraction_failed` or `extractor_unavailable`.
+    # with an original or a transcript `queued`, `upload_required`, `object_mismatch`,
+    # `no_extractor`, `extraction_failed` or `extractor_unavailable`, and with an issue
+    # thread's record `invalid_format`.
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""
     # With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with
-    # `extraction_failed`: the extractor's or the transcriber's code. Left out of every
-    # other answer, so a worker that sends no list reads the answer it read before.
+    # `extraction_failed`: the extractor's or the transcriber's code; with
+    # `invalid_format`: the first field of the record the format refuses, as a dotted
+    # path. Left out of every other answer, so a worker that sends no list reads the
+    # answer it read before.
     reason: str = Field(default="", exclude_if=lambda reason: not reason)
     # With an original: the format the server reads it as. Left out of every other answer.
     format: str = Field(default="", exclude_if=lambda fmt: not fmt)
@@ -1392,9 +1406,9 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
 
 
 BATCH_ENTRIES_MAX = 500  # not a setting: the put_batch op's wire contract
-# Bytes of text, inflated or extracted, the entries of one put_batch hold at most: eight
-# texts at the live bound. A gzip payload inflates far past its size, and a call holds
-# every text until its one write.
+# Bytes of text, inflated or extracted, one put_batch reads at most, an entry's answered
+# without a write included: eight texts at the live bound. A gzip payload inflates far
+# past its size, and a call holds every text it writes until its one write.
 BATCH_TEXT_BYTES_MAX = 32_000_000  # not a setting: the put_batch op's wire contract
 # Documents of a type the extractor converts that one put_batch carries at most: bounds
 # the extraction one call waits for.
@@ -1415,8 +1429,9 @@ class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
         ...,
         max_length=127,
         pattern=r"^(text/(plain|markdown)|application/[a-z0-9][a-z0-9.+-]{0,100})$",
-        description="What the payload is: text/plain or text/markdown, or a document type "
-        "the extractor converts (such as application/pdf), sent as base64.",
+        description="What the payload is: text/plain or text/markdown, an issue thread's "
+        "record (application/vnd.loom.issue-thread+json), or a document type the extractor "
+        "converts (such as application/pdf), sent as base64.",
     )
     payload: str = Field(
         ...,
@@ -1445,22 +1460,23 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
     decides one. The entries are taken in order, each written whole or not at all, and the
     call stops at the first entry that fails: `results` holds one status per entry, in
     order. The statuses are put's (`stored`, `unchanged`, `too_large`, `over_cap`,
-    `over_budget`, `access_missing`), `no_extractor` (no extractor of the deployment
+    `over_budget`, `access_missing`, and `invalid_format` for an issue thread's record,
+    which is written alone, in its place), `no_extractor` (no extractor of the deployment
     converts the document type, or the one it goes to refuses the server's credential)
     and `extraction_failed` (with the extractor's code as `reason`) for a document type,
     `failed` for the entry that stopped the batch, with `error_code` (the code a put of
     it alone would be refused with; `BATCH_SPLIT` when the embedder refused a window of
     several entries as too long, or when the texts of the entries up to it pass
-    32,000,000 bytes: send it and the rest in smaller batches; and `EXTRACTOR_UNAVAILABLE`
-    or `PROVIDER_UNAVAILABLE` with `retry_after_s`), and `not_attempted` for every entry
-    after it, which nothing wrote. A copy that holds the entry's text under another
-    revision, or a list due a refresh, is written whole and answers `stored`, where a put
-    rewrites its row alone and answers `unchanged`. A document type whose stored copy
-    holds the same bytes, revision and title answers `unchanged` and is not extracted.
-    Send each call with an Idempotency-Key (`_idempotency_key` over MCP) that names this
-    batch of this turn: a call sent again with its key answers what the first answered and
-    writes nothing. 409 CLAIM_LOST when the claim is not current before any entry is
-    answered, and for any caller but the source's worker subject."""
+    32,000,000 bytes: send it and the rest in smaller batches; and a dependency's code
+    (the extractor, the embedder or a store) with `retry_after_s`), and `not_attempted`
+    for every entry after it, which nothing wrote. A copy that holds the entry's text
+    under another revision, or a list due a refresh, is written whole and answers
+    `stored`, where a put rewrites its row alone and answers `unchanged`. A document type
+    whose stored copy holds the same bytes, revision and title answers `unchanged` and is
+    not extracted. Send each call with an Idempotency-Key (`_idempotency_key` over MCP)
+    that names this batch of this turn: a call sent again with its key answers what the
+    first answered and writes nothing. 409 CLAIM_LOST when the claim is not current before
+    any entry is answered, and for any caller but the source's worker subject."""
 
     model_config = _PRIVATE
 
@@ -1484,12 +1500,14 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
 
 class KnowledgeSourceWorkerBatchResult(BaseModel):
     # Put's `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or
-    # `access_missing`; a document type's `no_extractor` or `extraction_failed`; `failed`
-    # for the entry that ended the batch, and `not_attempted` for each entry after it.
+    # `access_missing`; an issue thread's `invalid_format`; a document type's
+    # `no_extractor` or `extraction_failed`; `failed` for the entry that ended the batch,
+    # and `not_attempted` for each entry after it.
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""
     # With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with
+    # `invalid_format`: the first field of the record the format refuses; with
     # `extraction_failed`: the extractor's code; with `failed`: the error's reason, when it
     # names one.
     reason: str = ""
@@ -1695,9 +1713,9 @@ class KnowledgeSourceWorkerPutIdentitiesOutput(BaseModel):
     users_refused: int = 0
     # Groups stored, with their members or with none.
     groups_written: int = 0
-    # Groups stored with no member, because they were sent incomplete or with more members
-    # than one group holds, or not stored, because they passed the bound on one source's
-    # groups, had a blank id or repeated an id of the page; each counted once.
+    # Groups stored with no member, because they were sent incomplete, or not stored,
+    # because they passed the bound on one source's groups, had a blank id or repeated an
+    # id of the page; each counted once.
     groups_incomplete: int = 0
     # Groups not stored, because the source's copies are not mirrored.
     groups_skipped: int = 0

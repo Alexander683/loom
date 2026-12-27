@@ -16,6 +16,7 @@ import httpx
 import pytest
 from loom import (
     AssistantAnswer,
+    AssistantChart,
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
@@ -25,6 +26,7 @@ from loom import (
     AssistantText,
     AssistantTextRetry,
     AssistantUsage,
+    ChartDropped,
 )
 from loom.agent import Agent
 from loom.assistant import _read, _Reading
@@ -697,6 +699,16 @@ def test_the_completion_rides_the_answer_and_its_event_yields_nothing() -> None:
     assert (answer.prompt_tokens, answer.completion_tokens) == (9, 4)
 
 
+@pytest.mark.parametrize(
+    ("withheld", "read"), [("block", "block"), ("unavailable", "unavailable"), (None, ""), (1, "")]
+)
+def test_the_answer_carries_why_the_outbound_screen_withheld_it(withheld: Any, read: str) -> None:
+    done = DONE if withheld is None else {**DONE, "screen_withheld": withheld}
+    stream = _sse(_chunk("Seven."), done)
+    answer = _collect(_agent(lambda r: httpx.Response(200, content=stream)))[-1]
+    assert isinstance(answer, AssistantAnswer) and answer.screen_withheld == read
+
+
 def test_an_older_servers_stream_has_no_completion_and_the_same_counts() -> None:
     stream = _sse(
         _chunk("Seven."),
@@ -1006,6 +1018,81 @@ def test_an_older_servers_completion_reads_no_effort_applied() -> None:
     assert completion is not None and completion.effort_applied is False
 
 
+DECISION = {
+    "origin": "meeting",
+    "source_title": "Weekly planning",
+    "speaker": "Ana Diaz",
+    "said_at": "2026-03-04T10:12:34+00:00",
+    "offset_ms": 754000,
+    "recording_file": 0,
+    "decision_maker": "Ana Diaz",
+    "decision_maker_basis": "stated",
+    "decision_maker_resolved": True,
+    "owner": "Bo Chen",
+    "owner_basis": "field",
+    "owner_resolved": False,
+    "version": "7",
+    "state": "current",
+    "line": (
+        'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); '
+        'decided by Ana Diaz; owner "Bo Chen" (unconfirmed)'
+    ),
+}
+
+
+def test_a_decision_citation_carries_the_decision_the_server_sends_and_stays_hashable() -> None:
+    sent = {"kind": "memory", "text": "[memory:decision:0a1b@v7]", "verified": True}
+    decided, plain, odd = _cited(
+        {**sent, "decision": DECISION}, sent, {**sent, "decision": "a decision"}
+    )
+    assert decided.decision == DECISION
+    assert plain.decision is None and odd.decision is None
+    assert {decided, decided} == {decided}
+
+
+HISTORY = {
+    "versions": [
+        {
+            "citation": 2,
+            "memory_key": "decision:0a1b",
+            "namespace": "handbook",
+            "version": "6",
+            "said_at": "2026-03-02T09:00:00+00:00",
+            "state": "superseded",
+            "line": 'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026',
+        },
+        {
+            "citation": 1,
+            "memory_key": "decision:0a1b",
+            "namespace": "handbook",
+            "version": "7",
+            "said_at": DECISION["said_at"],
+            "state": "current",
+            "line": f"Version 2, current: {DECISION['line']}",
+        },
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    ("sent", "read"),
+    [
+        ({"decision_history": [HISTORY, "a history"]}, (HISTORY,)),
+        ({"decision_history": "a history"}, ()),
+        # An older server sends none.
+        ({}, ()),
+    ],
+)
+def test_an_answer_carries_the_decision_histories_the_server_sends(
+    sent: dict[str, Any], read: tuple[dict[str, Any], ...]
+) -> None:
+    reading = _Reading()
+    _read({"object": "loom.citations", "id": "chatcmpl-1", "citations": [], **sent}, reading)
+    answer = reading.answer()
+    assert answer.decision_history == read
+    assert {answer, answer} == {answer}
+
+
 def _over_set(**echo: Any) -> bytes:
     """An answer whose last event echoes `echo`, what it read."""
     event = {"object": "loom.citations", "id": "chatcmpl-1", "citations": [], **echo}
@@ -1148,3 +1235,54 @@ def test_feedback_posts_the_label_for_the_agents_org() -> None:
         {"org": "acme", "run_id": run_id, "label": "wrong", "note": "Off by a week."},
         {"org": "acme", "run_id": run_id, "label": "correct"},
     ]
+
+
+CHART = {
+    "title": "Documents per month",
+    "mark": "bar",
+    "x": "month",
+    "y": "n",
+    "color": None,
+    "receipt": "sha256:" + "ab" * 32 + "/40",
+    "points": 2,
+    "lower_bound": False,
+    "spec": {"mark": {"type": "bar"}, "data": {"values": [{"x": "2026-01", "y": 4}]}},
+}
+
+
+def test_chart_events_fold_into_the_answer_and_its_dropped_charts_are_read() -> None:
+    dropped = {"title": "Per author", "reason": "missing_column"}
+    stream = _sse(
+        _chunk("Seven."),
+        {"object": "loom.text_done", "id": "chatcmpl-1", "choices": []},
+        {"object": "loom.chart", "id": "chatcmpl-1", "choices": [], "chart": CHART},
+        # A malformed chart is skipped.
+        {"object": "loom.chart", "id": "chatcmpl-1", "choices": [], "chart": {"title": 3}},
+        {"object": "loom.citations", "id": "chatcmpl-1", "charts_dropped": [dropped]},
+    )
+    events = _collect(_agent(lambda r: httpx.Response(200, content=stream)))
+    assert events[:-1] == [AssistantText("Seven.")]
+    answer = events[-1]
+    assert answer.text == "Seven."
+    assert answer.charts == (AssistantChart(**CHART),)
+    assert answer.charts_dropped == (ChartDropped("Per author", "missing_column"),)
+    # Hashable, as the answer's other fields are, whatever its spec holds.
+    assert hash(answer.charts[0]) == hash(AssistantChart(**CHART))
+
+
+def test_an_older_servers_answer_has_no_charts() -> None:
+    (_, answer) = _collect(_agent(lambda r: httpx.Response(200, content=ANSWER)))[-2:]
+    assert (answer.charts, answer.charts_dropped) == ((), ())
+
+
+def test_charts_false_rides_the_loom_object_and_true_is_the_default_left_unsent() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    _collect(_agent(handler), charts=False)
+    _collect(_agent(handler), charts=True)
+    assert json.loads(sent[0].content)["loom"] == {"charts": False}
+    assert "loom" not in json.loads(sent[1].content)

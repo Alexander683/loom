@@ -18,6 +18,7 @@ import pytest
 from server.core.datetimes import utc_now
 from server.knowledge.app import coverage_sources
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
@@ -34,7 +35,8 @@ def _src(name: str, namespace: str = "team", kind: str = "web", **changes: Any) 
 
 
 class _Store:
-    """The two store reads `_read` makes, counted."""
+    """The store reads `_read` makes: the sources and their states counted in `calls`,
+    their documents queued for a mining budget in `queued_reads`."""
 
     def __init__(self, sources: list[KnowledgeSource], states: dict[str, str]) -> None:
         self.sources = sources
@@ -42,6 +44,12 @@ class _Store:
         self.calls: list[str] = []
         self.fail: Exception | None = None
         self.limits: list[int] = []
+        self.queued: dict[str, int] = {}
+        self.queued_reads: list[list[str]] = []
+
+    async def queued_counts(self, org: str, source_ids: list[str]) -> dict[str, int]:
+        self.queued_reads.append(sorted(source_ids))
+        return {sid: n for sid, n in self.queued.items() if sid in source_ids}
 
     async def coverage_sources_in(
         self, org: str, namespaces: list[str], *, limit: int
@@ -78,6 +86,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(coverage_sources, "_read", REAL_READ)
     monkeypatch.setattr(store, "coverage_sources_in", held.coverage_sources_in)
     monkeypatch.setattr(store, "read_states_of", held.read_states_of)
+    monkeypatch.setattr(mining_store, "queued_counts", held.queued_counts)
     return held
 
 
@@ -85,6 +94,19 @@ async def test_sources_list_not_current_first_then_by_name(fake: _Store) -> None
     got = await coverage_sources.coverage_sources(ORG, ["team"])
     assert isinstance(got, list)
     assert [(s.name, s.state) for s in got] == [("archive", "behind"), ("wiki", "current")]
+
+
+async def test_a_source_with_documents_queued_for_its_mining_budget_lists_them(
+    fake: _Store,
+) -> None:
+    """The count is read with the states, once for the namespace's sources, and a source
+    with none queued leaves the field out."""
+    fake.queued = {"id-wiki": 7}
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert isinstance(got, list)
+    assert {s.name: s.mining_queued for s in got} == {"archive": None, "wiki": 7}
+    assert fake.queued_reads == [["id-archive", "id-drive", "id-wiki"]]
+    assert "mining_queued" not in got[0].model_dump()
 
 
 async def test_a_warm_cache_reads_nothing(fake: _Store) -> None:

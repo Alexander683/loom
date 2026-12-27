@@ -1,6 +1,7 @@
 """Checked source metadata, discovery and exact-identity read statements, the item
 link reads, a writer's read-back of its own rows at an end and a source's board state,
-the reads of field-class masking, and the one-column card reads."""
+the decisions holding a lineage link to a purged one, the reads of field-class masking,
+the one-column card reads, and the decision mining worker's reads and budget."""
 
 from __future__ import annotations
 
@@ -15,14 +16,19 @@ from server.core import pg
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
 from server.knowledge.app.search import HybridSearchQuery, _common_where
+from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER, AuthorityTerms, LinkPosition
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
     catalog,
+    decision_mining,
+    discussion_turns,
+    documents,
     field_classes,
     group_members,
     item_links,
+    mining_spend,
     slack_removals,
     source_access,
     source_boards,
@@ -242,9 +248,47 @@ async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
 
 
+async def _holders(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A decision purge's read of the decisions in every namespace whose lineage holds a
+    # scope link to the decision it removes.
+    await item_links.holders_at(
+        ORG,
+        decision_address(NS, "decision:" + "a" * 32),
+        relations=("restates", "revises"),
+        asserter=LINEAGE_ASSERTER,
+        limit=100,
+        ch=ch,
+    )
+
+
+async def _mining(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # The decision mining worker's discovery, its ripe batch and the list's counts.
+    namespaces = [NS] if c["homes"] else None
+    await documents.written_since(ORG, 1, limit=100, namespaces=namespaces, ch=ch)
+    await documents.mining_heads(ORG, NS, [_PUBLIC_URI], searchable=c["homes"], ch=ch)
+    await discussion_turns.last_said(ORG, [(NS, _PUBLIC_URI, 1)], ch=ch)
+    await decision_mining.rows_of(ORG, [(_SOURCE, NS, _PUBLIC_URI)], ch=ch)
+    await decision_mining.ripe_batch(ORG, [_SOURCE], _DATED, 20, ch=ch)
+    await decision_mining.counts(ORG, [_SOURCE], ch=ch)
+
+
+async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A source's daily mining budget: the day's spend, the rows a spent budget queues, the
+    # rows a changed selection reopens and the counts of the queued ones.
+    await mining_spend.today(ORG, [(NS, _SOURCE)], _DATED.date(), ch=ch)
+    await mining_spend.add(ORG, NS, _SOURCE, mining_spend.MINING, 0.5, 1, _DATED.date(), ch=ch)
+    await decision_mining.queue_ripe(ORG, _SOURCE, _DATED, "budget", 1, ch=ch)
+    await decision_mining.reopen(ORG, _SOURCE, ["not_selected", "excluded"], 1, ch=ch)
+    await decision_mining.queued_counts(ORG, [_SOURCE], ch=ch)
+    await decision_mining.queued_past(ORG, [_SOURCE], _DATED, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
+        Case("decision_mining_budget", mining_spend.__name__, _mining_budget, {}),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
+        Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(
             "item_link_reads",
             item_links.__name__,

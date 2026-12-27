@@ -430,6 +430,22 @@ in this order:
    mirror's copies, each in address order. Such a match stands while its newest row,
    deleted or not, still stores the link.
 
+Of the namespace, locate reads its own rows, never its derived shadow, and serves the
+caller only what a read of those rows serves it. The stored-link read takes the request's
+label condition over them, and a document whose newest row the condition hides answers as
+an address that holds nothing (`documents.label_hidden`), as `knowledge.get` answers it
+([reading labelled rows](labels.md#reading-labelled-rows)). A live document the withhold
+bound leaves out is not found by its stored link: it answers `withheld` only at an address
+its entry gives, by a link form, a link pattern or the address itself. A retired document
+answers `retired` whatever the bound.
+
+The stored-link read has no `FINAL`, so a retired document's link is found, and its label
+condition judges each stored version rather than the head. `loom.documents` is partitioned
+by month and no merge crosses a partition, so an earlier version of a document whose
+newest row carries a removal entry it lacks stays readable. Such a version, and a document
+the withhold bound leaves out, can take a place in the bound of 17 rows and set `more`,
+though the answer names neither.
+
 Each address answers the first state that holds:
 
 | State         | When                                                                                                                                                                                                                      | `reason`                                                                                 |
@@ -492,9 +508,11 @@ read as empty would answer `excluded` as `not_seen`. So does a set of addresses 
 more than `erasure_keep_out_max_entries` active entries. Any other failure is a fault of
 the build and answers 500.
 
-The stored-link lookup reads `loom.documents` by `source_link`, which the
-`source_link_bloom` skip index (migration 440) narrows; a part written before the
-migration is read whole until a merge rewrites it, and each read stops after 10 seconds.
+The stored-link lookup reads `loom.documents` by `source_link`, within the namespace's
+granules of the sort key's `(org, namespace)` prefix, which the `source_link_bloom` skip
+index (migration 440) narrows; the index does not prune a part written before the
+migration, whose granules of the namespace are all read until a merge rewrites it, and
+each read stops after 10 seconds.
 When many of a link's mirror copies are hidden from a caller below platform admin, the
 stream checks each of them before the caller's own copies fill the pool, so it can reach
 its 10 second bound; the call then answers 503 rather than a partial answer.
@@ -785,11 +803,12 @@ past its bound ([the withhold action](source-contract.md#the-withhold-action)), 
 documents are left out of every served read, as a worker's copies are past their withhold
 bound ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)):
 a search, grep, a list, a page of hits, the read of one document, the documents
-`knowledge.inspect` names, the worklist and the agents' drafts. A document is the
-source's when its stored rows carry the tag `source:<name>`. The rows are not changed,
-so the documents are served again once a full listing brings the clock within its bound.
-With `flag`, the default, the clock shows `behind` and the documents are served. A
-mirrored source or a worker copy follows its own rule, and the action leaves it out.
+`knowledge.inspect` names and `knowledge.source.inspect` lists, the worklist and the
+agents' drafts. A document is the source's when its stored rows carry the tag
+`source:<name>`. The rows are not changed, so the documents are served again once a full
+listing brings the clock within its bound. With `flag`, the default, the clock shows
+`behind` and the documents are served. A mirrored source or a worker copy follows its own
+rule, and the action leaves it out.
 
 A process reads a namespace's withhold cards, with their sources and the sources' newest
 clocks rows, beside the copy stamps but apart from them, keeps the answer for 30 s, and
@@ -1322,12 +1341,12 @@ generation, profile digest, selection, items, whether to list everything (`full`
 on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000, which the
 turn skips, and the source's `access` with, for a mirrored source, its
 `permission_lag_bound_s`. The claim also carries `page_size_floor` and `page_retries`,
-the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim, which
-a mapped listing steps a failing page down with ([page size](source-mapping.md#page-size)).
-It also answers `proven`, the capability words the stored
-[qualification](source-contract.md#qualification) proved for the spec the turn binds,
-its `profile_digest`, empty for none, and `cursor_hold_left`, the turns in a row that
-may still keep the checkpoint on a page whose document failed with
+the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim,
+which a mapped listing steps a failing page down with
+([page size](source-mapping.md#page-size)). It also answers `proven`, the capability
+words the stored [qualification](source-contract.md#qualification) proved for the spec
+the turn binds, its `profile_digest`, empty for none, and `cursor_hold_left`, the turns
+that may still keep the checkpoint on a page whose document failed with
 `upstream_unavailable` or `timeout`: 3, less the turns that kept it since a commit last
 moved it. Each commit carries a `seq` that rises by one, an opaque `checkpoint` of at
 most 4,096 bytes, the turn's counts so far and, once a document failed,
@@ -1339,8 +1358,10 @@ checkpoint for such a document ([a held cursor](source-mapping.md#the-engines-tu
 which has the next turn start a minute later, and, when the turn failed, one error code.
 
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
-on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
-`text/markdown`), an optional `modified_at` (when the host last changed the document,
+on the host, a `title`, a `source_link`, a `mime_type` (`text/plain`,
+`text/markdown`, or an issue thread's record, `application/vnd.loom.issue-thread+json`,
+which Loom composes as a native tracker's issue:
+[shapes](../guides/document-worker-as-a-service.md#shapes)), an optional `modified_at` (when the host last changed the document,
 ISO 8601 with an offset), an optional `created_at` (when the host created it, in the
 same form) and `source_author` (who created it, a display name of at most 512
 characters), optional `tags` (at most 32, each 1 to 64 characters), the text as
@@ -1376,6 +1397,7 @@ by any tag. A copy keeps the tags of the upload that wrote it, so an upload answ
 | `over_cap`       | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                                                                                                        |
 | `over_budget`    | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                                                                                                   |
 | `access_missing` | A mirrored source's upload carries no access list, or one the server does not store (`reason`); nothing is written.                                                                                                                              |
+| `invalid_format` | The issue thread's record breaks its format; `reason` is the dotted path of the first key it refused. Nothing is written.                                                                                                                        |
 
 Loom decides `unchanged` from the stored row: the hash the row builder would write for
 the upload's title and text, and a copy that has live chunks. The hash is of the title
@@ -1459,9 +1481,11 @@ source's cap (each new copy of the call counted, the turn's access probe never, 
 holds is retired when the keep-out entries are read, as a `put` retires it before its
 screen, and stays retired when an earlier entry
 then ends the batch: its entry answers `not_attempted`, and `unchanged` when the worker
-sends it again. The call holds its texts until its write, so the texts of its entries,
-inflated or extracted, hold at most 32,000,000 bytes: the entry past that answers
-`failed` with `BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The
+sends it again. The call holds its texts until its write, and inflating a text costs
+it the same whether or not it is written, so the texts of its entries, inflated or
+extracted, an entry's answered without a write (such as `unchanged` or `too_large`)
+included, hold at most 32,000,000 bytes: the entry past that answers `failed` with
+`BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The
 entries left are written on the bulk write path: one embedding pass, one chunks insert
 and one documents commit under the turn's proof, as `put` writes its copy. A failure of
 that write as a whole (the turn ended, a store, the provider) writes none of them and
@@ -1544,13 +1568,17 @@ what to report removed, so a turn's `stored` calls follow what it lists: one for
 500 ids of a page it reads. A turn uploads up to `documents_per_turn` documents, 500 for
 the service and 40 beside an account host, and the page its bound cuts is listed again
 by the next turn, so a first import of N documents, in pages of up to 500 ids, makes
-about N / min(page size, `documents_per_turn`) `stored` calls. It pages every copy once,
-in the turn that ends a full listing of a `listed` source, to find the copies the
-listing no longer names. That read stops 30 seconds before the claim ends: the turn then
-ends `partial` and reports no copy absent, so its last commit lands inside the claim. An
-answer that holds a copy the call did not name came from a build that does not read
-`document_ids`: the worker then pages every copy once and keeps the list for the rest of
-the turn.
+about N / min(page size, `documents_per_turn`) `stored` calls, and N /
+`documents_per_turn` more when the bound is a whole number of pages: the bound is
+checked at a document to upload, so a turn whose last upload ends a page lists the next
+page and asks for its copies before it stops, and the next turn asks again. At the
+service's defaults, 500 uploads a turn and pages of 500, that is about 2N / 500 calls.
+It pages every copy once, in the turn that ends a full listing of a `listed` source, to
+find the copies the listing no longer names. That read stops 30 seconds before the
+claim ends: the turn then ends `partial` and reports no copy absent, so its last commit
+lands inside the claim. An answer that holds a copy the call did not name came from a
+build that does not read `document_ids`: the worker then pages every copy once and keeps
+the list for the rest of the turn.
 
 **What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
 start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to
@@ -2026,7 +2054,9 @@ longer holds
 and neither lists nor counts its stale sections or the agents' drafts of it; the weekly
 reminder and `namespace.list_mine`'s review counts leave those drafts out too.
 `knowledge.access.explain` answers `copy_withheld` for the copy and counts it for no reader
-([explaining access](access-lists.md#explaining-access)). The rows are not changed,
+([explaining access](access-lists.md#explaining-access)), and `knowledge.source.locate`
+answers `withheld` for it only at an address the entry gives, never one it finds by its
+stored link ([check a link](#check-a-link)). The rows are not changed,
 so the copies are served again once a turn ends without an error, with no upload and no
 embedding: by the next request on the process that took the worker's commit, and within
 30 s on every other.
@@ -3227,8 +3257,9 @@ attendees once read, and its groups are the one part that can go stale: every tu
 opens the meeting store on the source's credential first brings each stored copy's groups
 to the source's, a batch at a time as the folder turn rewrites a list, then records the
 listing row with its start, a turn cut short after that included. A list left unwritten
-or a publication owed holds the row back, and the note that says why leads the turn's
-state, ahead of its error. The source's own state keeps a digest of the groups the last
+or a publication owed holds the row back, and the note that says why comes ahead of the
+turn's error and its other notes (after the marks and held-back counts a turn with no
+error shows first). The source's own state keeps a digest of the groups the last
 rewrite of every list left, and a turn whose groups match it records the row without
 reading a list: every copy, those it wrote included, names them already. A turn whose
 groups do not match clears the digest before it writes a copy. A turn whose credential
@@ -3380,8 +3411,16 @@ the public fallback. No reranking provider receives the provisional pools.
     host that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output
     piped too, and any other non-empty value does not, at a terminal too. Without the
     variable, piped or redirected output does not declare, whatever standard error and
-    standard input are. `ingest-transcript`, `memory-search`, `import-recall`, `export` and
-    `import` send no declaration.
+    standard input are. `ingest-transcript` and `import-recall` send no declaration: a
+    transcript on a disk can be of a session that was flagged, which automatic capture
+    leaves out. `reextract`, which replays stored turns, sends none either and is refused
+    wherever mirrored sources are on; `import-brain` sends none, and its ops carry no
+    session content. `import` follows the rule: it sends the bundle its caller named and,
+    with `--prune`, the keys and versions of the copies and links it removes; its reads
+    serve no mirrored text. A bundle from a Loom that took a flagged session's transcript
+    can hold its text, which is its exporter's choice to pass on. `memory-search` and
+    `export` follow the rule too: the first prints its answer and ends, and the reads of
+    the second serve no mirrored text.
   - The dashboard declares on every request. A browser profile that has shown a flagged
     answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
     data is cleared.
@@ -4520,17 +4559,18 @@ in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn write
 builds the notice before the sources lease, so a source whose mining changed by the time
 it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the entry
 `named` when the confirmation is not older than the entry's `read_from`, keeping its walk.
-Answers, the work list and the mining leg count an untaken confirmation at once. A channel whose copies stay and that is not read now (past the
+Answers, the work list and the decision mining worker count an untaken confirmation at once. A channel whose copies stay and that is not read now (past the
 follow limit, archived, or the app removed from it) keeps them unmined, and is neither
 listed nor confirmed: once read again it is listed, or `named` at once by a read again
 that attested the notice that names mining.
 
-The extraction leg skips a Slack document whose channel the source records no entry for
-(`no_entry`), or whose entry holds no walk or is not `named` (`notice`;
-`slack.mining_hold_of`), leaving its `mined` revision unset so it is mined once confirmed.
-Each pass counts the documents it holds (`mining_held_notice`, `mining_held_no_entry` in
-the pass outcome) and sets the gauge `loom.knowledge.source.mining_held` from them. Its
-`pending_extract` counts only what it may mine. `loom decisions extract` refuses such a
+The decision mining worker holds back a Slack document whose channel the source records
+no entry for (`no_entry`), or whose entry holds no walk or is not `named` (`notice`;
+`slack.mining_hold_of`): its row waits with reason `no_entry` or `pending_notice`, and it
+is mined once confirmed. After each pass the worker counts the rows that wait so
+(`held_notice`, `held_no_entry` in its outcome) and sets the gauge
+`loom.knowledge.source.mining_held` from them. The source's `pending_extract` counts only
+what it may mine. `loom decisions extract` refuses such a
 copy, a dry run too (`slack_sources.copy_mining_hold`). It reads the source's follow
 members alone, and an entry an older build wrote by the source's own mining, so on a
 source that does not mine such an entry holds its copies.
@@ -4976,20 +5016,20 @@ it once the reaction was cleared, and keeps it waiting while the controls cannot
 ### Archive import
 
 An archive import loads a Slack workspace export, held as upload parts of at most
-`knowledge_upload_max_bytes` each, into the addresses live sync writes. A namespace admin records one as a job with
-`knowledge.source.import_archive` and its dry run, and the source's sync turns preview it:
-what the import would write, and why each message or day file it leaves out is left out.
-A previewed job writes nothing until a namespace admin confirms its preview; the source's
-turns then import it, writing each planned document at the address live sync writes. The
-op writes a job, and a turn reads one, only once every live process runs the migration
-that brings the job table, the rule that reads a job's state, the hold on a job's upload
-parts and the guard that keeps live sync off an imported copy. The server CLI's
-`loom knowledge source import-archive` runs the whole flow for a person
-([guide](../guides/slack-channels.md#import-older-history)): it reads the source's kind
-and jobs from `knowledge.source.inspect` and stops on the source's open job, as the dry
-run checks it before the org's job cap that the job counts toward, then reads the limits
-and that cap from the op's probe, all before it uploads anything; it then uploads the
-export in 32 MiB parts, sends the dry run, follows the preview, and confirms it by the
+`knowledge_upload_max_bytes` each, into the addresses live sync writes. A namespace admin
+records one as a job with `knowledge.source.import_archive` and its dry run, and the
+source's sync turns preview it: what the import would write, and why each message or day
+file it leaves out is left out. A previewed job writes nothing until a namespace admin
+confirms its preview; the source's turns then import it, writing each planned document at
+the address live sync writes. The op writes a job, and a turn reads one, only once every
+live process runs the migration that brings the job table, the rule that reads a job's
+state, the hold on a job's upload parts and the guard that keeps live sync off an imported
+copy. The server CLI's `loom knowledge source import-archive` runs the whole flow for a
+person ([guide](../guides/slack-channels.md#import-older-history)): it reads the source's
+kind and jobs from `knowledge.source.inspect` and stops on the source's open job, as the
+dry run checks it before the org's job cap that the job counts toward, then reads the
+limits and that cap from the op's probe, all before it uploads anything; it then uploads
+the export in 32 MiB parts, sends the dry run, follows the preview, and confirms it by the
 source's name with the job's own `preview_sha256`. Its `--job`, `--cancel` and `--undo`
 pick up, stop and undo a job.
 
@@ -5138,34 +5178,35 @@ and an expiry 24 hours later, while the job holds its parts. Other endings and s
 - a new pause asks for one more turn, so an error that passes costs a request gap.
 
 **The import.** A turn's leg takes the source's oldest job that reads `previewing`,
-`queued`, `running`, `undo_queued` or `undoing`. A queued job starts first: its row
-reads `running`, with its counts and position reset, so the import's figures are its
-own beside the preview's. The import walks the export as the preview does, in the
-same order (the channel-days each day file plans, then the threads rooted on that day),
-under the same rules, and writes each document they keep by live sync's own write of a
-thread or channel-day (`_ArchiveSide.write`): class `imported`, the sync worker's
-actor, the source's tag, the names the export holds and the job's id in
-`source_import_job`. A member-access source's private channel is written in the
-namespace's mirror with the access list of the channel's members, as its live copies
-are. Each write reads the address's head first, under either
-storage authority: a copy this job wrote counts as written with no second write, which
-makes a resumed day file exact; any other copy holds the address (`exists_live`,
-`already_imported`), and a copy another writer holds refuses it (`write_refused`). A
-write the source's refuse policy stops counts as `secret_refused`, one the store or the
-source's rules refuse as `write_refused`, and one past the org's documents limit as
-`org_full`, as is every later document of the leg, and the import goes on. The leg
-saves after each day file it wrote from, so the checkpoint names the last day file whose
-writes all returned. A killed process or
-a failed turn walks again the day files since the last save, and writes none of them
-twice, since each write reads the address's head first. A turn's leg writes at most `ARCHIVE_DOCUMENTS_PER_TURN`
-(2,000) documents, checked at each day file, an allowance of its own beside its leg time:
-it never takes from the pass's document bound, which the live legs and the request turns
-share. It then asks for the next turn. The import ends `done`, with `changed_channels`
-naming the channels whose skip reason moved since the preview; a cancel ends it at the
-next day file, and what it wrote stays. A cancel can read a job queued, and answer it
-cancelled, while a leg starts it, so the leg reads the decisions again once its row reads
-`running`, and the import's first day file reads them too: a cancel found then ends the
-job before it writes.
+`queued`, `running`, `undo_queued` or `undoing`. A queued job starts first: its row reads
+`running`, with its counts and position reset, so the import's figures are its own beside
+the preview's. The import walks the export as the preview does, in the same order (the
+channel-days each day file plans, then the threads rooted on that day), under the same
+rules, and writes each document they keep by live sync's own write of a thread or
+channel-day (`_ArchiveSide.write`): class `imported`, the sync worker's actor, the
+source's tag, the names the export holds and the job's id in `source_import_job`. A
+member-access source's private channel is written in the namespace's mirror with the
+access list of the channel's members, as its live copies are. Each write reads the
+address's head first, under either storage authority: a copy this job wrote counts as
+written with no second write, and takes no room again, which makes a resumed day file
+exact; any other copy holds the address (`exists_live`, `already_imported`), and a copy
+another writer holds refuses it (`write_refused`). A write the source's refuse policy
+stops counts as `secret_refused`, one the store or the source's rules refuse as
+`write_refused`, and one past the org's documents limit as `org_full`, as is every later
+document of the leg, and the import goes on. The leg saves after each day file it wrote
+from, so the checkpoint names the last day file whose writes all returned. A killed
+process or a failed turn walks again the day files since the last save, and writes none of
+them twice, since each write reads the address's head first. A turn's leg writes at most
+`ARCHIVE_DOCUMENTS_PER_TURN` (2,000) documents, checked at each day file, an allowance of
+its own beside its leg time: it never takes from the pass's document bound, which the live
+legs and the request turns share. It then asks for the next turn. A channel whose status
+changed since the walk stopped in it starts the walk over, which skips that channel whole:
+the documents the import wrote there stay, carrying the job, so an undo finds them, but
+leave the job's `documents`. The import ends `done`, with `changed_channels` naming the
+channels whose skip reason moved since the preview; a cancel ends it at the next day file,
+and what it wrote stays. A cancel can read a job queued, and answer it cancelled, while a
+leg starts it, so the leg reads the decisions again once its row reads `running`, and the
+import's first day file reads them too: a cancel found then ends the job before it writes.
 
 **Keep-out entries.** A document the import writes passes through the namespace's
 keep-out entries as a live write does ([speaker erasure](speaker-erasure.md#suppression)):
@@ -5225,9 +5266,10 @@ holds who decided it and its figures. Each removal spends one of the leg's
 `ARCHIVE_DOCUMENTS_PER_TURN`, never the pass's document bound, and the leg saves its
 figures and position after every 100 addresses, so a killed process repeats one batch at
 most. Past the last copy the undo waits until no document under the prefix owes its
-publication (`publication_pending`), asking for a turn every request gap
-(`knowledge_source_sync_request_gap_seconds`) meanwhile, since its own last removals are
-usually still owed. It then ends `undone` with its figures counted again from the store:
+publication (`publication_pending`). A new wait asks for one turn a request gap later
+(`knowledge_source_sync_request_gap_seconds`), since its own last removals are usually
+still owed then, and a wait that persists is left to the sync passes, as an import's
+pause is. It then ends `undone` with its figures counted again from the store:
 `removed` from the job's tombstones since the undo started, whatever removed them,
 `held` from the copies still carrying the job, and `rewritten` the rest of the confirmed
 count. A failing undo is tried again next turn; five failing turns in a row, or seven
@@ -5240,10 +5282,13 @@ with its hash and expiry while a confirm may still use them, and the last undo's
 count (`confirmed`), its `removed`, `held` and `rewritten`, and its `outcome`. A dry run
 after an undo counts again, so `documents` can differ from `confirmed`.
 
-Every end of a job (`done`, `cancelled`, `failed`, `refused`, `undone`) is audited as
+Every end a leg writes (`done`, `cancelled`, `failed`, `refused`, `undone`) is audited as
 `knowledge.source.archive_import.ended` with its state, error and counts (an undo's with
 its figures), and counted in `loom.knowledge.archive_import.jobs` and
-`loom.knowledge.archive_import.job_seconds`.
+`loom.knowledge.archive_import.job_seconds`. A previewed or queued job that a cancel ends
+at once is audited by the cancel (`knowledge.source.archive_import.cancel`) alone, an
+open job that the source's removal ends by the removal alone, and neither end is counted
+in those metrics.
 An import counts the messages each save of its job row adds, by outcome and skip reason
 (`loom.knowledge.archive_import.messages`), and the documents it wrote
 (`loom.knowledge.archive_import.documents_written`), so a day file walked again after a
@@ -5587,13 +5632,14 @@ deployment's operator creates and installs:
   sample's first page listed) and `mode`, the mode the source reads at as its kind's
   proven words and its terms allow, `index` for a read-only installation. Each line is
   `passed`, `refused` or `attention` with a short detail that names no key, token,
-  title or issue text. A refusal carries the lines it reached in its `detail.checks`,
-  ending at the refused one: `permissions` for `permission_refused` and
-  `permission_missing`, `repositories` for `repository_unreadable`,
+  title or issue text. A refusal carries the lines it reached in its `detail.checks`.
+  One a step refuses ends at the refused line: `permissions` for `permission_refused`
+  and `permission_missing`, `repositories` for `repository_unreadable`,
   `private_repositories` for `private_not_attested` (an add or update without the
   attestation, where a dry run answers `attention`), and `credential` for a credential
-  in another form or one GitHub refuses. A check answers the reached lines with
-  `reachable: false`.
+  in another form or one GitHub refuses. A rate limit, or a GitHub failure that is no
+  refusal, carries only the lines that passed before it, none when it met the token's
+  mint. A check answers the reached lines with `reachable: false`.
 - **Documents.** Each issue is one `issue_thread` document at
   `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
   issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
@@ -5780,8 +5826,9 @@ deployment's operator creates and installs:
   of a repository that is no longer an item. A turn goes through the repositories in
   turn order, starting after the last one the turn before began (`github_next`), so a
   repository whose listing takes several turns does not hold back the ones after it; it
-  resumes from its own stamp when the rotation reaches it again. An unchanged issue
-  costs no request beyond its page.
+  resumes from its own stamp when the rotation reaches it again. After a turn that read
+  every repository, the next starts after the first one a page stuck in (below). An
+  unchanged issue costs no request beyond its page.
 - **Full listings.** A listing by `since` names only issues changed after the stamp, so
   an issue that did not change, such as one whose write a required suite held and has
   since passed, or one given up before a full sync request, is reached by a full listing
@@ -5820,7 +5867,9 @@ deployment's operator creates and installs:
   listing keeps the size that answered for its later pages on that turn. Once a page of
   issues or comments is stuck, the turn asks each later page once
   (`TurnResult.page_stuck`), so an outage costs a turn one step-down and not one for each
-  repository and issue.
+  repository and issue. A turn that read every repository starts the next one after the
+  first repository a page stuck in, so one whose page stays stuck is read after the others
+  and does not take their step-down on every turn.
   - _A page of issues_ still failing after the last retry leaves the listing stuck there.
     The repository is `no_access` with the page's last answer as its reason
     (`http_<status>` or `unreachable`), its state's `stuck` records the listing (the
@@ -5901,11 +5950,12 @@ deployment's operator creates and installs:
     turn retires it once a listing of the repository reaches its end without naming it
     again: a label removed since changed the issue, so that listing would name it. An entry
     whose copy no longer has that revision was written again since, by a build that does
-    not read `ruled`, and is dropped. A change of the item's lists empties `ruled` and
-    lists the repository whole at once (`phase: list`), which retires the issues the lists
-    now leave out and writes again those they no longer do. An ignored commenter's
-    comments are left out of the issue (`ignore_comment_authors`); the issue stays. A
-    stored pull request of an item that no longer sets `pulls` is retired by the rule too.
+    not read `ruled`, and is dropped. A change of the item's lists empties `ruled`, also
+    when a turn of such a build took the change up, and lists the repository whole at once
+    (`phase: list`), which retires the issues the lists now leave out and writes again
+    those they no longer do. An ignored commenter's comments are left out of the issue
+    (`ignore_comment_authors`); the issue stays. A stored pull request of an item that no
+    longer sets `pulls` is retired by the rule too.
   - _Out of scope_ (`scope_change`). Every copy of a repository no longer an item is
     retired. So is every copy of one that two complete whole lists of the installation, a
     full interval apart, lacked: one the installation listed, or one outside it that
@@ -5920,8 +5970,9 @@ deployment's operator creates and installs:
     a turn that such a stop ended earlier drops its lookups and still retires them, since
     they need no answer from GitHub. Such a turn retires by rule only an issue its own
     listings named ignored, or one of `ruled` once a listing of its repository reached its
-    end. A turn the pass bound cuts retires nothing: the next one finds the same
-    candidates, from the sweep's cursor, `ruled` and the repositories' states.
+    end. A turn the pass bound cuts before its retirements retires nothing, and one it
+    cuts during them keeps the retirements judged before the cut: the next one finds the
+    candidates left, from the sweep's cursor, `ruled` and the repositories' states.
 - **Access.** A turn reads the installation's whole list once a full interval
   (`github_installation_listed_at`), which counts the withdrawn repositories; the turns
   between read it only as far as it names the source's: they stop once it named each of
@@ -6484,18 +6535,19 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   the traversal's state, `child_pages` included, and so does the record of a workspace
   turn that ran meanwhile: the page turn would read every page the traversal knew as a
   child of its own pages.
-- **The edits since the stamp come first.** Each turn first reads the search's pages
-  edited after its stamp, newest first; a data-source row is a page, so the search lists
-  an edited row and no data source is queried for it. A listed page whose stored copy has
-  the listed edit, read past the settle margin, and a turn map costs no read, and a row
-  the search shows in an excluded data source costs none at all. The reading is a round
-  that keeps its search cursor in `changes`, so a turn the pass's budget cuts leaves the
-  rest to the next; once the round ends, the newest edit its first page listed is the
-  stamp, unless a search page of the round answered incomplete: the stamp then stays, the
-  turn is marked (`listing: incomplete search`), and the next round lists the same edits
-  again. That stamp is the reading's own: the source's stamp moves only on a turn that
-  ended whole, so a page that failed elsewhere in a turn would hold it, and each round
-  would list a longer window.
+- **The edits since the stamp come before the generation.** Each turn, once it handled
+  again the pages a failure put off (above), reads the search's pages edited after its
+  stamp, newest first; a data-source row is a page, so the search lists an edited row and
+  no data source is queried for it. A listed page whose stored copy has the listed edit,
+  read past the settle margin, and a turn map costs no read, and a row the search shows in
+  an excluded data source costs none at all. The reading is a round that keeps its search
+  cursor in `changes`, so a turn the pass's budget cuts leaves the rest to the next; once
+  the round ends, the newest edit its first page listed is the stamp, unless a search page
+  of the round answered incomplete: the stamp then stays, the turn is marked
+  (`listing: incomplete search`), and the next round lists the same edits again. That
+  stamp is the reading's own: the source's stamp moves only on a turn that ended whole, so
+  a page that failed elsewhere in a turn would hold it, and each round would list a longer
+  window.
 - **Exclusions and fail-closed ancestry.** A page is kept out when it is a row of an
   excluded data source, an excluded person or integration created it, or a page or data
   source above it is kept out. An excluded id that names a database, stored past the 20
@@ -6927,7 +6979,7 @@ statements and census keys against these, and its tests pin each one:
 - **A Drive source's terms attestation and its copies' purge wait for N everywhere.**
   `update` answers 503 `OVERLOADED` for `kind_options.terms_attestation`, a removal queues
   no rolling source's purge, and a refused token starts no clock, until every live process
-  runs `454_terms_attestation_gate.sql` (`TERMS_ATTESTATION_MIGRATION`, rule 886 of
+  runs `470_terms_attestation_gate.sql` (`TERMS_ATTESTATION_MIGRATION`, rule 926 of
   [rolling upgrades](rolling-upgrades.md)): an older build's card keeps the 30-day limit
   over an attested source, its purge leg reads a shared source's card and ends a refused
   token's entry `not_rolling` and skips a removal's, whose cause it does not know, and it

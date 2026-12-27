@@ -772,7 +772,10 @@ def test_a_degraded_listing_refuses_a_code_ref_edit_and_says_why(
 
 
 def test_help_and_output_say_term_never_entry(capsys: pytest.CaptureFixture[str]) -> None:
-    for action in ("list", "show", "set", "stale", "confirm", "retire", "restore", "try"):
+    for action in (
+        *("list", "show", "set", "stale", "confirm", "retire", "restore", "try"),
+        *("apply", "applied", "accept"),
+    ):
         with pytest.raises(SystemExit):
             cli.main(["ontology", action, "--help"])
         text = capsys.readouterr().out
@@ -1439,6 +1442,32 @@ def _preview(**fields: Any) -> tuple[int, dict[str, Any]]:
     return 200, {"enabled": True, "budget_tokens": 250, "preview": preview}
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_set_reports_listing_and_preview_notes_once_on_standard_error(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    server = wired(_term("customer"))
+    server.degraded = ["partial listing"]
+    server.tried = _preview()
+    # A field the command does not send, so the command prints it as a note and exits 0.
+    server.tried[1].update(
+        ignored_args=["zz_field"], degraded=["partial listing", "partial preview"]
+    )
+    flags = ["--json"] if as_json else []
+    code, out, err = _run(capsys, "set", "customer", "--add-alias", "client", *flags)
+    assert code == 0
+    assert err.splitlines() == [
+        "degraded: partial listing",
+        "not applied by the server: zz_field",
+        "degraded: partial preview",
+    ]
+    if as_json:
+        assert json.loads(out)["preview"] == server.tried[1]
+    else:
+        assert out.splitlines()[-1] == APPLY_HINT
+        assert "partial preview" not in out
+
+
 def test_set_prints_the_line_agents_would_read_for_the_term_as_edited(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1825,6 +1854,27 @@ def test_hiding_an_own_term_names_its_retire(
         f"loom ontology {command}: customer is billing's own term; {verb} it with `loom "
         f"ontology {verb} customer --kind entity_type --org acme --namespace billing`\n",
     )
+
+
+def test_a_write_past_the_namespace_s_live_terms_names_the_limit_not_the_setting(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the server's text, which names the setting an operator raises, reaches
+    the person in place of the CLI's words, from a register or a seed relation's move."""
+    server = wired(RETIRED, HIDDEN_COPY)
+    text = (
+        "Not saved: billing holds 5,000 live terms, the limit (namespace_ontology_entries_max); "
+        "retire terms first, or ask an operator to raise the limit."
+    )
+    detail = {"code": "VALIDATION_FAILED", "message": text, "reason": "ontology_entries_max"}
+    server.refusal = (422, {"detail": {**detail, "count": 5000, "limit": 5000}})
+    said = (
+        "billing holds 5,000 live terms, the limit; retire terms first, or ask an operator to "
+        "raise the limit\n"
+    )
+    for argv in (["set", "invoice"], ["restore", "customers"], ["unhide", "caused_by"]):
+        code, out, err = _run(capsys, *argv, "--apply")
+        assert (code, out, err) == (1, "", f"loom ontology {argv[0]}: {said}"), argv
     # follow has no command of its own term to name: the server's text stands
     text = "Not changed: customer is billing's own term; it follows nothing."
     server.refusal = (

@@ -27,8 +27,8 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import authz, machines, service_accounts
-from server.core import grant_cache, leases, ratelimit, shielded
+from server.auth import authz, service_accounts
+from server.core import grant_cache, instances, leases, ratelimit, shielded
 from server.core.errors import (
     HoldsUnreadableError,
     LegalHoldError,
@@ -50,7 +50,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_push_turns, source_sync, suite_checks
+from server.knowledge.app import conformance, source_push_turns, suite_checks
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
@@ -319,7 +319,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     # Under `fleet_at` and its cached form alike.
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -2532,7 +2532,7 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
                 declared = {"labels": []} if "labels" in op.input_model.model_fields else {}
                 await op.handler(op.input_model(**body, **declared, source_uri=f"doc-{name}"))
             bulk = OPERATIONS_BY_NAME["knowledge.bulk_add"]
-            entry = {"source_uri": "doc-bulk", "content": TEXT}
+            entry = {"source_uri": "doc-bulk", "content": TEXT, "labels": []}
             await bulk.handler(bulk.input_model(org=ORG, namespace=HOME, entries=[entry]))
 
     asyncio.run(write())
@@ -3297,23 +3297,14 @@ def test_a_needed_sign_in_keeps_the_copies(world: _World, library: _Library) -> 
     assert world.detail()["status"] != "revoked"
 
 
-def test_a_worker_document_is_never_mined(
-    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the sync's mining leg reads an assigned source's documents, or an
-    upload writes anything but the document and its chunks."""
+def test_a_worker_document_is_never_mined(world: _World, library: _Library) -> None:
+    """Fails when the decision mining worker counts an assigned source that does not mine
+    as one that does, or an upload writes anything but the document and its chunks."""
+    from server.knowledge.domain import mining
+
     src = world.assign()
     assert domain.is_assigned(src) and not domain.served(src)
-
-    async def read(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("an assigned source's documents were read for mining")
-
-    monkeypatch.setattr(source_sync, "store", world)
-    world.source_revisions = read  # type: ignore[attr-defined]
-    run = source_sync.Pass(source_sync._budget(), 40)
-    result = source_sync.PassResult()
-    asyncio.run(source_sync._extract_pending([src], run, result))
-    assert (result.failed, result.errors) == (0, [])
+    assert not mining.mines(src)
     claim = _claim().claim
     assert _put(claim).status == "stored"
     assert library.writes == 2  # the chunks and the document row
@@ -4150,6 +4141,33 @@ def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
     monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
     assert _put(claim).status == "stored"
     assert counted == [(PUT, "implicit")]
+
+
+def test_an_upload_refused_before_it_is_stored_records_no_removal_entries(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload's label state is stored before its write is judged: one the
+    embedding call's refusal answers `over_budget` would leave removal entries behind for
+    a copy never stored."""
+    world.assign()
+    claim = _claim().claim
+    recorded: list[str] = []
+    record_write = turns.write_labels.record_write
+
+    async def recording(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        recorded.append(target)
+        await record_write(org, target, label, actor=actor)
+
+    def refused() -> None:
+        raise ModelCallRefused("over its budget")
+
+    monkeypatch.setattr(turns.write_labels, "record_write", recording)
+    library.embedder.during = refused
+    assert _put(claim).status == "over_budget"
+    assert recorded == []
+    library.embedder.during = None
+    assert _put(claim).status == "stored"
+    assert len(recorded) == 1
 
 
 def test_a_put_whose_embedding_call_was_not_sent_for_its_endpoint_raises_that_error(

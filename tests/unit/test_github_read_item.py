@@ -28,6 +28,7 @@ from server.knowledge.app import read_item, read_item_github, source_sync
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
 from server.knowledge.app.read_item_github import item_read, read_github_item
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds.issues import default_event_fields
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.live.app import fresh
@@ -40,6 +41,7 @@ from tests.unit.upstream_budget_fake import FakeBudgets
 
 API, WEB = "acme/api", "acme/web"
 ISSUE = github.address(API, 1)
+DEFAULT_FIELDS = default_event_fields("github")
 LOOKUP = f"/repos/{API}/issues/1"
 MOVED = "https://api.github.com/repositories/{}/issues/9"
 
@@ -146,7 +148,7 @@ async def test_an_ignore_list_moves_the_revision_as_the_turn_stamps_it(
     item = _item(API, ignore_labels=["wontfix"])
     got = await _read(key, src=_source(items=[item]))
     assert isinstance(got, ItemRead)
-    assert got.revision == f"{at(10)}#{github.ignore_digest(item)}"
+    assert got.revision == f"{at(10)}#{github.revision_digest(item, DEFAULT_FIELDS)}"
 
 
 def _turned(world: _World, key: tuple[str, Any], item: dict[str, Any]) -> KnowledgeSource:
@@ -252,7 +254,7 @@ async def test_a_pull_request_s_address_reads_unknown_unsent(
     hub.issue(API, 1, updated=10, pull_request=True)
     assert await _read(key, "github://acme/api/pull/1") == ItemRead(state="unknown")
     assert hub.requests == [] and _draws(upstream_budgets) == {}
-    assert states.reads == 0
+    assert states.reads == 1
 
 
 async def test_an_issue_of_a_repository_named_pull_reads_present(
@@ -391,6 +393,8 @@ async def test_a_repository_no_turn_listed_reads_no_access_unsent(
     rename, so nothing is asked."""
     states.repositories = {API: {"phase": "first_listing"}}
     assert await _read(key) == ItemRead(state="no_access")
+    # A pull request's address there reads as its issues' do: no turn reads it again.
+    assert await _read(key, "github://acme/api/pull/1") == ItemRead(state="no_access")
     assert hub.requests == [] and _draws(upstream_budgets) == {}
 
 
@@ -501,6 +505,29 @@ async def test_the_text_is_composed_when_asked_and_kept_out_when_comments_fail(
     failed = await _read(key, text=True)
     assert isinstance(failed, ItemRead)
     assert (failed.state, failed.revision, failed.text) == ("present", at(10), None)
+
+
+@pytest.mark.parametrize(
+    ("issue", "ignore"),
+    [
+        ({"labels": ("Wontfix",)}, {"ignore_labels": ["wontfix"]}),
+        ({"login": "Release-Helper"}, {"ignore_issue_authors": ["release-helper"]}),
+    ],
+    ids=["label", "issue-author"],
+)
+async def test_an_issue_an_ignore_list_leaves_out_reads_present_with_no_text(
+    hub: FakeGitHub,
+    states: _States,
+    key: tuple[str, Any],
+    issue: dict[str, Any],
+    ignore: dict[str, Any],
+) -> None:
+    """Fails when a fresh read hands back the text of an issue its sync never stores, by
+    an ignored label or issue author."""
+    hub.issue(API, 1, updated=10, body="Sign-in loops back to the form.", **issue)
+    got = await _read(key, src=_source(items=[_item(API, **ignore)]), text=True)
+    assert isinstance(got, ItemRead)
+    assert (got.state, got.text) == ("present", None)
 
 
 async def test_one_token_serves_the_reads_of_one_org_and_credential(

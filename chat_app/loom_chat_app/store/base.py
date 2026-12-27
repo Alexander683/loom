@@ -26,10 +26,12 @@ EventKind = Literal["mention", "direct", "follow_up", "edit", "automation"]
 Delivery = Literal["thread", "asker"]
 # The platform signals a turn records in `marks.open` before or as it places them: the
 # start mark on the question, the session status, the progress message, and the end mark
-# still to place.
-MarkKey = Literal["start", "status", "progress", "end"]
+# still to place; and the end mark a replayed turn's earlier ending left on the question.
+MarkKey = Literal["start", "status", "progress", "end", "replayed"]
 # The states a turn ends in, whose open signals the settle sweep clears.
 ENDED: tuple[State, ...] = ("posted", "failed", "dead")
+# A label a vote records: the thumbs' and the feedback dialog's.
+FeedbackValue = Literal["correct", "unsure", "wrong", "partly_correct"]
 
 # The most posts `marks.posted` keeps for one turn.
 POSTED_MAX = 32
@@ -117,6 +119,15 @@ def posted_item(conversation: str, key: str, kind: str, part: str, seq: str = ""
     return item | {"seq": seq} if seq else item
 
 
+def posted_items(turn: Turn) -> list[Mapping[str, object]]:
+    """The entries the turn's `marks.posted` holds (`posted_item`), skipping any that is
+    no object."""
+    posted = turn.marks.get("posted")
+    return (
+        [item for item in posted if isinstance(item, Mapping)] if isinstance(posted, list) else []
+    )
+
+
 class Store(Protocol):
     """The Postgres store (two or more replicas) and the embedded one (exactly one)."""
 
@@ -154,11 +165,28 @@ class Store(Protocol):
     async def add_posted(self, turn_id: str, item: Mapping[str, str]) -> None:
         """Record a post in `marks.posted`: one item per key, at most `POSTED_MAX`."""
 
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        """Forget the posts of `keys` in `marks.posted`: they were deleted. A post recorded
+        since they were read stays recorded."""
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        """Keep a vote Loom could not record, as Loom does one per (run, voter): a later
+        vote of the voter on the run replaces it. `voter` is the platform user id; no
+        note is ever kept."""
+
     async def turn(self, turn_id: str) -> Turn | None: ...
 
     async def claim_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> bool:
         """Record the signal `key` in `marks.open` unless it is there; True when this call
-        recorded it, so two callers never place two of one signal."""
+        recorded it, so two callers never place two of one signal. Recording, replacing
+        or dropping a signal leaves `updated_at` alone, so a dead turn keeps the time it
+        died."""
+
+    async def replace_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> None:
+        """Record `value` for the signal `key` in place of the one recorded; nothing when
+        none is, so a signal already cleared is never recorded again."""
 
     async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
         """Forget the signal `key`: it is cleared, or nothing is left to clear."""
@@ -184,10 +212,11 @@ class Store(Protocol):
     async def other_session_owner(self, turn: Turn, thread: str) -> bool:
         """Whether another running turn's open session status names the same thread."""
 
-    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
-        """Ended turns with signals still open, at most `limit`, each counted as one more
-        settle attempt; a turn waits 5 seconds after its last change, doubling with each
-        attempt up to 10 minutes, and one at `max_attempts` is not taken."""
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[str]:
+        """The ids of ended turns with signals still open, at most `limit`, each counted
+        as one more settle attempt; a turn is taken 5 seconds after it ended, then after a
+        wait that starts at 10 seconds and doubles with each attempt up to 10 minutes,
+        kept in `next_attempt_at`, and one at `max_attempts` is not taken."""
 
     async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
         """Forget the open signals of ended turns at `max_attempts`; their ids."""
@@ -214,6 +243,11 @@ class Store(Protocol):
     async def fence(self, turn_id: str, holder: str, ttl_s: int) -> bool:
         """Before a post: keep the lease, or take back a lapsed one; False when another
         replica holds a live lease."""
+
+    async def take_waiting(self, turn_id: str, holder: str, ttl_s: int) -> bool:
+        """Lease a turn that waits, `stored` or `admitted`, to `holder`; False when it
+        does not wait, as when a pick or an earlier call took it, so one caller alone
+        takes it."""
 
     async def settle(
         self,
@@ -268,11 +302,14 @@ class Store(Protocol):
         """Return lapsed leases to `stored`, or `dead` at `max_attempts`."""
 
     async def replay(self, turn_id: str) -> bool:
-        """A dead turn back to `stored` with no attempts and the reason `REPLAYED`;
-        False when none is dead."""
+        """A dead turn back to `stored` with no attempts and the reason `REPLAYED`, no
+        Stop and no settle attempts; its `marks.open` drops an end mark still to place
+        and records the `failed` mark its death left as `replayed`. False when none is
+        dead."""
 
     async def dead(self, limit: int) -> list[Turn]:
-        """Dead turns, newest first."""
+        """Dead turns, newest first: by `updated_at`, the time each died, which the
+        settle sweep's work on its signals leaves alone."""
 
     async def forget(
         self, platform: str, person: str, workspace: str | None
@@ -369,3 +406,8 @@ class Store(Protocol):
 
     async def due(self) -> DueTurns:
         """The open turns due for a pass, read over the open turns only."""
+
+    async def slot_wait(self) -> float:
+        """How long, in seconds, the open turn that has waited longest for a slot has
+        waited, of the turns `expire_queued` would take: one held back by its requester's
+        earlier open turn in its thread is not waiting for a slot. 0 when none waits."""

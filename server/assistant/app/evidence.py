@@ -9,8 +9,8 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from server.assistant.api.models import AssistantCitation
-from server.assistant.app.tools import LIVE_OP, Receipt
-from server.assistant.domain import context, live_cites
+from server.assistant.app.tools import Receipt
+from server.assistant.domain import live_cites
 from server.assistant.domain import support as rule
 from server.assistant.domain.citation_fields import SNIPPET_CHARS, display_fields
 from server.assistant.domain.citations import (
@@ -20,10 +20,10 @@ from server.assistant.domain.citations import (
     query_statement,
     section_path,
 )
+from server.assistant.domain.decision_citations import history_version
 from server.assistant.domain.feedback import MAX_CITED_ITEMS, CitedItem
 from server.knowledge.api.models_docset import DocSetSpec
 from server.live.app.query import parse_address
-from server.live.domain.model import Operation
 from server.llm.agent import CitationSpan
 from server.observability.event_args import project_result
 from server.operations.toolsets import ASSISTANT_CITABLE_OPS, ASSISTANT_NO_NAMESPACE_DATA_OPS
@@ -61,7 +61,9 @@ def _read(receipt: Receipt) -> bool:
     """Whether a receipt is a read the support counts: a live request is one only when a
     citation may name one of its calls (`live_cites.succeeded`), so neither one every call
     of which was refused nor one that answered estimates alone, which carry no receipt."""
-    return receipt.op != LIVE_OP or any(map(live_cites.succeeded, live_cites.calls(receipt.result)))
+    return receipt.op != live_cites.LIVE_OP or any(
+        map(live_cites.succeeded, live_cites.calls(receipt.result))
+    )
 
 
 # Only structured result containers are walked. Text, snippets, arbitrary records
@@ -84,14 +86,16 @@ _CONTAINERS = frozenset(
 )
 
 
-def _nodes(value: Any) -> Iterator[dict[str, Any]]:
+def result_nodes(value: Any) -> Iterator[dict[str, Any]]:
+    """Every dict of a structured result, the result itself first, walking only its
+    containers (`_CONTAINERS`), depth first."""
     if isinstance(value, dict):
         yield value
         for key in _CONTAINERS & value.keys():
-            yield from _nodes(value[key])
+            yield from result_nodes(value[key])
     elif isinstance(value, list):
         for item in value:
-            yield from _nodes(item)
+            yield from result_nodes(item)
 
 
 def _cited_version(citation: Citation) -> str:
@@ -101,6 +105,11 @@ def _cited_version(citation: Citation) -> str:
 
 # The section of a `search.query` result whose hits a citation of each kind names.
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
+# The reads whose results `_matching_node` walks (`result_nodes`) for a memory citation's version.
+_MEMORY_WALKED = frozenset({"memory.search", "memory.get", "memory.list", "memory.inspect"})
+# Those and the reads it finds the version in directly: a `search.query` section's hit, a
+# `memory.history` row and a `memory.chain` seed's decision record.
+_MEMORY_READS = _MEMORY_WALKED | {"search.query", "memory.history", "memory.chain"}
 
 
 def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -> bool:
@@ -146,12 +155,19 @@ def _search_hit(citation: Citation, result: dict[str, Any]) -> dict[str, Any] | 
 
 def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | None:
     """The item of `receipt`'s result that `citation` names, or None when it names none:
-    the `memory.history` row of its version, a `search.query` section's hit, the document
-    a `knowledge.get` read, else the walked node (a memory, a search hit, a grep line, a
-    code unit). A statement is bound across every receipt (`_sql_match`)."""
+    the `memory.history` row of its version, a `search.query` section's hit, a
+    `memory.chain` seed's decision record, the document a `knowledge.get` read, else the
+    walked node (a memory, a search hit, a grep line, a code unit). A statement is bound
+    across every receipt (`_sql_match`)."""
     result, op = receipt.result, receipt.op
     if op == "search.query":
         return _search_hit(citation, result)
+    if op == "memory.chain":
+        # Its nodes name keys, not versions: only the seed's decision record names one.
+        seed = result.get("seed_decision")
+        if citation.kind != "memory" or not isinstance(seed, dict):
+            return None
+        return seed if _memory_node(citation, seed) else None
     if citation.kind == "memory" and op == "memory.history":
         rows = result.get("rows")
         if receipt.arguments.get("memory_key") != citation.key or not isinstance(rows, list):
@@ -167,13 +183,8 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             ),
             None,
         )
-    for node in _nodes(result):
-        if citation.kind == "memory" and op in (
-            "memory.search",
-            "memory.get",
-            "memory.list",
-            "memory.inspect",
-        ):
+    for node in result_nodes(result):
+        if citation.kind == "memory" and op in _MEMORY_WALKED:
             key = None
             if op == "memory.get" and node is result and result.get("found"):
                 key = result.get("canonical_key") or receipt.arguments.get("memory_key")
@@ -221,20 +232,66 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
     return None
 
 
+def cited_nodes(text: str, receipts: Sequence[Receipt]) -> list[dict[str, Any]]:
+    """The item each citation of `text` names, in citation order: a statement's result
+    from the call it binds to (`_sql_match`), else the node of the first receipt that
+    verifies it (`_matching_node`). A help citation, or one no receipt verifies, names
+    none, and a match that cannot be read (a line number that is not one) is skipped."""
+    out: list[dict[str, Any]] = []
+    for citation in parse(text):
+        if citation.kind == "help":
+            continue
+        if citation.kind == "sql":
+            bound, _ = _sql_match(citation, receipts)
+            if bound is not None:
+                out.append(bound.result)
+            continue
+        for receipt in receipts:
+            try:
+                node = _matching_node(citation, receipt)
+            except (ValueError, TypeError):
+                continue
+            if node is not None:
+                out.append(node)
+                break
+    return out
+
+
 def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any] | None, str]:
     """The display fields of the item `citation` names (`display_fields`), from the
     receipt it binds to: a statement's own call (`_sql_match`), else the first receipt
-    that holds the item. None and the reason when no receipt does."""
+    that holds the item. A memory citation's decision is read off every receipt that
+    holds its version, since a later read can serve its quote more fully. None and the
+    reason when no receipt holds the item."""
     if citation.kind == "sql":
         bound, reason = _sql_match(citation, receipts)
         if bound is None:
             return None, reason
         return display_fields(bound.op, bound.result, bound.result, _applied(bound.arguments)), ""
-    for receipt in receipts:
-        node = _matching_node(citation, receipt)
-        if node is not None:
-            return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
-    return None, _UNREAD
+    if citation.kind != "memory":
+        for receipt in receipts:
+            node = _matching_node(citation, receipt)
+            if node is not None:
+                return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
+        return None, _UNREAD
+    matches = [
+        (receipt, node)
+        for receipt in receipts
+        if receipt.op in _MEMORY_READS and (node := _matching_node(citation, receipt)) is not None
+    ]
+    if not matches:
+        return None, _UNREAD
+    receipt, node = matches[0]
+    reads = [_decision_read(r, n) for r, n in matches]
+    return display_fields(receipt.op, node, receipt.result, receipt.arguments, reads), ""
+
+
+def _decision_read(receipt: Receipt, node: dict[str, Any]) -> Mapping[str, Any]:
+    """`node` as `display_fields` reads it for a decision: a `memory.history` row as the
+    version of its decision it holds the text of (`history_version`), else as served."""
+    if receipt.op != "memory.history":
+        return node
+    return history_version(node, receipt.result.get("decision_versions")) or node
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -249,7 +306,7 @@ def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
     return {**arguments, "doc_sets": {name: spec.model_dump() for name, spec in sets.items()}}
 
 
-def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | None, str]:
+def _sql_match(citation: Citation, receipts: Sequence[Receipt]) -> tuple[Receipt | None, str]:
     """The one query receipt (`query_statement`) a sql citation binds to, or None and why
     not.
 
@@ -384,17 +441,16 @@ _NO_LIVE = "this answer ran no such live operation"
 _AMBIGUOUS = "the live citation is ambiguous"
 
 
-def _live(
-    citation: Citation, receipts: list[Receipt], offered: Mapping[str, Operation]
-) -> AssistantCitation:
+def _live(citation: Citation, receipts: list[Receipt]) -> AssistantCitation:
     """A live citation, verified when the calls of this answer's `live.query` receipts
     that answered (`ok` or `partial`) under a receipt digest starting with the cited one
     share one digest: it then carries what the first of them answered, never its rows,
-    and the title of its operation when the answer `offered` it ('' for one it did not)."""
+    and the title of its operation the host gave the call when the answer offered it
+    ('' for one it did not, `live_cites.annotate`)."""
     pool = [
         call
         for receipt in receipts
-        if receipt.op == LIVE_OP
+        if receipt.op == live_cites.LIVE_OP
         for call in live_cites.calls(receipt.result)
     ]
     hits = live_cites.matches(pool, citation.digest)
@@ -403,8 +459,8 @@ def _live(
             kind="live", text=citation.text, reason=_AMBIGUOUS if hits else _NO_LIVE
         )
     (hit,) = hits.values()
-    op = str(hit.get("op") or "")
-    source, approved, address = hit.get("source"), offered.get(op), parse_address(op)
+    op, source, title = str(hit.get("op") or ""), hit.get("source"), hit.get("title")
+    address = parse_address(op)
     return AssistantCitation(
         kind="live",
         text=citation.text,
@@ -412,7 +468,7 @@ def _live(
         ref=op,
         namespace=address[0] if address else "",
         operation=op,
-        operation_title=context.live_title(approved) if approved else "",
+        operation_title=title if isinstance(title, str) else "",
         parameter_digest=str(hit.get("operation_digest") or ""),
         fetched_at=hit.get("as_of"),
         row_count=hit.get("row_count"),
@@ -436,7 +492,6 @@ def verify(
     spans: Sequence[CitationSpan] = (),
     *,
     run_id: str = "",
-    live_operations: Mapping[str, Operation] | None = None,
 ) -> list[AssistantCitation]:
     """Each citation in `text`, verified when one of `receipts` holds what it names, with
     the display fields of the item it matched; an unverified or help citation carries
@@ -446,9 +501,7 @@ def verify(
     citation of its result's marker unverified, and one that names no result of its
     request adds an unverified `[doc:]` citation. A span that holds gives its citation
     the read text of the blocks it cites as its snippet, never the provider's quote,
-    which only has to fold to a part of them. A verified live citation takes its
-    operation's title from `live_operations`, the operations the answer offered by
-    address."""
+    which only has to fold to a part of them."""
     failed: set[str] = set()
     quoted: dict[str, str] = {}
     for position, span in enumerate(spans):
@@ -462,7 +515,7 @@ def verify(
     out = []
     for citation in parse(text):
         if citation.kind == "live":
-            out.append(_live(citation, receipts, live_operations or {}))
+            out.append(_live(citation, receipts))
             continue
         help_source = _help(citation, receipts) if citation.kind == "help" else None
         fields, reason = (

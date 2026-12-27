@@ -45,7 +45,7 @@ from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import document_removals, document_state, legal_holds, mirrors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_governance import PassReads
-from server.knowledge.domain import kinds, rolling
+from server.knowledge.domain import kinds, mining, rolling
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import new_pass_id
 from server.knowledge.domain.sources import (
@@ -58,7 +58,6 @@ from server.knowledge.domain.sources import (
     home,
     is_worker_source,
     json_object,
-    mines,
     turn_lease_name,
 )
 from server.knowledge.store import document_purge, documents
@@ -548,7 +547,7 @@ async def _decisions(
     nothing mined: its step is done at once. A hold on the source defers the step with no
     read, the heartbeats included. Whether the step is done."""
     if ns != src.namespace:
-        # No extractor mines a mirrored source (`mines`): an edge citing its name in its
+        # No extractor mines a mirrored source (`mining.mines`): an edge citing its name in its
         # namespace is another source's, under holds this sweep did not read.
         if detail.get(rolling.DECISIONS_DONE_KEY) is not True:
             changes[rolling.DECISIONS_DONE_KEY] = True
@@ -564,7 +563,7 @@ async def _decisions(
         return False  # heartbeats that cannot be read are not taken for a fleet at the gate
     ranges = _mined(detail)
     if older > clock.now:  # an older process may still write
-        if mines(src) or ranges or detail.get(rolling.TERMS_READ_AT_KEY):
+        if mining.mines(src) or ranges or detail.get(rolling.TERMS_READ_AT_KEY):
             return False
         if detail.get(rolling.DECISIONS_DONE_KEY) is True:
             return True

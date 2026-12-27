@@ -30,8 +30,11 @@ STAMPED_SITES = {
     ),
     ("server/knowledge/store/vector_copy.py", "<module>"): (
         "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
-        "target's stamps, as the chunk copy sets them; the copy fill copies a namespace's "
-        "own chunks with their stamps"
+        "target's stamps, as the chunk copy sets them"
+    ),
+    ("server/core/schema/prechecks.py", "<module>"): (
+        "the copy rows the fill before migration 441 copies from loom.chunks: each takes "
+        "its chunk's own stamps"
     ),
 }
 
@@ -49,6 +52,10 @@ COMPUTED_TARGETS = {
     ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
+    ("server/core/vectors/index/class_store.py", "fill_sql"): (
+        "a class index's fill into its graph table or its staging table, neither under "
+        "namespace retention"
+    ),
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
     ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",
     ("server/core/leases.py", "<module>"): "the lease table",
@@ -79,6 +86,9 @@ COMPUTED_TARGETS = {
         "each rewritten in place"
     ),
     ("server/insights/domain/analysis.py", "entity_sql"): "an analyst sandbox table",
+    ("server/insights/store/provider_copy_twin.py", "write_copy_page"): (
+        "provider tables: a rebuild's copy twin, from the rows of its chunks twin"
+    ),
     ("server/insights/store/provider_prefix.py", "derive_staged_prefixes"): "provider tables",
     ("server/insights/store/provider_prepared.py", "prepare_live_table"): "provider tables",
     ("server/insights/store/provider_staging.py", "create_snapshot"): "copy of source rows",
@@ -130,9 +140,11 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_sources.py", "<module>"): "the Postgres source registry",
     ("server/knowledge/store/pg_sources.py", "copy"): "the Postgres source registry",
     ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
-    ("server/knowledge/store/vector_index.py", "_fill"): (
-        "the document index's fill into its index table or its staging table, neither "
-        "under namespace retention"
+    ("server/knowledge/store/vector_index.py", "_from_copy"): (
+        "the document index's rows written from the coded copy, into its index table or "
+        "its staging table: a copy within a namespace copies each chunk's stamps into the "
+        "row of the same (org, namespace), and a revision copy sets the target's stamps, "
+        "the ones its chunk copy sets"
     ),
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"

@@ -53,12 +53,13 @@ def seed_answer(
 def answer_row_of(
     answer: FinishedAnswer, *, asker: str, ago: timedelta = timedelta(0)
 ) -> dict[str, Any]:
-    """`answer`'s row as person `asker` asked it `ago`, not inserted."""
+    """`answer`'s row as person `asker` asked it `ago`, not inserted. The time is aware,
+    since the raw client would read a naive one in the host's zone."""
     return feedback_store.answer_row(
         answer,
         user_id=asker,
         actor=actor_for(asker, is_service_account=False),
-        answered_at=datetime.now(UTC).replace(tzinfo=None) - ago,
+        answered_at=datetime.now(UTC) - ago,
         retention_days=RETENTION_DAYS,
     )
 
@@ -142,6 +143,17 @@ def rows_of(ch_client: Any, org: str, run_id: str) -> list[dict[str, Any]]:
             tuple(c.values() if isinstance(c, dict) else c) for c in row["citations"]
         ]
     return rows
+
+
+def stored_label(ch_client: Any, org: str, run_id: str, labeler: str) -> dict[str, Any] | None:
+    """`labeler`'s label of the run as merged, every column; None for none."""
+    result = ch_client.query(
+        f"SELECT * FROM {feedback_store.TABLE} FINAL WHERE org = {{org:String}}"
+        " AND run_id = {run_id:String} AND kind = 'label' AND labeler = {labeler:String}",
+        parameters={"org": org, "run_id": run_id, "labeler": labeler},
+    )
+    rows = [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    return rows[0] if rows else None
 
 
 async def list_answers(

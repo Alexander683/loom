@@ -342,7 +342,7 @@ function SourceRow({
   const turn = typeof s.worker?.status === "string" ? s.worker : null;
   // Its copies are stored and no read serves them: how many, since when, and when they go.
   const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, Date.now(), s.tier_check);
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, { tierCheck: s.tier_check });
   // Its last full listing dropped more copies than one turn may retire: they stay in
   // search until someone accepts the loss.
   const held = assigned ? absentHeldLine(s.sync) : "";
@@ -800,10 +800,9 @@ function ScopedSourcesList({
     if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
   }, [connection]);
   // Details is a read: any reader may open it. Where its focus goes: `channels`, opened
-  // from "Read a channel again…", on the Channels heading; `waiting`, opened from the
-  // mining switch's answer, on the channels waiting for the mining notice.
+  // from "Read a channel again…", on the Channels heading.
   const [details, setDetails] = useState<string | null>(null);
-  const [detailsFocus, setDetailsFocus] = useState<"" | "channels" | "waiting">("");
+  const [detailsFocus, setDetailsFocus] = useState<"" | "channels">("");
   // The person's own worker accounts, in the Library's section: the entry shows once the
   // server answered `ok` to a one-row read, whatever the caller may add here, since the
   // server decides who may hold an account. A refusal, a deployment with no source worker,
@@ -1089,7 +1088,9 @@ function ScopedSourcesList({
   // sooner, so the toast offers one. With sync off nothing runs, and the list says so. One
   // stored without a field the form sent (`complete` false) gets no toast: the dialog says
   // what it lacks.
-  const added = (name: string, shared: boolean, complete: boolean) => {
+  /** A source added here: the list is read again and, for one stored whole, a toast says
+   *  so, with the mining switch the server chose by default (`mining`, "" for none). */
+  const added = (name: string, shared: boolean, complete: boolean, mining = "") => {
     reload();
     if (!complete) return;
     const syncs = state.kind === "ready" && state.enabled;
@@ -1102,8 +1103,11 @@ function ScopedSourcesList({
         (e: unknown) => toastError(`Couldn't request a sync of ${name}`, e),
       );
     };
+    const then = mining ? ` ${mining}.` : "";
     toast(
-      syncs ? `Added ${name}. The first sync runs at the next scheduled pass.` : `Added ${name}`,
+      syncs
+        ? `Added ${name}. The first sync runs at the next scheduled pass.${then}`
+        : `Added ${name}${mining ? `.${then}` : ""}`,
       "ok",
       syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
     );
@@ -1118,12 +1122,13 @@ function ScopedSourcesList({
     to: { namespace: string; title: string },
     shared: boolean,
     complete: boolean,
+    mining = "",
   ) => {
     if (to.namespace === namespace) {
-      added(name, shared, complete);
+      added(name, shared, complete, mining);
       return;
     }
-    toast(`Added ${name} to ${to.title}`, complete ? "ok" : "info", {
+    toast(`Added ${name} to ${to.title}${mining ? `. ${mining}.` : ""}`, complete ? "ok" : "info", {
       action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
     });
   };
@@ -1349,7 +1354,6 @@ function ScopedSourcesList({
             onShowDocuments={onShowDocuments}
             actions={rowActions(details)}
             focusChannels={detailsFocus === "channels"}
-            focusWaiting={detailsFocus === "waiting"}
             siblings={state.kind === "ready" ? state.sources.map((s) => s.name) : []}
             listed={
               state.kind === "ready"
@@ -1375,7 +1379,7 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, to, shared, complete) => addedTo(destinations, name, to, shared, complete)}
+            onAdded={(name, to, shared, complete, mining) => addedTo(destinations, name, to, shared, complete, mining)}
             onAssigned={assigned}
             onRouteCustomerRequests={setRouting}
           />
@@ -1395,7 +1399,7 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setRouting(null);
             }}
-            onAdded={(name, to, shared, complete) => addedTo(destinations, name, to, shared, complete)}
+            onAdded={(name, to, shared, complete, mining) => addedTo(destinations, name, to, shared, complete, mining)}
             onAssigned={assigned}
           />
         </Suspense>
@@ -1415,7 +1419,7 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, _to, shared, complete) => added(name, shared, complete)}
+            onAdded={(name, _to, shared, complete, mining) => added(name, shared, complete, mining)}
             onAssigned={assigned}
           />
         </Suspense>
@@ -1449,11 +1453,6 @@ function ScopedSourcesList({
               onClose={closeEdit}
               onUpdated={() => {
                 toast(`Updated ${acting.source.name}`, "ok");
-              }}
-              onShowWaiting={() => {
-                closeEdit();
-                setDetailsFocus("waiting");
-                setDetails(acting.source.name);
               }}
             />
           )}

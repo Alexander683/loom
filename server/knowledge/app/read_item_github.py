@@ -10,7 +10,7 @@ outside them, a repository no turn has listed yet and a private one no statement
 read `no_access` with nothing sent: the source's credential reads nothing past what its
 turn reads, and the id is what tells an issue moved to another repository (`moved`) from
 a rename of its own repository (`unknown`), as the sync's retirement tells them. A pull
-request's address of one of the source's repositories reads `unknown` with nothing sent:
+request's address in a repository readable that way reads `unknown` with nothing sent:
 its sync and the revalidation of the open ones read it again. A read costs the lookup
 alone, and the comment query when the text is asked for. The installation's token is
 minted at most once every TOKEN_TTL_S for each org and credential in a process and kept
@@ -39,7 +39,7 @@ from server.core.ttl_cache import TtlCache
 from server.knowledge.app import read_item, source_sync_github
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
 from server.knowledge.domain.kinds import github
-from server.knowledge.domain.kinds.issues import compose_issue
+from server.knowledge.domain.kinds.issues import chosen_event_fields, compose_issue
 from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.knowledge.store import sources as source_store
 
@@ -61,9 +61,9 @@ _UNAVAILABLE = ReadUnavailable("unavailable")
 def item_read(found: IssueLookup, *, digest: str) -> ItemRead:
     """What an issue's lookup answered, as a fresh read reports it: `present` with its
     state, title and link, and its revision as its sync stamps the copy (`digest` is that
-    of its repository item's ignore lists), `gone` for a deleted issue and `moved` for one
-    transferred to another repository. A rename of its repository, and a change request
-    answered at an issue's number, read `unknown`."""
+    of its repository item's ignore lists and its source's history fields), `gone` for a
+    deleted issue and `moved` for one transferred to another repository. A rename of its
+    repository, and a change request answered at an issue's number, read `unknown`."""
     if found.outcome == "gone":
         return ItemRead(state="gone", status="deleted")
     if found.outcome == "moved":
@@ -94,8 +94,6 @@ async def read_github_item(
     item = github.repositories_of(src).get(key)
     if loc is None or item is None:
         return _NO_ACCESS
-    if github.is_pull(address):
-        return _UNKNOWN
     try:
         states = await source_store.read_states(src.org, src.namespace, {src.name: src.source_id})
     except Exception as e:  # noqa: BLE001 — a sync state that cannot be read reads nothing upstream
@@ -105,6 +103,8 @@ async def read_github_item(
     repo_id = github.readable_id(detail, key, src.kind_options)
     if repo_id is None:
         return _NO_ACCESS
+    if github.is_pull(address):
+        return _UNKNOWN
     credential = opts.credential if isinstance(opts.credential, str) else ""
     cache_key = f"{src.org}:{hashlib.sha256(credential.encode()).hexdigest()}"
     try:
@@ -124,7 +124,8 @@ async def read_github_item(
         return _CREDENTIAL
     except github_issues.VendorError as e:
         return _NO_ACCESS if e.status == 403 else _UNAVAILABLE
-    read = item_read(found, digest=github.ignore_digest(item))
+    fields = chosen_event_fields("github", src.kind_options)
+    read = item_read(found, digest=github.revision_digest(item, fields))
     if read.state == "present" and opts.text and read.revision != opts.stored_revision:
         read = await _with_text(inst, key, item, found.issue or {}, read)
     log.debug("github read_item %s: %s", src.source_id, read.state)
@@ -139,7 +140,10 @@ async def _with_text(
     read: ItemRead,
 ) -> ItemRead:
     """`read` with the issue's text, its body and comments composed as its sync composes
-    them; `read` as it is when the comments cannot be read."""
+    them, without the History of field changes its sync reads, which would cost a fresh
+    read the timeline's queries; `read` as it is when the comments cannot be read, and for
+    an issue the item's ignore lists leave out by a label or its author, which its sync
+    does not store."""
     nodes: list[dict[str, Any]] = []
     if issue.get("comments") != 0:
         try:

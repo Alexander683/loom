@@ -7,13 +7,20 @@ clickhouse-local where it is installed, CH-free otherwise."""
 from __future__ import annotations
 
 import dataclasses
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.assistant.app import feedback
-from server.assistant.domain.feedback import REPORT_LABELS, opens_answer_report
+from server.assistant.domain.feedback import (
+    EPOCH,
+    REPORT_LABELS,
+    AnswerRecord,
+    opens_answer_report,
+)
 from server.assistant.store import feedback as feedback_store
 from server.core import ch
 from server.memory.app import worklist as worklist_app
@@ -23,7 +30,7 @@ from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 
 ORG, HOME = "acme", "support"
-RUN_A, RUN_B, RUN_C = ("assistant-" + c * 32 for c in "abc")
+RUN_A, RUN_B, RUN_C, RUN_D = ("assistant-" + c * 32 for c in "abcd")
 AT = datetime(2026, 3, 1, 12, 0)
 RETENTION = 90
 
@@ -141,8 +148,8 @@ def _value(
 
 
 def _seed(now: datetime) -> tuple[list[str], dict[str, str]]:
-    """Three runs answered in the hour before `now`; the labels that wait, by labeler."""
-    a, b, c = (now - timedelta(minutes=50 - 10 * i) for i in range(3))
+    """Four runs answered in the hour before `now`; the labels that wait, by labeler."""
+    a, b, c, d = (now - timedelta(minutes=50 - 10 * i) for i in range(4))
     values = [
         # Waits: a person's wrong with a note.
         _value(RUN_A, a, "ada", "wrong", note="cutoff moved", minutes=1),
@@ -159,6 +166,9 @@ def _seed(now: datetime) -> tuple[list[str], dict[str, str]]:
         _value(RUN_C, c, "fay", "wrong", note="old", version=5, minutes=2),
         _value(RUN_C, c, "fay", "wrong", note="old", closed=True, version=6, minutes=2),
         _value(RUN_C, c, "fay", "partly_correct", note="new", version=9, minutes=3),
+        # Closed, and the run's only label: the run holds no label that waits.
+        _value(RUN_D, d, "gus", "wrong", note="stale", version=5, minutes=1),
+        _value(RUN_D, d, "gus", "wrong", note="stale", closed=True, version=6, minutes=1),
     ]
     insert = f"INSERT INTO loom.answer_feedback ({_COLUMNS}) VALUES " + ", ".join(values)
     return [clickhouse_local.ddl("answer_feedback"), insert], {
@@ -210,7 +220,8 @@ async def test_the_list_keeps_only_the_runs_holding_a_waiting_label(local: dict[
         "retention": 365,
     }
     every = await feedback_store.page_runs(ORG, HOME, **args)
-    assert {p["run_id"] for p in every} == {RUN_A, RUN_B, RUN_C}
+    assert {p["run_id"] for p in every} == {RUN_A, RUN_B, RUN_C, RUN_D}
+    # The PREWHERE runs before FINAL merges: a closed copy still hides the label it closed.
     waiting = await feedback_store.page_runs(ORG, HOME, **args, open_only=True)
     assert [p["run_id"] for p in waiting] == [RUN_C, RUN_A]
 
@@ -226,3 +237,100 @@ async def test_a_close_hides_the_label_and_a_newer_label_reopens_it(
     again = await feedback_store.label_of(ORG, RUN_C, "fay", retention=365)
     assert again is not None and (again["label"], int(again["version"])) == ("partly_correct", 9)
     assert await feedback_store.label_of(ORG, RUN_C, "nobody", retention=365) is None
+
+
+class _TypedCH(clickhouse_local.KeptCH):
+    """A kept clickhouse-local database whose insert reads each row by the table's column
+    types: schema inference reads a label's empty `criteria` map as text."""
+
+    async def insert(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        settings: Any = None,
+        *,
+        required_columns: Any = frozenset(),
+    ) -> None:
+        types = {c["name"]: c["type"] for c in await self.query_all(f"DESCRIBE TABLE {table}")}
+        for row in rows:
+            cols = ", ".join(row)
+            structure = ", ".join(f"{c} {types[c]}" for c in row)
+            data = json.dumps(row, default=str)
+            await self.execute(
+                f"INSERT INTO {table} ({cols}) SELECT {cols} "
+                f"FROM format(JSONEachRow, '{structure}', $${data}$$)"
+            )
+
+
+@needs_clickhouse
+async def test_a_close_copies_its_label_and_a_newer_label_replaces_the_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The close's round trip through the store: the label as `label_of` reads it, closed
+    by `closed_row` and read back, differs only in `closed_at` and `version`; a label the
+    same person sends later is stamped past the close's version and waits again, also
+    when it lands between the close's read and its copy: the copy of the label it read
+    never replaces the newer one."""
+    kept = _TypedCH(tmp_path, clickhouse_local.ddl("answer_feedback"))
+    monkeypatch.setattr(ch, "get_client", lambda: kept)
+    answered = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+    record = AnswerRecord(
+        org=ORG,
+        home=HOME,
+        run_id=RUN_A,
+        answered_at=answered,
+        answer_sha256="c" * 64,
+        namespaces_read=(HOME, "policies"),
+        citations=(),
+        audience="",
+        user_id="ada",
+        actor="human:ada",
+        retention_days=365,
+    )
+
+    async def label(words: str, note: str) -> dict[str, Any]:
+        row = feedback_store.label_row(
+            record,
+            labeler="ada",
+            labeler_kind="person",
+            label=words,
+            note=note,
+            fingerprint="",
+            user_id="ada",
+            actor="human:ada",
+            source_class="asserted",
+        )
+        await feedback_store.insert_rows([row])
+        stored = await feedback_store.label_of(ORG, RUN_A, "ada", retention=365)
+        assert stored is not None
+        return stored
+
+    opened = await label("unsure", "Which plan?")
+    await feedback_store.insert_rows([feedback_store.closed_row(opened)])
+    closed = await feedback_store.label_of(ORG, RUN_A, "ada", retention=365)
+    assert closed is not None
+    changed = ("closed_at", "version")
+    assert {k: v for k, v in closed.items() if k not in changed} == {
+        k: v for k, v in opened.items() if k not in changed
+    }
+    assert (int(closed["version"]), opened["closed_at"]) == (int(opened["version"]) + 1, EPOCH)
+    assert closed["closed_at"] > EPOCH
+    assert await feedback_store.count_open_answer_reports(ORG, HOME, retention=365) == 0
+
+    again = await label("wrong", "The 15th, not the 1st.")
+    assert (again["label"], again["closed_at"]) == ("wrong", EPOCH)
+    assert int(again["version"]) > int(closed["version"])
+    assert await feedback_store.count_open_answer_reports(ORG, HOME, retention=365) == 1
+
+    # A close read `again`; a newer label lands before its copy does.
+    newer = await label("partly_correct", "Only the annual plan.")
+    await feedback_store.insert_rows([feedback_store.closed_row(again)])
+    found = await feedback_store.label_of(ORG, RUN_A, "ada", retention=365)
+    assert found is not None
+    assert (found["label"], found["note"], found["closed_at"]) == (
+        "partly_correct",
+        "Only the annual plan.",
+        EPOCH,
+    )
+    assert int(found["version"]) == int(newer["version"])
+    assert await feedback_store.count_open_answer_reports(ORG, HOME, retention=365) == 1

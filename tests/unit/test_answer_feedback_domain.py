@@ -27,7 +27,6 @@ from server.assistant.domain.feedback import (
     note_visible,
     opens_answer_report,
 )
-from server.assistant.store.feedback import OPEN_REPORT_SQL
 from server.knowledge.domain import reports as report_rules
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -93,7 +92,6 @@ AT = datetime(2026, 3, 1, 12, 0)
 def _row(labeler_kind: str, label: str, *, minutes: int = 0, version: int = 1) -> LabelRow:
     """A label `minutes` after AT; each row its own labeler."""
     return LabelRow(
-        kind="judge" if labeler_kind == "judge" else "label",
         labeler=f"{labeler_kind}-{minutes}-{version}",
         labeler_kind=labeler_kind,  # type: ignore[arg-type]
         label=label,
@@ -184,10 +182,9 @@ def test_only_a_persons_open_thumbs_down_with_a_note_waits(
     )
 
 
-def test_the_statements_wait_on_the_labels_the_rule_names() -> None:
-    listed = re.search(r"label IN \(([^)]*)\)", OPEN_REPORT_SQL)
-    assert listed, "the open-report predicate names no label list"
-    assert tuple(re.findall(r"'([a-z_]+)'", listed[1])) == REPORT_LABELS
+def test_each_label_that_waits_is_a_plain_word_the_statements_can_quote() -> None:
+    # The store writes each one into its statements as a literal (`OPEN_REPORT_SQL`).
+    assert all(re.fullmatch(r"[a-z_]+", label) for label in REPORT_LABELS)
 
 
 def _cited(key: str, version: int = 3, *, verified: bool = True, chunk: int = -1) -> CitedItem:

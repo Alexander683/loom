@@ -11,22 +11,27 @@ import httpx
 import pytest
 
 from server.assistant.app import agent, evidence, runtime, service, tools
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
 from server.assistant.domain.answer_set import AnswerSet
+from server.assistant.domain.trail import TRAIL_KEYS
 from server.code.api.models_symbol import CodeSymbolInput
+from server.core import request_work
 from server.core.errors import AssistantUpstreamError, classified
 from server.core.read_envelope import RESUME_ARGS, ReplyBudget
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.llm.billing import Usage
-from server.observability import cost_accumulator
+from server.observability import cost_accumulator, ledger
+from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
 from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
-from tests.unit._assistant_script import tool_call
+from tests.unit import _decision_reads as decision_reads
+from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, tool_call, unlabelled
 
 # The set of an answer that reads the namespace `ns` alone.
 ALONE = AnswerSet("ns", ("ns",))
@@ -51,7 +56,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
         return {"results": []}
 
     monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return calls
 
 
@@ -84,7 +89,8 @@ def test_host_context_precedes_the_first_model_request(
             assert [m["role"] for m in messages][-4:] == ["assistant", "tool", "assistant", "tool"]
             assert "answer-token" not in json.dumps(messages)
             assert len(descriptors) < len(tools.Tools("org", "ns", "t", "r").operations)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
@@ -120,7 +126,8 @@ def test_a_question_that_names_a_symbol_reads_it_before_the_first_model_request(
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             # A plan the tool bound refuses fails the answer before this request.
             assert offline == [_planned_symbol_request()]
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
@@ -195,7 +202,8 @@ def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(list(messages))
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
@@ -404,7 +412,8 @@ def test_the_roster_is_the_same_whatever_the_question(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(descriptors)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
@@ -412,11 +421,11 @@ def test_the_roster_is_the_same_whatever_the_question(
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     run(question)
     # The tools lead the prefix the provider caches: only the host's first reads follow
-    # the question.
+    # the question. With a query op among them, the chart tool is offered last.
     (descriptors,) = sent
-    assert {t["function"]["name"] for t in descriptors} == {
-        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
-    }
+    names = [t["function"]["name"] for t in descriptors]
+    assert set(names[:-1]) == {OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER}
+    assert names[-1] == CHART_TOOL
     assert {"loom_insights_catalog", "loom_insights_query", "loom_namespace_worklist"} <= {
         t["function"]["name"] for t in descriptors
     }
@@ -828,7 +837,8 @@ def test_model_followup_is_adaptive_and_bounded(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turns.append(1)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
@@ -882,7 +892,8 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
 
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not pages:
                 turn.calls = [model.ToolCall("a", "loom_fetch", '{"source_uri":"doc/handbook"}')]
@@ -893,7 +904,7 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
                 turn.stop, turn.text = "stop", "The handbook reads first, then the rest."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(pages) == 2
@@ -933,7 +944,8 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
 
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             # The page is read from `cut.next` alone: the model is never offered it.
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
@@ -948,7 +960,7 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
                 turn.stop, turn.text = "stop", "The runbook, then the deploy guide."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(searches) == 2
@@ -989,7 +1001,8 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
 
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
             properties = offered["loom_help_search"]["parameters"]["properties"]
@@ -1004,7 +1017,7 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
                 turn.stop, turn.text = "stop", "Rotate it, then revoke the old one."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(asked) == 2
@@ -1066,7 +1079,8 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
 
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not asked:
                 call = '{"name":"authorize_request"}'
@@ -1078,7 +1092,7 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
                 turn.stop, turn.text = "stop", "It checks the token's scope."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(asked) == 2
@@ -1115,7 +1129,7 @@ def test_a_code_read_unlike_the_cut_next_a_reply_named_is_checked_as_sent(
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         return first
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
 
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "run")
@@ -1135,7 +1149,8 @@ def test_model_cannot_expand_the_tool_roster(
 ) -> None:
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("attack", name, "{}")]
             if False:
@@ -1191,7 +1206,7 @@ def test_cancellation_closes_the_model_and_accounts_once(
 
     class Slow:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = True
+            turn.mark_sent()
             try:
                 yield "provisional"
                 await asyncio.Event().wait()
@@ -1231,7 +1246,8 @@ def test_cancellation_closes_the_model_and_accounts_once(
 def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(0, 0)
             turn.stop, turn.text = "stop", "provisional"
             yield turn.text
@@ -1284,7 +1300,7 @@ def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPa
         finally:
             closed.append(True)
 
-    monkeypatch.setattr(tools.Tools, "_request", blocked)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(blocked))
     monkeypatch.setattr(settings, "assistant_answer_ttl_s", 0.02)
     ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader")
 
@@ -1751,7 +1767,8 @@ def test_reported_usage_is_charged_once_even_when_the_provider_cuts_the_answer(
 ):
     class Cut:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10, 20, 5, 2), "length"
             turn.text = "partial"
             yield turn.text
@@ -1807,14 +1824,16 @@ def test_mirror_marker_precedes_native_producer_work(monkeypatch):
 
 
 def _whole_answer(
-    monkeypatch: pytest.MonkeyPatch, text: str, question: str = "policy"
+    monkeypatch: pytest.MonkeyPatch, text: str, question: str = "policy", *, mirrored: bool = False
 ) -> tuple[runtime.Answer, list[bytes]]:
     """An answer of `text` to `question`, read as the whole-answer route and
-    `assistant.ask` read it (no live events): the answer and the frames it sent."""
+    `assistant.ask` read it (no live events), mirrored when asked: the answer and the
+    frames it sent."""
 
     class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = text
             yield turn.text
@@ -1826,7 +1845,9 @@ def _whole_answer(
         received = [
             frame
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
+                runtime.Ticket(
+                    "org", "ns", "t", 1, "viewer", ALONE, mirrored, reader_digest="reader"
+                ),
                 [{"role": "user", "content": question}],
                 answer,
             )
@@ -1866,6 +1887,152 @@ def test_an_unknown_name_is_listed_and_makes_the_answer_unsupported(offline, mon
     assert answer.unknown_names == ["memory.frobnicate"]
     assert answer.support == "unsupported"
     assert received[-1] == b"data: [DONE]\n\n"
+
+
+def _support_ticks(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """The attributes of each `loom.answer.support` tick from here on, read off the counter
+    so a tick from private work is dropped as it is in a process."""
+    ticks: list[dict[str, str]] = []
+
+    class Counter:
+        def add(self, value: int, attributes: dict[str, str]) -> None:
+            ticks.append(attributes)
+
+    monkeypatch.setattr(runtime.metrics, "_answer_support", Counter())
+    return ticks
+
+
+def _trailed(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    *,
+    found: dict[str, Any] | None = None,
+    mirrored: bool = False,
+) -> tuple[runtime.Answer, request_work.RequestWork, list[dict[str, str]]]:
+    """An answer of `text` run inside a request's work bag, as `assistant.ask` runs it, each
+    read returning `found` when given: the answer, the bag and its `loom.answer.support`
+    ticks."""
+    ticks = _support_ticks(monkeypatch)
+    if found is not None:
+
+        async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+            return found
+
+        monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        answer, received = _whole_answer(monkeypatch, text, mirrored=mirrored)
+    assert received[-1] == b"data: [DONE]\n\n"
+    return answer, bag, ticks
+
+
+def _trail(bag: request_work.RequestWork) -> dict[str, str]:
+    """The trail figures the bag puts on the answer's ledger row."""
+    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_KEYS}
+
+
+def test_a_verified_answer_writes_its_trail(offline, monkeypatch):
+    read = {"memory_key": "policy", "version": 7, "version_text": "7", "value": "weekly"}
+    answer, bag, ticks = _trailed(
+        monkeypatch, "The policy is weekly [memory:policy@v7].", found={"results": [read]}
+    )
+    assert answer.support == "supported"
+    assert _trail(bag) == {
+        "out_support": "supported",
+        "out_abstain": "false",
+        "out_check_failed": "false",
+        "out_words": "4",
+        "out_long_sentences": "0",
+    }
+    assert ticks == [{"grade": "supported", "check_failed": "false", "abstain": "false"}]
+
+
+def test_an_unverified_citation_or_an_unknown_name_is_on_the_trail(offline, monkeypatch):
+    _, bag, ticks = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
+    assert _trail(bag)["out_support"] == "unsupported"
+    assert _trail(bag)["out_check_failed"] == "true"
+    assert ticks == [{"grade": "unsupported", "check_failed": "true", "abstain": "false"}]
+
+    async def unknown(text: str, _receipts: object) -> list[str]:
+        return ["memory.frobnicate"]
+
+    monkeypatch.setattr(runtime.citations, "unknown_names", unknown)
+    _, bag, ticks = _trailed(monkeypatch, "Call `memory.frobnicate`.")
+    assert (_trail(bag)["out_support"], _trail(bag)["out_check_failed"]) == (
+        "unsupported",
+        "true",
+    )
+    assert ticks == [{"grade": "unsupported", "check_failed": "true", "abstain": "false"}]
+
+
+def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch):
+    """A mirrored answer's checks run as private work: the row's bag takes nothing from them
+    and the counter, which drops what private work records, does not tick."""
+    answer, bag, ticks = _trailed(
+        monkeypatch, "The policy is weekly [memory:unread@v1].", mirrored=True
+    )
+    assert answer.mirrored and answer.support == "unsupported"
+    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+
+
+def test_an_abstention_is_on_the_trail(offline, monkeypatch):
+    _, bag, ticks = _trailed(monkeypatch, "Nothing stored in Loom answers this.")
+    assert _trail(bag) == {
+        "out_support": "none",
+        "out_abstain": "true",
+        "out_check_failed": "false",
+        "out_words": "6",
+        "out_long_sentences": "0",
+    }
+    assert ticks == [{"grade": "none", "check_failed": "false", "abstain": "true"}]
+
+
+def test_the_row_of_a_request_that_fails_after_the_checks_keeps_the_trail(offline, monkeypatch):
+    """A client that leaves once the checks ran: its error row carries the trail, which
+    rides the request's bag and not the result."""
+    _, bag, _ = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
+    rows: list[Any] = []
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    with request_work.bind(bag):
+        ledger.emit_agent_event(
+            op_name=runtime.ASSISTANT_OP,
+            identity={
+                "org": "org",
+                "namespace": "ns",
+                "agent": "-",
+                "user_id": "-",
+                "session_id": "-",
+            },
+            request_id="r-1",
+            latency_ms=1,
+            success=False,
+            error_code="HTTP_499",
+        )
+    (row,) = rows
+    assert (row.success, row.error_code) == (False, "HTTP_499")
+    assert {k: row.args[k] for k in TRAIL_KEYS} == _trail(bag)
+    assert row.args["out_check_failed"] == "true"
+
+
+def test_an_answer_that_fails_before_its_checks_has_no_trail(offline, monkeypatch):
+    ticks = _support_ticks(monkeypatch)
+    bag = request_work.RequestWork()
+    request = httpx.Request("POST", "https://provider.invalid/v1/responses")
+    with request_work.bind(bag):
+        _provider_failure(monkeypatch, httpx.ConnectError("refused", request=request))
+    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+
+
+def test_a_trail_that_cannot_be_noted_never_fails_the_answer(offline, monkeypatch, caplog):
+    def broken(*_: Any, **__: Any) -> dict[str, str]:
+        raise ValueError("no trail")
+
+    monkeypatch.setattr(runtime.trail, "trail_args", broken)
+    with caplog.at_level("WARNING", logger=runtime.__name__):
+        answer, bag, ticks = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
+    assert "".join(answer.text) == "The policy is weekly [memory:unread@v1]."
+    assert _trail(bag) == {} and ticks == []
+    assert "assistant answer: trail not recorded: ValueError" in caplog.text
 
 
 def _provider_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict[str, Any]:
@@ -1951,7 +2118,8 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
             self.cited = cited
 
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             [history] = [m["content"] for m in messages if "speaker: assistant\n" in m["content"]]
             earlier = history.split("speaker: assistant\n", 1)[1].split("\n<</history ", 1)[0]
@@ -2012,7 +2180,8 @@ def test_model_step_limit_refuses_a_followup_before_dispatch(offline, monkeypatc
 
     class Followup:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_search", '{"query":"another"}')]
             yield ""
@@ -2038,7 +2207,8 @@ def test_reported_output_above_the_token_cap_refuses(offline, monkeypatch):
     class Oversized:
         async def stream(self, messages, descriptors, maximum, turn):
             assert maximum == 64
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 65), "stop"
             turn.text = "answer"
             yield turn.text
@@ -2053,7 +2223,8 @@ def test_provisional_text_above_the_character_cap_withholds_done(offline, monkey
 
     class Oversized:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "x" * 1001
             yield turn.text
@@ -2094,7 +2265,7 @@ def test_tool_result_character_bound_uses_the_model_json_shape(monkeypatch, text
             with pytest.raises(AssistantUpstreamError, match="response bound"):
                 await tool._request("loom_memory_get", {})
         else:
-            assert await tool._request("loom_memory_get", {}) == {"data": text}
+            assert await tool._request("loom_memory_get", {}) == ({"data": text}, None)
 
     asyncio.run(scenario())
 
@@ -2161,13 +2332,14 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
     class Followup:
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_get", '{"memory_key":"policy"}')]
             if False:
                 yield ""
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Followup())
 
     async def scenario():
@@ -2178,7 +2350,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
                 runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
                 [{"role": "user", "content": "policy"}],
                 answer,
-                live=True,
+                progress=True,
             ):
                 received.append(frame)
         assert b"data: [DONE]\n\n" not in received
@@ -2290,7 +2462,8 @@ def test_prior_value_question_reads_and_cites_authoritative_history(offline, mon
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 retrieved = [
@@ -2326,7 +2499,7 @@ def test_prior_value_question_reads_and_cites_authoritative_history(offline, mon
                 )
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, chunks = run(
         "Has the default public API rate limit changed over time? What was it before?"
@@ -2498,7 +2671,8 @@ def test_writer_population_question_reads_authoritative_inventory(offline, monke
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
@@ -2518,7 +2692,7 @@ def test_writer_population_question_reads_authoritative_inventory(offline, monke
                         turn.text += " This top list is incomplete."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, chunks = run("Which agents have written to this namespace?")
     text = "".join(
@@ -2697,7 +2871,8 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
                 else f"{row['memory_key']} (version {row['version']}, {row['served_count']} reads)"
                 for row in result["items"]
             ]
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = (
                 f"{conflicts['total']} conflicts wait for an {conflicts['settle_role']}: "
@@ -2706,7 +2881,7 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
             )
             yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
 
     answer = runtime.Answer(ALONE)
@@ -2736,3 +2911,339 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     assert [(s["op"], s["origin"], s["phase"], s["label"]) for s in checked[0]["steps"]] == [
         ("namespace.worklist", "host_context", "reading", "Reading the worklist")
     ]
+
+
+DECISION_KEY = "decision:0a1b2c"
+RECORDING = "https://media.example.com/r/planning"
+SAID = "2026-03-04T10:12:34+00:00"
+
+
+def _cited_decision(
+    monkeypatch: pytest.MonkeyPatch,
+    row: dict[str, Any],
+    searched: dict[str, Any] | None = None,
+    *,
+    question: str = "When does the rollout ship?",
+    answer: str = "It ships on Monday",
+) -> tuple[dict[str, Any], str]:
+    """The one checked citation of an answer to `question` that reads the decision `row`
+    with loom_memory_get and cites its version 7 after `answer`, as the stream's citations
+    event sends it, and the system block the model was sent. The planned
+    loom_memory_search before it answers `searched`, else no results."""
+
+    def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "loom_memory_get":
+            return row
+        return searched if name == "loom_memory_search" and searched else {"results": []}
+
+    played = ScriptedModel(
+        [
+            Turn(calls=[("loom_memory_get", {"memory_key": DECISION_KEY})]),
+            Turn(f"{answer} [memory:{DECISION_KEY}@v7]."),
+        ]
+    )
+    _, events = run_answer(
+        monkeypatch, question, agent_model=played, tools_answer=tools_answer, progress=True
+    )
+    (cited,) = next(
+        e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"
+    )["citations"]
+    assert cited["verified"]
+    return cited, played.requests[0][0]["content"]
+
+
+def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The citation of the decision row read carries the quote's speaker, said time and
+    offset, and its link opens the recording there, though the planned search found the
+    decision first and served no quote."""
+    quote = decision_reads.quote(
+        text="We ship the rollout on Monday.",
+        speaker="Ana Diaz",
+        said_at=SAID,
+        offset_start_ms=754_000,
+        link=RECORDING,
+        link_kind="recording",
+        time_precision="turn",
+    )
+    row = decision_reads.got(
+        version=7, value="Ship the rollout on Monday.", origin="meeting", quote=quote
+    )
+    hit = decision_reads.search_hit(
+        memory_key=DECISION_KEY, version=7, origin="meeting", valid_at="2026-03-09T08:00:00Z"
+    )
+    for searched in (None, {"results": [hit]}):
+        cited, _ = _cited_decision(monkeypatch, row, searched)
+        decision = cited["decision"]
+        assert (cited["link"], cited["date"]) == (f"{RECORDING}#t=754", SAID)
+        assert {k: decision[k] for k in ("origin", "speaker", "said_at", "offset_ms")} == {
+            "origin": "meeting",
+            "speaker": "Ana Diaz",
+            "said_at": SAID,
+            "offset_ms": 754_000,
+        }
+        assert decision["line"] == (
+            'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+        )
+
+
+def test_a_decision_whose_quote_the_read_left_out_still_cites_with_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = decision_reads.got(
+        version=7, value="Ship the rollout on Monday.", origin="meeting", quote=None
+    )
+    cited, _ = _cited_decision(monkeypatch, row)
+    assert (cited["decision"]["speaker"], cited["link"]) == ("", "")
+    assert cited["decision"]["line"] == "Decision, meeting"
+
+
+def test_who_owns_a_decision_is_cited_with_the_owner_and_basis_its_row_gives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The instructions say to name an owner as the row gives it; the citation of the row
+    carries the row's owner and basis, and its line marks an owner a source's own field
+    named unconfirmed."""
+    quote = decision_reads.quote(text="Bo takes the rollout.", speaker="Ana Diaz", said_at=SAID)
+    row = decision_reads.got(
+        version=7,
+        value="Bo Chen owns the rollout.",
+        origin="meeting",
+        quote=quote,
+        owner="Bo Chen",
+        owner_basis="field",
+    )
+    cited, system = _cited_decision(
+        monkeypatch,
+        row,
+        question="Who owns the rollout?",
+        answer='Bo Chen owns it (unconfirmed): "Bo takes the rollout."',
+    )
+    assert "Name a decision maker or owner only as a loom_memory_get row gives them" in " ".join(
+        system.split()
+    )
+    decision = cited["decision"]
+    assert (decision["owner"], decision["owner_basis"], decision["owner_resolved"]) == (
+        "Bo Chen",
+        "field",
+        False,
+    )
+    assert decision["line"].endswith('; owner "Bo Chen" (unconfirmed)')
+
+
+# A company decision and a later revision of it in a private namespace of one reader.
+COMPANY, PRIVATE = "acme-handbook", "acme-ops"
+REVISED = "decision:9f8e7d"
+COMPANY_ROW = {
+    "memory_key": DECISION_KEY,
+    "namespace": COMPANY,
+    "version": 1,
+    "origin": "meeting",
+    "owner": "Ana Diaz",
+    "owner_basis": "stated",
+}
+
+
+def _owned(owner: str, said_at: str, value: str) -> dict[str, Any]:
+    quote = decision_reads.quote(text=value, speaker=owner, said_at=said_at)
+    return decision_reads.got(
+        version=1, value=value, origin="meeting", quote=quote, owner=owner, owner_basis="stated"
+    )
+
+
+def _decision_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[tuple[str, dict[str, Any]]],
+    text: str,
+    results: dict[str, dict[str, Any]],
+    answer_set: AnswerSet,
+) -> tuple[ScriptedModel, list[tuple[str, dict[str, Any]]], dict[str, Any], str]:
+    """An answer that makes `calls`, one a turn, then answers `text`, each tool answering
+    as `results` names it (else no results): the model, the calls its tools were sent, the
+    stream's citations event and every event the client read, as JSON."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def tools_answer(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        sent.append((name, arguments))
+        return results.get(name, {"results": []})
+
+    played = ScriptedModel([*(Turn(calls=[call]) for call in calls), Turn(text)])
+    _, events = run_answer(
+        monkeypatch,
+        "Who owns the rollout?",
+        agent_model=played,
+        tools_answer=tools_answer,
+        progress=True,
+        answer_set=answer_set,
+    )
+    checked = next(e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations")
+    return played, sent, checked, json.dumps(events)
+
+
+def test_who_owns_a_decision_answers_from_the_revision_its_reader_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader of both namespaces follows the chain from the company decision to its later
+    revision, reads it where its node names and cites its owner; the chain is offered with
+    its namespace over the set, and the instructions say to answer from the latest."""
+    chained = decision_reads.chain(
+        DECISION_KEY,
+        COMPANY_ROW,
+        edges=[
+            {
+                "from_key": REVISED,
+                "to_key": DECISION_KEY,
+                "relation": "revises",
+                "from_namespace": PRIVATE,
+            }
+        ],
+        linked=[(REVISED, PRIVATE)],
+    )
+    played, sent, checked, _ = _decision_answer(
+        monkeypatch,
+        [
+            ("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"}),
+            ("loom_memory_get", {"memory_key": REVISED, "namespace": PRIVATE}),
+        ],
+        f"Bo Chen owns it since the revision [memory:{REVISED}@v1].",
+        {
+            "loom_memory_chain": chained,
+            "loom_memory_get": _owned("Bo Chen", "2026-03-09T09:00:00Z", "Bo owns it."),
+        },
+        AnswerSet(COMPANY, (COMPANY, PRIVATE)),
+    )
+    # The model's calls, after the searches the answer plans for itself.
+    assert [(n, a.get("namespace")) for n, a in sent if not n.endswith("_search")] == [
+        ("loom_memory_chain", COMPANY),
+        ("loom_memory_get", PRIVATE),
+    ]
+    assert "loom_memory_chain" in played.offered[0]
+    system = " ".join(played.requests[0][0]["content"].split())
+    assert "follow loom_memory_chain with direction both" in system
+    (cited,) = checked["citations"]
+    assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, PRIVATE, REVISED)
+    assert (cited["decision"]["owner"], checked["decision_history"]) == ("Bo Chen", [])
+    assert [s["label"] for s in checked["steps"] if s["op"] == "memory.chain"] == [
+        "Following links"
+    ]
+
+
+def test_the_chain_from_a_decision_of_another_member_reads_in_its_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    members = (COMPANY, PRIVATE)
+    (listed,) = tools.Tools("acme", COMPANY, "t", "r", members).descriptors({"memory.chain"})
+    offered = listed["function"]["parameters"]["properties"]["namespace"]
+    assert (offered["enum"], offered["default"]) == (list(members), COMPANY)
+    _, sent, checked, _ = _decision_answer(
+        monkeypatch,
+        [("loom_memory_chain", {"memory_key": REVISED, "namespace": PRIVATE, "direction": "why"})],
+        "Nothing links to it.",
+        {"loom_memory_chain": decision_reads.chain(REVISED)},
+        AnswerSet(COMPANY, members),
+    )
+    assert [a["namespace"] for n, a in sent if n == "loom_memory_chain"] == [PRIVATE]
+    assert [s["ok"] for s in checked["steps"] if s["op"] == "memory.chain"] == [True]
+
+
+def test_a_revision_its_reader_cannot_read_leaves_no_trace_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader of the company namespace alone: the chain serves no edge, node or count of
+    the revision, and the answer cites the company decision's owner with no trace of it."""
+    chained = decision_reads.chain(DECISION_KEY, COMPANY_ROW)
+    _, _, checked, events = _decision_answer(
+        monkeypatch,
+        [("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"})],
+        f"Ana Diaz owns it [memory:{DECISION_KEY}@v1].",
+        {"loom_memory_chain": chained},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    (cited,) = checked["citations"]
+    assert cited["verified"] and cited["decision"]["owner"] == "Ana Diaz"
+    assert checked["decision_history"] == []
+    assert REVISED not in events and PRIVATE not in events
+
+
+# A decision said three times: each version a memory version of one key.
+VERSIONS = [
+    (1, "2026-03-02T09:00:00Z", "Ship on Monday."),
+    (2, "2026-03-06T09:00:00Z", "Ship on Tuesday."),
+    (3, "2026-03-12T09:00:00Z", "Ship on Friday."),
+]
+
+
+def _history(*versions: tuple[int, str, str]) -> dict[str, Any]:
+    newest = max(v for v, _, _ in versions)
+    return decision_reads.history(
+        [decision_reads.history_row(v, {"outcome": text}) for v, _, text in reversed(versions)],
+        [
+            decision_reads.decision_version(
+                version_id=f"r{v}",
+                said_at=said,
+                current=v == newest,
+                superseded=v != newest,
+                statement=text,
+                lineage=[decision_reads.lineage(origin="chat", speaker="Sam", said_at=said)],
+                memory_versions=[str(v)],
+            )
+            for v, said, text in versions
+        ],
+    )
+
+
+def test_how_a_decision_changed_lists_each_version_cited_in_the_order_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer cites each version the history read lists; its decision history holds
+    them in the order they were said, the first two superseded. A linked decision the
+    chain does not serve leaves no trace."""
+    chained = decision_reads.chain(DECISION_KEY, {**COMPANY_ROW, "version": 3})
+    cites = " ".join(f"[memory:{DECISION_KEY}@v{v}]" for v in (3, 1, 2))
+    _, _, checked, events = _decision_answer(
+        monkeypatch,
+        [
+            ("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"}),
+            ("loom_memory_history", {"memory_key": DECISION_KEY}),
+        ],
+        f"It moved from Monday to Tuesday, then to Friday {cites}.",
+        {"loom_memory_chain": chained, "loom_memory_history": _history(*VERSIONS)},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    assert [c["verified"] for c in checked["citations"]] == [True, True, True]
+    (history,) = checked["decision_history"]
+    assert [(v["citation"], v["version"], v["state"]) for v in history["versions"]] == [
+        (2, "1", "superseded"),
+        (3, "2", "superseded"),
+        (1, "3", "current"),
+    ]
+    assert history["versions"][0]["line"] == (
+        'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026'
+    )
+    assert REVISED not in events and PRIVATE not in events
+
+
+def test_two_citations_of_one_decision_are_one_history_named_by_their_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    played = ScriptedModel(
+        [
+            Turn(calls=[("loom_memory_history", {"memory_key": DECISION_KEY})]),
+            Turn(f"Friday [memory:{DECISION_KEY}@v2], first Monday [memory:{DECISION_KEY}@v1]."),
+        ]
+    )
+    history = _history(*VERSIONS[:2])
+    answer, events = run_answer(
+        monkeypatch,
+        "How did the ship date change?",
+        agent_model=played,
+        tools_answer=lambda name, _: history if name == "loom_memory_history" else {"results": []},
+    )
+    assert not any(isinstance(e, dict) and e.get("object") == "error" for e in events)
+    (group,) = answer.decision_history
+    assert [v.version for v in group.versions] == ["1", "2"]
+    for v in group.versions:
+        cited = answer.citations[v.citation - 1]
+        assert (v.memory_key, v.namespace) == (cited.ref, cited.namespace)
+        assert cited.decision is not None and cited.decision.version == v.version

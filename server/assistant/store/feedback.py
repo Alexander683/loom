@@ -3,8 +3,9 @@
 
 Every statement of the table is here. A row is inserted without `ts` and `version`: the
 column defaults stamp both with the server's clock, which the erasure census compares
-with when the erasure was recorded. A close is the one exception: it copies its label's
-`ts` and writes the label's version plus one, so a newer label from the same labeler,
+with when the erasure was recorded. Two rows copy a `ts`. A judge row copies its answer
+row's, so the census counts it exactly when it counts the record. A close copies its
+label's and writes the label's version plus one, so a newer label from the same labeler,
 stamped now, still replaces it. Every read keeps a row within both retention bounds:
 the live setting, so a lowered one applies at once, and the row's own stamp, so a raised
 one never shows a row past it that a merge has not dropped yet.
@@ -16,7 +17,12 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from server.assistant.domain.feedback import EPOCH, AnswerRecord, FinishedAnswer
+from server.assistant.domain.feedback import (
+    EPOCH,
+    REPORT_LABELS,
+    AnswerRecord,
+    FinishedAnswer,
+)
 from server.core import ch
 from server.core.datetimes import naive_utc_now
 
@@ -25,7 +31,7 @@ TABLE: Final = "loom.answer_feedback"
 # tests/unit/test_answer_feedback_schema.py ties to this number): nothing writes the
 # table until every live process runs it, since an older process's erasure has no step
 # for it.
-ANSWER_FEEDBACK_MIGRATION: Final = 443
+ANSWER_FEEDBACK_MIGRATION: Final = 442
 # What every read keeps: within the live setting and the row's own stamp.
 LIVE_ROWS_SQL: Final = (
     "answered_at >= now64(3) - toIntervalDay({retention:UInt16})"
@@ -49,9 +55,9 @@ REQUIRED: Final = frozenset(
 )
 
 # The sort key cannot serve a run id without its namespace: `run_id_bloom_idx` reads one
-# granule a part in range.
+# granule a part in range. `ts` is what the online judge's row copies (`answer_judge`).
 _ANSWER_BY_RUN_SQL: Final = f"""
-SELECT answered_at, namespace, run_id, answer_sha256, namespaces_read, citations,
+SELECT answered_at, ts, namespace, run_id, answer_sha256, namespaces_read, citations,
        audience, user_id, actor, retention_days
 FROM {TABLE} FINAL
 WHERE org = {{org:String}} AND run_id = {{run_id:String}} AND kind = 'answer'
@@ -69,23 +75,30 @@ WHERE org = {{org:String}} AND run_id = {{run_id:String}} AND kind = 'label'
 LIMIT 1
 """
 
+# The labels a thumbs-down sends (`domain.feedback.REPORT_LABELS`) as SQL literals: fixed
+# words, never a caller's value.
+_REPORT_LABELS_SQL: Final = ", ".join(f"'{label}'" for label in REPORT_LABELS)
 # A label that waits for the home namespace's admins as an answer report: a person's
-# `wrong`, `partly_correct` or `unsure` (`domain.feedback.REPORT_LABELS`) with a note, not
-# closed. A condition on a column outside the sort key is read after FINAL merges (no
-# `optimize_move_to_prewhere_if_final`), so a closed copy hides the open version it
-# replaces: keep these in WHERE or HAVING, never in PREWHERE.
+# thumbs-down label with a note, not closed. A condition on a column outside the sort key
+# is read after FINAL merges (no `optimize_move_to_prewhere_if_final`), so a closed copy
+# hides the open version it replaces: keep these in WHERE or HAVING, never in PREWHERE.
 OPEN_REPORT_SQL: Final = (
     "kind = 'label' AND labeler_kind = 'person'"
-    " AND label IN ('wrong', 'partly_correct', 'unsure')"
+    f" AND label IN ({_REPORT_LABELS_SQL})"
     " AND note != '' AND closed_at = toDateTime64(0, 3)"
 )
-_OPEN_REPORTS_WHERE: Final = f"""
+# The worklist counts them on every admin's Review queue count. `org`, `namespace` and
+# `kind` are sort-key columns every version of a row shares, so PREWHERE drops every other
+# namespace's rows and this namespace's answer and judge rows after reading only those
+# three columns, before FINAL merges the rest.
+_OPEN_REPORTS_FROM: Final = f"""
 FROM {TABLE} FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {OPEN_REPORT_SQL}
+PREWHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'label'
+WHERE {OPEN_REPORT_SQL}
   AND {LIVE_ROWS_SQL}"""
-_COUNT_OPEN_REPORTS_SQL: Final = f"SELECT count() AS n{_OPEN_REPORTS_WHERE}"
+_COUNT_OPEN_REPORTS_SQL: Final = f"SELECT count() AS n{_OPEN_REPORTS_FROM}"
 _OPEN_REPORTS_SQL: Final = f"""
-SELECT run_id, labeler, label, ts{_OPEN_REPORTS_WHERE}
+SELECT run_id, labeler, label, ts{_OPEN_REPORTS_FROM}
 ORDER BY ts ASC, run_id ASC, labeler ASC
 LIMIT {{limit:UInt32}}"""
 
@@ -96,7 +109,10 @@ LIMIT {{limit:UInt32}}"""
 # each). Filters on a label read that label, so a run a person marked `correct` is never
 # listed under `wrong` because automation said so. A close copies its label's `ts`, so
 # the version breaks the tie. Every row of a run carries its answer's `answered_at`, so
-# grouping on it keeps one row per run and lets the cursor compare stored columns.
+# grouping on it keeps one row per run and lets the cursor compare stored columns. The
+# PREWHERE holds sort-key columns only, as `_OPEN_REPORTS_FROM`'s does, so the answer rows,
+# which carry the citations, are dropped before FINAL merges, also over the whole
+# retention an `open_only` page reads.
 _PERSON: Final = "kind = 'label' AND labeler_kind = 'person' AND label != 'retracted'"
 _AUTOMATION: Final = "kind = 'label' AND labeler_kind = 'automation' AND label != 'retracted'"
 _JUDGE: Final = "kind = 'judge' AND label != 'retracted'"
@@ -113,8 +129,8 @@ SELECT answered_at, run_id,
        multiIf(persons > 0, 'person', autos > 0, 'automation',
                judges > 0, 'judge', '') AS effective_kind
 FROM {TABLE} FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind IN ('label', 'judge')
-  AND answered_at >= {{since:DateTime64(3)}} AND answered_at < {{until:DateTime64(3)}}
+PREWHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind IN ('label', 'judge')
+WHERE answered_at >= {{since:DateTime64(3)}} AND answered_at < {{until:DateTime64(3)}}
   AND {LIVE_ROWS_SQL}"""
 # The optional pieces of the page, each a whole clause; every value is a parameter.
 _ONE_RUN: Final = " AND run_id = {run_id:String}"
@@ -128,7 +144,7 @@ LIMIT {limit:UInt32}"""
 
 # Every row of a page's runs: the answer row (its namespaces read and citations) and each
 # label and judge row. The note is selected only for a list that asked for notes, so a
-# list without them never reads one; `has_note` says whether there is one.
+# list without them never returns one; `has_note` says whether there is one.
 _RUN_ROWS_SELECT: Final = """
 SELECT run_id, kind, labeler, labeler_kind, label, ts, version, fingerprint, closed_at,
        namespaces_read, citations, note != '' AS has_note"""
@@ -230,7 +246,9 @@ def closed_row(label: dict[str, Any]) -> dict[str, Any]:
 
 
 async def insert_rows(rows: Sequence[dict[str, Any]]) -> None:
-    """Insert `rows` as built; the column defaults stamp `ts` and `version`."""
+    """Insert `rows` as built; the column defaults stamp `ts` and `version` on a row that
+    carries neither. A judge row carries its answer row's `ts`, and a close's copy
+    (`closed_row`) carries both."""
     await ch.get_client().insert(TABLE, list(rows), required_columns=REQUIRED)
 
 

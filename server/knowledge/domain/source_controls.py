@@ -14,10 +14,10 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, TypeGuard
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
-from server.core.errors import BadConfigError
+from server.core.errors import BadConfigError, ValidationError
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
 from server.knowledge.domain.slack import (
@@ -223,6 +223,9 @@ class Controls:
     # '' for off: carried as it is, never decoded here, so a value this build cannot read
     # unfurls nothing and blocks nothing else.
     unfurl_json: str = ""
+    # The source's mining options as stored (`mining_options`), '' for none: carried as it
+    # is, so a write of another control keeps them.
+    mining_json: str = ""
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -239,15 +242,18 @@ class Controls:
         floors = [f for f in (self.cutoff(now), self.item_floor(anchor)) if f is not None]
         return max(floors, default=None)
 
-    def keeps_out(self, at: datetime, *, held: bool, anchor: datetime, now: datetime) -> bool:
-        """Whether an upload of item time `at` stores nothing: `at` is past retention, or
-        before the first-run window with no copy stored (`held` false). Backfill never
-        deletes a copy; a held copy past retention is the governance pass's."""
+    def past_retention(self, at: datetime, now: datetime) -> bool:
+        """Whether item time `at` is past retention: an upload of it stores nothing, and a
+        held copy of it is the governance pass's."""
         cut = self.cutoff(now)
-        if cut is not None and at < cut:
-            return True
+        return cut is not None and at < cut
+
+    def before_window(self, at: datetime, anchor: datetime) -> bool:
+        """Whether item time `at` is before the first-run window that counts back from
+        `anchor`: an upload of it stores nothing unless a copy is stored, since backfill
+        never deletes a copy."""
         floor = self.item_floor(anchor)
-        return floor is not None and at < floor and not held
+        return floor is not None and at < floor
 
     def in_scope(self, kind: str, item_type: str) -> bool:
         """An empty item type (a Drive file not fetched yet) is in scope only under `all`."""
@@ -344,8 +350,117 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         bot_threads,
         backfill,
         str(row.get("unfurl_json") or ""),
+        str(row.get("mining_json") or ""),
     )
     return StoredControls(controls, raw, version)
+
+
+def mining_options(raw: str) -> dict[str, Any]:
+    """A source's stored mining options (`Controls.mining_json`): {} for none, and for a
+    value this build cannot read, which mines nothing."""
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def mining_switch(raw: str) -> bool:
+    """Whether the stored mining options `raw` turn mining on: off when absent or
+    unreadable."""
+    return mining_options(raw).get("mine_decisions") is True
+
+
+def quiet_period_s(raw: str, default: int) -> int:
+    """The seconds a thread of the source waits after its last message before it is
+    mined: the stored option, else `default` (the deployment's)."""
+    stored = MiningOptions.parse(raw).quiet_period_s
+    return default if stored is None else stored
+
+
+# The mining options an update sets beside the switch, each kept as stored until sent or
+# reset (`merge_mining`).
+MINING_OPTION_FIELDS: Final = ("daily_budget_usd", "quiet_period_s", "select", "exclude")
+
+
+@dataclass(frozen=True)
+class MiningOptions:
+    """A source's mining options as stored (`Controls.mining_json`): its daily budget and
+    quiet period (None takes the deployment's), the containers mined, by field (none
+    named mines every one), and the facet rules that keep a document out, each a facet
+    with the values that match it. A field a build cannot read reads as unset: only an
+    update the wire model checked writes one."""
+
+    daily_budget_usd: float | None = None
+    quiet_period_s: int | None = None
+    select: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    exclude: tuple[tuple[str, frozenset[str]], ...] = ()
+
+    @classmethod
+    def parse(cls, raw: str) -> MiningOptions:
+        stored = mining_options(raw)
+        budget, quiet = stored.get("daily_budget_usd"), stored.get("quiet_period_s")
+        return cls(
+            float(budget) if _non_negative(budget) else None,
+            quiet if _non_negative(quiet) and isinstance(quiet, int) else None,
+            _selection(stored.get("select")),
+            _exclusions(stored.get("exclude")),
+        )
+
+    def budget_usd(self, default: float) -> float:
+        """What the source may spend mining in a UTC day: its own budget, else `default`
+        (the deployment's). 0 pauses its mining."""
+        return default if self.daily_budget_usd is None else self.daily_budget_usd
+
+
+def _non_negative(value: Any) -> TypeGuard[int | float]:
+    return isinstance(value, int | float) and not isinstance(value, bool) and value >= 0
+
+
+def _texts_of(value: Any) -> frozenset[str] | None:
+    """A stored list of texts as a set; None for anything else or an empty list."""
+    if not isinstance(value, list) or not value or not all(isinstance(v, str) for v in value):
+        return None
+    return frozenset(value)
+
+
+def _selection(value: Any) -> dict[str, frozenset[str]]:
+    if not isinstance(value, dict):
+        return {}
+    return {f: texts for f, v in value.items() if (texts := _texts_of(v)) is not None}
+
+
+def _exclusions(value: Any) -> tuple[tuple[str, frozenset[str]], ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        (r["facet"], texts)
+        for r in value
+        if isinstance(r, dict)
+        and isinstance(r.get("facet"), str)
+        and (texts := _texts_of(r.get("values"))) is not None
+    )
+
+
+def merge_mining(
+    stored: Mapping[str, Any], sent: Mapping[str, Any], reset: Iterable[str]
+) -> dict[str, Any]:
+    """The mining options an update stores: `stored` with each field of `sent` replacing
+    its value (a selection and the exclusions whole) and each field named in `reset`
+    dropped, so it reads as the deployment's default (a budget, a quiet period) or as none
+    (a selection mines every container, and nothing is excluded). Every other stored key,
+    the switch and any a later build wrote included, is kept. A field both sent and reset
+    is refused (422 `mining_reset_conflict`)."""
+    dropped = set(reset)
+    if both := sorted(dropped & set(sent)):
+        raise ValidationError(
+            f"mining: {', '.join(both)} is both sent and named in reset; send a value to "
+            "set it, or name it in reset to go back to the default",
+            reason="mining_reset_conflict",
+        )
+    return {**{k: v for k, v in stored.items() if k not in dropped}, **sent}
 
 
 def _strings_of(raw: Any) -> tuple[str, ...]:

@@ -63,6 +63,7 @@ from server.core.governance_fields import (
 from server.core.logging_config import request_id_var
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.store import governance_outbox as outbox
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -249,6 +250,11 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
+# Each vector class's graph index table and its staging table, and its state table.
+_CLASS_GRAPHS = frozenset(
+    table for spec in CLASS_INDEXES.values() for table in (spec.index_table, spec.staging_table)
+)
+_CLASS_STATES = frozenset(spec.state_table for spec in CLASS_INDEXES.values())
 # The Postgres tables an authority migration's pre-copy holds a scope's content in
 # (`authority_copy.SCOPE_TABLES`); its journal floor (`SUMMARY_TABLES`) holds none.
 _AUTHORITY_COPY = frozenset(
@@ -260,13 +266,15 @@ _AUTHORITY_COPY = frozenset(
 )
 
 # What a purge below a floor deletes: every row and original of a document's versions
-# below it, their extractor audit samples, and the link, alias and facet keys the owner no
-# longer asserts, with the target checks of those links. A version's rows in an index
-# build's staging table leave with the build's drop, as its index rows do.
+# below it, their extractor audit samples and the decision sample rows pinned to them, and
+# the link, alias and facet keys the owner no longer asserts, with the target checks of
+# those links. A version's rows in an index build's staging table leave with the build's
+# drop, as its index rows do.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.chunk_vectors_staging",
     "loom.document_blobs",
     "loom.blob_uploads",
+    "loom.decision_strata",
     "loom.discussion_turns",
     "loom.document_anchors",
     "loom.document_parses",
@@ -571,7 +579,8 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_vectors_staging",
                 "loom.knowledge_catalog_index",
             }
-        ),
+        )
+        | _CLASS_GRAPHS,
         "worker",
         reason=(
             "clears the old model's indexes at publication. The new indexes are built from "
@@ -754,7 +763,7 @@ _PATHS: dict[str, PathRule] = {
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
         # ingestions, drafts, marks, links, derivation records, per-item labels' references
-        # and item reads, and the decision proposals that quote it.
+        # and item reads, the decision proposals that quote it and its mining state.
         _DOCUMENT_PURGE
         | {
             "loom.knowledge_ingestions",
@@ -770,6 +779,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.run_reads",
             "pg:loom.run_read_items",
             "loom.decision_proposals",
+            "loom.decision_mining",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
         # the head of a document whose removal is purged.
@@ -807,8 +817,8 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # Every partition drop of a vector index build, of an index table or its staging
-    # table, and its sweep's delete of a build row, the document index's and the memory
-    # index's alike (`server/core/vectors/index/build.py`).
+    # table, and its sweep's delete of a build row, the document index's, the memory
+    # index's and each vector class's alike (`server/core/vectors/index/build.py`).
     "vector_index.build": PathRule(
         "housekeeping",
         frozenset(
@@ -820,7 +830,9 @@ _PATHS: dict[str, PathRule] = {
                 "loom.chunk_vector_state",
                 "loom.memory_vector_state",
             }
-        ),
+        )
+        | _CLASS_GRAPHS
+        | _CLASS_STATES,
         "worker",
         reason=(
             "drops index and staging partitions no search reads, before the build copies "
@@ -833,9 +845,7 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # The deletes of a document namespace's `ivf` build
-    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's, and the
-    # copy back-fill's of the generations it trains
-    # (`server/knowledge/app/vector_copy_backfill.py`).
+    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's.
     "vector_index.ivf_build": PathRule(
         "housekeeping",
         frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
@@ -843,10 +853,9 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
             "cluster, which serve in their place; the centroid generations below the one "
-            "the namespace serves, once no read routes by them; and a generation the copy "
-            "back-fill trained that failed its recall check or was named past an erasure's "
-            "wait, which no read routes by; all are copies or means of vectors loom.chunks "
-            "holds, and a removal of chunk rows deletes their copy rows on its own path"
+            "the namespace serves, once no read routes by them; both are copies or means of "
+            "chunk vectors, and a removal of chunk rows deletes their copy rows on its own "
+            "path"
         ),
     ),
     "conflict.unallow": PathRule(
@@ -1083,6 +1092,16 @@ _PATHS: dict[str, PathRule] = {
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
             "is done, a worker's cursors and owed items, and an account link nothing "
             "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.decision_mining": PathRule(
+        "housekeeping",
+        frozenset({"loom.decision_mining"}),
+        "worker",
+        reason=(
+            "deletes the mining state of a document the decision mining worker reads as "
+            "removed or no longer finds: its address and revisions, never its text, which no "
+            "reader is served"
         ),
     ),
     "knowledge.catalog_index_purge": PathRule(

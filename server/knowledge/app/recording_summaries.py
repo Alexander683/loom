@@ -7,7 +7,7 @@ its transcript copy is live: as a machine-authored derived document (`author_kin
 class `derived`) whose `derived_from` names the transcript at the revision read after the
 transcript's write. Its metadata keeps that revision (`source_transcript_revision`), so a
 summary is sent again once its transcript moves to another revision. It is never mined
-(`source_sync.UNMINED_FORMATS`), and it retires with its transcript: a privacy removal of
+(`mining.machine_authored`), and it retires with its transcript: a privacy removal of
 the transcript takes it (`document_removals.privacy_remove`), and a recording turn ends by
 retiring the summaries whose transcript holds no live copy, a turn that did not read every
 copy at most once every SWEEP_EVERY_S (`sweep`). A new summary takes
@@ -86,10 +86,11 @@ Withheld = Literal["", "erased", "opted_out", "unread"]
 # Reads a meeting instance's participants as the store gives them now.
 People = Callable[[], Awaitable[Sequence[Participant]]]
 # What judging a meeting's summary came to: `written`; `settled`, nothing to write (the
-# meeting withheld for a person, the summary gone at the store, refused by the gate or
-# the exclusion list, or unchanged); '' when it is to be judged again (no live transcript
-# copy, a list or map that cannot be read, no room yet).
-Judged = Literal["written", "settled", ""]
+# meeting withheld for a person, the summary gone at the store, refused by the gate, the
+# exclusion list, the secret policy or the write, or unchanged); `held`, a new summary
+# waiting for room, with nothing read; '' when it is to be judged again (no live
+# transcript copy, a list or map that cannot be read).
+Judged = Literal["written", "settled", "held", ""]
 
 
 def covered(optout: OptOut, turn_map: TurnMap, *, stored: bool) -> bool:
@@ -216,12 +217,12 @@ async def write_summary(
     active, `_lost_turns`) counts `summary_withheld` and asks the store nothing
     (`_withhold`); a summary the turn's gate keeps out, or whose address another writer
     holds or the source's exclusion list names, is not fetched (`sync.fetch_refused`); a
-    new summary past the source's document bound waits for room, counted `held`
-    (`sync.room_for_new`); a meeting withheld on its people counts as on its map; a
-    summary the store does not have counts `summary_gone` and keeps a stored copy (only
-    evidence of its deletion retires it); a stored copy at the summary's revision built
-    from the transcript's live revision is left; else the summary is written, counted
-    `summaries_written`."""
+    new summary past the source's document bound waits for room, counted `held` and
+    answered `held` (`sync.room_for_new`); a meeting withheld on its people counts as on
+    its map; a summary the store does not have counts `summary_gone` and keeps a stored
+    copy (only evidence of its deletion retires it); a stored copy at the summary's
+    revision built from the transcript's live revision is left; else the summary is
+    written, counted `summaries_written`."""
     address = summary_address(transcript_uri)
     if address is None:
         return ""
@@ -272,7 +273,7 @@ async def write_summary(
         return "settled" if turn.status == status else ""
     new = kept is None
     if new and not await sync.room_for_new(src, turn):
-        return ""
+        return "held"
     if people is not None and lists.may_name():
         joined = replace(turn_map, participants=(*turn_map.participants, *await people()))
         if why := lists.withheld(joined, transcript_uri, stored=True):

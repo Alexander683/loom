@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from server.core import github_values
 from server.core.errors import BadConfigError, NotFoundError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
@@ -239,14 +240,19 @@ GITHUB_BOARDS_MIGRATION = 438
 # build's card keeps the 30-day limit over an attested source, its purge leg ends a shared
 # source's entry `not_rolling` and skips a removal's, and it shows a running clock as a
 # chat source's deletion date.
-TERMS_ATTESTATION_MIGRATION = 454
+TERMS_ATTESTATION_MIGRATION = 470
 # The migration whose build first mines a rolling source and keeps none of its decisions
 # under the provider's terms: the decision cascade keeps no confirmed, pinned or restored
 # decision for `rolling_expired`, and the governance pass stamps each decision mined from
 # a rolling copy before the copy's window ends. Mining is turned on for a rolling source
 # only once every live process runs it, since an older build's cascade keeps a confirmed
 # decision past the window.
-ROLLING_MINING_MIGRATION = 460
+ROLLING_MINING_MIGRATION = 471
+# The migration whose build first writes an issue's field changes as event turns
+# (`discussion_turns.turn_kind`) and reads the `github` and `linear` kinds'
+# `issue_event_fields` option. Before every live process runs it, a turn reads no history
+# and the option is refused: an older build would write the event turns as messages.
+ISSUE_EVENTS_MIGRATION = 466
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -392,6 +398,9 @@ DOCUMENT_MAPS = frozenset(
 # The sync state's end of a source's first full listing that completed, set once: a source
 # without it is still backfilling (mode advice demotes none such).
 FIRST_FULL_KEY = "first_full_at"
+# The sync state's list of the items a source's turns could not read, by name, which
+# `ops.incidents` names beside the failing source: a GitHub source's repositories.
+NO_ACCESS_KEY = "no_access"
 
 
 # The entity kind a source's identity stream records its users as, unless it names
@@ -566,7 +575,7 @@ class KnowledgeSource:
 def source_not_found(namespace: str, name: str) -> NotFoundError:
     """The 404 every source op answers for a source `namespace` does not hold."""
     return NotFoundError(
-        f"no document source {shown(name)} in {namespace!r}", code="SOURCE_NOT_FOUND"
+        f"no document source {shown(name)} in {quoted_name(namespace)}", code="SOURCE_NOT_FOUND"
     )
 
 
@@ -1612,21 +1621,6 @@ def retention_governed(src: KnowledgeSource) -> bool:
     return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
 
 
-def mines(src: KnowledgeSource) -> bool:
-    """Whether the sync worker mines `src`'s documents for decisions: a source this
-    build serves, with `mine_decisions` on, and when rolling only once an admin turned
-    mining on for it (`mining_enabled_at`): a stored `mine_decisions` alone never mines a
-    rolling source, whose decisions, confirmed or not, purge with its window. A mirrored
-    document is shown only to the readers its list admits and a decision row to every
-    reader of the namespace, and a source assigned to a worker subject is written by that
-    subject's uploads: neither is mined, whatever the row holds."""
-    if not (served(src) and src.mine_decisions):
-        return False
-    from server.knowledge.domain import rolling  # rolling imports this module
-
-    return rolling.rolling_of(src) is None or bool(src.mining_enabled_at)
-
-
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source, a person's connected page/project source, a chat source whose
@@ -2596,8 +2590,8 @@ _MIRRORED_SYNC_SHOWN = frozenset(
         FIRST_FULL_KEY,
     }
 )
-# What the extraction leg records about documents that wait. With mining off none
-# waits and the leg leaves the source out, so the stored values describe nothing.
+# What a source's sync state records about documents waiting to be mined. With mining off
+# none waits, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
 
 
@@ -2638,7 +2632,9 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
     due = revoked_purge_at(shown.get("revoked_since"), days) if src.kind == "slack" else None
     if due is not None:
         shown["revoked_purge_at"] = due.isoformat()
-    if not mines(src):
+    from server.knowledge.domain import mining  # mining imports this module
+
+    if not mining.mines(src):
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
 
@@ -2677,9 +2673,9 @@ __all__ = [
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
-    "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MEDIA_KINDS",
     "GDRIVE_MIME_TYPES",
+    "GDRIVE_ROLLING_MIGRATION",
     "GITHUB_BOARDS_MIGRATION",
     "GITHUB_SOURCE_MIGRATION",
     "GROUP_EVIDENCE",
@@ -2688,6 +2684,7 @@ __all__ = [
     "IDENTITY_STREAM",
     "IDS_STATUSES",
     "IGNORE_LISTS",
+    "ISSUE_EVENTS_MIGRATION",
     "ITEM_FIELDS",
     "KINDS",
     "KIND_OPTIONS_MIGRATION",
@@ -2720,6 +2717,7 @@ __all__ = [
     "MINING_ENABLED_AT",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "NO_ACCESS_KEY",
     "NOTION_EXCLUSIONS",
     "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",
@@ -2818,7 +2816,6 @@ __all__ = [
     "media_kind_of",
     "meeting_id_of",
     "max_items",
-    "mines",
     "mining_enabled_option",
     "mirror_synced",
     "mirror_uri",

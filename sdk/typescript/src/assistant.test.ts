@@ -52,6 +52,7 @@ const NO_FIELDS = {
   parameterDigest: "",
   fetchedAt: "",
   rowCount: null,
+  decision: null,
 };
 
 function sse(...events: unknown[]): string {
@@ -146,6 +147,10 @@ describe("loom.assistant.stream", () => {
         namespacesUnreadCount: 0,
         audience: "",
         live: null,
+        charts: [],
+        chartsDropped: [],
+        screenWithheld: "",
+        decisionHistory: [],
       },
     });
     expect(out).toHaveLength(3);
@@ -219,6 +224,50 @@ describe("loom.assistant.stream", () => {
     const last = (await collect(loom, { namespace: "handbook", question: "q", live: false })).at(-1);
     expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ live: false });
     expect(last?.type === "answer" && last.answer.live).toBe(false);
+  });
+
+  const CHART = {
+    title: "Documents per month",
+    mark: "bar",
+    x: "month",
+    y: "n",
+    color: null,
+    receipt: `sha256:${"ab".repeat(32)}/40`,
+    points: 2,
+    lower_bound: false,
+    spec: { mark: { type: "bar" }, data: { values: [{ x: "2026-01", y: 4 }] } },
+  };
+
+  it("folds each chart event into the answer, skips a malformed one and reads the dropped charts", async () => {
+    const stream = sse(
+      chunk("Seven."),
+      { object: "loom.text_done", id: "chatcmpl-1", choices: [] },
+      { object: "loom.chart", id: "chatcmpl-1", choices: [], chart: CHART },
+      { object: "loom.chart", id: "chatcmpl-1", choices: [], chart: { title: 3 } },
+      {
+        object: "loom.citations",
+        id: "chatcmpl-1",
+        citations: [],
+        charts_dropped: [{ title: "Per author", reason: "missing_column" }],
+      },
+    );
+    const { loom } = client(() => new Response(body(stream)));
+    const out = await collect(loom);
+    expect(out.slice(0, -1)).toEqual([{ type: "text", text: "Seven." }]);
+    const last = out.at(-1);
+    const answer = last?.type === "answer" ? last.answer : undefined;
+    expect(answer?.text).toBe("Seven.");
+    const { lower_bound: _, ...shared } = CHART;
+    expect(answer?.charts).toEqual([{ ...shared, lowerBound: false }]);
+    expect(answer?.chartsDropped).toEqual([{ title: "Per author", reason: "missing_column" }]);
+  });
+
+  it("sends charts: false in the loom object and leaves the default unsent", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", charts: false });
+    await collect(loom, { namespace: "handbook", question: "q", charts: true });
+    expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ charts: false });
+    expect(JSON.parse(String(sent[1].init.body)).loom).toBeUndefined();
   });
 
   it.each([
@@ -414,6 +463,19 @@ describe("loom.assistant.stream", () => {
     expect(last?.type === "answer" && last.answer.ignoredArgs).toEqual(["loom.colour"]);
   });
 
+  it("carries why the outbound screen withheld the answer, '' when it did not", async () => {
+    const withheld = async (fields: Record<string, unknown> = {}) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { steps: 1 }, ...fields };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.screenWithheld : undefined;
+    };
+    expect(await withheld({ screen_withheld: "block" })).toBe("block");
+    expect(await withheld({ screen_withheld: "unavailable" })).toBe("unavailable");
+    expect(await withheld()).toBe("");
+    expect(await withheld({ screen_withheld: 1 })).toBe("");
+  });
+
   it("reads an unknown cost, or a status it does not know, as null and unknown, never 0", async () => {
     const answerWith = async (cost: unknown, status: unknown) => {
       const done = { object: "loom.done", id: "chatcmpl-1", completion: { cost_usd: cost, cost_status: status } };
@@ -556,6 +618,7 @@ describe("loom.assistant.stream", () => {
         parameterDigest: "",
         fetchedAt: "",
         rowCount: null,
+        decision: null,
       },
     ]);
   });
@@ -683,6 +746,121 @@ describe("loom.assistant.stream", () => {
         rowCount: 3,
       },
     ]);
+  });
+
+  it("reads a decision citation's decision, and a field or decision of another shape as none", async () => {
+    const decision = {
+      origin: "meeting",
+      source_title: "Weekly planning",
+      speaker: "Ana Diaz",
+      said_at: "2026-03-04T10:12:34+00:00",
+      offset_ms: 754000,
+      recording_file: 0,
+      decision_maker: "Ana Diaz",
+      decision_maker_basis: "stated",
+      decision_maker_resolved: true,
+      owner: "Bo Chen",
+      owner_basis: "field",
+      owner_resolved: false,
+      version: "7",
+      state: "superseded",
+      line: 'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); decided by Ana Diaz; owner "Bo Chen" (unconfirmed)',
+    };
+    const cited = { kind: "memory", text: "[memory:decision:0a1b@v7]", verified: true, ref: "decision:0a1b" };
+    const older = {
+      ...cited,
+      decision: { line: "Decision", offset_ms: "12", owner_basis: null, owner_resolved: "yes", state: "old" },
+    };
+    const odd = [-1000, 1.5].map((offset_ms) => ({ ...cited, decision: { ...decision, offset_ms } }));
+    const stream = sse(chunk("Seven."), {
+      object: "loom.citations",
+      id: "chatcmpl-1",
+      citations: [{ ...cited, decision }, older, ...odd, { ...cited, decision: "a decision" }],
+    });
+    const { loom } = client(() => new Response(body(stream, [])));
+    const last = (await collect(loom)).at(-1);
+    const read = last?.type === "answer" ? last.answer.citations.map((c) => c.decision) : [];
+    const sent = {
+      origin: "meeting",
+      sourceTitle: "Weekly planning",
+      speaker: "Ana Diaz",
+      saidAt: "2026-03-04T10:12:34+00:00",
+      offsetMs: 754000,
+      recordingFile: 0,
+      decisionMaker: "Ana Diaz",
+      decisionMakerBasis: "stated",
+      decisionMakerResolved: true,
+      owner: "Bo Chen",
+      ownerBasis: "field",
+      ownerResolved: false,
+      version: "7",
+      state: "superseded",
+      line: decision.line,
+    };
+    expect(read).toEqual([
+      sent,
+      {
+        origin: "",
+        sourceTitle: "",
+        speaker: "",
+        saidAt: "",
+        offsetMs: null,
+        recordingFile: 0,
+        decisionMaker: "",
+        decisionMakerBasis: "",
+        decisionMakerResolved: false,
+        owner: "",
+        ownerBasis: "",
+        ownerResolved: false,
+        version: "",
+        state: "",
+        line: "Decision",
+      },
+      ...odd.map(() => ({ ...sent, offsetMs: null })),
+      null,
+    ]);
+  });
+
+  it("reads an answer's decision histories, and none from an older server", async () => {
+    const version = {
+      citation: 2,
+      memory_key: "decision:0a1b",
+      namespace: "handbook",
+      version: "6",
+      said_at: "2026-03-02T09:00:00+00:00",
+      state: "superseded",
+      line: 'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026',
+    };
+    const history = {
+      versions: [version, { ...version, citation: 1, version: "7", state: "current", line: "Version 2" }],
+    };
+    const odd = {
+      versions: [
+        { ...version, citation: 0 },
+        { ...version, citation: "2", state: "old" },
+      ],
+    };
+    const histories = async (event: Record<string, unknown>) => {
+      const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [], ...event });
+      const { loom } = client(() => new Response(body(stream, [])));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.decisionHistory : null;
+    };
+    const read = {
+      citation: 2,
+      memoryKey: "decision:0a1b",
+      namespace: "handbook",
+      version: "6",
+      saidAt: "2026-03-02T09:00:00+00:00",
+      state: "superseded",
+      line: version.line,
+    };
+    expect(await histories({ decision_history: [history, odd, "a history"] })).toEqual([
+      { versions: [read, { ...read, citation: 1, version: "7", state: "current", line: "Version 2" }] },
+      { versions: [] },
+    ]);
+    expect(await histories({})).toEqual([]);
+    expect(await histories({ decision_history: "a history" })).toEqual([]);
   });
 
   it("reads display fields an older server leaves out, or sends in another shape, as empty", async () => {

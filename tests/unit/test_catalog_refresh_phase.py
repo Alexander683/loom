@@ -123,7 +123,7 @@ class _Phase:
         def note_failure(e: BaseException, what: str) -> None:
             self.failures.append((what, type(e).__name__))
 
-        monkeypatch.setattr(catalog_stats.machines, "fleet_state", fleet_state)
+        monkeypatch.setattr(catalog_stats.instances, "fleet_state", fleet_state)
         monkeypatch.setattr(catalog_stats.ch, "get_client", lambda: object())
         monkeypatch.setattr(catalog_stats, "refresh", refresh)
         monkeypatch.setattr(catalog_store, "newest_clocks", newest_clocks)
@@ -297,7 +297,7 @@ def _run_with_retags(
     monkeypatch.setattr(catalog_tags, "wanted_of", wanted_of)
     monkeypatch.setattr(catalog_tags, "retag", retag)
     monkeypatch.setattr(catalog_leg, "CATALOG_CONCURRENCY", 1)
-    monkeypatch.setattr(catalog_leg.metrics_gauges, "set_tags_pending", lambda n: None)
+    monkeypatch.setattr(catalog_leg.metrics_gauges, "set_pass_count", lambda gauge, n: None)
     monkeypatch.setattr(catalog_leg, "probe_lane", _no_probes)  # test_catalog_probe_lane.py
     return asyncio.run(
         catalog_leg.run_once(

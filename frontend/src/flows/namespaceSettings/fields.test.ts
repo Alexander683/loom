@@ -4,17 +4,20 @@
  *  a dry run's counts are read from any preview the answer holds; an opt-out list read back
  *  holds an entry of the list before only as often as that list did. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onSettingsSaved } from "../../lib/answerSet";
 import { ApiError } from "../../lib/errors";
 import { NotAppliedError } from "../../lib/notApplied";
 import {
   countWords,
   holdsEvery,
+  isDraftRow,
   previewChanged,
   previewExpired,
   previewCounts,
   saveFields,
   SETTING_FIELDS,
   sentValue,
+  shownFor,
   storedText,
   valueUnread,
 } from "./fields";
@@ -96,6 +99,23 @@ describe("saveFields", () => {
     expect(archive).toBeInstanceOf(NotAppliedError);
     expect((archive as NotAppliedError).governance).toBe(false);
     expect((archive as NotAppliedError).message).toContain("Archived since");
+  });
+
+  // Fails when a view that keeps the settings read is not told of a write, or is told of a
+  // dry run, which changes nothing.
+  it("tells the settings' readers of each write the server answered, never of a dry run", async () => {
+    const saved: string[] = [];
+    const off = onSettingsSaved((org, namespace) => saved.push(`${org}/${namespace}`));
+    try {
+      await saveFields(NAMESPACE, { assistant_default_namespaces: ["docs"] });
+      answer = { namespace: "col-plans", attribution_preview: { meeting_maps: 2, preview_sha256: HASH } };
+      await saveFields(COLLECTION, { attribution_opt_out_add: ["p@example.com"] }, { dryRun: true });
+      answer = { namespace: "col-plans", ignored_args: ["assistant_default_namespaces"] };
+      await saveFields(COLLECTION, { assistant_default_namespaces: ["docs"] }).catch(() => undefined);
+    } finally {
+      off();
+    }
+    expect(saved).toEqual(["acme/team", "acme/col-plans"]);
   });
 });
 
@@ -197,6 +217,40 @@ describe("text rows", () => {
     expect(storedText(labelled, { ...held, label_person_writes: true })).toBe("on");
     expect(sentValue(labelled, "on")).toEqual({ label_person_writes: true });
     expect(sentValue(labelled, "off")).toEqual({ label_person_writes: false });
+  });
+
+  // Fails when a category is sent in a form the server refuses (upper case, runs of
+  // spaces) or twice, or an emptied list is not sent as [], which restores the defaults;
+  // or when the row is not marked as one only an admin changes, as the server holds it.
+  it("send a list of words as the server stores it", () => {
+    const words = SETTING_FIELDS.find((f) => f.name === "decision_categories")!;
+    expect(words).toMatchObject({ tab: "governance", control: "words", adminOnly: true });
+    expect(isDraftRow(words)).toBe(true);
+    expect(sentValue(words, " Billing,  data   platform, billing ,")).toEqual({
+      decision_categories: ["billing", "data platform"],
+    });
+    expect(sentValue(words, "")).toEqual({ decision_categories: [] });
+  });
+
+  // Fails when a limit shows on a namespace's settings, whose save would name it ignored,
+  // reads the deployment's default as a limit of its own, or sends that default as anything
+  // but "", which is how collection.settings_set clears a limit.
+  it("read a per-item limit as stored, the deployment's default for none, and send that default as empty", () => {
+    const held = { ...STORED, active: true, consolidation_enabled: false, conflict_threshold: null };
+    const info = { ...held, created_at: "", updated_at: "" };
+    for (const name of ["recall_per_item", "bulk_per_item"] as const) {
+      const limit = SETTING_FIELDS.find((f) => f.name === name)!;
+      expect(limit).toMatchObject({ tab: "governance", governance: true, control: "choice" });
+      expect(limit.options?.map((o) => o.value)).toEqual(["default", "any", "people", "off"]);
+      expect(shownFor(limit, COLLECTION)).toBe(true);
+      expect(shownFor(limit, NAMESPACE)).toBe(false);
+      expect(storedText(limit, { ...info, [name]: "" })).toBe("default");
+      expect(storedText(limit, info)).toBe("default");
+      expect(storedText(limit, { ...info, [name]: "people" })).toBe("people");
+      expect(sentValue(limit, "default")).toEqual({ [name]: "" });
+      expect(sentValue(limit, "off")).toEqual({ [name]: "off" });
+    }
+    expect(SETTING_FIELDS.filter((f) => !f.subjects).every((f) => shownFor(f, NAMESPACE))).toBe(true);
   });
 });
 

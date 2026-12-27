@@ -1,0 +1,155 @@
+"""The fleet marks a decision writer reads (`server.memory.app.decision_gates`): the lineage
+mark is the decision lineage migration, the people mark needs it and the person erasure's
+decision migration, the revision mark is the revision migration, whose file the constant
+names, the maker backfill mark is the decision categories migration, and the links mark
+needs the versions mark and the lineage links migration, whose file the constant names.
+Every other unit test reads them unset (`conftest`)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+
+import pytest
+
+from server.core import instances
+from server.core.paths import MIGRATIONS_DIR
+from server.erasure.domain.scopes import PERSON_DECISION_MIGRATION
+from server.memory.app import decision_gates
+from server.memory.domain.decision_categories import DECISION_CATEGORIES_MIGRATION
+from server.memory.domain.decision_lineage_links import DECISION_LINKS_MIGRATION
+from server.memory.domain.decision_schema import (
+    DECISION_LINEAGE_MIGRATION,
+    DECISION_REVISION_MIGRATION,
+)
+
+Gate = Callable[[], Awaitable[bool]]
+
+
+@pytest.mark.parametrize(
+    ("ran", "lineage", "people"),
+    [
+        (set(), False, False),
+        ({DECISION_LINEAGE_MIGRATION}, True, False),
+        ({PERSON_DECISION_MIGRATION}, False, False),
+        ({DECISION_LINEAGE_MIGRATION, PERSON_DECISION_MIGRATION}, True, True),
+    ],
+    ids=["neither", "lineage", "person-erasure", "both"],
+)
+def test_each_mark_reads_its_migrations(
+    _decision_marks_unset: tuple[Gate, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    ran: set[int],
+    lineage: bool,
+    people: bool,
+) -> None:
+    """Fails when the lineage mark reads another migration than the lineage one, or the
+    people mark holds without both: a decision write would then store a key an older
+    build drops or leaves out of a person's erasure."""
+    lineage_ready, people_ready, *_ = _decision_marks_unset
+    asked: list[int] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        asked.append(migration)
+        return migration in ran
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(decision_gates, "lineage_ready", lineage_ready)
+    monkeypatch.setattr(decision_gates, "people_ready", people_ready)
+    assert asyncio.run(decision_gates.lineage_ready()) is lineage
+    assert asked == [DECISION_LINEAGE_MIGRATION]
+    asked.clear()
+    assert asyncio.run(decision_gates.people_ready()) is people
+    read = [DECISION_LINEAGE_MIGRATION, PERSON_DECISION_MIGRATION]
+    assert asked == (read if lineage else read[:1])
+
+
+@pytest.mark.parametrize(
+    "ran",
+    [{DECISION_LINEAGE_MIGRATION, PERSON_DECISION_MIGRATION}, {DECISION_REVISION_MIGRATION}],
+    ids=["lineage-and-person-erasure", "revision"],
+)
+def test_the_revision_mark_reads_its_own_migration(
+    _decision_marks_unset: tuple[Gate, ...], monkeypatch: pytest.MonkeyPatch, ran: set[int]
+) -> None:
+    """Fails when the revision mark holds on a fleet that runs the lineage migration but
+    not the revision one: a build there writes records that leave the key's revision
+    where it was, so a stamp beside it repeats or skips a revision."""
+    asked: list[int] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        asked.append(migration)
+        return migration in ran
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(decision_gates, "revision_ready", _decision_marks_unset[2])
+    ready = asyncio.run(decision_gates.revision_ready())
+    assert (ready, asked) == (DECISION_REVISION_MIGRATION in ran, [DECISION_REVISION_MIGRATION])
+
+
+def test_the_revision_mark_names_its_file() -> None:
+    """Fails when the constant names another file than the revision gate's, so a renumber
+    that misses it would open the gate on another build."""
+    assert (MIGRATIONS_DIR / f"{DECISION_REVISION_MIGRATION}_decision_revision_gate.sql").is_file()
+
+
+@pytest.mark.parametrize(
+    "ran",
+    [{DECISION_LINEAGE_MIGRATION, PERSON_DECISION_MIGRATION}, {DECISION_CATEGORIES_MIGRATION}],
+    ids=["lineage-and-person-erasure", "categories"],
+)
+def test_the_maker_backfill_mark_reads_the_categories_migration(
+    _decision_marks_unset: tuple[Gate, ...], monkeypatch: pytest.MonkeyPatch, ran: set[int]
+) -> None:
+    """Fails when the maker backfill mark holds on a fleet below the decision categories
+    migration: a server there still stores the extractor as a mined decision's maker,
+    behind the backfill's cursor."""
+    asked: list[int] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        asked.append(migration)
+        return migration in ran
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(decision_gates, "maker_backfill_ready", _decision_marks_unset[3])
+    ready = asyncio.run(decision_gates.maker_backfill_ready())
+    assert (ready, asked) == (DECISION_CATEGORIES_MIGRATION in ran, [DECISION_CATEGORIES_MIGRATION])
+
+
+@pytest.mark.parametrize(
+    ("versions", "ran", "want"),
+    [(False, True, False), (True, False, False), (True, True, True)],
+    ids=["versions-unset", "links-unset", "both"],
+)
+def test_the_links_mark_needs_the_versions_mark_and_its_own_migration(
+    _decision_marks_unset: tuple[Gate, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    versions: bool,
+    ran: bool,
+    want: bool,
+) -> None:
+    """Fails when lineage links are written while a live server runs below the links
+    migration, whose purge and privacy cascade leave the link rows naming what they
+    removed, or before every server keeps one record per mined decision."""
+    asked: list[int] = []
+
+    async def versions_ready() -> bool:
+        return versions
+
+    async def fleet_at_cached(migration: int) -> bool:
+        asked.append(migration)
+        return ran and migration == DECISION_LINKS_MIGRATION
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(decision_gates, "versions_ready", versions_ready)
+    monkeypatch.setattr(decision_gates, "links_ready", _decision_marks_unset[5])
+    assert asyncio.run(decision_gates.links_ready()) is want
+    assert asked == ([DECISION_LINKS_MIGRATION] if versions else [])
+
+
+def test_the_links_mark_names_its_comment_only_file() -> None:
+    """Fails when the constant names another file than the links gate's, so a renumber
+    that misses it would open the gate on another build."""
+    gate = MIGRATIONS_DIR / f"{DECISION_LINKS_MIGRATION}_decision_lineage_links_gate.sql"
+    lines = [ln for ln in gate.read_text().splitlines() if ln.strip()]
+    assert lines and all(ln.startswith("--") for ln in lines)

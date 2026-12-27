@@ -107,12 +107,41 @@ describe("the Answers view", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  // Fails when All answers keeps `open_only`, or the filters are not sent.
+  // Fails when a count that lands after the view opened, as on a reload, leaves it on All
+  // answers while reports wait, or overrides the person's own choice.
+  it("opens Waiting when the count lands after the view, unless the person chose", async () => {
+    const view = draw({ waiting: null });
+    await screen.findByRole("table", { name: "Answer labels" });
+    expect(lastAsk()).not.toHaveProperty("open_only");
+    view.rerender(<AnswerLabels org="acme" namespace="team" run={null} waiting={2} onDropRun={() => {}} />);
+    await waitFor(() => expect(lastAsk()).toMatchObject({ open_only: true }));
+    cleanup();
+    const chosen = draw({ waiting: null });
+    await screen.findByRole("table", { name: "Answer labels" });
+    await userEvent.click(screen.getByRole("radio", { name: "Waiting" }));
+    await waitFor(() => expect(lastAsk()).toMatchObject({ open_only: true }));
+    await userEvent.click(screen.getByRole("radio", { name: "All answers" }));
+    await waitFor(() => expect(lastAsk()).not.toHaveProperty("open_only"));
+    const reads = vi.mocked(listAnswerFeedback).mock.calls.length;
+    chosen.rerender(<AnswerLabels org="acme" namespace="team" run={null} waiting={2} onDropRun={() => {}} />);
+    expect(screen.getByRole("radio", { name: "All answers" })).toBeChecked();
+    expect(vi.mocked(listAnswerFeedback).mock.calls.length).toBe(reads);
+  });
+
+  // Fails when All answers keeps `open_only`, the filters are not sent, Waiting sends a filter
+  // it does not show, or All answers does not send them again on the way back.
   it("lists every answer under All answers with the label filters", async () => {
     draw({ waiting: 0 });
     await screen.findByRole("table", { name: "Answer labels" });
     expect(lastAsk()).not.toHaveProperty("open_only");
     await userEvent.click(screen.getByRole("button", { name: "Partly correct" }));
+    await waitFor(() => expect(lastAsk()).toMatchObject({ labels: ["partly_correct"] }));
+    expect(lastAsk()).not.toHaveProperty("open_only");
+    await userEvent.click(screen.getByRole("radio", { name: "Waiting" }));
+    await waitFor(() => expect(lastAsk()).toMatchObject({ open_only: true }));
+    expect(lastAsk()).not.toHaveProperty("labels");
+    expect(screen.queryByRole("button", { name: "Partly correct" })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "All answers" }));
     await waitFor(() => expect(lastAsk()).toMatchObject({ labels: ["partly_correct"] }));
     expect(lastAsk()).not.toHaveProperty("open_only");
   });
@@ -180,6 +209,51 @@ describe("the Answers view", () => {
     expect(screen.getByText("and 2 in namespaces you can't read")).toBeTruthy();
   });
 
+  // Fails when a cited memory opens anywhere but in the namespace that holds it.
+  it("opens a cited memory in its namespace", async () => {
+    const inspect = vi.fn();
+    act(() => useStore.setState({ inspect }));
+    vi.mocked(listAnswerFeedback).mockResolvedValue({
+      items: [answer({ cited_items: [{ kind: "memory", namespace: "policies", key: "refunds/window", version: 3 }] })],
+      next_cursor: "",
+    });
+    draw();
+    await userEvent.click(await screen.findByRole("button", { name: "refunds/window" }));
+    expect(inspect).toHaveBeenCalledWith("refunds/window", { agent: "*", namespace: "policies" });
+  });
+
+  // Fails when a run a link names while the view is open keeps Waiting, a label chip or the
+  // labeler in force, any of which can hide the linked answer.
+  it("drops the filters in force when a link names a run", async () => {
+    const view = draw({ waiting: 0 });
+    await screen.findByRole("table", { name: "Answer labels" });
+    await userEvent.click(screen.getByRole("button", { name: "Wrong" }));
+    await userEvent.click(screen.getAllByRole("button", { name: "Labeler" })[0]);
+    await userEvent.click((await screen.findAllByText("Automation")).at(-1)!);
+    await waitFor(() => expect(lastAsk()).toMatchObject({ labels: ["wrong"], labeler_kind: "automation" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Waiting" }));
+    await waitFor(() =>
+      expect(lastAsk()).toEqual({ org: "acme", namespace: "team", include_notes: true, limit: 50, open_only: true }),
+    );
+    vi.mocked(listAnswerFeedback).mockResolvedValue({
+      items: [
+        answer({
+          effective: { label: "partly_correct", labeler_kind: "person" },
+          labels: [label({ label: "partly_correct" })],
+        }),
+      ],
+      next_cursor: "",
+    });
+    view.rerender(<AnswerLabels org="acme" namespace="team" run={RUN} waiting={0} onDropRun={() => {}} />);
+    await waitFor(() =>
+      expect(lastAsk()).toEqual({ org: "acme", namespace: "team", include_notes: true, limit: 50, run_id: RUN }),
+    );
+    expect(screen.getByRole("radio", { name: "All answers" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Wrong" })).toHaveAttribute("aria-pressed", "false");
+    const table = await screen.findByRole("table", { name: "Answer labels" });
+    await waitFor(() => expect(within(table).getAllByText("Partly correct").length).toBeGreaterThan(0));
+  });
+
   // Fails when a linked answer keeps Waiting or the filters in force, or its chip does not
   // drop it.
   it("shows a linked answer under All answers, and its chip drops it", async () => {
@@ -191,17 +265,36 @@ describe("the Answers view", () => {
     expect(onDropRun).toHaveBeenCalled();
   });
 
-  // Fails when the next page is not asked with the cursor, or its rows replace the first.
-  it("loads the next page after the first", async () => {
+  // Fails when the next page is not asked with the cursor, its rows replace the first,
+  // Load more drops the focus while it reads, or the last page leaves the focus on the page
+  // and not on the first row it added.
+  it("loads the next page after the first, and hands the focus to its first row", async () => {
+    let answerPage: (page: { items: AnswerFeedbackItem[]; next_cursor: string }) => void = () => {};
     vi.mocked(listAnswerFeedback)
       .mockResolvedValueOnce({ items: [answer()], next_cursor: "c-1" })
-      .mockResolvedValueOnce({ items: [answer({ run_id: OTHER })], next_cursor: "" });
-    draw();
-    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
-    await waitFor(() => expect(screen.getAllByText(OTHER).length).toBeGreaterThan(0));
+      .mockReturnValueOnce(new Promise((resolve) => (answerPage = resolve)));
+    const { container } = draw();
+    const more = await screen.findByRole("button", { name: "Load more" });
+    await userEvent.click(more);
+    expect(more).toHaveFocus();
     expect(lastAsk()).toMatchObject({ cursor: "c-1", open_only: true });
+    await act(async () => answerPage({ items: [answer({ run_id: OTHER })], next_cursor: "" }));
+    await waitFor(() => expect(screen.getAllByText(OTHER).length).toBeGreaterThan(0));
     expect(screen.getByText(RUN)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(container.querySelector(`[data-answer-run="${OTHER}"]`)).toHaveFocus();
+  });
+
+  // Fails when a failed read shows no error, or Retry does not read again.
+  it("says a read failed, and Retry reads again", async () => {
+    vi.mocked(listAnswerFeedback).mockRejectedValueOnce(
+      new ApiError({ status: 500, code: "INTERNAL", message: "the read failed" }),
+    );
+    draw();
+    expect(await screen.findByText("Couldn't load answer labels")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("table", { name: "Answer labels" })).toBeTruthy();
+    expect(listAnswerFeedback).toHaveBeenCalledTimes(2);
   });
 
   // Fails when a server that does not serve the list shows an error in place of the upgrade line.

@@ -96,7 +96,7 @@ import {
   noticeFormChange,
   recordingAbout,
   recordingRefusal,
-  SOURCE_ADD_LABELS,
+  SOURCE_FIELD_LABELS,
   SOURCE_FIELD_THEN,
   STORE_WORDS,
   slackRefusalLines,
@@ -125,6 +125,7 @@ import {
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
+import { miningAppliedLine } from "../lib/decisionMining";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
 import { Loading } from "../components/ui/Loading";
@@ -334,12 +335,14 @@ type AddSourceProps = DialogProps & {
   /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
    *  answer says everyone who can see that place reads the copies. `complete`: false when
    *  the server stored the source without a field the form sent, which the dialog says,
-   *  so the caller shows no success. */
+   *  so the caller shows no success. `mining`: the line for the mining switch the server
+   *  chose by default (`miningAppliedLine`), "" when the form sent one or none was taken. */
   onAdded: (
     name: string,
     to: { namespace: string; title: string } | undefined,
     shared: boolean,
     complete: boolean,
+    mining: string,
   ) => void;
   /** A source was assigned to a worker subject. `answered`: the server answered the save;
    *  false when its answer was lost, so the source may or may not be stored. */
@@ -728,7 +731,7 @@ function SourceRegistration({
         // A server a release behind adds the source without the fields it does not read.
         const missed = notApplied(out, sourceAddSent(form));
         const to = destination ? { namespace, title: destination.title } : undefined;
-        onAdded(out.name, to, shared, missed.length === 0);
+        onAdded(out.name, to, shared, missed.length === 0, miningAppliedLine(out));
         // It also drops `retention.follow_store` without naming it (the key is nested): the
         // reloaded source says whether it follows Zoom's deletions.
         if (!missed.includes("retention") && formFollowStore(form)) void followStoreRead(out.name);
@@ -739,7 +742,7 @@ function SourceRegistration({
             new NotAppliedError("knowledge.source.add", missed, {
               governance: missed.includes("retention") || missed.includes("recording_links"),
               stored: "Added",
-              labels: SOURCE_ADD_LABELS,
+              labels: SOURCE_FIELD_LABELS,
               then: SOURCE_FIELD_THEN,
             }),
           );
@@ -755,14 +758,14 @@ function SourceRegistration({
       }
       // A refused add preserves the draft; it never switches account or content.
       if (dryRun) setChecked(null);
-      const lines = slack ? slackRefusalLines(e) : null;
+      const channelLines = slack ? slackRefusalLines(e) : null;
       const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
       const said = form.kind === "recording" ? recordingRefusal(e, form) : null;
       // A tier that differs from the deployment's: the alert names both tiers, and the
       // override reason field, or the line for a person who is no admin, shows.
       const tiers = tierRefusal(e);
       if (tiers) setDeploymentTier(tiers.deploymentTier);
-      if (lines) setRefusal(lines);
+      if (channelLines) setRefusal(channelLines);
       else if (pasted) setDatabase(pasted);
       else setError(tiers?.text ?? said ?? humanizeError(e));
       if (github) setRefusedChecks(checkLines(e));
@@ -983,7 +986,8 @@ function SourceRegistration({
           <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
       )}
-      {!worker && lines && <SourceChecklist lines={lines} />}
+      {/* A refused add's checklist replaces the one of the check before it. */}
+      {!worker && <SourceChecklist lines={refusedChecks ?? lines} />}
       {/* The statement a github source's private repositories need, for this check's. */}
       {!worker && privateAsked && checked && (
         <Checkbox
@@ -1051,7 +1055,6 @@ function SourceRegistration({
           }}
         />
       )}
-      {refusedChecks && <SourceChecklist lines={refusedChecks} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -1111,7 +1114,7 @@ export function CheckSourceDialog({
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {/* A github source's checklist, reached or refused. */}
-      {lines && <SourceChecklist lines={lines} />}
+      <SourceChecklist lines={lines} />
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

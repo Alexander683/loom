@@ -1661,7 +1661,7 @@ describe("Assistant: the worklist card", () => {
       }),
     );
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
-      query: { tab: "reports", view: "answers", answer_run: run },
+      query: { tab: "reports", reports_view: "answers", answer_run: run },
     });
     expect(row).toHaveTextContent(run);
     expect(await axeViolations(card)).toEqual([]);
@@ -2098,7 +2098,7 @@ describe("Assistant: the worklist card", () => {
     expect(linesOf(stopped)).toEqual([expect.stringMatching(/^Interrupted · waiting since /)]);
     expect(linesOf(awaiting)).toEqual([expect.stringMatching(/^Awaiting review · waiting since /)]);
     expect(linesOf(partly)).toEqual([
-      expect.stringMatching(/^Partly published · 2 of 5 plan items applied · waiting since /),
+      expect.stringMatching(/^Needs follow-up · 2 of 5 plan items applied · waiting since /),
     ]);
     expect(linesOf(later)).toEqual([expect.stringMatching(/^on_hold · waiting since /)]);
     // No revision number, no agent and no steward: a correction has none.
@@ -2135,13 +2135,11 @@ describe("Assistant: the worklist card", () => {
     // Nothing of the kind waits: no section, and the line stands under the sections.
     expect(within(card).queryByRole("heading", { name: "Corrections" })).toBeNull();
     const line = lastLine(card) as HTMLElement;
-    expect(line.textContent).toMatch(
-      /^Last correction: Plan ready, Partly published · 1 of 3 published · \$0\.1200 · changed /,
-    );
+    expect(line.textContent).toMatch(/^Last correction: Partly published · 1 of 3 published · \$0\.1200 · changed /);
     // The link's name holds its visible text, the outcome.
     await userEvent.click(
       within(line).getByRole("button", {
-        name: "Plan ready, Partly published: open the correction cor-00000000000000000009-01 in the Review queue",
+        name: "Partly published: open the correction cor-00000000000000000009-01 in the Review queue",
       }),
     );
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
@@ -2202,7 +2200,7 @@ describe("Assistant: the worklist card", () => {
     useChat.setState({ id: "c1", namespace: "team-alerts", turns: [turn] });
     render(<InsightsHarness />);
     const card = await screen.findByTestId("assistant-card");
-    expect(lastLine(card)?.textContent).toMatch(/^Last correction: Plan ready, Partly published · 1 of 3 published/);
+    expect(lastLine(card)?.textContent).toMatch(/^Last correction: Partly published · 1 of 3 published/);
     expect(section(card, "Conflicts")).toBeInTheDocument();
     expect(namespaceWorklist).not.toHaveBeenCalled();
     expect(listCorrections).not.toHaveBeenCalled();

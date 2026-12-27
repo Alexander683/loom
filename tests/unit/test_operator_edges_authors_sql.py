@@ -172,7 +172,7 @@ async def test_an_authors_own_listing_answers_the_edges_that_authors_row_holds_l
 
 
 async def test_the_export_lists_the_calling_subjects_own_edges_and_says_so(
-    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch, every_row_read: None
 ) -> None:
     await local.insert("loom.operator_edges", OWNED)
     monkeypatch.setattr(operator_edges, "_default_client", lambda: local)

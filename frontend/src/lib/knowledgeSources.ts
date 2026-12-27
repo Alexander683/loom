@@ -15,11 +15,13 @@ import type { CascadeCounts } from "../api/assistant";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { MailboxVerdict, SourceAssignment } from "../api/knowledgeSources";
+import type { AppliedOption } from "../api/knowledge";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
+import { type MiningChoice, miningChoiceBody, type MiningView } from "./decisionMining";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -176,9 +178,9 @@ export interface KnowledgeSourceSync {
    *  `store_deleted_held` counts are not removed yet. Null or absent for every other source
    *  and from an older server. */
   store_deleted?: number | null;
-  /** A recording source that follows Zoom: copies Zoom deleted that Loom holds because
-   *  they are more than it removes at once; none was removed. Null or absent when none is
-   *  held, and from an older server. */
+  /** A recording source that follows Zoom: copies (transcripts and summaries) of meetings
+   *  Zoom deleted or trashed that Loom holds because they are more than it removes at once;
+   *  none was removed. Null or absent when none is held, and from an older server. */
   store_deleted_held?: number | null;
   documents_seen: number;
   changed: number;
@@ -438,7 +440,7 @@ export interface KnowledgeSourceRepositoryState {
 
 /** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
 export const STUCK_HINT =
-  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size.";
+  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size, which your operator can also lower.";
 
 const REPOSITORY_STATUS_WORDS: Record<string, string> = {
   ok: "Read",
@@ -933,6 +935,9 @@ export interface KnowledgeSource {
    *  decisions, confirmed or not, are purged with its window. "" otherwise, absent from an
    *  older server. */
   mining_enabled_at?: string;
+  /** The source's decision mining, to a caller shown its sync block: the one view the
+   *  card's Decision mining block prints. Absent from an older server. */
+  mining?: MiningView | null;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -1017,7 +1022,7 @@ export interface SourceExtractor {
   serving?: string | null;
   labels?: number | null;
   lower_bound?: number | null;
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */
@@ -1042,7 +1047,7 @@ export function extractorListing(
   return { extractors: entry?.extractors ?? null, defaults: list.extractor_defaults ?? null };
 }
 
-/** The mining switch's label, on the add form and the item editor. */
+/** The mining switch's label, on the card's Decision mining block. */
 export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
 /** What the switch does, under it. */
 export const MINE_DECISIONS_HELP =
@@ -1084,6 +1089,11 @@ export interface KnowledgeSourceKindOptions {
   /** gdrive: an org admin's terms attestation, sent as `{reference}` (`""` withdraws it);
    *  always null in an answer, which says when in `terms_attested_at`. */
   terms_attestation?: { reference: string } | null;
+  /** github, and linear team or workspace items: the fields of each issue's history shown as
+   *  History turns after its comments (`EVENT_FIELDS` of the kind); an entry answers the list
+   *  in effect, the kind's default when none is stored, and an older server none. [] reads no
+   *  history. */
+  issue_event_fields?: string[] | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -1141,12 +1151,6 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
   return typeof stored === "boolean" ? stored : null;
 }
 
-/** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored or assigned source is never mined. */
-export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "access" | "mine_decisions">): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined;
-}
-
 /** The least and most days of a rolling Drive source's window, and the window of one that
  *  sets none. */
 export const ROLLING_DAYS_MIN = 2;
@@ -1163,6 +1167,8 @@ export const ROLLING_MINING_HELP =
   "On: decisions and what is derived from them are purged with the window, even when confirmed";
 /** A rolling source's mining, in its details. */
 export const ROLLING_MINED_LINE = "On: decisions purged with the window, even when confirmed";
+/** Why a source kept in the namespace's mirror has no mining switch. */
+export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
@@ -1217,14 +1223,6 @@ export function rollingDaysValid(text: string, attested = false): boolean {
 /** Whether a source holds a terms attestation, as its entry says. */
 export function termsAttested(s: Pick<KnowledgeSource, "terms_attested_at">): boolean {
   return !!s.terms_attested_at;
-}
-
-/** Whether a source's copies are under a rolling window, as the server's `rolling_of`
- *  reads it: a rolling source that sets `rolling_days`, or holds no terms attestation. */
-export function underWindow(
-  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "terms_attested_at">,
-): boolean {
-  return isRolling(s) && (typeof s.kind_options?.rolling_days === "number" || !termsAttested(s));
 }
 
 /** A Drive source's terms, as its details say them: the limit on how long a derived copy
@@ -1841,7 +1839,7 @@ export function pullsOffLine(repository: string, n: number): string {
 /** How the reading of a repository's pull requests stands, under its switch and its line
  *  in the source's details; "" when every one is read or none is asked for. */
 export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
-  const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
+  const since = state?.backfill_stamp ? ` (listed up to ${state.backfill_stamp.slice(0, 10)} so far)` : "";
   switch (state?.pulls_status) {
     case "missing_permission":
       return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
@@ -1979,6 +1977,10 @@ export interface KnowledgeSourceAddResult {
   recording_links?: boolean;
   /** The added source's tier check (a dry run's, as the add would store it). */
   tier_check?: TierCheck | null;
+  /** What the server chose for a field the add left out: the mining switch's default for
+   *  the source's origin (`mining_origin`). Absent from an older server. */
+  applied?: AppliedOption[];
+  mining_origin?: string;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2674,7 +2676,7 @@ export function noRetentionLabel(kind: string, following = false): string {
  *  and the read-only line of a kind that always does. */
 export const STORE_WORDS = {
   label: "Delete transcripts Zoom has deleted",
-  help: "Zoom deletes cloud recordings after your account's retention period. When this is on, Loom deletes its copies of those too, with the decisions mined only from them.",
+  help: "Zoom deletes cloud recordings after your account's retention period, and their owners delete them or move them to the trash. When this is on, Loom deletes its copy of a recording once Zoom says the recording is gone or marks its files deleted, with the decisions mined only from it. An answer that says neither keeps the copy.",
   checkNow: "Check Zoom now",
   checkAgain: "Check again",
   review: "Review and turn on…",
@@ -2687,13 +2689,14 @@ export const STORE_WORDS = {
   heldAction: `Open ${PRIVACY_AND_RETENTION}`,
 } as const;
 
-/** Copies Zoom deleted that Loom holds, more than it removes at once, as two lines: the
- *  count, then the three steps out of the hold. [] when none is held. */
+/** The copies (transcripts and summaries) of meetings Zoom deleted or trashed that Loom
+ *  holds, more than it removes at once, as two lines: the count, then the three steps out of
+ *  the hold. [] when none is held. */
 export function storeHeldLines(held: number | null | undefined): string[] {
   if (!held) return [];
   const copies = held === 1 ? "1 copy" : `${count(held)} copies`;
   return [
-    `Zoom deleted ${copies} at once, more than Loom removes on its own: none was removed.`,
+    `Loom holds ${copies} of meetings Zoom deleted or trashed, more than it removes on its own: none was removed.`,
     STORE_WORDS.heldSteps,
   ];
 }
@@ -3310,14 +3313,14 @@ export const DEPENDENCY_WORDS: Record<string, string> = {
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
  *  `importing`, never run) the badge says the copies are withheld; a status that names
  *  its own remedy keeps its badge. A source blocked for its environment tier has its
- *  `tierCheck`'s line as the tip, which names both tiers. */
+ *  `tierCheck`'s line as the tip, which names both tiers. `now` is the time a pause or a
+ *  deletion is compared against. */
 export function syncBadge(
   sync: KnowledgeSourceSync,
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
-  now: number = Date.now(),
-  tierCheck: TierCheck | null = null,
+  { now = Date.now(), tierCheck = null }: { now?: number; tierCheck?: TierCheck | null } = {},
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -3983,6 +3986,9 @@ export interface SourceForm {
   privateTeamsAttested: boolean;
   /** linear, teams or workspace: whether an archived issue is kept or retired. */
   archived: ArchivedChoice;
+  /** github and linear, teams or workspace: the history fields ticked; null keeps the kind's
+   *  default, which the add then leaves out. */
+  historyFields: string[] | null;
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
@@ -4059,8 +4065,9 @@ export interface SourceForm {
   linearCredential: LinearCredential;
   clientId: string;
   clientSecret: string;
-  /** Shared credential only: whether decisions are mined from the documents. */
-  mineDecisions: boolean;
+  /** Shared credential only: whether decisions are mined from the documents; the default
+   *  for the source's origin sends nothing. */
+  mineDecisions: MiningChoice;
   /** Shared rolling source only: whether an admin turned mining on, which is off for a new
    *  source: a rolling source is mined only when sent on. */
   mineRolling: boolean;
@@ -4092,6 +4099,15 @@ export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
 export function linearTeams(f: SourceForm): boolean {
   return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
+}
+
+/** Why the new shared source the form adds is never mined, shown in place of its mining
+ *  control, whose choice the add then leaves out: one kept in the namespace's mirror
+ *  (private channels or teams for their members, meetings for their attendees); "" when it
+ *  may be mined. */
+export function addedNotMined(f: SourceForm): string {
+  const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
+  return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
 }
 
 /** Whether the form sends an app's client credentials: a shared tracker source whose
@@ -4231,6 +4247,7 @@ export function emptySourceForm(): SourceForm {
     privateTeams: "",
     privateTeamsAttested: false,
     archived: "keep",
+    historyFields: null,
     pages: "",
     databases: "",
     notionWorkspace: false,
@@ -4271,7 +4288,7 @@ export function emptySourceForm(): SourceForm {
     linearCredential: "key",
     clientId: "",
     clientSecret: "",
-    mineDecisions: true,
+    mineDecisions: "default",
     mineRolling: false,
     repo: "",
     authorTags: "default",
@@ -4648,7 +4665,7 @@ export const ATTENDEES_ONLY_TEXT =
 export const MAX_RECORDING_PEOPLE = 500;
 export const MAX_AUDIENCE_GROUPS = 20;
 
-/** Who reads a source only attendees read, where the review says who reads the copies. */
+/** Who reads a source only attendees read: in the review, and under the destination select. */
 export const ATTENDEES_READ = "Each meeting's attendees read its copy.";
 /** Why a group on an attendees-only source's lists admits nobody. */
 export const AUDIENCE_GROUPS_HELP =
@@ -5335,6 +5352,9 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.repositories,
     f.githubAppId,
     f.githubInstallationId,
+    f.ignoreLabels,
+    f.ignoreIssueAuthors,
+    f.ignoreCommentAuthors,
     f.credential,
     f.clientId,
     f.clientSecret,
@@ -5344,6 +5364,56 @@ export function sourceFormTouched(f: SourceForm): boolean {
 /** Preserve each selected address; the server resolves and checks its provider and type. */
 export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
+}
+
+/** The fields of each tracker kind's issue history a source can show as History turns, in the
+ *  server's order, and those it shows when the source names none (tests/fixtures/event_fields.json
+ *  holds the server's copy). */
+export const EVENT_FIELDS = {
+  github: ["status", "resolution", "assignee", "labels", "title", "milestone"],
+  linear: ["status", "assignee", "priority", "project", "cycle", "title", "labels"],
+} as const satisfies Record<string, readonly string[]>;
+export const DEFAULT_EVENT_FIELDS = {
+  github: ["status", "resolution", "assignee"],
+  linear: ["status", "assignee"],
+} as const satisfies Record<keyof typeof EVENT_FIELDS, readonly string[]>;
+export type EventKind = keyof typeof EVENT_FIELDS;
+
+/** The tracker kind whose issue history a shared add's source reads: a github source, or a
+ *  linear one of teams or the workspace; null for any other. */
+export function historyKind(f: SourceForm): EventKind | null {
+  if (f.credentialMode !== "shared") return null;
+  return f.kind === "github" ? "github" : linearTeams(f) ? "linear" : null;
+}
+
+/** `fields` in the kind's order, each once. */
+export function orderedFields(kind: EventKind, fields: readonly string[]): string[] {
+  return EVENT_FIELDS[kind].filter((f) => fields.includes(f));
+}
+
+/** Whether two lists of history fields name the same fields. */
+export function sameFields(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((f) => b.includes(f));
+}
+
+/** `issue_event_fields` as an add sends it: only when the ticked fields differ from the
+ *  kind's default, so an add that keeps it waits for no rolling upgrade. */
+export function historyFieldsBody(
+  kind: EventKind | null,
+  fields: readonly string[] | null,
+): { issue_event_fields?: string[] } {
+  if (kind === null || fields === null || sameFields(fields, DEFAULT_EVENT_FIELDS[kind])) return {};
+  return { issue_event_fields: orderedFields(kind, fields) };
+}
+
+/** A stored source's history fields as its entry answers them, and its kind; null for a
+ *  source that reads no issue history, or from a server that does not answer them. */
+export function storedHistoryFields(
+  s: Pick<KnowledgeSource, "kind" | "kind_options">,
+): { kind: EventKind; fields: string[] } | null {
+  const fields = s.kind_options?.issue_event_fields;
+  if (!Array.isArray(fields) || (s.kind !== "github" && s.kind !== "linear")) return null;
+  return { kind: s.kind, fields: orderedFields(s.kind, fields) };
 }
 
 /** A shared add's `kind_options`: the author tags chosen, on gdrive the comments ticked, on
@@ -5357,6 +5427,7 @@ function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOpti
     ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
     ...(f.kind === "github" && f.privateAttested ? { private_repositories_attested: true } : {}),
     ...(teams && f.archived === "retire" ? { archived: "retire" as const } : {}),
+    ...historyFieldsBody(historyKind(f), f.historyFields),
     ...(teams && f.privateTeams ? { private_teams: { access: f.privateTeams } } : {}),
     ...(teams && f.privateTeams === "namespace" && f.privateTeamsAttested ? { private_teams_attested: true } : {}),
   };
@@ -5375,11 +5446,11 @@ function slackKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOp
   return Object.keys(options).length ? { kind_options: options } : {};
 }
 
-/** The `mine_decisions` a shared add sends: only a value off the server's default, which
- *  is on, except for a rolling source, mined only when sent on. */
+/** The `mine_decisions` a shared add sends: the choice, none for the origin's default,
+ *  except for a rolling source, mined only when sent on. */
 function sentMining(f: SourceForm): { mine_decisions?: boolean } {
   if (isRolling({ kind: f.kind })) return f.mineRolling ? { mine_decisions: true } : {};
-  return f.mineDecisions ? {} : { mine_decisions: false };
+  return miningChoiceBody(f.mineDecisions);
 }
 
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
@@ -5401,7 +5472,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
       members_notified: f.membersNotified,
-      ...(f.mineDecisions ? {} : { mine_decisions: false }),
+      ...(addedNotMined(f) ? {} : miningChoiceBody(f.mineDecisions)),
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
       ...tierFields(f),
@@ -5426,10 +5497,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
             : { config: sentConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : // No repository is the server's default.
+      : // A source never mined sends no switch; no repository is the default.
         {
           credential: sourceCredential(f),
-          ...sentMining(f),
+          ...(addedNotMined(f) ? {} : sentMining(f)),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
@@ -5998,12 +6069,6 @@ export function nonBlankLines(text: string): string[] {
     .map((line) => line.trim())
     .filter(Boolean);
 }
-
-/** An add's words: it sends the mining switch only to turn mining off. */
-export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
-  ...SOURCE_FIELD_LABELS,
-  mine_decisions: "decision mining off",
-};
 
 /** The next step after an add stored without the field: the source exists, so adding it
  *  again answers 409. A field no dashboard control sets on every source that exists (the

@@ -472,7 +472,13 @@ describe("the add-source dialog's destination", () => {
     expect(await axeViolations(document.body)).toEqual([]);
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-research", title: "Research" }, true, true),
+      expect(onAdded).toHaveBeenCalledWith(
+        "selected",
+        { namespace: "col-research", title: "Research" },
+        true,
+        true,
+        "",
+      ),
     );
     expect(sentTo()).toEqual([
       ["col-research", true],
@@ -576,7 +582,7 @@ describe("the add-source dialog's destination", () => {
     await check();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }, true, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }, true, true, ""),
     );
   });
 
@@ -1001,7 +1007,7 @@ describe("the add-source dialog's destination", () => {
     await check();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "docs", title: "docs" }, true, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "docs", title: "docs" }, true, true, ""),
     );
     expect(sentTo()).toEqual([
       ["docs", true],
@@ -1115,7 +1121,13 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(addButton()).toBeEnabled();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-team", title: "Team library" }, true, true),
+      expect(onAdded).toHaveBeenCalledWith(
+        "selected",
+        { namespace: "col-team", title: "Team library" },
+        true,
+        true,
+        "",
+      ),
     );
     expect(toast).not.toHaveBeenCalled();
   });
@@ -1176,7 +1188,7 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(screen.getByRole("radio", { name: "Shared credential" })).toBeEnabled();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true, true, ""),
     );
     expect(sentTo()).toEqual([
       ["col-plans", true],
@@ -1301,7 +1313,7 @@ describe("the add-source dialog from a person's own My files", () => {
     await check();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true, true, ""),
     );
     expect(screen.queryByText(/changed since the check/)).toBeNull();
   });

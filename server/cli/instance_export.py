@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from server.assistant.store import feedback as answer_feedback
 from server.auth import (
     namespace_labels,
     pg_machines,
@@ -1105,8 +1106,9 @@ _LEFT_BEHIND = (
     # Each regression suite, its drafts and results with it; skills are counted apart
     # (`_SKILL_ACTS`).
     ("suites", _SUITES, "true"),
-    # A model gave them, so nothing rebuilds them; those of live values.
-    ("entity_types", "loom.entity_type_rows FINAL", _TYPED_LIVE_VALUE),
+    # A writer or a model gave them, so nothing rebuilds them; those of live values. A clear
+    # row (type '') gives no type.
+    ("entity_types", "loom.entity_type_rows FINAL", f"entity_type != '' AND {_TYPED_LIVE_VALUE}"),
     # The entity summaries search reads, which no module writes: the only copy.
     ("entity_summaries", "loom.entity_summaries FINAL", "tombstoned_at IS NULL"),
     # The relations a write stated beside its value or its extraction gave, each by its
@@ -1165,6 +1167,17 @@ _LEFT_BEHIND = (
         "loom.item_links FINAL",
         "removed = 0 AND (startsWith(asserter, 'person:') OR startsWith(asserter, 'agent:'))",
     ),
+    # The labels a person or automation gave an assistant answer, each the latest of its
+    # labeler, not retracted, within the rows every read keeps (`retention` binds the live
+    # setting): each names a run the source answered, which no import writes. An answer's
+    # record and the online judge's rows are the source's own log. A label row is told by
+    # its labeler's kind: the count's `kind` alias would stand for the column of that name.
+    (
+        "answer_labels",
+        f"{answer_feedback.TABLE} FINAL",
+        "labeler_kind IN ('person', 'automation') AND label != 'retracted' "
+        f"AND {answer_feedback.LIVE_ROWS_SQL}",
+    ),
     # Settings, for the owners to set up again
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),
@@ -1201,6 +1214,14 @@ _LEFT_BEHIND = (
         "(SELECT org, '' AS namespace, retention_days FROM loom.org_retention FINAL "
         "WHERE org IN {orgs:Array(String)})",
         "retention_days > 0",
+    ),
+    # The org's outbound screen terms and detector actions, which its admins set again:
+    # counted together, as what its outbound screen leaves behind.
+    (
+        "outbound_screen",
+        "(SELECT org, '' AS namespace, removed FROM loom.content_screen_terms FINAL "
+        "WHERE org IN {orgs:Array(String)})",
+        "removed = 0",
     ),
     # The addresses a user erasure keeps out of the org's directory, hashed under the org's
     # name; the identity source's turns load its other rows again.
@@ -1315,7 +1336,11 @@ async def _left_behind(
     # Only the Postgres authority's join takes settings; ClickHouse-only sends none.
     joined = {"settings": turn_liveness.GONE_JOIN_SETTINGS} if heads else {}
     shadows = [(o, shadow_of(n)) for o, names in (only or {}).items() for n in names]
-    rows = await ch.query_all(legs, params={**p, "shadows": shadows}, **joined)
+    # `retention`: the answer labels' live bound, as every read of them binds it.
+    retention = settings.answer_feedback_retention_days
+    rows = await ch.query_all(
+        legs, params={**p, "shadows": shadows, "retention": retention}, **joined
+    )
     rows += await _skills(ch, scope, p)
     for kind, table in moved.items():
         counted = await _pg_counts(table, orgs, None if only is None else keys)

@@ -11,6 +11,10 @@ from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 from .budget import Observation
 from .field_profile import FieldCounts
 
+# Why a document is sent to nobody: it carries no access list the reader can read, or
+# one read upstream longer ago than the source's permission lag. None of it left the
+# worker.
+Withheld = Literal["access_missing", "acl_stale"]
 ReaderCode = Literal[
     "reconnect_required",
     "access_revoked",
@@ -32,16 +36,17 @@ ReaderCode = Literal[
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
-    # The document carries no access list the reader can read, or one read upstream
-    # longer ago than the source's permission lag: none of it left the worker.
-    "access_missing",
-    "acl_stale",
+    Withheld,
     # The upstream reports another API version than the one its mapping was reviewed
     # against: a person reviews the mapping again.
     "api_version_changed",
     # The row names an object outside the buckets and prefixes its profile allows: no
     # request was made for it.
     "object_outside",
+    # An issue thread's record could not be built: a value it needs is missing, or a
+    # column of its comments or changes is no JSON array of objects (`issue_thread`).
+    "shape_record_incomplete",
+    "shape_column_invalid",
 ]
 # The codes that concern one document: the engine counts it and goes on with the turn. A
 # code added here that it counts `failed` is a new reason of a commit's `failed_reasons`,
@@ -56,6 +61,8 @@ ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
         "access_missing",
         "acl_stale",
         "object_outside",
+        "shape_record_incomplete",
+        "shape_column_invalid",
     }
 )
 
@@ -63,12 +70,12 @@ ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
 class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
-    headers alone (`budget.observation`), which the turn reports to the server. `detail`
-    is text the approved mapping itself holds, never the upstream's, or with
-    `api_version_changed` the version the upstream reported, at most 64 visible ASCII
-    characters: with `upstream_disabled`, what an upstream admin does to turn the API on
-    again. `follow_up` says a fetch failed in a call after its first, one that reads more
-    of the document: the document is counted under that reason, and the failure says
+    headers alone (`budget.observation`), which the turn reports to the server. With
+    `upstream_disabled`, `detail` is text the approved mapping holds, never the
+    upstream's: what an upstream admin does to turn the API on again; with
+    `api_version_changed`, the version the upstream reported, at most 64 visible ASCII
+    characters. `follow_up` says a fetch failed in a call after its first, one that reads
+    more of the document: the document is counted under that reason, and the failure says
     nothing of whether the document is there or readable."""
 
     def __init__(
@@ -202,9 +209,10 @@ class OriginalRow:
 @dataclass(frozen=True, repr=False)
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
-    mark the copy as its source's; `mime_type` says what `text` is, `text/plain` or
-    `text/markdown`. `access` is the upstream's list of who may read it, from a reader
-    that reads one; None when the document carries none. `created_at` (ISO 8601 with an
+    mark the copy as its source's; `mime_type` says what `text` is, `text/plain`,
+    `text/markdown` or an issue thread's record (`issue_thread.MEDIA_TYPE`). `access`
+    is the upstream's list of who may read it, from a reader that reads one; None when
+    the document carries none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
@@ -396,14 +404,14 @@ class IdentityReader(Protocol):
 
 @runtime_checkable
 class CallsPerStep(Protocol):
-    """A reader whose one step (a page, a fetch, a removal check) may send the upstream
-    more than one call, such as a listing level or a follow-up. The turn sets
-    `before_call` to wait for its share of the upstream budget, and the reader awaits it
-    before each call of a step after the first, which the turn's own step allowed: every
-    call the upstream gets is then one step of the share. A removal check is no step of
-    the turn: the reader awaits `before_call` before its first call too, so a check that
-    calls nothing spends none. `calls` counts the calls it handed on to be sent (a
-    mapped reader's to its binder), which the turn's log line names."""
+    """A reader whose one step (a page, a fetch) may send the upstream more than one
+    call, such as a listing level or a follow-up. The turn sets `before_call` to wait for
+    its share of the upstream budget, and the reader awaits it before each call of a step
+    after the first, which the turn's own step allowed: every call the upstream gets is
+    then one step of the share. A removal check is no step of the turn: the reader awaits
+    `before_call` before its first call too, so a check that calls nothing spends none.
+    `calls` counts the calls it handed on to be sent (a mapped reader's to its binder),
+    which the turn's log line names."""
 
     before_call: Callable[[], Awaitable[None]]
     calls: int

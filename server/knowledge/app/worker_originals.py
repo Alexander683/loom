@@ -31,8 +31,7 @@ import logging
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.auth import machines
-from server.core import admission
+from server.core import admission, instances
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import codes_only
@@ -79,7 +78,7 @@ Answer = KnowledgeSourceWorkerPutOutput
 # Why a transcript's put waits: a governance read its write needs did not answer, and a
 # transcript is never written without the namespace's speaker rules.
 RULES_UNREAD = "the namespace's speaker rules could not be read; send the document again later"
-_RULES_UNREAD_ERRORS = (
+RULES_UNREAD_ERRORS = (
     suppression.SuppressionUnreadable,
     attribution_optout.OptOutUnreadable,
     HoldsUnreadable,
@@ -162,7 +161,7 @@ async def _plan(
     if input.size_bytes > settings.knowledge_source_worker_max_original_bytes:
         return Answer(status="too_large", format=fmt)
     kind = kind_of(fmt)
-    placed = await _placed(
+    placed = await place(
         turn,
         input,
         checked,
@@ -177,7 +176,7 @@ async def _plan(
     return Plan(turn, copy, kind, fmt, options)
 
 
-async def _placed(
+async def place(
     turn: turns.Turn,
     input: KnowledgeSourceWorkerPutInput,
     checked: turns.Upload,
@@ -186,11 +185,11 @@ async def _placed(
     fmt: str,
     ingested_format: str,
 ) -> tuple[turns.Turn, turns.Copy] | Answer:
-    """Where a put of an original or a transcript writes its copy, and the copy but for
-    its text, writing nothing: `unchanged` for an address the exclusion list names, then
-    `access_missing`, then `unchanged` for an upload the source's retention or first-run
-    window keeps out (`kept_by_controls`). The turn is `put_home`'s, with its mirror for a
-    list."""
+    """Where a put of an original, a transcript or an issue thread's record
+    (`worker_threads`) writes its copy, and the copy but for its text, writing nothing:
+    `unchanged` for an address the exclusion list names, then `access_missing`, then
+    `unchanged` for an upload the source's retention or first-run window keeps out
+    (`kept_by_controls`). The turn is `put_home`'s, with its mirror for a list."""
     src = turn.src
     uri = copy_uri(src, input.document_id)
     if await turns.excluded(turn, assigned_uri(src.source_id, input.document_id)):
@@ -203,7 +202,9 @@ async def _placed(
     # As a put answers it: a copy past retention is left to the governance pass. A
     # mirrored source takes no retention, so nothing reads its mirror outside the scope.
     if retention_governed(src) and await turns.kept_by_controls(
-        turn, checked.date, held=await turns.holds_copy(src, home, uri, input.moved_from)
+        turn,
+        checked.date,
+        copy_held=functools.partial(turns.holds_copy, src, home, uri, input.moved_from),
     ):
         await turns.admitted(turn, uri)
         return Answer(status="unchanged", source_uri=uri, format=fmt)
@@ -319,7 +320,7 @@ async def _unserved(plan: Plan, input: KnowledgeSourceWorkerPutInput) -> _Served
     fmt, size = plan.fmt, input.size_bytes
     try:
         if plan.kind == "media":
-            if not await machines.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
+            if not await instances.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
                 return _Served(_answer("no_extractor", plan))
             route = await extractors.media_route(fmt, input.media_type)
             if route is None:
@@ -622,7 +623,7 @@ async def put_transcript(
     a payload the form refuses (the message names a path, never a value), `too_large`,
     `unchanged` for an address the exclusion list names, `access_missing`, then as
     `write_copy` answers."""
-    placed = await _placed(turn, input, checked, now, fmt="", ingested_format="transcript")
+    placed = await place(turn, input, checked, now, fmt="", ingested_format="transcript")
     if isinstance(placed, Answer):
         return placed
     turn, copy = placed
@@ -721,7 +722,7 @@ async def _write_converted(
     item = DiscussionItem(meta, copy.title, converted.text, converted.turn_map, {})
     try:
         suppressed = await discussion_writes.suppressed_for_write(turn.src, item)
-    except _RULES_UNREAD_ERRORS as e:
+    except RULES_UNREAD_ERRORS as e:
         raise BackendUnavailableError(RULES_UNREAD) from e
     written = suppressed.result.item
     address = assigned_uri(turn.src.source_id, input.document_id)
@@ -740,8 +741,10 @@ async def _write_converted(
 
 __all__ = [
     "RULES_UNREAD",
+    "RULES_UNREAD_ERRORS",
     "Plan",
     "original_home",
+    "place",
     "probe",
     "put",
     "put_original",

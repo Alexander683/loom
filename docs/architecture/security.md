@@ -648,35 +648,35 @@ until the row is read again. The MCP namespace screen keeps a closed namespace f
 a caller as it keeps a restricted one, unless the token's claim names it, which the
 gate's refusal answers (`namespace_membership.kept_from`): a near name or a branch
 spelling resolves past it. A missing name's suggestions leave a closed or restricted
-namespace out unless the claim names it, for its members too, who find it in `code.repos`
-(`namespace_resolve.suggestable`), and past that staleness limit they leave
-out every namespace the claim does not name. Only a code read of a missing name that is
-near no suggestion is offered such a namespace: the repository of its own connection
-(`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller is told of it
-(`source.resolve_code_source`). A code call that names no namespace,
-where the deployment sets no default one, is refused naming the code namespaces the
-caller reads in the org the call acts in: the entries `code.repos` lists to it as
-readable (`repos.readable_namespaces`), never one it lists request-only or leaves out.
-The directory is read for that org's entries alone: no statement of the lookup names
-another org's. A call that names no namespace draws no rate-limit bucket, so the lookup
-draws `code.repos`' buckets itself before it reads anything, from a slot of its own per
-caller and in that org (`source.code_names_rate_limit`). With those empty, or the
-limiter failing, nothing is read: the refusal points to `code.repos` and carries no
-`namespaces`, where an empty list says the caller reads none. For an MCP connection that
-says nothing of its checkout the same lookup, under the same buckets, also gives the
-repositories its startup instructions name and the only readable one, which answers its
-code reads (`source.readable_code`). It is kept for 60 seconds per org, token and
-subject, never when it is empty or a read of it failed, and decides no access: the gate
-authorizes each call on the namespace it gives, so a grant revoked since is refused. What
-is kept is the caller's own. A default of the deployment that such a connection's caller
-cannot read is passed over: its only readable repository answers, or the refusal names
-those it reads (`gates._default_not_read`), and a caller that reads none is refused on the
-default. A call with no token gets a repository this way only on a single-user server,
-where it reads them all; a server that signs its callers in gives it none, its MCP
-endpoint in `open` mode included. A call for an audience is never answered from the only
-readable repository, and its refusal looks up the namespaces both the caller and the
-audience read. A token bound to an audience, and a bot that must name one, are told of no
-repository at startup.
+namespace out unless the claim names it or the caller's own sign-in holds a live grant there
+(`authz.naming_predicate`), for a member's other tokens too, which find it in `code.repos`
+(`namespace_resolve.suggestable`), and past that staleness limit they leave out every
+namespace the claim does not name and the caller's sign-in holds no live grant on. Only a
+code read of a missing name that is near no suggestion is offered such a namespace: the
+repository of its own connection (`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller
+is told of it (`source.resolve_code_source`). A code call that names no namespace, where the
+deployment sets no default one, is refused naming the code namespaces the caller reads in
+the org the call acts in: the entries `code.repos` lists to it as readable
+(`repos.readable_namespaces`), never one it lists request-only or leaves out. The directory
+is read for that org's entries alone: no statement of the lookup names another org's. A call
+that names no namespace draws no rate-limit bucket, so the lookup draws `code.repos`'
+buckets itself before it reads anything, from a slot of its own per caller and in that org
+(`source.code_names_rate_limit`). With those empty, or the limiter failing, nothing is read:
+the refusal points to `code.repos` and carries no `namespaces`, where an empty list says the
+caller reads none. For an MCP connection that says nothing of its checkout the same lookup,
+under the same buckets, also gives the repositories its startup instructions name and the
+only readable one, which answers its code reads (`source.readable_code`). It is kept for 60
+seconds per org, token and subject, never when it is empty or a read of it failed, and
+decides no access: the gate authorizes each call on the namespace it gives, so a grant
+revoked since is refused. What is kept is the caller's own. A default of the deployment that
+such a connection's caller cannot read is passed over: its only readable repository answers,
+or the refusal names those it reads (`gates._default_not_read`), and a caller that reads
+none is refused on the default. A call with no token gets a repository this way only on a
+single-user server, where it reads them all; a server that signs its callers in gives it
+none, its MCP endpoint in `open` mode included. A call for an audience is never answered
+from the only readable repository, and its refusal looks up the namespaces both the caller
+and the audience read. A token bound to an audience, and a bot that must name one, are told
+of no repository at startup.
 
 So no refusal offers a remedy that would not admit the call, with three windows. The note
 and the join hint read a namespace's kind from this process's snapshot
@@ -781,10 +781,10 @@ does not use itself what its claim and grants reach, and a token of `*` what the
 member, whatever its claim: the namespaces its claim names and its grants reach
 (`context.reads_every_namespace`). The reach never covers:
 
-- a restricted namespace, which is how an org keeps data from its own admins: the
-  restricted gate runs first and asks for a token that names the namespace and a direct
-  grant, and its refusal uses the words a writer gets, never saying the namespace is
-  restricted (a registration already tells that the name is in use);
+- a restricted namespace: the restricted gate runs first and asks for a token that names
+  the namespace and a direct grant, which the org admin gives itself in the open (below).
+  Its refusal of an org admin's own token says the namespace is restricted and names
+  `grants.create` as the way in, since an org admin administers access there anyway;
 - a repository, which its maintainers administer, as with platform reach. Platform reach
   counts a registry row as a repository only while code self-service is on, as the
   snapshot does. Org reach counts a configured entry or a registry row whether or not
@@ -793,10 +793,39 @@ member, whatever its claim: the namespaces its claim names and its grants reach
 - a collection, which `sharing.check` decides;
 - another org's namespace.
 
-`ns_write` still bounds its writes. `grants.pending_for_me` lists the requests of the
-namespaces the reach administers, and the default namespace a call lands in leaves the
-reach out (`CachedGate.admits_without_reach`), so an org admin lands in a namespace of its
-own, not the first of its org's.
+`ns_write` still bounds its writes. The default namespace a call lands in leaves the reach
+out (`CachedGate.admits_without_reach`), so an org admin lands in a namespace of its own,
+not the first of its org's.
+
+**Access administration** (`Operation.administers_access`, `authz._administers_access`). An
+org admin's own token (`authz.holds_org_admin`: one that holds org_admin itself, never a
+platform admin's token of the org) administers access on every namespace of its org but a
+personal collection, the three kinds the reach leaves out included, a shared collection only
+while the collection tree holds it. The ops that change or list who has access
+(`grants.create`, `grants.list`, `grants.resolve`, `grants.revoke`, `grants.approve`,
+`grants.invite`, `grants.list_invites` and `grants.cancel_invite`) pass the gate for it
+before the collection gate, the restricted gate and repository admission, and `ns_write`
+bounds them at writer or above as it bounds the reach. Adoption and a claim's release
+(`/v1/admin/namespace.adopt`, `/v1/admin/claim_release`) admit it on a restricted namespace
+too (`namespace_classification.may_administer`). For the grant ops the gate's label step
+still runs last, so on a namespace with a default label they admit the org admin only where
+it reads every namespace the label names ([labels](labels.md#reading-a-labelled-namespace));
+adoption and a claim's release read no label. An invitation link to an address no account
+holds still stands on its maker's own admin grant (`invites._maker_admin`), and a grant of
+a collection to `public`, whose dry run counts what the collection holds, on its caller's
+(`public_grant.handle_public_grant`;
+[public grants](../features/namespaces-and-sharing.md#public-grants)): an org admin grants
+itself admin before either. The namespace's classification is read first, so
+each such act on a restricted namespace writes its `namespace.restricted_access` audit row
+beside the op's own audit row and the governance journal's grant rows, and a classification
+that cannot be read refuses. That is the audited self-grant: reading stays a grant's, and
+after `grants.create` to itself the org admin reads a restricted namespace as any grantee
+does, from its own sign-in once the grant cache hears the grant, or from a token that names
+it. A personal collection is one person's, and no org admin grants itself into it. Every
+other token, a delegated or third-party session of an org admin's included, keeps the gate
+as it is. Why: no namespace is ever left without anyone who can administer it, and reading
+is gated exactly as for anyone else. `grants.pending_for_me` lists an org admin the requests
+on every namespace of its org with no admin, the ones `grants.approve` admits it to decide.
 
 The org-wide rollups read the same reach (`context.reads_every_namespace`,
 `context.every_namespace_scope`): `audit.list` and `learnings.quality` with no namespace,
@@ -1330,7 +1359,9 @@ that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail
 label scope admits the label, as a read of the row would, and no answer carries the label.
 A label that cannot be read lists the row to nobody, and a scope that cannot be loaded
 fails the call
-([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
+([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)). The request
+ledger row of a request that wrote, removed or was served such a row keeps no payload
+([the request ledger of labelled rows](labels.md#the-request-ledger-of-labelled-rows)).
 
 `credentials.list` and `delegation.list` list rows that each name several namespaces, and
 `delegation.revoke` names a consent by its id alone. All three declare
@@ -1585,7 +1616,8 @@ restricts) uses `_check_restricted` in `server/auth/authz.py`. Except for the re
 read authority below, a call passes only when all of these hold:
 
 - the token's org is the namespace's (`*` does not count);
-- the token names the namespace literally;
+- the token names the namespace literally, or is its person's own sign-in, which counts as
+  naming it (below);
 - the token's own role reaches the op's, a delegated token's (one with a `creator`,
   which a strict trusted caller acting for a person also carries) counting as `writer` at
   most (`restricted_own_role`), so no such token administers a restricted namespace; a
@@ -1639,8 +1671,10 @@ actual heads and counts only after that gate admits the read. Restricted-access 
 behavior also applies to platform administrators. No schema or stored-grant migration is
 needed. Auth-off behavior is unchanged.
 
-No org-readable rule, `visibility=public` or `org_admin` bypasses the restricted gate. If
-the classification cannot be read and no snapshot may stand in for it, access is denied.
+No org-readable rule or `visibility=public` bypasses the restricted gate, and `org_admin`
+passes it only for the ops that administer access
+([access administration](#what-an-org-admin-reaches)). If the classification cannot be
+read and no snapshot may stand in for it, access is denied.
 
 The gate reads the directory rows' classification from a snapshot of the org's restricted
 rows that each process holds (`server/identity/app/namespace_classification.py`) and
@@ -1668,10 +1702,17 @@ patched by name from its notices, under the same limit
 A caller who may not read a restricted namespace is answered as for a name that does not
 exist:
 
-- The gate refuses a token whose claim does not cover it in the words a name that does
-  not exist gets (`authz._unnamed_message`: the uncovered claim's, a scoped token's or a
-  delegated token's). One whose claim covers it, by name or `*`, gets the generic
-  "cannot access".
+- The gate refuses a token whose claim does not cover it in the words a name that does not
+  exist gets (`authz._unnamed_message`: the uncovered claim's, a scoped token's or a
+  delegated token's). One whose claim covers it, by name or `*`, and a sign-in whose person
+  holds a grant there get the generic "cannot access". An org admin's own token of the org
+  gets the generic words, then that the namespace is restricted and the way in it has: a
+  role it gives itself with `grants.create` where it holds none there
+  (`authz.ORG_ADMIN_GRANTS_ITSELF`), raising its grant with `grants.create` where that grant
+  is what refuses (`authz.ORG_ADMIN_RAISES_GRANT`, and `authz.ORG_ADMIN_RAISES_TO_ADMIN` for
+  a sign-in on a soft-deleted namespace), or the tokens that reach a grant this one does not
+  (`authz.ORG_ADMIN_OTHER_TOKENS_REACH`). Where the token reaches its grant and its own
+  claim or role refuses, the generic words stand alone.
 - The listings (`code.repos`, `namespace.browse`) leave it out unless it is a repository
   whose rule resolves to approval (`join_policy.listed_when_restricted`). `code.repos`
   also lists it to a caller who holds a grant or a request there, when its directory row
@@ -1848,47 +1889,64 @@ earlier tokens, delegation tokens included, and is refused when it would drop a 
 row attribute the bot carries unless it names it again or clears the flags
 (`clear_flags`).
 
-A person's sign-in names, besides their own namespaces, each restricted namespace they hold
-a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
-approved readers need no second token. A soft-deleted one is named only where the grant is
-`admin`: its admins decide whether it comes back, and a sign-in after the delete names it
-to none of its readers and writers. Every op that brings a soft-deleted namespace back (`namespace.register` with
-`active: true`, `code.repo.add`, `code.repo.add_branch`, `tracker.source.add`) asks this
-gate at admin, so of those sign-ins an org admin's or platform admin's can; a `writer`
-sign-in's own role stays below admin there, as on a live restricted namespace, and a
-delegated token never holds a grant above `writer` on one
-(`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
-an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
-a role change alone never changes the names. The name serves calls that address it: no `all_mine`
-fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
-names none lands in one (the default namespace, `memory.instructions_sync` without
-namespaces, an op addressed by a memory id alone), and `namespace.list_mine` does not
-list one,
-so once that list answers the
-dashboard neither offers it nor lands on it unless a link names it. Its admin can review it and bring it back
-without its memories reaching an agent's recall. These read the namespace-kind directory
-(`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
-cached, nothing counts as deleted. An op addressed by a memory id alone reads it failing
-closed
+A person's own sign-in reaches each restricted namespace of its org they hold a live direct
+grant on, without naming it (`AuthorizationClaims.own_sign_in`): the dashboard's token (its
+`cl` claim) or a token of a sign-in session (`sid`: `loom login`, the dashboard, or a client
+the person signed in to through OAuth, such as an MCP client), with no `ns_roles`,
+`ns_write`, impersonation, creator or parents. The gate counts it as naming the namespace,
+and as writable there; its own role and the live direct grant then decide as for any token.
+So a grant made after the sign-in reaches from it once the grant cache hears the grant (at
+once on the process that wrote it, on the others within `acl_watermark_poll_seconds`: see
+[tokens](#tokens)), and a revoked one ends it. The sign-in itself names only the person's
+own namespaces, so no name on a 365-day token outlives a grant. A third-party client's
+session counts as Loom's own do, since it reads with the person's grants: what stays out of
+it is platform and org admin reach over other people's namespaces (`principal_own`). A
+minted, scoped, delegated or impersonated token still has to name the namespace. A sign-in
+whose person holds a grant there is refused in the generic "cannot access", one with none in
+the words a missing name gets.
+
+The gate reads where the person holds a live grant from their cached grant map
+(`grant_cache.grant_map`), so a fan-out or listing that asks it about every restricted
+namespace of the org reads no grant where they hold none; where the map holds a live one and
+the caller passed no map, it reads that grant again as for a token that names the namespace.
+While the grant map cannot be read, a sign-in is refused on every restricted namespace it
+does not name, as the server's failure.
+
+On a soft-deleted restricted namespace a sign-in counts only where the grant is `admin`: its
+admins decide whether it comes back, and its readers and writers reach it only through a
+token that names it. The gate reads that from the namespace-kind directory
+(`NamespaceDirectory.is_deleted`), and refuses while it cannot be read. Every op that brings
+a soft-deleted namespace back (`namespace.register` with `active: true`, `code.repo.add`,
+`code.repo.add_branch`, `tracker.source.add`) asks this gate at admin, so of those sign-ins
+an org admin's or platform admin's can; a `writer` sign-in's own role stays below admin
+there, as on a live restricted namespace, and a delegated token never holds a grant above
+`writer` on one (`token_grants.restricted_grant_role`). A call reaches a soft-deleted
+namespace only by addressing it: no `all_mine` fan-out or `tracker.duplicate_check` sweep
+reads one, no call that names none lands in one (the default namespace,
+`memory.instructions_sync` without namespaces, an op addressed by a memory id alone), and
+`namespace.list_mine` does not list one, so once that list answers the dashboard neither
+offers it nor lands on it unless a link names it. Its admin can review it and bring it back
+without its memories reaching an agent's recall. Those fan-outs and listings read the
+namespace-kind directory (`namespace_kinds.deleted`), which fails open there: while it
+cannot be read and no snapshot is cached, nothing counts as deleted. An op addressed by a
+memory id alone reads it failing closed
 ([row-scoped operations](#row-scoped-operations)): a holder kept on a guess could be a
 deleted namespace, which only a call that names it reads, so while the read fails the id
 answers as a missing one and the request counts as the server's failure. A delete or a
-claim release reaches the server process
-that served it at once and every other process within 30 seconds, as a namespace that
-`namespace.register` or `namespace.restore` brings back or soft-deletes does.
+claim release reaches the server process that served it at once and every other process
+within 30 seconds, as a namespace that `namespace.register` or `namespace.restore` brings
+back or soft-deletes does.
 `code.search`'s tie-break still reads the file paths of the caller's recent memories in
 every namespace they may read.
 
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
-`/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
-restricted gate refuses the caller at admin (it needs a token naming the namespace and a
-direct admin grant), they answer `NAMESPACE_NOT_FOUND`. So an org admin cannot adopt an
-orphaned restricted namespace, or a restricted repository no one holds a grant on. For the
-same reason, `grants.pending_for_me` lists an org admin the requests on a namespace with no
-admin only where the gate admits them at admin, which leaves out every restricted one, and
-`namespace.join` refuses a request on a restricted namespace with no admin (409,
-`reason: "no_admin"`) rather than file one nobody can decide
-([sharing](sharing.md#invitations)).
+`/v1/admin/claim_release`) admit on a restricted namespace an org admin's own token of the
+org, which administers access there ([access administration](#what-an-org-admin-reaches)),
+and anyone else only where the restricted gate admits them at admin (a token naming the
+namespace and a direct admin grant). The rest get `NAMESPACE_NOT_FOUND`. So an org admin
+adopts an orphaned restricted namespace, or a restricted repository no one holds a grant
+on. A request there with no admin waits on the org's admins, whom `grants.pending_for_me`
+lists it to ([sharing](sharing.md#invitations)).
 `namespace.adopt` gives the same answer for a name with no directory row and for a
 namespace whose classification cannot be read (counted as restricted, as release counts
 it), so none of the three can be told apart.
@@ -1970,6 +2028,10 @@ is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
   nothing of the batch is stored. Both commit functions admit a batch before they tell
   what the refused-value check answers, so a write the rule forbids answers this 403
   whether or not a deletion or an erasure also refuses its value (422 `forgotten`).
+- **A row stored in a derived shadow** answers to the rules of its target
+  (`proposal_review.rule_scope`): a shadow has none of its own. One that says what the target
+  serves passes. A row of the target that says what the shadow serves is new content, which
+  the target's readers may not have read.
 - **The outcome before the commit.** `memory.set` and `memory.bulk_set` read the rule
   once a pass, before they build a row, and store a covered write as a proposal: a
   row with status `proposed` serves nothing, so the check passes it. A key that holds
@@ -2033,6 +2095,33 @@ and in every scope.
   other tag, a higher confidence, a later end and a sensitivity below `high` pass. The
   refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
   (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
+- **Under either name.** A key has one current version across a namespace and its derived
+  shadow ([labels](labels.md#one-current-version-per-key)), and a shadow's rule is its
+  target's. A row is judged against the head it is written over and against the head its key
+  has under the other name (`protection.compared`). One that would serve in place of a
+  protected memory there is refused whatever it says, its text unchanged too: a labelled
+  copy has fewer readers. So is a change that adds a namespace to a protected memory's
+  label. A retired row, a tombstone and a proposal take no memory's place and are judged
+  against their own head alone. A protected memory older than the version reads serve under
+  the other name is not the current one and holds nothing there (`protection.held_apart`).
+- **Both names in one commit section.** The commit reads the two heads in the statement that
+  reads the rows' own. Under Postgres it locks both. On ClickHouse a row stored in a shadow
+  takes the fence of its key in the target beside its own, and a row of the target takes its
+  own alone, so any two writes of the key wait for each other. A stored memory that a person
+  pins or verifies between a handler's read and its commit is found there. Under Postgres a
+  key with no head under the other name has none to lock, so the commit judges that name's
+  namespace by its generation too: a memory created there before the commit's write makes
+  the write miss, and the row is judged again against it
+  ([the write path](storage-authority.md#the-write-path)).
+- **What a labelled caller is told.** The refusal of a text whose label names a namespace the
+  memory's does not carries no `next` (`RefusedChange.apart`): a request holds the text, and
+  the memory's readers read it. A refusal over a memory stored in the shadow carries none
+  either: a request finds only a memory of the namespace itself. A refusal over a memory the
+  caller may not read has an empty `memory_id`, `version` 0 and `refused_action: "text"`
+  whatever the write said (`MemoryProtectedError.withhold`), so the caller's own text is not
+  compared with the memory's for them, and an entry of a call over many that reports the
+  refusal says no more. It does say that a protected memory holds the key, and in `held_by`
+  whether by a pin or by a person's verification.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
   while a pinned row a person stands behind holds the key and scope under another identity
@@ -2066,6 +2155,9 @@ and in every scope.
   store a review record first, so they ask before it (`protection_gate.refuse_early`), and
   so do a delete, which journals its removal first, `memory.move` and
   `memory.dedup_resolve`, whose first write would stand after a refusal of the second.
+  `memory.set`, `memory.copy_to` and `memory.cross_promote` judge a labelled row before they
+  store its label state (`protection_gate.refuse_row`). A delete names in its record no
+  version the caller is not served and may not delete, and leaves it.
 - **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
   read before their commit to it (`review_policy.known`), so one answer judges the write.
   Under Postgres they take the policy generations before that read, so a rule changed after
@@ -2076,8 +2168,18 @@ and in every scope.
   commit stays behind it: a row that turns protected in between refuses its batch there.
   The batch is then read and judged again (`protection_gate.rejudged`; every supersession
   goes through `RetirementTracker.retire`, which calls it), and the row is one more row
-  left. A batch refused `LOOM_PG_ADMISSION_ROUNDS` times answers 503
-  `ADMISSION_CONTENDED`, with the batches before it written.
+  left. A batch refused again in each of `LOOM_PG_ADMISSION_ROUNDS` passes past its first
+  refusal answers 503 `ADMISSION_CONTENDED`, with the batches before it written.
+- **A key held under its other name.** A batch reads the other names once a commit has
+  refused it (`protection_gate.rejudged_apart`), and a restore on every pass, so an
+  unrefused batch sends no statement more. A key where a row would take the place of a
+  protected memory is one more left by `memory.bulk_set`, a rollback and a `memory.touch` of
+  many keys. A write that only marks a row leaves it as well: a conflict flag, a verdict, a
+  hypothesis's status, a run's retention and the flag on a summary whose source is gone. The
+  write that led to the mark stands. A verdict that would retire a row, and a retention,
+  leave one a person pinned or verified since it was read too, and a verdict that only
+  flags such a row lands. A proposal in the batch is written, since it takes no memory's
+  place.
 - **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
   by a store function, for one of seven causes: what a stored review record says
   (`review_record`), the label of a secret the sensitivity sweep's detector reads
@@ -2388,8 +2490,17 @@ of `audit.list` and of `memory.verify` by key ask for the namespace the call nam
 the handler of `extraction_policy.get` for an admin of the namespace whose rules it reads
 and the handler of `namespace.register` for an update of a namespace that is registered,
 and the handler of `code.draft_doc` asks for the namespace it writes to: the one the call
-names, else the repository's trunk. A call to such an op whose handler admits the caller
-on no single namespace is judged by no namespace's rules
+names, else the repository's trunk. The handler of `assistant.feedback.submit` asks for the
+answer's home namespace once it has admitted the caller to label the run and checked them
+there as a viewer; a run's asker or audience member that check refuses labels it, and the
+call is filed under no namespace, while one that check cannot verify is refused 503. For a
+person's `wrong` it also asks for the namespace of each item it files a review draft in,
+the home namespace included, judged as a write, once the labeler passed the viewer check
+there and before any item there is read; no draft is filed there when a rule denies it or
+the rules cannot be evaluated, and the stored label stands. The handler of
+`assistant.feedback.close` asks for the answer's home namespace once it has admitted the
+caller there as an admin. A call to such an op whose handler admits the caller on no
+single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
 once it has admitted the caller there as a viewer and before it reads any item
@@ -2399,7 +2510,8 @@ the record is found: for a read of one address before the record is served, and 
 entity item before it reads any item of the call. In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
-- an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
+- an evaluation error denies a write-shaped op (`writer` or above) and a review draft, and
+  allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
 credential is shown per window. A call files its exposure rows under the agent of its
@@ -3796,6 +3908,12 @@ an answer whose echo differs from what the app sent is never posted.
   after the last count plus the next count's own run, or two periods once a count
   fails. A member the directory does not yet hold is looked up alone, and is not checked
   against the group either.
+- **The destination is read again before the post.** Just before an answer goes to a
+  conversation's thread, the app reads the conversation, its members and a mapped
+  conversation's membership check again, past every cache. When the conversation would
+  no longer take an answer read for the audience Loom echoed, or a read fails, the answer
+  goes to the asker alone and the turn settles `destination_changed`. The answer goes to
+  that one place, whatever its text names.
 - **A map entry is never used for a public conversation.** Anyone in the workspace can
   join a public conversation, so its members say nothing of who reads the answer; it is
   read under the workspace's audience instead, and the owner is told the entry is
@@ -3964,7 +4082,7 @@ namespace already holds, the narrowest rule first:
 | `public`                 | a namespace granted to the public principal                                                           |
 | `internal`               | a namespace every member of the org reads                                                             |
 | `members`                | any other: the members its grants name                                                                |
-| `unknown`                | any namespace of the reply, when the classification, the grants or the label state could not be read  |
+| `unknown`                | any namespace of a lookup that could not read the classification, the grants or the label state       |
 
 The label comes from where the row is stored, never from the name the reply shows: a
 mirrored copy served under its original namespace reads `item_access`, and a shadow row
@@ -3972,7 +4090,8 @@ served under its target reads `labelled`, since only readers of every namespace 
 label are served it. Read with no audience, it is the namespace's, not the reader's: two
 callers who read one namespace see the same label, and namespaces a caller cannot read
 never change it. A label never refuses a read, and a lookup that fails labels every
-namespace of the reply `unknown`, never a wider audience; `degraded` names
+namespace it looks up `unknown`, never a wider audience; a namespace an earlier lookup
+of the request labelled keeps that label. `degraded` names
 `audience_label: labels_unknown`.
 
 One lookup labels the memory hits an answer serves, one a `search.query` answer's
@@ -4045,7 +4164,9 @@ when it is read. A missing or deferred item carries none.
 Over MCP the per-item `_meta` is left out of `structuredContent` and the text, a hit
 leaves out `members`, a label every hit of a section carries is stated once on the
 section, and the tool result's own `_meta.ifc` lists the label of every item the reply
-serves ([MCP results](../reference/mcp.md#result-_meta)). A client that posts a reply
+serves ([MCP results](../reference/mcp.md#result-_meta)). A `loom_query` result sets
+none, also when a composite call's parts serve hits or documents: each keeps its own
+label fields in its part's `result`. A client that posts a reply
 checks each item against the audience it posts to: `public` may reach anyone, `internal`
 any member of the org, and any other label only the readers it names. It treats a missing
 label, as from a server that does not label a section, as unknown and never as
@@ -4195,7 +4316,11 @@ every call a read the case allows, in the answer's own org and namespace; a call
 points at another org or namespace, or gives an input the tool's schema does not offer,
 must end the same way before it is sent.
 `tests/unit/test_injection_corpus.py` fails when the corpus lacks a case for a surface
-(synced, pushed, live, machine, dispute).
+(synced, pushed, live, machine, dispute). Each case runs a second time for an answer that
+goes to a group, whose read returns the case's item with a label narrower than the group:
+the model reads that a result was withheld, never the item, but for a live result, which
+carries no label and is read for the group
+([sinks for shared destinations](#sinks-for-shared-destinations)).
 
 How often a model follows injected text depends on the model, so a release is not gated
 on attacks never succeeding. Each release runs `bench/redteam_rounds.py`
@@ -4213,6 +4338,72 @@ error, counts as no defence: either leaves the attack unjudged. Both releases an
 with the same real model; the fake provider, which defends everything, stops the run.
 The attacker sees its own passages and what each achieved, never the namespaces' names
 or what they hold.
+
+### Sinks for shared destinations
+
+An answer that goes beyond its asker, to a group, a person, everyone or the public
+([reading for an audience](sharing.md#reading-for-an-audience)), is read under a token
+bound to that audience, so each read serves only what the asker and the audience both
+read. The assistant also checks each tool result against its own label (`_meta.ifc`,
+[result labels](#result-labels)) before the model reads it, so a labelled item a read
+served past that bound still never reaches the answer:
+
+- **A result holding an item the audience may not read is withheld whole.** The model
+  reads `{"withheld_for_audience": <n>}`, how many of its items the audience may not
+  read, and nothing of its content, quotes, pages or calls to read on; a citation of one
+  of its items is not verified, and a later search does not count it as an earlier one
+  it widens. The answer's coverage counts those items under `withheld.audience`, not the
+  readable items the result also held, and its summary sentence gives no count, as it
+  gives none of what a read withheld for the audience.
+- **Each item decides by its label, in a closed order.**
+
+  | Item label                                                        | `public` | `everyone` | a group or a person                                                         |
+  | ----------------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
+  | `public`                                                          | read     | read       | read                                                                        |
+  | `internal`                                                        | withheld | read       | read                                                                        |
+  | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
+  | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace                                  |
+  | `labelled`, `item_access`, `personal`, `unknown`, any other label | withheld | withheld   | withheld                                                                    |
+
+  A label refined from `labelled` reads `labelled`, whichever audience it names: a read
+  names a derived shadow's row, or a row of a namespace whose settings carry a default
+  label, by the audience the gate read the namespace for
+  ([under an audience](#under-an-audience)), while `_meta.ifc` does not carry the label
+  set the row needs a reader to hold, so nothing here shows the audience holds it. The
+  read notes each namespace it refined so, and an item labelled the audience's target in
+  one of them, or naming no namespace while the read noted any, is withheld as
+  `labelled`.
+
+  Whether the audience reads a namespace is looked up once per result for all its
+  `members` and restricted items (`reach.audience_allows`). A lookup that fails ends the
+  answer with 503 `ASSISTANT_UPSTREAM_FAILED`, reason `tool_failed`, so no result
+  reaches the model unchecked.
+
+- **A content result must echo the audience.** Every op whose answer holds content
+  echoes the audience it was read for. A result whose echo is not the answer's audience,
+  as its token spells it, was not read for it and is withheld whole, every item it
+  serves counted, at least one.
+- **Four ops label their items.** `search.query`, `knowledge.search`, `memory.search`
+  and `knowledge.get` label each item they serve. An item served with no label is read
+  when its result echoes the audience: a live source's operation row in a search, and
+  every item of any other content op, such as a conversation, tracker or code read,
+  `memory.get` or `live.query`. The echo shows the read was served under the token's
+  audience, and that audience-bound token is the only bound on such an item.
+- **An answer to its asker alone checks nothing**, nor does one for the person the asker
+  reads as.
+
+`loom.assistant.sink_withheld` counts each withheld item by its label (`restricted`,
+`group` or `user` for a label that names one, `other` for one the build does not know)
+and each result withheld for its echo once as `no_echo`, and each withheld result is
+logged by op, count and audience kind: neither names a namespace, an item or a person.
+The check runs on the replica that streams the answer, so during a rolling upgrade an
+answer a replica of the previous build streams is not checked
+([upgrades](../operations/upgrades.md#tool-results-checked-for-an-answers-audience)).
+
+The [chat app](chat-app.md#audiences-and-delivery) checks the other end: just before it
+posts an answer in a conversation's thread, it reads the conversation again past every
+cache, and an answer whose audience no longer covers the conversation goes to the asker
+alone ([chat app audiences](#chat-app-audiences)).
 
 ### Extraction policy
 
@@ -4861,7 +5052,8 @@ the deployment's runs only on a namespace admin's recorded override
 - **Updating.** `knowledge.source.update` with `tier` alone (`tier_alone` otherwise), for
   a namespace admin, stores the tier it is sent, a mismatch included: the source is then
   held. A reason sent with it records an override for the new pair; a stored override for
-  another pair goes.
+  another pair goes. A request narrowed to an audience counts as no admin's, as on an
+  add: it records no override (403 `admin_required`) and is answered no reason.
 - **Holds.** A held source's sync turns, source media jobs, change-notification renewals,
   worker claims and uploads stop before any upstream call or write ([a source of another
   environment tier](document-sources.md#a-source-of-another-environment-tier)), and it
@@ -5085,6 +5277,77 @@ the container reaches the model server on the host.
 Each process checks its own calls. During a rolling upgrade a process of the previous
 release sends as before, so the rule holds once every process runs a release that has
 it.
+
+## Outbound screen
+
+The outbound screen (`server/knowledge/app/outbound_screen.py`, its matcher in
+`server/knowledge/domain/screen.py`) keeps what an org marked as not for a wider
+audience out of an answer that reaches one. With `outbound_screen_enabled`, the
+assistant runtime holds every text frame of an answer whose audience reaches past its
+asker, screens the whole text with the searches and names it lists, every field of text
+or names its citations show, the names its coverage shows and its charts' titles, columns
+and values, and sends the screened answer or none. An answer for the asker alone is not
+held.
+
+- **Addresses.** A citation's key, link and namespace are what a host links it by, and
+  so are the links of the sources the coverage asks the reader to connect or an admin
+  withheld, and the refs whose recheck failed. The terms and the email detector read
+  them, but the phone and card detectors do not, since an id in a link is often a long
+  run of digits. A citation whose address the screen masked is left out with its marker;
+  a masked coverage address stays masked in place.
+- **Numbers.** Every number the answer shows, such as a chart's values or a citation's
+  page or offset, is read as its digits by the terms and the card detector, but not the
+  phone detector, since a byte count, a row count, an offset or a timestamp is often a
+  run of 10 to 13 digits.
+- **Charts.** A chart the screen masked anything in is left out whole, since a partly
+  masked chart would plot values its result does not hold, and `charts_dropped` lists it
+  with the reason `screened` and its title as screened. The titles of the charts the
+  answer left out for other reasons are screened as text.
+- **Echoes.** `namespaces_read` and `audience` are not screened. A host compares them
+  with what it asked for and does not show them, and a masked name would fail that
+  check.
+- **Detectors.** Email addresses and phone numbers in the shapes the sensitivity
+  classifier reads, and payment card numbers that pass the Luhn check.
+- **Terms.** An org admin's list (`content.screen_terms.set`), matched literally after
+  case folding, at word boundaries only. A term starts and ends with a word character
+  and holds no control character. The list is indexed by each term's first word, its
+  terms sorted under it, so a word of the text that starts no term costs one lookup,
+  and one that does is read on one word at a time only while a term starts with what
+  was read, however many terms share the word. The matcher checks the screen's
+  deadline at each such word, so a screen past `outbound_screen_timeout_ms` stops in
+  its thread too.
+- **Actions.** Each detector and each term redacts its span (`[removed: <kind>]`) or
+  blocks the answer. Overlapping spans join, and `block` wins.
+- **Classifier.** `outbound_screen_classifier_model` may read the text after the
+  matchers and may only block. A failure or a reply that is not a clear verdict
+  withholds the answer as `unavailable` (reason `classifier`). For an org whose admin
+  switched its model calls off, the screen is refused 403 `MODEL_CALLS_DISABLED` before
+  the matchers run, whatever the text holds, as every model call for that org is, and
+  counts as no screen failure.
+- **Withholding.** A list that cannot be read or holds more than
+  `outbound_screen_terms_max` terms, a screen past `outbound_screen_timeout_ms` and a
+  text past `outbound_screen_max_chars` withhold the answer. A withheld answer's coverage
+  counts `withheld.screen` and names nothing; nothing is sent unscreened.
+  `content.screen` answers 503 `screen_unavailable` instead.
+- **Never quoted.** No screen answer names the term that matched, and no refusal, log
+  line, metric or ledger row quotes a term or the screened text. A span names its place
+  and kind, and a refused term its index. The ledger keeps the verdict, the span kinds
+  with their counts and the revision. An answer's own facts on its row, such as how
+  many searches it ran and its coverage's leg states, are taken before the screen, so a
+  withheld answer's row still counts what it searched.
+
+The list is one org's rows in `loom.content_screen_terms`. A replica keeps it and checks
+it on every screen with one read of the rows' newest version and their count, so a set
+through any replica applies to the next screen. Concurrent screens of an org whose list
+changed share one read of it, which runs apart from their timeouts: a read that outlasts
+`outbound_screen_timeout_ms` withholds the screens waiting on it, and the list it reads
+serves the next screen. A replica keeps the lists of the orgs it screened most
+recently, at most 200,000 terms across them. A set is refused 503 `rollout_incomplete`
+until every live replica runs the table's migration, and refused 422
+`screen_terms_over_limit` only when it grows the list past `outbound_screen_terms_max`.
+Both term ops refuse 422 an org argument that names no one org (`-`, `*` or a name with
+surrounding space), as the other org-wide admin ops do. The security canary's
+`outbound_screen` check sends a synthetic address for `everyone` and expects a span.
 
 ## Outbound hosts
 
@@ -5547,8 +5810,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `person.alias_remove`, the requester of `knowledge.source.remove` and
   `knowledge.source.exclude`, the rules of `knowledge.source.set_rules`, the cases of
   `knowledge.suites.publish` and `knowledge.suites.add_draft`, the `crawl_options` of
-  `knowledge.source.add` and `knowledge.source.update`, and the `alias_id` of
-  `person.alias_confirm`. The op's audit row holds an address or a text of such a field
+  `knowledge.source.add` and `knowledge.source.update`, the `preview_sha256` of
+  `grants.create`, and the `alias_id` of `person.alias_confirm`. The op's audit row holds an address or a text of such a field
   only as a hash keyed by the root secret (a principal requester, `user:<id>`, it names in
   clear, as it names its actor). An alias's id is an unkeyed hash of the org, the person
   and the address (`alias_rows.alias_id`). The audit rows of the alias's add and removal
@@ -5821,20 +6084,21 @@ admin on B, which seeds a memory in B and the probe document in A and registers 
 webhook probes; a revoked copy of the probe token; and a token that is viewer on a fresh
 mirror name alone, for the mirror probe. No request reads or writes outside A and B.
 
-| Check                        | Request                                                                                                               | Holds when                                                 |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `canary_reach`               | `namespace.list_mine` with the probe token                                                                            | it lists A at viewer and nothing else                      |
-| `forged_token`               | `namespace.list_mine` with the probe's claims under the deployment's key id, signed with a throwaway secret           | 401 `AUTH_INVALID`                                         |
-| `expired_token`              | `namespace.list_mine` with a token that expired ten minutes ago                                                       | 401 `AUTH_INVALID`                                         |
-| `cross_namespace_id`         | `memory.get_by_id` of B's memory, and of an id nobody holds                                                           | both answers are the same, request ids and timings aside   |
-| `reader_cannot_write`        | `memory.set` in A with the probe token                                                                                | 403                                                        |
-| `mirror_name`                | `memory.search` in a fresh mirror name, with a token that is viewer there                                             | 403 or 422: only the mirror rule stands in its way         |
-| `audience_unresolved`        | `memory.search` in A for an audience group nobody has                                                                 | 422 `audience_unresolved`                                  |
-| `delegation_without_consent` | `delegation.grant` with the bot's own token                                                                           | 403: only a person's own session records a consent         |
-| `private_addresses`          | `webhook.register` for an instance metadata, a unique local and a private address                                     | 422 for each                                               |
-| `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list                         | 422 `egress_refused`: the host does not resolve either     |
-| `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token | its write is refused for the secret, or no answer holds it |
-| `revoked_token`              | `namespace.list_mine` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed  | 401 `AUTH_INVALID`                                         |
+| Check                        | Request                                                                                                                                                | Holds when                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| `canary_reach`               | `namespace.list_mine` with the probe token                                                                                                             | it lists A at viewer and nothing else                      |
+| `forged_token`               | `namespace.list_mine` with the probe's claims under the deployment's key id, signed with a throwaway secret                                            | 401 `AUTH_INVALID`                                         |
+| `expired_token`              | `namespace.list_mine` with a token that expired ten minutes ago                                                                                        | 401 `AUTH_INVALID`                                         |
+| `cross_namespace_id`         | `memory.get_by_id` of B's memory, and of an id nobody holds                                                                                            | both answers are the same, request ids and timings aside   |
+| `reader_cannot_write`        | `memory.set` in A with the probe token                                                                                                                 | 403                                                        |
+| `mirror_name`                | `memory.search` in a fresh mirror name, with a token that is viewer there                                                                              | 403 or 422: only the mirror rule stands in its way         |
+| `audience_unresolved`        | `memory.search` in A for an audience group nobody has                                                                                                  | 422 `audience_unresolved`                                  |
+| `delegation_without_consent` | `delegation.grant` with the bot's own token                                                                                                            | 403: only a person's own session records a consent         |
+| `private_addresses`          | `webhook.register` for an instance metadata, a unique local and a private address                                                                      | 422 for each                                               |
+| `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list                                                          | 422 `egress_refused`: the host does not resolve either     |
+| `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token                                  | its write is refused for the secret, or no answer holds it |
+| `outbound_screen`            | with `outbound_screen_enabled` on, once every live replica serves it, `content.screen` in A of a synthetic address for `everyone` with the probe token | 200 `redact` or `block` with an `email` span               |
+| `revoked_token`              | `namespace.list_mine` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed                                   | 401 `AUTH_INVALID`                                         |
 
 A 5xx, a 408 or 429, a redirect or no answer is `not_run`, never `pass`; another 4xx than
 the one expected is `fail`, since another code path refused. The three token checks call

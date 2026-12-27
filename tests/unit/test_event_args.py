@@ -4,6 +4,7 @@ never raises."""
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -915,6 +916,20 @@ def test_only_the_hits_a_reply_serves_reach_the_ledger() -> None:
     assert "out_marked_sections" not in request_work_columns(bag)
 
 
+def test_a_vector_leg_that_read_a_scan_for_a_cold_graph_reaches_the_ledger() -> None:
+    """Each reason once, comma-joined; a request with none names nothing, and a note
+    outside a request is dropped."""
+    bag = rw.begin()
+    assert "out_vector_fallback" not in request_work_columns(bag)
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("")
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold"
+    for reason in ("a", "b", "c", "d"):
+        rw.note_vector_fallback(reason)
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold,a,b,c"
+
+
 def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
     from server.core import idempotency
 
@@ -1040,3 +1055,21 @@ def test_a_facet_search_names_its_counted_fields_and_never_the_values() -> None:
     }
     out = project_result(answer, op_name="knowledge.search")
     assert not any("facet" in key for key in out) and "billing" not in json.dumps(out)
+
+
+def test_an_answer_trail_reaches_the_row_bounded_where_it_is_noted() -> None:
+    bag = rw.RequestWork()
+    with rw.bind(bag):
+        rw.note_answer_trail({"out_support": "supported", "out_words": "12"})
+        assert request_work_columns(bag) == {"out_support": "supported", "out_words": "12"}
+        # A later note replaces the earlier one: the final check's trail is the row's.
+        rw.note_answer_trail({"out_support": "unsupported"})
+        assert request_work_columns(bag) == {"out_support": "unsupported"}
+        noted = {f"out_k{i:02d}": "v" * 40 for i in range(20)}
+        rw.note_answer_trail({"question": "free text", **noted})
+    out = request_work_columns(bag)
+    assert list(out) == [f"out_k{i:02d}" for i in range(8)]
+    assert set(out.values()) == {"v" * 32}
+    # Outside a request there is no bag to note on, and a bag with no trail adds no column.
+    contextvars.Context().run(rw.note_answer_trail, {"out_support": "supported"})
+    assert request_work_columns(rw.RequestWork()) == {}

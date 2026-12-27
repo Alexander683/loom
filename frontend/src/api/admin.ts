@@ -350,6 +350,11 @@ export interface NamespaceInfo {
   preferred_namespaces?: string[] | null;
   /** The factor a down-ranked search multiplies its archived hits by; null for the server's. */
   archived_down_rank_factor?: number | null;
+  /** The namespaces an answer here reads when its request names none: whole to an admin,
+   *  else only those the caller reaches; absent from a server a release behind. */
+  assistant_default_namespaces?: string[] | null;
+  /** The most namespaces one answer reads, this one included (the server's setting). */
+  assistant_max_namespaces?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
   /** "deny" when facet counts and group-by on person facets are refused here; absent from a
@@ -358,10 +363,18 @@ export interface NamespaceInfo {
   /** Whether people's writes here are labelled from what their runs read; null when the
    *  label settings could not be read, absent from a server that does not serve it. */
   label_person_writes?: boolean | null;
+  /** The categories its mined decisions take; [] while it holds none, so the defaults
+   *  apply. Absent from a server a release behind. */
+  decision_categories?: string[] | null;
   /** Its label settings; null while each holds its default, or when they could not be read,
    *  which `degraded` names (`namespace.get: label_settings_unread`); absent from a server a
    *  release behind. */
   label_settings?: LabelSettings | null;
+  /** A collection's limits on the per-item content agents, bots, tokens and the CLI are
+   *  served from it, "" for the deployment's default; absent from a server that does not
+   *  serve them. */
+  recall_per_item?: PerItemLimit | null;
+  bulk_per_item?: PerItemLimit | null;
   created_at: string;
   updated_at: string;
   /** What the answer could not read; absent from a complete answer. */
@@ -436,6 +449,10 @@ export interface AttributionPreview {
 /** Whether reads may count or group by a namespace's person facets. */
 export type PersonGrouping = "allow" | "deny";
 
+/** A collection's limit on the per-item content a clamped read serves: any caller, people's
+ *  own calls only, or none; "" leaves it to the deployment's default. */
+export type PerItemLimit = "" | "any" | "people" | "off";
+
 /** The settings a namespace (`namespace.register`) and a collection
  *  (`collection.settings_set`) both take, each sent only when set, and the dry run and
  *  confirmation of a change the server previews. */
@@ -444,9 +461,13 @@ export interface SharedSettingsFields {
   archived_on?: string | null;
   /** The whole list; [] clears it. */
   preferred_namespaces?: string[];
+  /** The whole list; [] clears it. */
+  assistant_default_namespaces?: string[];
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
   facet_person_grouping?: PersonGrouping;
+  /** The whole list; [] clears it, so the defaults apply. */
+  decision_categories?: string[];
   /** The whole list; [] clears it. An org admin's, previewed. */
   default_label?: string[];
   /** The whole list; [] clears it. An org admin's, previewed. */
@@ -462,9 +483,11 @@ export interface SharedSettingsFields {
 const SHARED_SETTINGS = Object.keys({
   archived_on: 1,
   preferred_namespaces: 1,
+  assistant_default_namespaces: 1,
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
+  decision_categories: 1,
   default_label: 1,
   working_for: 1,
   declassify_role: 1,
@@ -1037,6 +1060,8 @@ export interface ErasureListRow extends ErasureHoldFields {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   /** Its derived rows by kind (`document`, `memory`, `shadow`), as `ErasureStatus` answers
    *  them; absent from a server a release behind. */
   derived_erased?: Record<string, number> | null;
@@ -1207,6 +1232,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   titles_rewritten?: number | null;
   titles_kept?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   decisions_outside_scope?: number | null;
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
@@ -2117,6 +2144,7 @@ export interface AuditReadsInput {
   source_id?: string;
   item?: { kind: string; key: string };
   request_id?: string;
+  run?: string;
   since?: string;
   until?: string;
   limit?: number;
@@ -2130,6 +2158,9 @@ export interface AuditReadsOutput {
   until: string;
   /** The call that reads the next, older page; absent on the last page. */
   next?: { op: string; arguments: AuditReadsInput } | null;
+  /** The input fields the server did not read: a server a release behind names `run` and
+   *  answers the receipts of every run. */
+  ignored_args?: string[] | null;
 }
 
 /** POST /v1/audit.reads: one page of read receipts, newest first. A later page is read by

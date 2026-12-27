@@ -45,8 +45,10 @@ from server.core.vectors.index.methods import MethodState
 from server.knowledge.app import copy_freshness, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
+from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
+from tests.unit._warm_graphs import every_graph_warm
 
 ORG, MODEL, WIDTH = "acme", "m", 8
 ROWS = 1000
@@ -110,6 +112,7 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     w = _World()
+    every_graph_warm(monkeypatch)
 
     async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str]:
         w.state_reads += 1
@@ -220,13 +223,14 @@ async def test_an_unreadable_state_is_read_once_for_every_namespace(
 async def test_a_scan_that_sends_no_codes_is_named_exact(
     world: _World, monkeypatch: pytest.MonkeyPatch, off: str
 ) -> None:
-    """With the codes switched off for the deployment, or patch parts on `loom.chunks`,
-    a `codes_first` namespace and a graph sent to its scan read full precision: each is
-    named `exact`, the path `search._scan` then takes. A graph read is unchanged."""
+    """With the codes switched off for the deployment, or patch parts on the copy a scan
+    ranks (`loom.chunk_ivf`), a `codes_first` namespace and a graph sent to its scan read
+    full precision: each is named `exact`, the path `search._scan` then takes. A graph
+    read is unchanged."""
     if off == "switch":
         monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
     else:
-        patch_parts.set_reading(2, "loom.chunks")
+        patch_parts.set_reading(2, copy_repo.COPY_TABLE)
     world.on("c", _method("codes_first"))
     world.on("b", _method("hnsw", SCAN, "building"))
     world.on("h", _method("hnsw"))

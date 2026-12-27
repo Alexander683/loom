@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from server.core import label_scope
 from server.core.ch import set_query_tag
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
 from server.memory.store import summary_sources
 from server.settings import settings
@@ -31,12 +31,12 @@ async def verified_summary_page(
     params: dict[str, Any],
     limit: int,
     order: Order = "oldest",
+    label: LabelScope | None,
 ) -> list[dict[str, Any]]:
     """Return up to limit+1 proven rows, each naming the class its text is served with
-    (`summary_sources.current_summary_sources`), a digest one of whose sources the
-    request's label scope hides left out; refuse an incomplete bounded scan."""
+    (`summary_sources.current_summary_sources`), with a request's `label` scope only those
+    whose every source it admits; refuse an incomplete bounded scan."""
     key, ordering, comparison = _ordering(order)
-    label = await label_scope.scope(org, [namespace])
     after: Any = None
     found: list[dict[str, Any]] = []
     for page in range(settings.memory_digest_listing_max_pages):

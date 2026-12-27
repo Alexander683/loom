@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -31,17 +32,25 @@ class Method:
 _CONVERSATIONS_READ: Final = frozenset({"channels:read", "groups:read", "im:read", "mpim:read"})
 _USERS_READ: Final = frozenset({"users:read", "users:read.email"})
 _HISTORY: Final = frozenset({"channels:history", "groups:history", "im:history"})
+_FILES: Final = frozenset({"files:write"})
 
+# The signals' calls, the marks, the session status and the progress message's update
+# and delete, never wait: the core decides how long a signal may wait, and a clear left
+# undone is retried later. The progress message's post is one too (`WebApi.call_now`).
 METHODS: Final[Mapping[str, Method]] = MappingProxyType(
     {
-        # The session status of an answer's thread.
-        "agents.sessions.setStatus": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
+        "agents.sessions.setStatus": Method(
+            "bot", frozenset({"chat:write"}), "POST_JSON", waits=False
+        ),
         "apps.connections.open": Method("app", frozenset()),
+        # The suggested prompts of a new conversation in the agent view.
+        "assistant.threads.setSuggestedPrompts": Method(
+            "bot", frozenset({"assistant:write"}), "POST_JSON"
+        ),
         "auth.test": Method("bot", frozenset()),
-        "chat.delete": Method("bot", frozenset({"chat:write"})),
+        "chat.delete": Method("bot", frozenset({"chat:write"}), waits=False),
         "chat.postEphemeral": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         "chat.postMessage": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
-        # Only a progress update, which is dropped when the platform is busy.
         "chat.update": Method("bot", frozenset({"chat:write"}), "POST_JSON", waits=False),
         # The newest messages at the top of a direct conversation, and how many were
         # posted at the top of any conversation since a question.
@@ -49,10 +58,19 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
         "conversations.info": Method("bot", _CONVERSATIONS_READ, "GET"),
         "conversations.members": Method("bot", _CONVERSATIONS_READ, "GET"),
         "conversations.replies": Method("bot", _HISTORY, "GET"),
-        "reactions.add": Method("bot", frozenset({"reactions:write"})),
-        "reactions.remove": Method("bot", frozenset({"reactions:write"})),
+        # A chart's upload, shared with no conversation, and the delete of an answer's.
+        "files.completeUploadExternal": Method("bot", _FILES, "POST_JSON"),
+        "files.delete": Method("bot", _FILES),
+        "files.getUploadURLExternal": Method("bot", _FILES),
+        "reactions.add": Method("bot", frozenset({"reactions:write"}), waits=False),
+        "reactions.remove": Method("bot", frozenset({"reactions:write"}), waits=False),
+        # A person and, for a delete, whether they administer the workspace.
         "users.info": Method("bot", _USERS_READ, "GET"),
         "users.list": Method("bot", _USERS_READ, "GET"),
+        # A person's Home tab.
+        "views.publish": Method("bot", frozenset(), "POST_JSON"),
+        # The feedback dialog a click opens: the app's interactivity, no scope.
+        "views.open": Method("bot", frozenset(), "POST_JSON"),
     }
 )
 
@@ -86,6 +104,24 @@ class WebApi:
         programming error (`KeyError`); every failure of the call is `PlatformError`."""
         return (await self._answer(method, args))[0]
 
+    async def call_now(self, method: str, **args: Any) -> dict[str, Any]:
+        """`call`, raising `PlatformRateLimited` at once on a rate limit whatever the
+        method: a signal's call of a method whose other calls wait."""
+        return (await self._answer(method, args, waits=False))[0]
+
+    async def send_file(self, upload_url: str, data: bytes) -> None:
+        """The bytes of a file to the upload URL `files.getUploadURLExternal` returned,
+        which takes no token; every failure is `PlatformError`, an upload URL that is not
+        https included, so a chart never leaves over plain text."""
+        if urlsplit(upload_url).scheme != "https":
+            raise PlatformError("invalid_response")
+        try:
+            resp = await self._client.post(upload_url, content=data)
+        except httpx.HTTPError:
+            raise PlatformError("unreachable") from None
+        if resp.status_code != 200:
+            raise PlatformError(f"http_{resp.status_code}", status=resp.status_code)
+
     async def granted_scopes(self) -> frozenset[str]:
         """The bot token's scopes, as `auth.test` names them in its `x-oauth-scopes`
         header; `invalid_response` when the header is absent."""
@@ -96,7 +132,7 @@ class WebApi:
         return frozenset(s.strip() for s in listed.split(",") if s.strip())
 
     async def _answer(
-        self, method: str, args: Mapping[str, Any]
+        self, method: str, args: Mapping[str, Any], *, waits: bool = True
     ) -> tuple[dict[str, Any], httpx.Headers]:
         spec = METHODS[method]
         headers = {"Authorization": f"Bearer {self._tokens[spec.token]}"}
@@ -108,7 +144,7 @@ class WebApi:
             if resp.status_code != 429:
                 break
             wait = _seconds(resp.headers.get("Retry-After"))
-            if not spec.waits:
+            if not (spec.waits and waits):
                 raise base.PlatformRateLimited(wait)
             if retry == self.RATE_RETRIES:
                 raise PlatformError("ratelimited", status=429)

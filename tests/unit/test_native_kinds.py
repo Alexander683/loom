@@ -38,6 +38,7 @@ STORED_SAMPLES: dict[str, Any] = {
     "board_rules": ["Roadmap*"],
     "private_teams": {"access": "namespace"},
     "private_teams_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+    "issue_event_fields": ["status", "assignee"],
     "terms_attestation": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
 }
 

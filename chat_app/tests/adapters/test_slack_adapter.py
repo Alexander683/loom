@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -18,6 +18,7 @@ from loom_chat_app.adapters.base import (
     MessageRef,
     PlatformRateLimited,
     Posted,
+    Prompt,
     Target,
     ThreadRef,
 )
@@ -745,17 +746,33 @@ def test_a_progress_message_with_no_stop_value_has_no_button() -> None:
     assert payload.text == "Searching…"
 
 
-async def test_a_rate_limited_update_is_never_waited_out(monkeypatch: pytest.MonkeyPatch) -> None:
+# Each signal's call, by the platform method it makes.
+SIGNALS: dict[str, Callable[[SlackAdapter], Awaitable[object]]] = {
+    "chat.postMessage": lambda a: a.post(
+        Target("C1", "171.1"), progress("Reading…"), metadata={**METADATA, "part": "progress"}
+    ),
+    "chat.update": lambda a: a.update(Posted("C1", "171.2"), progress("Reading…")),
+    "chat.delete": lambda a: a.delete(Posted("C1", "171.2")),
+    "reactions.add": lambda a: a.mark(MessageRef("C1", "171.1"), "eyes"),
+    "reactions.remove": lambda a: a.unmark(MessageRef("C1", "171.1"), "eyes"),
+    "agents.sessions.setStatus": lambda a: a.set_status(ThreadRef("C1", "171.1"), "idle"),
+}
+
+
+@pytest.mark.parametrize("method", SIGNALS)
+async def test_a_rate_limited_signal_is_never_waited_out(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
     async def sleep(seconds: float) -> None:
-        raise AssertionError("an update waits for nothing")
+        raise AssertionError("a signal's call waits for nothing")
 
     monkeypatch.setattr(calls.asyncio, "sleep", sleep)
     limited = httpx.Response(429, headers={"Retry-After": "7"})
-    api = Api(**{"chat.update": [limited]})
+    api = Api(**{method: [limited]})
     with pytest.raises(PlatformRateLimited) as caught:
-        await adapter(api).update(Posted("C1", "171.2"), progress("Reading…"))
+        await SIGNALS[method](adapter(api))
     assert (caught.value.retry_after_s, caught.value.retryable) == (7.0, True)
-    assert len(api.requests) == 1
+    assert caught.value.code == "ratelimited" and len(api.requests) == 1
 
 
 async def test_the_session_status_names_its_title_and_asker_only_when_set() -> None:
@@ -873,3 +890,66 @@ async def test_the_connection_yields_the_app_s_button_clicks(
     seen = [event async for event in connection._connection()]
     assert [(e.kind, e.action, e.delivery_tag) for e in seen] == [("action", "stop", "env-1")]
     assert socket.sent == [{"envelope_id": "env-2"}]
+
+
+@pytest.mark.parametrize(("tab", "kind"), [("home", "home_opened"), ("messages", None)])
+def test_opening_the_home_tab_maps_to_a_home_open_and_another_tab_to_nothing(
+    tab: str, kind: str | None
+) -> None:
+    opened = {"type": "app_home_opened", "user": "U1", "channel": "D1", "tab": tab}
+    event = events.to_event({"team_id": "T1", "event": opened}, "env-1")
+    if kind is None:
+        assert event is None
+        return
+    assert event is not None
+    assert (event.kind, event.workspace, event.requester, event.conversation) == (
+        kind,
+        "T1",
+        "U1",
+        "",
+    )
+    assert event.delivery_tag == "env-1"
+
+
+def test_a_new_conversation_in_the_agent_view_maps_to_its_thread_and_who_started_it() -> None:
+    started = {
+        "type": "assistant_thread_started",
+        "assistant_thread": {"user_id": "U1", "channel_id": "D1", "thread_ts": "171.1"},
+    }
+    event = events.to_event({"team_id": "T1", "event": started}, "env-1")
+    assert event is not None
+    assert (event.kind, event.conversation, event.thread_key, event.requester) == (
+        "conversation_started",
+        "D1",
+        "171.1",
+        "U1",
+    )
+    nameless = {"type": "assistant_thread_started", "assistant_thread": {"user_id": "U1"}}
+    assert events.to_event({"team_id": "T1", "event": nameless}, "env-2") is None
+
+
+async def test_a_home_view_is_published_for_its_person_with_no_text_fallback() -> None:
+    api = Api(**{"views.publish": [ok()]})
+    platform = adapter(api)
+    vars = {"welcome": "Ask *me*.", "note": "Answers are unavailable right now."}
+    await platform.publish_home("U1", inventory.render(platform, "home_limited", vars))
+    [body] = api.sent("views.publish")
+    assert body["user_id"] == "U1"
+    assert body["view"]["type"] == "home"
+    assert set(body["view"]) == {"type", "blocks"}
+    assert "Answers are unavailable right now." in json.dumps(body["view"]["blocks"])
+    with pytest.raises(ValueError, match="rendered for home"):
+        await platform.publish_home("U1", inventory.render(platform, "welcome", vars))
+
+
+async def test_the_suggested_prompts_go_to_the_new_conversation_s_thread() -> None:
+    api = Api(**{"assistant.threads.setSuggestedPrompts": [ok()]})
+    prompts = [Prompt(title=f"Prompt {n}", message=f"Question {n}?") for n in range(4)]
+    await adapter(api).set_prompts(ThreadRef("D1", "171.1"), prompts)
+    assert api.sent("assistant.threads.setSuggestedPrompts") == [
+        {
+            "channel_id": "D1",
+            "thread_ts": "171.1",
+            "prompts": [{"title": f"Prompt {n}", "message": f"Question {n}?"} for n in range(4)],
+        }
+    ]
