@@ -697,10 +697,10 @@ def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None
     sends its set again on every mining, or when one left unchanged or with its outcome
     known that no set holding this document's link was sent for does not; or when one it
     flags, one whose comparison with the link scopes was deferred, or one of this
-    document's decisions left standing by a run that has link scopes and could not read
-    which are linked, restated or given a version included, sends a set that would clear
-    its mark. A run with no link scopes protects no mark: it still sends the set of each
-    decision whose lineage it changed."""
+    document's decisions left standing by a run that could not read which are linked
+    while it has link scopes or could not read them, restated or given a version
+    included, sends a set that would clear its mark. A run with no link scopes protects
+    no mark: it still sends the set of each decision whose lineage it changed."""
     report = _report(
         *((f"k-{a}", a) for a in ("written", "revised", "restated", "version", "history")),
         ("k-proposal", "proposal"),

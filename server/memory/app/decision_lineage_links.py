@@ -266,14 +266,16 @@ async def assert_set(
     add: Iterable[ScopeLink] = (),
     drop: Collection[str] = (),
     erase: bool = False,
+    wait_s: float = LEASE_WAIT_S,
 ) -> bool:
     """Send the whole lineage link set of the extractor's decision `memory_key` of
     `namespace` (`link_set`, with the scope links `add` and without those to `drop`),
     under the decision's review lease, which the caller does not hold; with `erase`, every
     row of a lineage link the set leaves out is deleted. Whether it was sent: not before
-    the gates open (`ready`), nor while another holds the lease past `LEASE_WAIT_S`.
-    Raises what the reads and the write raise."""
-    return await _assert(org, namespace, memory_key, add=add, drop=drop, erase=erase) is not None
+    the gates open (`ready`), nor while another holds the lease past `wait_s`. Raises what
+    the reads and the write raise."""
+    sent = await _assert(org, namespace, memory_key, add=add, drop=drop, erase=erase, wait_s=wait_s)
+    return sent is not None
 
 
 async def after_rewrite(
@@ -289,7 +291,7 @@ async def after_rewrite(
     if writer != EXTRACTOR_WRITER:
         return
     try:
-        await _assert(org, namespace, memory_key, wait_s=0)
+        await assert_set(org, namespace, memory_key, wait_s=0)
     except Exception as e:  # noqa: BLE001 — the version is written; its links can wait
         log.warning(
             "decision %s/%s: lineage links left to its next event: %s", namespace, memory_key, e

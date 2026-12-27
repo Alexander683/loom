@@ -979,10 +979,11 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
     (`decision_lineage_links.unlinked`), and, for a run that places its candidates, its
     link scopes (`placing.link_scopes`; None when unread). Decisions that cannot be read
     leave `state.unlinked` unread, and none is compared with the link scopes again. A run
-    that has link scopes then sends the set of none of this document's decisions it leaves
-    standing (`_sends`), as that would clear the mark of one still to compare, and is
-    refused, so a mining of the same revision compares them; a run with none has nothing
-    to compare and still sends the set of each decision whose lineage it changed."""
+    that has link scopes, or could not read them, then sends the set of none of this
+    document's decisions it leaves standing (`_marks_held`, `_sends`), as that would clear
+    the mark of one still to compare, and is refused, so a mining of the same revision
+    compares them; a run with none has nothing to compare and still sends the set of each
+    decision whose lineage it changed."""
     from server.memory.app import decision_lineage_links
 
     if not await decision_lineage_links.ready():
@@ -1003,7 +1004,7 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
 
     state.unlinked, scopes = await asyncio.gather(unlinked(), link_scopes())
     state.link_scopes = None if scopes is None else tuple(scopes)
-    if state.unlinked is None and state.link_scopes != ():
+    if _marks_held(state):
         report.refused.append(f"lineage links: failed: {_UNLINKED_UNREAD}")
 
 
@@ -1019,6 +1020,13 @@ _AS_WRITTEN: Final = frozenset({"written", "revised", "version"})
 _STANDING: Final = _AS_STORED | _AS_WRITTEN
 _SCOPES_UNREAD: Final = "its link scopes could not be read"
 _UNLINKED_UNREAD: Final = "the decisions with no link from this document could not be read"
+
+
+def _marks_held(state: _Kept) -> bool:
+    """Whether the run keeps the marks of this document's decisions it leaves standing:
+    it could not read which are linked, and it has link scopes or could not read them,
+    so a mining of the same revision compares them (`_link_state`, `_sends`)."""
+    return state.unlinked is None and state.link_scopes != ()
 
 
 def _unlinked(state: _Kept, memory_key: str) -> bool:
@@ -1048,10 +1056,9 @@ def _sends(state: _Kept, r: RecordReport) -> bool:
     """Whether the run sends the set of the decision of `r`: its lineage changed
     (`_LINKED_ACTIONS`), or it stands as stored with no set holding this document's link
     sent yet (`_unlinked`). Never one of this document's decisions the run leaves
-    standing while it could not read which are linked and has link scopes: its set would
-    clear the mark a later mining compares it by."""
-    unread = state.unlinked is None and state.link_scopes != ()
-    if unread and r.action in _STANDING and r.memory_key in state.edges:
+    standing while it keeps their marks (`_marks_held`): its set would clear the mark a
+    later mining compares it by."""
+    if _marks_held(state) and r.action in _STANDING and r.memory_key in state.edges:
         return False
     return r.action in _LINKED_ACTIONS or (
         r.action in _AS_STORED and _unlinked(state, r.memory_key)

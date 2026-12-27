@@ -1699,11 +1699,11 @@ the decision's next lineage event, which sends the whole set again.
   (`decision_lineage_links.unlinked`: one keyed read of the decisions' held versions and
   one links read per source, before the run's writes): a decision mined before its links
   were kept, once its document is mined again, or one whose scope link was not sent. A
-  run that has link scopes and cannot read which decisions those are sends the set of
-  none of the document's decisions it leaves standing, as that would clear the mark of
-  one still to compare, and is refused, so a mining of the same revision reads them
-  again. A run with no link scopes has nothing to compare and still sends the set of
-  each decision whose lineage it changed. The sets go eight at a time.
+  run that cannot read which decisions those are, and has link scopes or could not read
+  them, sends the set of none of the document's decisions it leaves standing, as that
+  would clear the mark of one still to compare, and is refused, so a mining of the same
+  revision reads them again. A run with no link scopes has nothing to compare and still
+  sends the set of each decision whose lineage it changed. The sets go eight at a time.
 - **The cascade** sends the set after it retires, keeps, revives, releases or drops a
   decision, or applies a plan over its versions
   ([a removal, version by version](#a-removal-version-by-version)). When a privacy

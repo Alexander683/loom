@@ -183,6 +183,7 @@ __all__ = [
     "edge_rows_sql",
     "filter_of",
     "filter_sql",
+    "not_proposal_sql",
     "origin_sql",
     "passes",
     "people_origin_sql",

@@ -64,26 +64,27 @@ def _edge(
     )
 
 
-def _proposal(n: int, proposal_id: str, uri: str) -> str:
+def _proposal(n: int, proposal_id: str, uri: str, days: int) -> str:
     return (
         "INSERT INTO loom.decision_proposals (org, namespace, agent, memory_key, proposal_id,"
         " said_at, doc_namespace, source_uri, state) VALUES"
         f" ('{ORG}', '{NS}', 'loom-decisions', 'decision:{n}', '{proposal_id}',"
-        f" now64(3) - INTERVAL 1 DAY, '{NS}', '{uri}', 'pending')"
+        f" now64(3) - INTERVAL {days} DAY, '{NS}', '{uri}', 'pending')"
     )
 
 
 # Decision 1: a flagged meeting the caller spoke in states it, and a later chat holds a
-# pending proposal to change it. Decision 2: only the proposal's chat edge is live.
+# pending proposal to change it. Decision 2: only the proposal's chat edge is live, and
+# its proposal is the newer one, so both kinds page decision 2 first.
 SETUP = [
     *TABLES,
     _head(1),
     _edge(1, "zoom://m1", "meeting", 3, "rec-1", flags=FLAGGED, speaker_keys=("k-ana",)),
-    _edge(1, "slack://c1", "chat", 1, "p-1"),
-    _proposal(1, "p-1", "slack://c1"),
+    _edge(1, "slack://c1", "chat", 2, "p-1"),
+    _proposal(1, "p-1", "slack://c1", 2),
     _head(2),
-    _edge(2, "slack://c2", "chat", 2, "p-2"),
-    _proposal(2, "p-2", "slack://c2"),
+    _edge(2, "slack://c2", "chat", 1, "p-2"),
+    _proposal(2, "p-2", "slack://c2", 1),
 ]
 
 
