@@ -143,7 +143,8 @@ async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> t
     """`loom reconcile`, after the erasures ran again, over each key a head or a projection
     row was written for at or after `after`: a head the projection holds no active row of
     is sent again, one it holds at the head's version with other label columns than its
-    writer's row carries is sent again at that version with that label, and an active
+    writer's row carries, or than the head stores as published, is sent again at that
+    version with its writer's row's label, which the head then stores, and an active
     record no head holds is closed (`records_copy.republish` checks each again under the
     keys' record locks). Nothing is deleted. Under `apply` the copy steps run first when a
     restore undid them; a dry run of such a restore counts nothing. Returns the heads sent
@@ -220,15 +221,17 @@ def relabelled(
     heads: dict[tuple[str, ...], pg_records.Prior], active: list[dict[str, Any]]
 ) -> list[pg_records.Prior]:
     """The heads the projection holds an active row of at their version whose label
-    columns differ from their writer's row's (`Prior.label`): a version published before
-    the build that labels record versions, or before that row took or lost a removal."""
+    columns differ from their writer's row's (`Prior.label`), a version published before
+    the build that labels record versions or before that row took or lost a removal, or
+    from those its close would carry (`Prior.published`), which a restore of one store or
+    an older build's repair leaves apart."""
     shown = {str(r["record_id"]): r for r in active}
     return [
         head
         for head in heads.values()
         if (row := shown.get(head.record["record_id"])) is not None
         and int(row["version"]) == head.record["version"]
-        and label_scope.carried(row) != label_scope.carried(head.label or {})
+        and _label_drifted(row, head)
     ]
 
 
@@ -371,3 +374,10 @@ async def relabel_after_restore(after: datetime, *, apply: bool) -> bool:
     if apply:
         await mode_steps.forget(RELABEL_STEP)
     return True
+
+
+def _label_drifted(row: dict[str, Any], head: pg_records.Prior) -> bool:
+    """Whether the projection's active row of `head` carries other label columns than its
+    writer's row (`Prior.label`) or than its close would (`Prior.published`)."""
+    shown = label_scope.carried(row)
+    return any(shown != label_scope.carried(held or {}) for held in (head.label, head.published))
