@@ -24118,7 +24118,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      where it equals `value`. `tests/unit/test_capture_inbox.py` checks the gate, the step,
      the defaults and the encoding; the mixed-version gate does not check this rule.
 
-976. **Under the Postgres authority a record head stores the label its version was
+977. **Under the Postgres authority a record head stores the label its version was
      published with, and its close publishes that label** (Postgres migration
      `188_record_published_label.sql`: the nullable `jsonb` column `published_label` of
      `loom.records`, no default; [labels](labels.md#every-rewrite-carries-them)). N's
