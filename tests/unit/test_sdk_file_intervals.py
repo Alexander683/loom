@@ -100,3 +100,12 @@ def test_identifier_role_variant_and_bounds_must_agree(old, new):
 def test_duplicate_declarations_abstain():
     _check(rival=_SOURCE, reads=0)
     _check(text=_SOURCE + "\nlist_editions=other\n")
+
+
+@pytest.mark.parametrize("code", ["DB2", "DB_X", "DB_"])
+def test_an_architecture_code_keeps_its_digits_and_separators(code):
+    question = _QUERY.replace("Copper", "32-bit " + code)
+    target = code.lower() + "32"
+    abbreviated = "".join(c for c in code if c.isupper()).lower() + "32"
+    _check(question=question, text=_SOURCE.replace("tin", target).replace("copper", abbreviated))
+    _check((_PATH,), question=question, text=_SOURCE.replace("copper", target))

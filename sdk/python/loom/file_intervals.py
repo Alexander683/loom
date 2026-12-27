@@ -50,7 +50,7 @@ def interval_request(catalog: FileCatalog, query: str) -> bytes | None:
         return None
     if width:
         initials = "".join(x for x in variant if x.isupper())
-        variant = (initials if len(initials) > 1 else variant) + width
+        variant = (initials if variant.isalpha() and len(initials) > 1 else variant) + width
     return _key(name, variant.lower(), low, high)
 
 
