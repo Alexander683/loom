@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 _NAME = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+\b")
 _WRITE = re.compile(r"\b(?:(?:emit|send|add|set|write)s?|emitted|sent|added|written)\b", re.I)
 _COLLECT = re.compile(r"\b(?:collect|gather|combine|merge|aggregate|join)s?\b", re.I)
-_METHOD = re.compile(r"\b(?:" + "|".join(HTTPMethod) + r")\b")
+_METHOD = re.compile(r"\b(?:" + "|".join(HTTPMethod) + r")\b", re.I)
 _CONDITION = re.compile(r"\b(?:if|when|once|after)\b([^.,?]*)", re.I)
 _ENABLED = re.compile(
     r"(?:(?:we |you |I )?(?:add|register|enable) @|@ (?:is |gets )?(?:added|registered|enabled))",
@@ -55,7 +55,8 @@ def response_header(query: str, catalog: FileCatalog) -> bool:
 
 class _Request(NamedTuple):
     name: str
-    method: str
+    request_method: str
+    enabled_method: str
     item: str
     group: str
 
@@ -67,7 +68,7 @@ def _request(query: str) -> _Request | None:
     if (
         len(names) != 1
         or not ask
-        or not _WRITE.search(ask.action)
+        or not (write := _WRITE.search(ask.action))
         or not re.search(r"\b(?:header|field)\b", ask.action, re.I)
         or _ordered_anchors(prose)
         or _separate_request(prose)
@@ -76,19 +77,27 @@ def _request(query: str) -> _Request | None:
         or not re.fullmatch(r"[a-zA-Z .,?]+", prose)
     ):
         return None
-    # A method describing an observed response need not be the condition.
     conditions = _CONDITION.findall(prose)
-    methods = _METHOD.findall(conditions[0] if conditions else prose)
-    if len(conditions) > 1 or len(methods) > 1:
-        return None
+    target = re.search(r"\b(?:for|on) ", ask.action[write.end() :], re.I)
+    request_method = enabled_method = ""
     if conditions:
-        if not _ENABLED.fullmatch(_METHOD.sub("@", conditions[0].strip())):
+        # Only the observed response in the report may name a different method.
+        report = re.sub(_METHOD.pattern + r" responses?\b", "", ask.report, count=1, flags=re.I)
+        methods = _METHOD.findall(report + " " + ask.action)
+        if (
+            target
+            or len(conditions) != 1
+            or len(methods) != 1
+            or not _ENABLED.fullmatch(_METHOD.sub("@", conditions[0].strip()))
+        ):
             return None
-    elif methods:
-        if not re.search(
+        enabled_method = methods[0].upper()
+    elif (methods := _METHOD.findall(prose)) or target:
+        if len(methods) != 1 or not re.search(
             r"\b(?:for|on) @(?: (?:requests?|responses?))?$", _METHOD.sub("@", ask.action), re.I
         ):
             return None
+        request_method = methods[0].upper()
     elif re.search(r"\bwhether\b", prose, re.I):
         return None
     item = group = ""
@@ -103,7 +112,7 @@ def _request(query: str) -> _Request | None:
         item, group = map(_root, source.groups())
     if len(re.findall(r"\band\b", ask.action, re.I)) > (1 if item else 0):
         return None
-    return _Request(names.pop(), methods[0] if methods else "", item, group)
+    return _Request(names.pop(), request_method, enabled_method, item, group)
 
 
 def can_emit(query: str) -> bool:
@@ -112,7 +121,8 @@ def can_emit(query: str) -> bool:
 
 class HeaderSite(NamedTuple):
     path: str
-    method: bytes
+    request_method: bytes
+    enabled_method: bytes
     items: frozenset[bytes]
     groups: frozenset[bytes]
 
@@ -122,29 +132,30 @@ def header_paths(
 ) -> tuple[str, ...]:
     if not (ask := _request(query)) or not (site := sites.get(digest(ask.name))):
         return ()
-    if ask.method and digest(ask.method) != site.method:
+    if ask.request_method and digest(ask.request_method) != site.request_method:
+        return ()
+    if ask.enabled_method and digest(ask.enabled_method) != site.enabled_method:
         return ()
     if ask.item and (digest(ask.item) not in site.items or digest(ask.group) not in site.groups):
         return ()
     return _locations(query, (site.path,))
 
 
-def _nodes(node: Node, kind: str) -> Iterator[Node]:
+def _nodes(node: Node, *kinds: str) -> Iterator[Node]:
     stack = [node]
     while stack:
         current = stack.pop()
-        if current.type == kind:
+        if current.type in kinds:
             yield current
         stack.extend(_items(current))
 
 
-def _rebound(scope: Node, name: str) -> bool:
-    """Decline if a local declaration or assignment could change the tracked binding."""
-    body = scope.child_by_field_name("body")
-    if not body:
+def _rebound(scope: Node | None, *names: str) -> bool:
+    """Decline if a local declaration or assignment could change a tracked binding."""
+    if not scope:
         return True
-    for ident in _nodes(body, "identifier"):
-        if _text(ident) != name or not (parent := ident.parent):
+    for ident in _nodes(scope, "identifier", "type_identifier"):
+        if _text(ident) not in names or not (parent := ident.parent):
             continue
         if ident in parent.children_by_field_name("name"):
             return True
@@ -204,7 +215,7 @@ def _collector(helper: Node) -> tuple[set[str], set[str]] | None:
     if (
         clause.type != "range_clause"
         or not (entry := re.fullmatch(r"_, (\w+)", _child(clause, "left")))
-        or _rebound(loop, entry[1])
+        or _rebound(loop.child_by_field_name("body"), entry[1])
         or len(re.findall(rf"\b{result}\b", _text(loop))) != 2
         or not (source := _appended(_body(loop), entry[1], result))
     ):
@@ -217,7 +228,7 @@ def _collection(
     branch: Node,
     tested: str,
     value: str,
-    path: str,
+    owner: _Decl,
     decls: Mapping[str, _Decl],
 ) -> tuple[set[str], set[str]] | None:
     """The checked element and the emitted list must come from the same call."""
@@ -225,7 +236,14 @@ def _collection(
         return None
     binding = re.fullmatch(r"(\w+)(?:, (\w+))?", _child(body[0], "left"))
     call = re.fullmatch(r"(\w+)\([^()]*\)", _child(body[0], "right"))
-    if not binding or not call or not (helper := decls.get(call[1])) or helper.row.path != path:
+    if (
+        not binding
+        or not call
+        or not (helper := decls.get(call[1]))
+        or helper.row.path != owner.row.path
+        # A parameter or local in any enclosing function can hide the package function.
+        or _rebound(owner.node, call[1], "strings")
+    ):
         return None
     values, err = binding.groups()
     step = body[1]
@@ -278,11 +296,12 @@ def _site(
     params = {
         _child(p, "name"): _child(p, "type") for p in _items(node.child_by_field_name("parameters"))
     }
-    if params.get(writer) != "http.ResponseWriter" or _rebound(node, writer):
+    if params.get(writer) != "http.ResponseWriter" or _rebound(
+        node.child_by_field_name("body"), writer
+    ):
         return None
-    path = decl.row.path
     body = _body(node)
-    method = ""
+    request_method = enabled_method = ""
     items: set[str] = set()
     groups: set[str] = set()
     if branch and _body(branch, "consequence") == [statement]:
@@ -290,21 +309,30 @@ def _site(
             r'(\w+(?:\.Method)?) == (?:http\.Method([A-Z][a-z]+)|"([A-Z]+)")',
             _child(branch, "condition"),
         )
-        if check and not branch.child_by_field_name("initializer"):
+        if (
+            check
+            and not branch.child_by_field_name("initializer")
+            and not (check[2] and _rebound(decl.node, "http"))
+        ):
             tested = check[1]
             if (
                 tested.endswith(".Method")
                 and params.get(tested[:-7]) == "*http.Request"
-                and not _rebound(node, tested[:-7])
+                # Even a call before this branch can change the request through a pointer.
+                and body[:1] == [branch]
             ):
-                method = (check[2] or check[3]).upper()
+                request_method = (check[2] or check[3]).upper()
             elif '"strings"' in imports and (
-                collected := _collection(body, branch, tested, value, path, decls)
+                collected := _collection(body, branch, tested, value, decl, decls)
             ):
                 items, groups = collected
-                method = (check[2] or check[3]).upper()
+                enabled_method = (check[2] or check[3]).upper()
     return HeaderSite(
-        path, digest(method), frozenset(map(digest, items)), frozenset(map(digest, groups))
+        decl.row.path,
+        digest(request_method),
+        digest(enabled_method),
+        frozenset(map(digest, items)),
+        frozenset(map(digest, groups)),
     )
 
 

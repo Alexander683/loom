@@ -152,6 +152,7 @@ def _choose(query=_ASK, **kwargs):
 def test_a_direct_write_can_check_the_http_request_method():
     query = "Where do we add the retry-window response header for PUT?"
     assert _choose(query, writer=_DIRECT, collect="") == ("send.go",)
+    assert _choose(query.replace("PUT", "put requests"), writer=_DIRECT, collect="") == ("send.go",)
     assert not _choose(query.replace("PUT", "POST"), writer=_DIRECT, collect="")
 
 
@@ -337,4 +338,51 @@ def test_request_method_checks_need_the_original_request():
     code = _DIRECT.replace("if r.Method", "r = &http.Request{}\n    if r.Method")
     assert not _choose(
         "Which file writes the Retry-Window header on PUT requests?", writer=code, collect=""
+    )
+
+
+@pytest.mark.parametrize(
+    "qualification",
+    [
+        "for POST requests when PUT is enabled",
+        "for PUT requests when PUT is enabled",
+        "when PUT is enabled",
+        "for post requests",
+        "for PROPFIND requests",
+        "for custom requests",
+        "for put requests when POST is registered",
+    ],
+)
+def test_the_request_method_cannot_prove_registration_or_another_method(qualification):
+    query = f"Which function sends the Retry-Window header {qualification}?"
+    assert not _choose(query, writer=_DIRECT, collect="")
+
+
+def test_a_registered_method_does_not_identify_the_request_method():
+    assert not _choose("Which function sends the X-Enabled-Verbs header for PATCH requests?")
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("respond(s Store)", "respond(s Store, gather func(Store) ([]string, error))"),
+        (
+            "return func(w",
+            "gather := func(Store) ([]string, error) { return []string{http.MethodGet}, nil }\n    return func(w",
+        ),
+        ("return func(w", "var gather = other\n    return func(w"),
+        ("return func(w", "type gather []string\n    return func(w"),
+        ("return func(w", "strings := custom\n    return func(w"),
+        ("return func(w", "return func(gather func(Store) ([]string, error), w"),
+    ],
+)
+def test_the_enclosing_function_cannot_rebind_the_collector_or_joiner(old, new):
+    assert not _choose(writer=_WRITER.replace(old, new))
+
+
+@pytest.mark.parametrize("change", ['r.Method = "POST"', "*r = http.Request{}", "rewrite(r)"])
+def test_the_request_must_reach_the_method_check_unchanged(change):
+    code = _DIRECT.replace("if r.Method", f"{change}\n    if r.Method")
+    assert not _choose(
+        "Which function sends the Retry-Window header for PUT requests?", writer=code, collect=""
     )
