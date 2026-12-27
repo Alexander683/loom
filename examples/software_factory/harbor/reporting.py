@@ -757,7 +757,7 @@ def _generate(
     if fairness_verified is False:
         text += "Trial configuration failed the fairness audit.\n\n"
     if loom_source_verified is False:
-        text += "At least one Loom session completed without recorded indexed source.\n\n"
+        text += "At least one Loom session ended without recorded indexed source.\n\n"
     if report["prompt_cache_verified"] is False:
         text += "Provider receipts failed the configured prompt-cache verification.\n\n"
     stopped = sum(entry["result"].get("budget_stopped") is True for entry in observed.values())
