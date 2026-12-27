@@ -35,12 +35,11 @@ reads the copies (`access`) and how a row's document goes (`deletion_mode`). A
 the profile's `permission_lag_s`: its listing's revision carries the time each row's
 list was read, so a list read again is sent again, and a row whose list is older than
 the shorter of the two, or was never read, is sent to nobody, its body not read when the
-listing already showed it. A `column` table retires
-a copy only for a row it marks deleted, or private while the profile does not allow
-private rows. A `snapshot` table also retires the copy of a row no longer in it, after a
-listing that one call read whole while the count of the scope's rows stayed the one it
-named: a row added or removed while it was read leaves the listing incomplete, and the
-next full listing tries again.
+listing already showed it. A `column` table retires a copy only for a row it marks
+deleted, or private while the profile does not allow private rows. A `snapshot` table
+also retires the copy of a row no longer in it, after a listing that one call read whole
+while the count of the scope's rows stayed the one it named: a row added or removed
+while it was read leaves the listing incomplete, and the next full listing tries again.
 
 A row's `body_format`, when the profile maps one, says what its body is: `text`,
 `markdown` or `html`, which is sent as Markdown. A row that names any other format is
@@ -1288,7 +1287,8 @@ class TableReader:
         self.revision_carries_access = lag_s is not None
         # The per-document rows this turn listed with no list, or one older than the lag,
         # and why: nothing of such a row is sent, so its fetch reads no body. Its copy is
-        # never at the listed revision, so it is fetched on every turn until its list is.
+        # never at the listed revision, so it is fetched on every turn until its list is
+        # read again within the lag.
         self._withheld: dict[str, Withheld] = {}
         # Whether a row with a body format the contract does not name was logged.
         self._format_logged = False
@@ -1600,7 +1600,7 @@ class TableReader:
     def _withhold(self, key: str, checked: int | None) -> None:
         """Note the listed row `key` when its list, read at `checked`, keeps it from being
         sent (`withheld_at`)."""
-        assert self._lag_s is not None  # a per-document row's
+        assert self._lag_s is not None  # only a per-document reader withholds
         now_ms = int(self._wall() * 1000)
         if (why := withheld_at(checked, now_ms=now_ms, lag_s=self._lag_s)) is not None:
             self._withheld[key] = why

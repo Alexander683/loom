@@ -138,6 +138,8 @@ class HttpCall(_Model):
     # other POST, and a GraphQL document that is not a query.
     read_post: bool = False
     graphql: bool = False
+    # How the answer is read: as JSON, or as text in the character set it declares. Left
+    # out, a `text` call's request reads text (`_read_as_call`) and another's JSON.
     result: Literal["json", "text"] = "json"
 
     @model_validator(mode="after")
@@ -164,6 +166,20 @@ class ToolCall(_Model):
 
 
 Call = ToolCall | HttpCall
+
+
+def _read_as_call[M: BaseModel](owner: M, key: str, result: str) -> M:
+    """`owner`, a call whose result is `result`, with its HTTP request at `key` reading the
+    answer as text when that result is `text` and the request names no `result` of its
+    own."""
+    request = getattr(owner, key)
+    if (
+        result != "text"
+        or not isinstance(request, HttpCall)
+        or "result" in request.model_fields_set
+    ):
+        return owner
+    return owner.model_copy(update={key: request.model_copy(update={"result": "text"})})
 
 
 def named(call: Call) -> set[str]:
@@ -293,7 +309,7 @@ class FollowUp(_Model):
     def _coherent(self) -> FollowUp:
         if named(self.call) - {"document_id", "scope"}:
             raise ValueError("a follow-up names the document and the scope only")
-        return self
+        return _read_as_call(self, "call", self.result)
 
 
 class Tombstone(_Model):
@@ -468,7 +484,7 @@ class LiveOp(_Model):
             valid = False
         if not valid:
             raise ValueError("the golden parameters do not meet the parameter schema")
-        return self
+        return _read_as_call(self, "call", self.result)
 
 
 class Fetch(_Bound):
@@ -532,7 +548,7 @@ class Fetch(_Bound):
             raise ValueError("the link template names the id once")
         if len({follow_up.name for follow_up in self.follow_ups}) != len(self.follow_ups):
             raise ValueError("a follow-up is named once")
-        return self
+        return _read_as_call(self, "http", self.result)
 
     def access_paths(self) -> tuple[PathSpec | None, ...]:
         """The paths of the access list's emails, groups, domains and `anyone`."""
@@ -669,7 +685,7 @@ class Mailboxes(_Model):
 
 # How an HTTP request reads the answer of a call with each result: a `text` one's body as
 # text in the character set it declares, a `structured` one's as JSON. A `json_text`
-# call reads its one text either way.
+# call reads its one text either way. A request that names another is refused.
 _HTTP_RESULTS: Final[abc.Mapping[str, str]] = MappingProxyType(
     {"structured": "json", "text": "text"}
 )

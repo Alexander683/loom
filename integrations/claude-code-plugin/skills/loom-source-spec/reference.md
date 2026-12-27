@@ -26,8 +26,8 @@ A matcher is `{"is_error": <bool>, "text_prefix": "<the start of the answer's on
 - An HTTP request: `method` (`GET`, `HEAD` or `POST`), `path` (a list of
   segments, each fixed text or a placeholder), `query`, `headers` and, for a
   `POST`, `body` with `"read_post": true`; a GraphQL query adds
-  `"graphql": true`, and `result` is `json` (the default) or `text`, which the
-  request of a `text` call needs. No header names a credential.
+  `"graphql": true`. `result` is `json` or `text`, by default `text` for a
+  `text` call and `json` otherwise. No header names a credential.
 - In `fetch` and `list` the request is the `http` member beside the other keys;
   in a follow-up or a level, `call` is the tool or the request itself.
 - A placeholder is an object alone where a value goes: `{"$value": "document_id"}`

@@ -105,11 +105,7 @@ _VALUES: dict[str, Any] = {
         "types": {"team_shared": "shared"},
     },
 }
-_HTTP_FETCH = {
-    "path": ["pages", {"$value": "document_id"}],
-    "headers": {"accept": "text/plain"},
-    "result": "text",
-}
+_HTTP_FETCH = {"path": ["pages", {"$value": "document_id"}], "headers": {"accept": "text/plain"}}
 _HTTP_LIST = {
     "path": ["collections", {"$value": "scope"}, "pages"],
     "query": {"since": {"$value": "since"}, "cursor": {"$value": "cursor"}},

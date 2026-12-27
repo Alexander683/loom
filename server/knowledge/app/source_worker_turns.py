@@ -777,12 +777,12 @@ async def _first_started(
     now: datetime,
 ) -> KnowledgeSourceWorkerClaimOutput | None:
     """The answer of the first of `offers`, in their order, that starts a turn of `kind`:
-    its whole row (`_row_of`), which `tier_held` may hold before any lease, its turn lease
-    (`_take`), then `start` with the state read under that lease. Another replica of the
-    caller may have ended the source's turn between the poll's read and the lease, so
-    that state decides whether a turn starts, and is the one the answer is built from.
-    An offer whose lease another holder keeps joins `busy`. None when no offer starts
-    one."""
+    its whole row (`_row_of`), which `tier_held` or a retirement in progress may hold
+    before any lease, its turn lease (`_take`), then `start` with the state read under
+    that lease. Another replica of the caller may have ended the source's turn between
+    the poll's read and the lease, so that state decides whether a turn starts, and is
+    the one the answer is built from. An offer whose lease another holder keeps joins
+    `busy`. None when no offer starts one."""
     for offer in offers:
         key = (offer.namespace, offer.name)
         found = rows.get(key) or await _row_of(org, subject, offer, may_write)
@@ -791,6 +791,10 @@ async def _first_started(
         src = found.src
         if tier_held(src):
             continue
+        with sequential_reads():
+            # Queued before the row goes inactive: a removal in progress starts no turn.
+            if await source_ops._retirement_pending(src):
+                continue
         claim = await _take(src, kind)
         if not claim:
             busy.add(key)
@@ -1227,13 +1231,8 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
 
 
 async def _take(src: KnowledgeSource, kind: TurnKind) -> str:
-    """A claim of a turn of `kind` on `src`, taken now, or '' while the source is being
-    retired or another holder keeps its turn lease. The lease lives for the turn's whole
-    bound and is never renewed."""
-    with sequential_reads():
-        # Queued before the row goes inactive: a removal in progress starts no turn.
-        if await source_ops._retirement_pending(src):
-            return ""
+    """A claim of a turn of `kind` on `src`, taken now, or '' while another holder keeps
+    its turn lease. The lease lives for the turn's whole bound and is never renewed."""
     claim = _new_claim(src.version, kind)
     # An attempt that failed or was cancelled may have landed: `take` deletes a key
     # nobody was told of.

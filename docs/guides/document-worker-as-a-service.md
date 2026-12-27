@@ -1325,9 +1325,10 @@ A profile written before the contract is refused with `contract_missing`. Add
 profile that named several becomes one profile file per namespace, each naming one.
 Print each new digest with `--check`, and assign each source again with its namespace's:
 `loom knowledge source assign` with the same name and the new `--profile-digest`. The
-source keeps its id and its copies. A source whose namespace no profile names ends each
-turn `blocked` with `tool_not_allowed`. Choose `column` for a table that marks its deletions and may drop
-rows, and `snapshot` only for a table that holds every document.
+source keeps its id and its copies. A source still assigned the old digest is no longer
+claimed and shows no new status, and one assigned the profile of another namespace ends
+each turn `blocked` with `tool_not_allowed`. Choose `column` for a table that marks its
+deletions and may drop rows, and `snapshot` only for a table that holds every document.
 
 ### Check the table
 
