@@ -205,7 +205,7 @@ class _Parsed(NamedTuple):
 
 def _digits(mod: _Module, steps: list[Node], field: str, rest: str) -> tuple[str, ...]:
     """All three components must call the decimal reader on the current remainder."""
-    digits = []
+    digits: list[str] = []
     decimal = ""
     false_flags: set[str] = set()
     for step in steps:
@@ -219,11 +219,15 @@ def _digits(mod: _Module, steps: list[Node], field: str, rest: str) -> tuple[str
                 false_flags.add(binding)
             continue
         if decimal:
+            # parsed_components proved these branches require a delimiter.
+            # Only after the third number do we know the remainder is empty.
+            if len(digits) == 3 and expr.type == "if_expression":
+                continue
             if (
                 _code(expr.child_by_field_name("condition"))
                 != f"letSome({rest})={rest}.strip_prefix('.')"
             ):
-                continue
+                return ()
             body = _steps(expr.child_by_field_name("consequence"))
             if body and body[0].type == "assignment_expression":
                 assigned = _text(body.pop(0).child_by_field_name("left"))

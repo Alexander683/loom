@@ -340,6 +340,12 @@ def test_decimal_components_keep_the_default_while_wildcards_can_override_it():
             "            let (second, rest) = read_number",
         ),
         (_READ, "read_number(rest, key)", "read_number(raw, key)"),
+        (_READ, "Ok((Term", "let (build, rest) = read_number(rest, key)?; Ok((Term"),
+        (
+            _READ,
+            "let (second, rest) = if",
+            "let (build, rest) = read_number(rest, key)?; let (second, rest) = if",
+        ),
         (
             _READ,
             "let (second, rest) = read_number",
@@ -384,3 +390,34 @@ def test_a_prior_wildcard_can_only_set_the_flag_for_non_numeric_input():
         changed = {**texts, _READ: texts[_READ].replace("let mut seen = false;", new)}
         local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
         assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("call", ["read_number(rest, key)?", "read_build(rest)?"])
+def test_a_mandatory_fourth_read_cannot_accept_the_reported_triple(call):
+    texts = _numeric()
+    texts[_LIB] = texts[_LIB].replace("third: Option<u32>", "third: Option<u32>, build: u32")
+    texts[_READ] = (
+        texts[_READ].replace(
+            "Ok((Term { sign, first, second, third }, rest))",
+            f"let (build, rest) = {call};\n    Ok((Term {{ sign, first, second, third, build }}, rest))",
+        )
+        + """
+fn read_build(rest: &str) -> Result<(u32, &str), Fault> {
+    let rest = rest.strip_prefix('+').ok_or(Fault::Empty)?;
+    read_number(rest, Key::Build)
+}
+"""
+    )
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+def test_an_optional_component_needs_a_delimiter_absent_from_the_remainder():
+    texts = _numeric()
+    optional = """let (build, rest) = if let Some(rest) = rest.strip_prefix('+') {
+        let (build, rest) = read_number(rest, key)?;
+        (Some(build), rest)
+    } else { (None, rest) };
+    """
+    texts[_READ] = texts[_READ].replace("Ok((Term", optional + "Ok((Term")
+    _assert_pair(texts, _QUERY, (_READ, _WRITE))
