@@ -332,7 +332,8 @@ async def republish(
         shut = len(records)
         for prior in relabelled:
             held = now.get(pg_records.head_key(prior.record))
-            if held is not None and _same_version(held.record, prior.record):
+            read = (prior.record["record_id"], prior.record["version"])
+            if held is not None and (held.record["record_id"], held.record["version"]) == read:
                 _send(held, held.record["version"], records, fields, labels)
         for prior, above in heads:
             version = max(next_version(), above + 1)
@@ -350,10 +351,6 @@ async def republish(
             payload = pg_records.encode_payload(records, fields, labels=labels)
             await jobs.enqueue(org, pg_records.KIND, payload, namespace=namespace, conn=conn)
     return len(records) - shut, shut
-
-
-def _same_version(held: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
-    return (held["record_id"], held["version"]) == (read["record_id"], read["version"])
 
 
 def _send(

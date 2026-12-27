@@ -1195,6 +1195,50 @@ async def test_the_reconcile_closes_a_record_only_while_its_key_keeps_the_head_i
     assert sorted(r["memory_key"] for r in records) == ["a", "d"]
 
 
+async def test_the_reconcile_relabels_a_head_only_while_its_key_holds_the_version_it_read(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    """A write that committed between the reconcile's reads and its record locks replaced
+    or rewrote the head the repair chose to send again at its version: that write's job
+    carries the label, so the repair sends nothing for its key. A key whose head stands at
+    the version read goes again at that version with the label its writer's row carries
+    under the lock, and no head is raised. Fails when the repair skips the read under the
+    locks or sends a head at a version other than the one the projection holds."""
+    other = str(UUID(int=9))
+
+    class _Conn(_WriteConn):
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            self.log.append(("fetch", sql, args))
+            if "FROM loom.record_fields" in sql:
+                return [{**_stored_field(), "rid": PRIOR}]
+            # Now: `a` still holds the head at the version read, `b` a record written
+            # since, `c` the same record rewritten at a later version, and `d` none.
+            label = _label_with(_REMOVAL)
+            return [
+                _replaced_head(record_id=PRIOR, memory_key="a", **label),
+                _replaced_head(record_id=NEW, memory_key="b", **label),
+                _replaced_head(record_id=other, memory_key="c", version=7, **label),
+            ]
+
+    conn = _Conn(written)
+    _transaction(monkeypatch, conn)
+    read = [(PRIOR, "a"), (str(UUID(int=8)), "b"), (other, "c"), (str(UUID(int=10)), "d")]
+    relabelled = [
+        pg_records.Prior(_record(r, record_id=r, memory_key=k), [], label_scope.head_defaults())
+        for r, k in read
+    ]
+    assert await records_copy.republish("acme", "team", [], [], relabelled) == (1, 0)
+    lock, heads = _statements(written)[:2]
+    assert lock[1] == pg.LOCK_RECORD_KEYS and "FROM loom.records r " in heads[1]
+    assert lock[2][3] == heads[2][3] == ["a", "b", "c", "d"]
+    assert not [s for s in _statements(written) if "UPDATE loom.records" in s[1]]
+    (job,) = [s for s in _statements(written) if "INSERT INTO loom.jobs" in s[1]]
+    records, fields, _ = pg_records.decode_payload(_jsonb(_payload_of(job)))
+    assert [(r["record_id"], r["memory_key"], r["version"]) for r in records] == [(PRIOR, "a", 2)]
+    assert label_scope.carried(records[0]) == label_scope.carried(_label_with(_REMOVAL))
+    assert [(f["record_id"], f["version"]) for f in fields] == [(PRIOR, 2)]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_first_boots_copy_closes_each_record_with_its_own_label(
     tmp_path: Path, written: list[Any]
