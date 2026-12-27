@@ -194,6 +194,16 @@ def test_inline_storage_uses_matching_guards_before_copy_and_release():
     "predicate,expected",
     [
         ("self.used & INLINE_BIT != 0", (_POOL,)),
+        ("self.used & Self::INLINE_BIT != 0", (_POOL,)),
+        ("self.used & Chunk::INLINE_BIT != 0", (_POOL,)),
+        ("self.used & 1 != 0", (_POOL,)),
+        ("(self.used & 0x80_usize) != (0)", (_POOL,)),
+        ("self.used & 0b0001 != 0", (_POOL,)),
+        ("self.used & 0 != 0", ()),
+        ("self.used & 0x0_usize != 0", ()),
+        ("self.used & 0b000 != 0", ()),
+        ("self.used & self.used != 0", ()),
+        ("(self.used) == self.used", ()),
         ("self.used & INLINE_BIT == INLINE_BIT", (_POOL,)),
         ("self.used == self.used", ()),
         ("self.used <= (self.used)", ()),
@@ -206,6 +216,7 @@ def test_inline_storage_uses_matching_guards_before_copy_and_release():
 )
 def test_inline_comparisons_distinguish_a_storage_tag_from_a_constant_result(predicate, expected):
     source = "const INLINE_BIT: usize = 1 << (usize::BITS - 1);\n" + _conditional_storage()
+    source = source.replace("impl Chunk {", "impl Chunk { const INLINE_BIT: usize = 128;")
     query = _REQUEST.replace("queue label", "large queue label")
     assert _check(_TEXTS | {_POOL: source.replace("self.used == 0", predicate)}, query) == expected
 

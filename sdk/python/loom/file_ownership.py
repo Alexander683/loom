@@ -334,6 +334,30 @@ def _fields(mod: _Module, row: _Declaration) -> dict[str, str]:
     }
 
 
+def _operand(node: Node | None) -> Node | None:
+    while node and node.type == "parenthesized_expression":
+        children = _steps(node)
+        node = children[0] if len(children) == 1 else None
+    return node
+
+
+def _tag_test(left: Node, right: Node) -> bool:
+    """A nonzero bit field can identify inline data. A nonzero length cannot."""
+    if _text(left.child_by_field_name("operator")) != "&" or _code(right) != "0":
+        return False
+    data = _operand(left.child_by_field_name("left"))
+    mask = _operand(left.child_by_field_name("right"))
+    if not data or data.type != "field_expression" or not mask:
+        return False
+    if mask.type in ("identifier", "scoped_identifier"):
+        return True
+    if mask.type != "integer_literal":
+        return False
+    digits = re.sub(r"u(?:8|16|32|64|128|size)$", "", _code(mask)).replace("_", "")
+    digits = re.sub("^0[box]", "", digits)
+    return bool(digits.strip("0"))
+
+
 def _inline(mod: _Module, owner: str, condition: str, fields: dict[str, str]) -> bool:
     guard = re.fullmatch(r"self\.(is_(?:(\w+)_or_)?inline)\(\)", condition)
     if not guard or not (method := mod.functions.get(owner + "::" + guard[1])):
@@ -351,22 +375,21 @@ def _inline(mod: _Module, owner: str, condition: str, fields: dict[str, str]) ->
             and _code(steps[0]) == f"self.is_{guard[2]}()||self.is_inline()"
             and _inline(mod, owner, "self.is_inline()", fields)
         )
-    test = steps[0]
-    field = re.match(r"self\.(\w+)", _code(test))
+    test = _operand(steps[0])
+    if not test:
+        return False
+    left = _operand(test.child_by_field_name("left"))
+    right = _operand(test.child_by_field_name("right"))
+    field = re.match(r"self\.(\w+)", _code(left or test))
     if not field or field[1] not in fields:
         return False
     if test.type == "field_expression":
         return fields[field[1]] == "bool"
-    left = test.child_by_field_name("left")
-    right = test.child_by_field_name("right")
-    while right and right.type == "parenthesized_expression":
-        right = next(iter(_steps(right)), None)
     if not left or not right or _code(left) == _code(right):
         return False
     op = _text(test.child_by_field_name("operator"))
     if op == "!=":
-        # A nonzero tag bit distinguishes inline storage. A nonzero length does not.
-        return _code(right) == "0" and bool(re.fullmatch(r"self\.\w+&[a-zA-Z_]\w*", _code(left)))
+        return _tag_test(left, right)
     return op in ("<", "<=", "==")
 
 
