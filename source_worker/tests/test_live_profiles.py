@@ -123,6 +123,7 @@ _SHAPE = "sent over the profile's transport"
         ({"mcp_path": PATH}, "protocol server's path"),
         ({"bearer_audience": "an audience"}, "bearer audience"),
         ({"bearer_audience": "http://pages.example.com/api"}, "bearer audience"),
+        ({"bearer_audience": "https://other.example.com/api"}, "bearer audience"),
         ({"service_records": {"initech": str(uuid4())}}, "service record serves"),
         ({"account_profile": "f" * 64}, "account profile is approved"),
         ({"account_profile": _ELSEWHERE.digest}, "account profile is approved"),
