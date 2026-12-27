@@ -768,7 +768,7 @@ def _generate(
         text += "Provider receipts failed the configured prompt-cache verification.\n\n"
     if protocol["attempt_budget_usd"] is not None:
         text += (
-            f"Each coding session had a per-attempt budget cap of "
+            "Each coding session had a per-attempt budget cap of "
             f"{protocol['attempt_budget_usd']} USD.\n\n"
         )
     stopped = sum(entry["result"].get("budget_stopped") is True for entry in observed.values())
