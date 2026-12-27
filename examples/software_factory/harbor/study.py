@@ -710,7 +710,7 @@ def export(protocol: dict, job_name="live") -> dict:
         "observed": len(entries),
         "scheduled": len(protocol["schedule"]),
         cache_field: cache_verified,
-        "attempt_budget_usd": protocol.get("attempt_budget_usd"),
+        "attempt_budget_usd": protocol["attempt_budget_usd"],
         "arms": {},
     }
     if protocol.get("anthropic_workspace_ids"):

@@ -107,7 +107,7 @@ class AttemptBudget(TestCase):
         agent = study.solver_agent(plan, disable_prompt_caching=False, workspace_ids=())
         self.assertEqual(agent["kwargs"], {"version": "pinned"})
 
-    def test_budget_stop_is_graded_and_kept_as_an_agent_error(self):
+    def test_cap_renders_and_a_stop_keeps_its_cost_and_is_graded_as_an_agent_error(self):
         with tempfile.TemporaryDirectory() as directory:
             agent = ClaudeCode(
                 logs_dir=Path(directory),

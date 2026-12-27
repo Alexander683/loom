@@ -319,7 +319,7 @@ class PublicLauncher(unittest.TestCase):
             self.assertEqual(launch.main(["plan", "--eval", "nosuch"]), 2)
         self.assertIn("Factory launcher refused (FileNotFoundError)", stderr.getvalue())
 
-    def test_attempt_budget_refuses_cache_disabled_and_workspace_runs(self):
+    def test_attempt_budget_refuses_cache_disabled_plans_and_runs_and_workspace_runs(self):
         refusal = (
             "--attempt-budget-usd does not apply with --disable-prompt-caching or "
             "FACTORY_ANTHROPIC_WORKSPACE_MANIFEST"

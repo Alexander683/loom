@@ -64,6 +64,7 @@ class HarborReporting(unittest.TestCase):
         self.protocol = {
             "suite": {"adapter": "examples.software_factory.evals.flask.profile"},
             "output_root": str(self.root),
+            "attempt_budget_usd": None,
             "reporting": {"publish_charts": False},
             "schedule": schedule,
             "historical_manifest": str(self.root / "historical.json"),

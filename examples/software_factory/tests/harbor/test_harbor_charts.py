@@ -20,6 +20,7 @@ class HarborCharts(unittest.TestCase):
         self.protocol = {
             "output_root": str(self.root / "study"),
             "model_id": "same-model",
+            "attempt_budget_usd": None,
             "schedule": [
                 {"order": i, "task_id": "public-issue", "repeat": 0, "arm": arm}
                 for i, arm in enumerate(
