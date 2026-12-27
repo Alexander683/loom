@@ -5,7 +5,7 @@ seo:
 
 # Ontology files
 
-A namespace's [team vocabulary](team-vocabulary.md) exports as one `loom-ontology/1` file, YAML or JSON, to keep in a repository, review in a pull request or read into another tool, and a file applies back: Loom plans it against the namespace term by term, and an apply writes exactly the plan. A file past the 2 MiB a plan reads applies back in parts ([below](#files-past-2-mib)). This page covers the format, the export, plan and apply ops, the `loom ontology export`, `apply` and `applied` commands, the dashboard's **Export vocabulary** and **Apply file**, and the GitHub Actions workflow that plans a pull request and applies a merge.
+A namespace's [team vocabulary](team-vocabulary.md) exports as one `loom-ontology/1` file, YAML or JSON, to keep in a repository, review in a pull request or read into another tool, and a file applies back: Loom plans it against the namespace term by term, and an apply writes exactly the plan. A file past the 2 MiB a plan reads applies back in parts ([below](#files-past-2-mib)). This page covers the format, the export, plan and apply ops, the `loom ontology export`, `apply` and `applied` commands, the dashboard's **Export vocabulary** and **Apply file**, the GitHub Actions workflow that plans a pull request and applies a merge, and mapping a SKOS taxonomy into a file.
 
 ## The format
 
@@ -295,7 +295,7 @@ On the list, a term's row says where a file or a starter last set the term (**Ap
 
 ## From a SKOS taxonomy
 
-Loom reads no SKOS or RDF. A team that keeps a taxonomy in SKOS maps the concepts its agents need into a `loom-ontology/1` file on its own machine and applies that file through the plan, so the review step stays. This script, with [rdflib](https://rdflib.readthedocs.io/) installed, prints one entity type per `skos:Concept` with a `skos:prefLabel` literal in one language (`LANG`, a bare code such as `en`, whose regional tags such as `en-GB` and untagged labels count too): the name from the label of the exact tag first, in snake case; `aliases` from its other labels and its `skos:altLabel`s (the first 16 of at most 64 characters, which is what a term takes); `description` from `skos:definition` (at most 4,000 characters); and `parent_type` when the concept has exactly one broader concept the script mapped, stated by `skos:broader` on it or `skos:narrower` on the parent.
+Loom reads no SKOS or RDF. A team that keeps a taxonomy in SKOS maps the concepts its agents need into a `loom-ontology/1` file on its own machine and applies that file through the plan, so the review step stays. Save this script as `skos_to_loom.py`. With [rdflib](https://rdflib.readthedocs.io/) installed, it prints one entity type per `skos:Concept` with a `skos:prefLabel` literal in one language that holds a letter or digit (`LANG`, a bare code such as `en`, whose regional tags such as `en-GB` and untagged labels count too): the name from the label of the exact tag first, in snake case; `aliases` from its other labels and its `skos:altLabel`s in `LANG` (the first 16 of at most 64 characters, which is what a term takes); `description` from its `skos:definition` in `LANG` (at most 4,000 characters); and `parent_type` when the concept has exactly one broader concept the script mapped, stated by `skos:broader` on it or `skos:narrower` on the parent.
 
 ```python
 import json
@@ -305,7 +305,7 @@ import sys
 from rdflib import Graph, Literal
 from rdflib.namespace import RDF, SKOS
 
-LANG = "en"  # a bare language code; its regional tags (en-GB) and untagged labels count too
+LANG = "en"  # a bare code in lower case; its regional tags (en-GB) and untagged labels count too
 g = Graph().parse(sys.argv[1])  # Turtle, RDF/XML or JSON-LD
 
 
@@ -313,13 +313,18 @@ def texts(concept, prop):
     """The literals of `prop` in LANG: the exact tag first, then regional tags, then untagged."""
     rank = {}
     for t in g.objects(concept, prop):
-        tag = (t.language or "").lower() if isinstance(t, Literal) else None
+        if not isinstance(t, Literal):
+            continue
+        tag = (t.language or "").lower()
         if tag == LANG:
-            rank.setdefault(str(t), 0)
-        elif tag and tag.split("-")[0] == LANG:
-            rank.setdefault(str(t), 1)
-        elif tag == "":
-            rank.setdefault(str(t), 2)
+            r = 0
+        elif tag.split("-")[0] == LANG:
+            r = 1
+        elif not tag:
+            r = 2
+        else:
+            continue
+        rank[str(t)] = min(r, rank.get(str(t), r))  # one text under two tags takes the better
     return sorted(rank, key=lambda text: (rank[text], text))
 
 
