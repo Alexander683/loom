@@ -888,8 +888,10 @@ async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_la
     again at its own version with that row's label, its field rows too, and every other
     column of each as it was; a head its projection row already labels as its writer's row
     is not sent, and once the walk's pages have read every head of the org a page sends
-    nothing. The pages read this org's heads alone (`only`), as a round of one org does."""
+    nothing. The pages read this org's heads alone (`only`), as a round of one org does,
+    for a walk started before the org's first job."""
     org = unique_org("recrelabel")
+    since = await records_copy.clock()
     await _schema(org)
     drifted = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
     await h.handle_memory_record_write(_write(org, name="Beta", rating="4"))
@@ -908,7 +910,7 @@ async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_la
     fields_before = list(ch_client.query(fields_by_id, parameters=params).named_results())
     client = ch.get_client()
     start = records_copy.HEADS_START
-    page = await records_boot.relabel_page(start, [], ch=client, only=org)
+    page = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
     assert (page.read, page.sent, page.skipped, page.held) == (2, 1, 0, False)
     assert (await _publish()).completed == 1
     (after,) = ch_client.query(by_id, parameters=params).named_results()
@@ -916,7 +918,7 @@ async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_la
     fields_after = list(ch_client.query(fields_by_id, parameters=params).named_results())
     assert fields_before and all(r["version"] == before["version"] for r in fields_before)
     assert fields_after == [r | {"reach_removed": removal} for r in fields_before]
-    rest = await records_boot.relabel_page(page.last or [], [], ch=client, only=org)
+    rest = await records_boot.relabel_page(page.last or [], [], since=since, ch=client, only=org)
     assert rest == records_boot.RelabelPage(0, 0, 0, None)
-    again = await records_boot.relabel_page(start, [], ch=client, only=org)
+    again = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
     assert (again.read, again.sent) == (2, 0)

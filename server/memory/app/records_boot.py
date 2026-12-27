@@ -21,7 +21,7 @@ from itertools import groupby
 from operator import itemgetter
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope, mode_steps, org_registry, pg
+from server.core import jobs, label_scope, mode_steps, org_registry, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds
 from server.erasure.domain.scopes import Unfinished
 from server.memory.store import next_version, pg_records, records_copy
@@ -238,23 +238,27 @@ RELABEL_STEP: Final = "records_relabelled"
 # (the `label` entry of a `record.publish` job), which came with no migration of its own:
 # schemas/migrations/477_kept_sides_gate.sql is the first file after it. A publisher below
 # it sends a relabel's rows with the defaults at the same version, which `FINAL` keeps as
-# the last insert, so the relabel waits until every live process runs it.
+# the last insert, and a job it enqueued carries no label.
 RECORD_LABELS_MIGRATION: Final = 477
 
 
 class RelabelCursor(NamedTuple):
     """Where the relabel stands, as its record's cursor holds it (`_asdict`, and
-    `RelabelCursor(**cursor)` back): the time on Postgres's clock of the first pass that
-    found every live process at `RECORD_LABELS_MIGRATION`, until no `record.publish` job
-    enqueued before it is open, then None (`since`); the last head the round read, None
-    once the round has read each of its heads (`after`); the orgs whose heads a round
-    skipped while they took no work, left to walk (`skipped`); and the one org the round
-    walks, None for the first round, which walks every org (`org`)."""
+    `RelabelCursor(**cursor)` back): the time on Postgres's clock of the pass that started
+    the walk, before which an org's open `record.publish` jobs hold its heads back
+    (`since`); the last head the round read, None once the round has read each of its
+    heads (`after`); the orgs whose heads a round skipped, left to walk (`skipped`); and
+    the one org the round walks, None for the first round, which walks every org (`org`)."""
 
-    since: str | None
+    since: str
     after: list[str] | None
     skipped: list[str]
     org: str | None = None
+
+    @property
+    def started(self) -> datetime:
+        """`since` as a time."""
+        return datetime.fromisoformat(self.since)
 
     def past(self, page: RelabelPage) -> RelabelCursor:
         """The cursor after `page`, one of this round's pages."""
@@ -263,9 +267,9 @@ class RelabelCursor(NamedTuple):
 
 class RelabelPage(NamedTuple):
     """What one page of the relabel did: the heads it read, those it sent again and those
-    of an org that takes no work it skipped; the cursor to go on from, None once no head
-    was left past the one it started at; whether a shut cell gate held it at that cursor
-    before the page's end; and the orgs whose heads it skipped."""
+    it skipped; the cursor to go on from, None once no head was left past the one it
+    started at; whether a shut cell gate held it at that cursor before the page's end; and
+    the orgs whose heads it skipped, sorted."""
 
     read: int
     sent: int
@@ -276,31 +280,40 @@ class RelabelPage(NamedTuple):
 
 
 async def relabel_page(
-    after: Sequence[str], refused: Collection[str], *, ch: Any, only: str | None = None
+    after: Sequence[str],
+    refused: Collection[str],
+    *,
+    since: datetime,
+    ch: Any,
+    only: str | None = None,
 ) -> RelabelPage:
     """One page of the relabel: the next heads past `after` (org, namespace, record id;
     `records_copy.heads_page`), of the org `only` alone when it is given, and each of them
     `relabelled` names sent again at its version with its field rows and its writer's label
     (`records_copy.republish`, which checks it again under the key's record lock). The
-    heads of an org `refused` leaves out (`org_registry.takes_work`: suspended, deleting or
-    deleted) are skipped and their org named, and a shut cell gate holds the page before
-    the namespace it reached."""
+    heads of an org are skipped and the org named while it holds a `record.publish` job
+    enqueued before `since` (`jobs.open_before`), which may carry no label and land after
+    the page passed its head, or while it takes no work (`org_registry.takes_work`:
+    suspended, deleting or deleted). A shut cell gate holds the page before the namespace
+    it reached, and the page counts the heads of the namespaces before that one alone."""
     rows = await records_copy.heads_page(after, org=only)
     if not rows:
         return RelabelPage(0, 0, 0, None)
-    last, sent, skipped = list(after), 0, 0
-    left_out: dict[str, None] = {}  # in the order read
+    waiting = await jobs.open_before(pg_records.KIND, since, {r["org"] for r in rows})
+    last, read, sent, skipped = list(after), 0, 0, 0
+    left_out: set[str] = set()
     for (org, namespace), group in groupby(rows, key=itemgetter("org", "namespace")):
         part = list(group)
-        if org_registry.takes_work(org, refused):
+        if org not in waiting and org_registry.takes_work(org, refused):
             sent += await _relabel(org, namespace, part, ch=ch)
-        elif org_registry.gate_shut():
-            return RelabelPage(len(rows), sent, skipped, last, True, tuple(left_out))
+        elif org not in waiting and org_registry.gate_shut():
+            return RelabelPage(read, sent, skipped, last, True, tuple(sorted(left_out)))
         else:
             skipped += len(part)
-            left_out[org] = None
+            left_out.add(org)
+        read += len(part)
         last = [org, namespace, part[-1]["record_id"]]
-    return RelabelPage(len(rows), sent, skipped, last, False, tuple(left_out))
+    return RelabelPage(read, sent, skipped, last, False, tuple(sorted(left_out)))
 
 
 async def _relabel(org: str, namespace: str, part: list[dict[str, Any]], *, ch: Any) -> int:
@@ -320,10 +333,12 @@ async def _relabel(org: str, namespace: str, part: list[dict[str, Any]], *, ch: 
 
 async def next_round(cursor: RelabelCursor, refused: Collection[str]) -> RelabelCursor | None:
     """The round after `cursor`'s, which has read each of its heads: None once no org is
-    left to walk; else the heads of the first org left that takes work now, from its
+    left to walk; else the heads of the first org left that takes work now and holds no
+    `record.publish` job enqueued before the walk started (`jobs.open_before`), from its
     first, or while none does a round that reads nothing, its orgs still left. An org a
     round skipped is left to walk while it holds a head and is neither deleting nor deleted
-    (`org_registry.retired_of`)."""
+    (`org_registry.retired_of`), so one whose job stays open stays left, as a suspended org
+    does."""
     if not cursor.skipped:
         return None
     retired = await org_registry.retired_of(cursor.skipped)
@@ -331,11 +346,14 @@ async def next_round(cursor: RelabelCursor, refused: Collection[str]) -> Relabel
     left = [org for org in cursor.skipped if org in held and org not in retired]
     if not left:
         return None
-    for org in left:
-        if org_registry.takes_work(org, refused):
-            start = [org, *records_copy.HEADS_START[1:]]
-            return cursor._replace(after=start, skipped=[o for o in left if o != org], org=org)
-    return cursor._replace(after=None, skipped=left, org=None)
+    working = [org for org in left if org_registry.takes_work(org, refused)]
+    waiting = await jobs.open_before(pg_records.KIND, cursor.started, working)
+    ready = [org for org in working if org not in waiting]
+    if not ready:
+        return cursor._replace(after=None, skipped=left, org=None)
+    org = ready[0]
+    start = [org, *records_copy.HEADS_START[1:]]
+    return cursor._replace(after=start, skipped=[o for o in left if o != org], org=org)
 
 
 async def relabel_after_restore(after: datetime, *, apply: bool) -> bool:

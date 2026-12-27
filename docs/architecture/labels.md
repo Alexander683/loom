@@ -165,14 +165,18 @@ defaults it carries.
 The record relabel walks every head once, so the versions published before the build that
 labels record versions, and those published before their writer's row took or lost a
 removal, take their writer's row's label without waiting for a write. The
-`record_relabel` worker starts it once every live process runs migration 477 or later
+`record_relabel` worker starts it once no process below migration 477
 (`records_boot.RECORD_LABELS_MIGRATION`), the first file after the build that sends the
-label beside the record rows: a publisher below it would send a relabelled row again with
-the defaults at the same version, which `FINAL` keeps as the last insert. The first pass
-that finds the fleet there records the time on Postgres's clock, and the walk then waits
-until no `record.publish` job enqueued before that time is open: such a job carries no
-label, and the walk sends no head whose version the projection does not hold yet, so a
-version such a job landed after the walk read its head would keep the defaults.
+label beside the record rows, can still publish: the newest beat of such a process,
+stopped ones included, which `loom.instances` keeps after the process is gone, is older
+than a live window and the shutdown drain (`instances.read_below`). A publisher below it
+would send a relabelled row again with the defaults at the same version, which `FINAL`
+keeps as the last insert. The pass that starts the walk records the time on Postgres's
+clock. A `record.publish` job enqueued before that time may carry no label, and the walk
+sends no head whose version the projection does not hold yet, so a version such a job
+landed after the walk read its head would keep the defaults: the walk skips the heads of
+an org that holds a ready or running such job, from one read of the jobs per page
+(`jobs.open_before`).
 Each pass reads heads in pages of 1,000 in (org, namespace, record id) order, the order of
 the `records_id` key, and sends again at its own version each head whose projection holds
 that version active with other label columns than its writer's row, as `loom reconcile`
@@ -182,14 +186,23 @@ records its cursor in the walk's row of `loom.mode_step_passes` (`records_relabe
 pass starts no page with less than a minute left, a restarted pass goes on from the
 cursor, and a page read twice sends only a head whose row still differs. The heads of an
 org that takes no work (suspended, deleting or deleted, or with no row in a cell's
-required registry) are skipped, and the cursor keeps the org. Once the walk has read the last
-head, it walks each org it kept alone, from that org's first head, once the org takes
-work, and drops one once it is deleting or deleted or holds no head
-(`records_boot.next_round`); each page of such a walk reads 1,000 heads of the one org at
-most. The row is marked passed only once no kept org is left, and from then on a pass
+required registry) are skipped too, and the cursor keeps both kinds of org. Once the walk
+has read the last head, it walks each org it kept alone, from that org's first head, once
+the org takes work and holds no such job, and drops one once it is deleting or deleted or
+holds no head (`records_boot.next_round`); each page of such a walk reads 1,000 heads of
+the one org at most. So a job the publisher never ends, one of a suspended org, whose jobs
+it does not claim, or one ClickHouse refuses for a value of its rows, holds back its own
+org alone. The row is marked passed only once no kept org is left, and from then on a pass
 reads nothing. A shut cell gate holds the walk at its cursor. A writer's row that takes or
 loses a removal after the walk passed its head leaves that head's version as it was, as
 above.
+
+A process below migration 477 that beats after the walk started, as after a rollback
+below it, publishes its writes with the defaults, behind the cursor too, and enqueues jobs
+after the time the walk recorded. A pass that finds such a beat while the walk's row is not
+marked passed deletes the row, so the walk starts again from the first head, at a new
+time, once no such process can still publish. Once the row is marked passed, the versions
+such a build publishes keep the defaults until their record is written again, as above.
 
 A ClickHouse restore takes back what the walk sent after the restore point, and nothing
 else sends it again: the relabel writes ClickHouse rows alone and leaves each head's

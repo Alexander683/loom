@@ -2217,4 +2217,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.mode_steps.mark_passed": (
         "only a pass that read every head writes it, and every such pass writes the same"
     ),
+    "server.core.mode_steps.forget": (
+        "(a) `loom reconcile` sends it too; a deposed pass's delete starts the record relabel "
+        "again at most, and a deposed cursor written after it is deleted again, since the "
+        "beat that called for the delete stays"
+    ),
 }

@@ -1,14 +1,15 @@
 """The one-time relabel of the record heads under the Postgres authority
-(server/memory/workers/record_relabel.py, `records_boot.relabel_page`): the walk waits
-until every live process publishes record labels and no `record.publish` job enqueued
-before then is open, walks the heads page by page from the cursor its record holds, keeps
-the orgs whose heads it skipped and walks each alone once it takes work, drops one that is
-deleting, deleted or holds no head, marks the record passed when no org is left, and then
-reads nothing; a page sends again only the heads of its own that the projection shows at
-their version with other label columns than their writer's row, skips an org that takes
-no work, and holds at its cursor while the cell gate is shut. A ClickHouse restore to a
-point before the walk passed deletes its record. The statements run against both stores
-in tests/integration/test_records_writers_pg.py."""
+(server/memory/workers/record_relabel.py, `records_boot.relabel_page`): the walk starts
+once no process below the record labels can still publish, starts again when one beats
+after it started, walks the heads page by page from the cursor its record holds, keeps the
+orgs whose heads it skipped and walks each alone once it takes work and holds no
+`record.publish` job enqueued before the walk started, drops one that is deleting, deleted
+or holds no head, marks the record passed when no org is left, and then reads nothing; a
+page sends again only the heads of its own that the projection shows at their version with
+other label columns than their writer's row, skips an org that takes no work or holds such
+a job, and holds at its cursor while the cell gate is shut. A ClickHouse restore to a point
+before the walk passed deletes its record. The statements run against both stores in
+tests/integration/test_records_writers_pg.py."""
 
 from __future__ import annotations
 
@@ -18,8 +19,7 @@ from uuid import UUID
 
 import pytest
 
-from server.auth import machines
-from server.core import jobs, mode_steps, org_registry, pg
+from server.core import instances, jobs, mode_steps, org_registry, pg
 from server.memory.app import records_boot
 from server.memory.store import pg_records, records_copy
 from server.memory.workers import record_relabel
@@ -28,6 +28,8 @@ from server.workers import pass_context
 
 AT = datetime(2026, 3, 1, 12, 0, 0)
 SINCE = datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC)
+# Milliseconds since the newest beat of a process below the record labels: none ever ran.
+NEVER = 10**12
 START = list(records_copy.HEADS_START)
 _LABEL = {
     "input_namespaces": [],
@@ -38,22 +40,27 @@ _LABEL = {
 
 
 def _cursor(
-    after: list[str] | None, skipped: tuple[str, ...] = (), org: str | None = None
+    after: list[str] | None,
+    skipped: tuple[str, ...] = (),
+    org: str | None = None,
+    since: datetime = SINCE,
 ) -> dict[str, Any]:
-    """A recorded cursor past the wait on the jobs that predate the labels."""
-    return {"since": None, "after": after, "skipped": list(skipped), "org": org}
+    """A recorded cursor of a walk started at `since`."""
+    return {"since": since.isoformat(), "after": after, "skipped": list(skipped), "org": org}
 
 
 class _Walk:
-    """The walk's record, the fleet's answer, the open jobs, the orgs' states and the pages
-    `relabel_page` answers in turn, with what the worker read and wrote."""
+    """The walk's record, the newest beat of a process below the record labels, Postgres's
+    clock, the orgs holding an open job enqueued before the walk started, the orgs' states
+    and the pages `relabel_page` answers in turn, with what the worker read and wrote."""
 
-    def __init__(self, pages: list[Any], *, fleet: bool = True) -> None:
+    def __init__(self, pages: list[Any], *, below_ms: int = NEVER) -> None:
         self.cursor: Any = _cursor(START)
         self.passed_at: datetime | None = None
-        self.fleet = fleet
+        self.below_ms = below_ms
+        self.now = SINCE
         self.pages = pages
-        self.open_jobs = False
+        self.open_jobs: set[str] = set()
         self.working: set[str] = set()  # the orgs a round may take: those that take work
         self.retired: set[str] = set()
         self.headless: set[str] = set()
@@ -74,17 +81,22 @@ class _Walk:
         self.records.append("passed")
         self.cursor, self.passed_at = None, SINCE
 
-    async def fleet_at(self, ch: Any, migration: int) -> bool:
-        assert migration == records_boot.RECORD_LABELS_MIGRATION
-        self.calls.append("fleet")
-        return self.fleet
+    async def forget(self, step: str) -> None:
+        assert step == records_boot.RELABEL_STEP
+        self.records.append("forgotten")
+        self.cursor = None
 
-    async def open_before(self, kind: str, at: datetime) -> bool:
+    async def read_below(self, ch: Any, migration: int) -> tuple[int, bool]:
+        assert migration == records_boot.RECORD_LABELS_MIGRATION
+        self.calls.append("below")
+        return self.below_ms, False
+
+    async def open_before(self, kind: str, at: datetime, orgs: Any) -> set[str]:
         assert (kind, at) == (pg_records.KIND, SINCE)
-        return self.open_jobs
+        return self.open_jobs & set(orgs)
 
     async def clock(self) -> datetime:
-        return SINCE
+        return self.now
 
     async def retired_of(self, orgs: Any) -> set[str]:
         return self.retired & set(orgs)
@@ -95,7 +107,10 @@ class _Walk:
     def takes_work(self, org: str, refused: Any) -> bool:
         return org in self.working
 
-    async def page(self, after: list[str], refused: Any, *, ch: Any, only: Any) -> Any:
+    async def page(
+        self, after: list[str], refused: Any, *, since: datetime, ch: Any, only: Any
+    ) -> Any:
+        assert since == datetime.fromisoformat(self.cursor["since"])
         self.reads.append((list(after), only))
         page = self.pages.pop(0)
         if isinstance(page, Exception):
@@ -105,14 +120,15 @@ class _Walk:
 
 @pytest.fixture
 def walk(monkeypatch: pytest.MonkeyPatch) -> Any:
-    def make(pages: list[Any], *, fleet: bool = True) -> _Walk:
-        state = _Walk(pages, fleet=fleet)
+    def make(pages: list[Any], *, below_ms: int = NEVER) -> _Walk:
+        state = _Walk(pages, below_ms=below_ms)
         monkeypatch.setattr(record_relabel, "_passed", False)
         monkeypatch.setattr(record_relabel, "get_client", lambda: None)
         monkeypatch.setattr(mode_steps, "recorded", state.recorded)
         monkeypatch.setattr(mode_steps, "advance", state.advance)
         monkeypatch.setattr(mode_steps, "mark_passed", state.mark_passed)
-        monkeypatch.setattr(machines, "fleet_at", state.fleet_at)
+        monkeypatch.setattr(mode_steps, "forget", state.forget)
+        monkeypatch.setattr(instances, "read_below", state.read_below)
         monkeypatch.setattr(jobs, "open_before", state.open_before)
         monkeypatch.setattr(records_copy, "clock", state.clock)
         monkeypatch.setattr(records_copy, "orgs_with_heads", state.orgs_with_heads)
@@ -142,27 +158,78 @@ BETA = ["beta", *START[1:]]
 GAMMA = ["gamma", *START[1:]]
 
 
-async def test_the_walk_waits_while_a_live_process_publishes_no_record_label(walk: Any) -> None:
-    state = walk([_page(1, K1)], fleet=False)
+async def test_the_walk_starts_once_no_process_below_the_labels_can_still_publish(
+    walk: Any,
+) -> None:
+    """The walk reads no head while a process below the record labels beat within a live
+    window and the shutdown drain, stopped ones included; once its newest beat is older,
+    the pass records the walk's start on Postgres's clock and walks from the first head."""
+    margin_ms = int(record_relabel._older_build_margin_s() * 1000)
+    state = walk([_page(0, None)], below_ms=margin_ms)
     state.cursor = None
     out = await record_relabel.run_pass()
     assert "waiting" in out and state.reads == [] and state.records == []
     assert record_relabel._passed is False
-
-
-async def test_the_walk_waits_while_a_job_enqueued_before_the_labels_is_open(walk: Any) -> None:
-    """The first pass that finds the fleet publishing labels records when, on Postgres's
-    clock; the walk reads no head while a `record.publish` job enqueued before then is
-    open, and starts once none is."""
-    state = walk([_page(0, None)])
-    state.cursor, state.open_jobs = None, True
-    out = await record_relabel.run_pass()
-    first = {"since": SINCE.isoformat(), "after": START, "skipped": [], "org": None}
-    assert "waiting" in out and state.records == [first] and state.reads == []
-    state.open_jobs = False
+    state.below_ms = margin_ms + 1
     assert (await record_relabel.run_pass())["passed"] == 1
-    assert state.records == [first, _cursor(START), _cursor(None), "passed"]
+    assert state.records == [_cursor(START), _cursor(None), "passed"]
     assert state.reads == [(START, None)]
+
+
+async def test_a_process_below_the_labels_that_beats_after_the_walk_started_restarts_it(
+    walk: Any,
+) -> None:
+    """A rollback below the record labels publishes with the defaults, behind the cursor
+    too, and enqueues jobs after the walk's start. A pass that finds a beat of such a
+    process after the walk started deletes the walk's record, stopped processes' beats
+    included, so the walk starts again from the first head, at a new start, once that
+    process is gone; a beat before the start restarts nothing."""
+    state = walk([_page(0, None)])
+    state.cursor, state.now = _cursor(K1), SINCE + timedelta(hours=1)
+    state.below_ms = 3_600_001
+    assert (await record_relabel.run_pass())["passed"] == 1
+    assert state.reads == [(K1, None)]
+    state = walk([_page(0, None)], below_ms=60_000)
+    state.cursor, state.now = _cursor(K2, ("beta",)), SINCE + timedelta(hours=1)
+    assert await record_relabel.run_pass() == {"restarted": 1}
+    assert state.records == ["forgotten"] and state.reads == []
+    assert "waiting" in await record_relabel.run_pass()
+    assert state.records == ["forgotten"]
+    state.below_ms = 3_600_000
+    assert (await record_relabel.run_pass())["passed"] == 1
+    assert state.records[1:] == [
+        _cursor(START, since=state.now),
+        _cursor(None, since=state.now),
+        "passed",
+    ]
+    assert state.reads == [(START, None)]
+
+
+async def test_an_org_holding_a_job_older_than_the_walk_holds_back_itself_alone(
+    walk: Any,
+) -> None:
+    """An org that holds a `record.publish` job enqueued before the walk started, suspended
+    (the publisher claims none of its jobs) or not (a job refused again and again), holds
+    back no other org: the walk reads every page, the page skips that org's heads, and the
+    org is walked alone only once it takes work and holds no such job."""
+    state = walk([_page(0, K1, left_out=("beta", "gamma")), _page(0, None)])
+    state.cursor, state.open_jobs, state.working = None, {"beta", "gamma"}, {"beta"}
+    assert (await record_relabel.run_pass())["pending_orgs"] == 2
+    assert state.reads == [(START, None), (K1, None)]
+    assert state.records[-1] == _cursor(None, ("beta", "gamma"))
+    # The job of the org that takes work is gone: it is walked alone.
+    state.open_jobs = {"gamma"}
+    state.pages = [_page(1, B1), _page(0, None)]
+    assert (await record_relabel.run_pass())["pending_orgs"] == 1
+    assert state.reads[2:] == [(BETA, "beta"), (B1, "beta")]
+    # The other takes work again while its job is open: it waits.
+    state.working = {"beta", "gamma"}
+    assert await record_relabel.run_pass() == {"pending_orgs": 1}
+    assert len(state.reads) == 4
+    state.open_jobs = set()
+    state.pages = [_page(0, None)]
+    assert (await record_relabel.run_pass())["passed"] == 1
+    assert state.reads[4:] == [(GAMMA, "gamma")]
 
 
 async def test_a_first_pass_walks_from_the_start_and_marks_the_walk_passed(walk: Any) -> None:
@@ -306,6 +373,8 @@ class _Stores:
         self.active: list[dict[str, Any]] = []
         self.sent: list[tuple[str, str, list[str]]] = []
         self.keys: list[Any] = []
+        self.open_jobs: set[str] = set()
+        self.asked: list[tuple[datetime, list[str]]] = []
 
     async def heads_page(self, after: Any, limit: int = 0, *, org: Any) -> list[dict[str, Any]]:
         return [
@@ -326,6 +395,11 @@ class _Stores:
         self.sent.append((org, namespace, [p.record["record_id"] for p in due]))
         return len(due), 0
 
+    async def open_before(self, kind: str, at: datetime, orgs: Any) -> set[str]:
+        assert kind == pg_records.KIND
+        self.asked.append((at, sorted(orgs)))
+        return self.open_jobs & set(orgs)
+
 
 @pytest.fixture
 def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -333,6 +407,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
         state = _Stores(page)
         for name in ("heads_page", "heads_of_keys", "active_of_keys", "republish"):
             monkeypatch.setattr(records_copy, name, getattr(state, name))
+        monkeypatch.setattr(jobs, "open_before", state.open_before)
         return state
 
     return make
@@ -354,14 +429,14 @@ async def test_a_page_sends_again_its_own_heads_the_projection_shows_with_anothe
         for n, row in enumerate((drifted, equal, pending, other))
     }
     state.active = [drifted, equal | _LABEL, pending | {"version": 3}, other]
-    page = await records_boot.relabel_page(START, [], ch=None)
+    page = await records_boot.relabel_page(START, [], since=SINCE, ch=None)
     assert state.sent == [("acme", "team", [drifted["record_id"]])]
     assert state.keys == [
         ("acme", "team", [("vendor", "vendor:a"), ("vendor", "vendor:b"), ("vendor", "vendor:c")])
     ]
     assert page == records_boot.RelabelPage(3, 1, 0, ["acme", "team", pending["record_id"]])
     # The next page finds no head past it: the walk has read every head.
-    assert await records_boot.relabel_page(page.last or [], [], ch=None) == (
+    assert await records_boot.relabel_page(page.last or [], [], since=SINCE, ch=None) == (
         0,
         0,
         0,
@@ -379,22 +454,43 @@ async def test_a_page_skips_an_org_that_takes_no_work_and_holds_at_a_shut_cell_g
     state = stores([first, second])
     state.heads = {("b",): pg_records.Prior(first, [], _LABEL)}
     state.active = [first, second]
-    page = await records_boot.relabel_page(START, ["beta", "gamma"], ch=None)
+    page = await records_boot.relabel_page(START, ["beta", "gamma"], since=SINCE, ch=None)
     assert state.sent == [] and (page.skipped, page.held) == (2, False)
     assert page.last == ["gamma", "team", second["record_id"]]
     assert page.left_out == ("beta", "gamma")
     # A round of one org reads that org's heads alone.
-    page = await records_boot.relabel_page(START, [], ch=None, only="beta")
+    page = await records_boot.relabel_page(START, [], since=SINCE, ch=None, only="beta")
     assert (page.read, page.sent, page.left_out) == (1, 1, ())
     assert page.last == ["beta", "team", first["record_id"]]
     state.sent.clear()
     # A shut gate refuses every org for no state of its own: the page stops before it.
     monkeypatch.setattr(org_registry, "gate_shut", lambda: True)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: org == "beta")
-    page = await records_boot.relabel_page(START, [], ch=None)
+    page = await records_boot.relabel_page(START, [], since=SINCE, ch=None)
     assert state.sent == [("beta", "team", [first["record_id"]])]
     assert page.held and page.last == ["beta", "team", first["record_id"]]
-    assert page.left_out == ()
+    # It read the heads of the namespace before the one it stopped at alone.
+    assert (page.read, page.left_out) == (1, ())
+
+
+async def test_a_page_skips_an_org_holding_a_job_older_than_the_walk_and_no_other(
+    stores: Any,
+) -> None:
+    """The heads of an org that holds a `record.publish` job enqueued before the walk
+    started are skipped and the org named, whether it is suspended or its job is refused
+    again and again; the page sends the other orgs' heads, from one read of the jobs."""
+    acme = _head(1, "vendor:a")
+    beta = _head(2, "vendor:a", org="beta")
+    gamma = _head(3, "vendor:a", org="gamma")
+    state = stores([acme, beta, gamma])
+    state.heads = {(r["org"],): pg_records.Prior(r, [], _LABEL) for r in (acme, beta, gamma)}
+    state.active = [acme, beta, gamma]
+    state.open_jobs = {"beta", "gamma"}
+    page = await records_boot.relabel_page(START, ["beta"], since=SINCE, ch=None)
+    assert state.sent == [("acme", "team", [acme["record_id"]])]
+    assert (page.read, page.sent, page.skipped) == (3, 1, 2)
+    assert page.left_out == ("beta", "gamma") and not page.held
+    assert state.asked == [(SINCE, ["acme", "beta", "gamma"])]
 
 
 # ------------------------------------------------------------------ the statements
@@ -425,28 +521,28 @@ async def test_the_heads_page_reads_past_the_cursor_in_the_order_of_the_id_key(
 async def test_the_orgs_left_to_walk_are_read_by_their_heads_jobs_and_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Which skipped orgs hold a head, whether a `record.publish` job enqueued before a
-    time is open, and which orgs are deleting or deleted: on a cell by their rows in
-    `loom.orgs`, where a deleted org keeps one and an org with no row is neither; else as
-    the deployment's own directory says."""
+    """Which skipped orgs hold a head, which hold an open `record.publish` job enqueued
+    before a time, one probe each, and which are deleting or deleted: on a cell by their
+    rows in `loom.orgs`, where a deleted org keeps one and an org with no row is neither;
+    else as the deployment's own directory says."""
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))
         return [{"org": "beta"}]
 
-    async def fetchval(sql: str, *args: Any) -> Any:
-        sent.append((sql, args))
-        return True
-
     monkeypatch.setattr(pg, "fetch", fetch)
-    monkeypatch.setattr(pg, "fetchval", fetchval)
     assert await records_copy.orgs_with_heads(["beta", "gamma"]) == {"beta"}
     assert "EXISTS (SELECT 1 FROM loom.records r WHERE r.org = o)" in sent[-1][0]
     assert sent[-1][1] == (["beta", "gamma"],)
-    assert await jobs.open_before(pg_records.KIND, SINCE) is True
-    assert "j.state IN ('ready', 'running') AND j.created_at < $2" in sent[-1][0]
-    assert sent[-1][1] == (pg_records.KIND, SINCE)
+    assert await jobs.open_before(pg_records.KIND, SINCE, ["gamma", "beta"]) == {"beta"}
+    assert "FROM unnest($3::text[]) AS o WHERE EXISTS" in sent[-1][0]
+    assert "j.state IN ('ready', 'running') AND j.org = o AND j.created_at < $2" in sent[-1][0]
+    assert sent[-1][1] == (pg_records.KIND, SINCE, ["beta", "gamma"])
+    # No org, no statement.
+    count = len(sent)
+    assert await jobs.open_before(pg_records.KIND, SINCE, []) == set()
+    assert len(sent) == count
     monkeypatch.setattr(settings, "cell", "eu-1")
     assert await org_registry.retired_of(["gamma", "beta"]) == {"beta"}
     assert sent[-1] == (org_registry._RETIRED_OF, (["beta", "gamma"], ["deleting", "deleted"]))

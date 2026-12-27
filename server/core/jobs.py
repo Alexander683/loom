@@ -264,8 +264,12 @@ SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j WHERE {_PENDING} LIMIT $
         LATERAL (SELECT j.created_at FROM loom.jobs j WHERE {_PENDING} AND j.org = walk.org
                  ORDER BY j.lease_until LIMIT 1) head) AS oldest
 """
-# Whether a kind's ($1) ready or running job was enqueued before $2.
-_OPEN_BEFORE = f"SELECT EXISTS (SELECT 1 FROM loom.jobs j WHERE {_PENDING} AND j.created_at < $2)"
+# Of the orgs $3, those holding a kind's ($1) ready or running job enqueued before $2: one
+# probe of `jobs_due` an org.
+_OPEN_BEFORE = (
+    "SELECT o AS org FROM unnest($3::text[]) AS o WHERE EXISTS (SELECT 1 FROM loom.jobs j "
+    f"WHERE {_PENDING} AND j.org = o AND j.created_at < $2)"
+)
 # A job and its index rows, the VALUES clause's end left to `_INSERT` and `_INSERT_HELD`.
 _INSERT_TEMPLATE = """
 WITH job AS (
@@ -1568,11 +1572,13 @@ async def backlog(kind: str, cap: int) -> tuple[int, float | None]:
     return int(row["pending"]), None if oldest is None else float(oldest)
 
 
-async def open_before(kind: str, at: datetime) -> bool:
-    """Whether a ready or running job of `kind` was enqueued before `at` (Postgres's clock,
-    which stamps `created_at`): read through `jobs_due` or `jobs_created`, whichever holds
-    fewer rows to pass."""
-    return bool(await pg.fetchval(_OPEN_BEFORE, kind, at))
+async def open_before(kind: str, at: datetime, orgs: Collection[str]) -> set[str]:
+    """Of `orgs`, those holding a ready or running job of `kind` enqueued before `at`
+    (Postgres's clock, which stamps `created_at`); no statement for no org."""
+    if not orgs:
+        return set()
+    rows = await pg.fetch(_OPEN_BEFORE, kind, at, sorted(orgs))
+    return {r["org"] for r in rows}
 
 
 async def cancel(org: str, job_id: UUID) -> bool:
