@@ -2,8 +2,9 @@
 a restore (server/memory/app/records_boot.py): a key ClickHouse holds two active records
 of keeps the newest as its head and closes the other, a row Postgres cannot store stays
 in ClickHouse, and the reconcile sends a head the projection lacks again, sends one it
-shows with other label columns again at its version, and closes an active record no head
-holds. The statements run against both stores in
+shows with other label columns than the head's writer's row or the head itself stores
+again at its version, and closes an active record no head holds. The statements run
+against both stores in
 tests/integration/test_records_writers_pg.py."""
 
 from __future__ import annotations
@@ -170,6 +171,26 @@ def test_the_reconcile_relabels_a_head_the_projection_shows_with_other_label_col
     ]
     stale, closing, relabelled = records_boot._repairs(heads, active, {})
     assert (stale, closing, relabelled) == ([], [], [drifted])
+
+
+def test_the_reconcile_relabels_a_head_that_stores_another_label_than_the_projection() -> None:
+    """A head whose writer's row carries the label the projection shows at its version,
+    while the head stores another as published, as a restore of one store or an older
+    build's repair leaves them: it goes again at that version, so the head stores the
+    label shown. Fails when it is left, whose close would publish the label it stores,
+    which can lack a removal the version shows. One that stores the label shown, or whose
+    read takes no stored label, sends nothing."""
+    keys = ["vendor:apart", "vendor:stored", "vendor:unread"]
+    shown = [_row(n, key, version=4) for n, key in enumerate(keys, 1)]
+    apart = pg_records.Prior(shown[0], [], _LABEL, {"reach_removed": []})
+    stored = pg_records.Prior(shown[1], [], _LABEL, _LABEL)
+    unread = pg_records.Prior(shown[2], [], _LABEL)
+    heads: dict[tuple[str, ...], pg_records.Prior] = {
+        ("vendor", p.record["memory_key"]): p for p in (apart, stored, unread)
+    }
+    active = [row | _LABEL for row in shown]
+    stale, closing, relabelled = records_boot._repairs(heads, active, {})
+    assert (stale, closing, relabelled) == ([], [], [apart])
 
 
 async def test_a_dry_run_counts_a_relabelled_head_among_the_heads_to_send(
