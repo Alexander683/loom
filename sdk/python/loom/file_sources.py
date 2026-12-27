@@ -21,6 +21,12 @@ from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
 from loom.file_behaviors import Behavior, BranchIndex, behavior_paths, behavior_request, branches
 from loom.file_branches import copy_setting, returned_copies
+from loom.file_construction import (
+    Construction,
+    can_construct,
+    construction_paths,
+    construction_sites,
+)
 from loom.file_defaults import Interface, default_paths, default_request, read_interfaces
 from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_diagnostics import can_diagnose, diagnostic_paths, diagnostic_sites
@@ -654,6 +660,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
         or can_retry(catalog, query, paths)
+        or can_construct(catalog, query, paths)
         or can_stage(catalog, query, paths)
         or can_trace_error(catalog, query, _terms)
         or can_diagnose(catalog, query)
@@ -940,6 +947,7 @@ def source_catalog(
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _fallbacks=java_fallbacks(catalog, java, _digest),
+        _constructions=MappingProxyType(construction_sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
         _operations=operation_sites(catalog, go, _terms),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
@@ -1176,6 +1184,7 @@ class SourceCatalog:
     _headers: Mapping[bytes, HeaderSite] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _fallbacks: tuple[Fallback, ...] = field(repr=False)
+    _constructions: Mapping[bytes, Construction | None] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
     _script_errors: tuple[ScriptError, ...] = field(repr=False)
@@ -1510,6 +1519,8 @@ class SourceCatalog:
         if self._branches.defaults and (absent := absence_request(self.catalog, query)):
             chosen = self._branches.defaults.get(absent)
             return _locations(query, (chosen,)) if chosen else ()
+        if found := construction_paths(self.catalog, query, self._constructions, _digest):
+            return found
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()
