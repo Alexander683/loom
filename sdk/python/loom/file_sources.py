@@ -36,6 +36,7 @@ from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_operations import Operation, can_pair_operations, operation_paths, operation_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
 from loom.file_ordering import OrderSite, observed_tie, order_operands, order_request, reports_tie
+from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs_copy
 from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
 from loom.file_query_values import query_request, query_sites
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
@@ -622,6 +623,8 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if response_header(query, catalog):
         return bool(_locations(query, paths[:1])) and can_emit(query)
+    if needs_copy(query, catalog):
+        return bool(_locations(query, paths[:1])) and can_copy(query, catalog)
     return bool(_locations(query, paths[:1])) and (
         _source_query(query, catalog) is not None
         or _limit_request(catalog, query) is not None
@@ -941,6 +944,7 @@ def source_catalog(
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _predicates=MappingProxyType(predicate_sites(catalog, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
+        _copy=copy_site(catalog, rust),
     )
 
 
@@ -1172,6 +1176,7 @@ class SourceCatalog:
     _handoffs: tuple[Handoff, ...] = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
+    _copy: CopySite | None = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
         name, path, bound, argument, context = request
@@ -1468,6 +1473,8 @@ class SourceCatalog:
         query = command_text(query)
         if response_header(query, self.catalog):
             return header_paths(query, self._headers, _digest)
+        if needs_copy(query, self.catalog):
+            return copy_paths(query, self.catalog, self._copy)
         if (
             self._overflows
             and (selection := overflow_paths(query, self._overflows, _digest)) is not None
