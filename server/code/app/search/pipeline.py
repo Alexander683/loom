@@ -64,6 +64,109 @@ def _uses_preview_index(st: _SearchState, bodies: str, vector_model: str) -> boo
     )
 
 
+async def _rank_and_serve(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    fused: list[tuple[dict[str, Any], float]],
+    *,
+    query: str,
+    asked: str,
+    report: str,
+    as_sent: str,
+    top_k: int,
+    token_budget: int,
+    path_prefix: str,
+    exclude_unit_ids: list[str] | None,
+    user_recent_dirs: list[str] | None,
+    focus_paths: list[str] | None,
+    delivered_ranges: list[CodeDeliveredRange] | None,
+    rerank_endpoint: str,
+    allow_source_pick: bool,
+    embedder: Any,
+    extra_terms: list[str] | None,
+    bodies: str,
+    min_fan_in: int,
+    sort_by: str,
+    kind_prior: str | None,
+    connectivity: str,
+    track_path: str,
+    risk_prefetch: Any,
+    plain: bool,
+    preview: bool,
+) -> int:
+    """The ranking, the window, the page and the cause sentence of a search whose legs
+    fused rows, under the namespace's own endpoint policy: the tokens the page's sections
+    took. `query` is the text the legs searched, `asked` the query as sent and `as_sent`
+    the report the cause reads; `plain` and `preview` are the request's shape as `search`
+    read it."""
+    # Judge each namespace's code under its own endpoint policy, even in a fan-out.
+    with endpoint_posture.carrying([(org, ns)]):
+        ranked = await _rank_units(
+            repo,
+            org,
+            ns,
+            st,
+            fused,
+            query=query,
+            rerank_query=asked,
+            top_k=top_k,
+            min_fan_in=min_fan_in,
+            sort_by=sort_by,
+            kind_prior=kind_prior,
+            connectivity=connectivity,
+            path_prefix=path_prefix,
+            risk_prefetch=risk_prefetch,
+            rerank_endpoint=rerank_endpoint,
+            user_recent_dirs=user_recent_dirs,
+            preview=preview and not track_path,
+            allow_source_pick=(
+                allow_source_pick
+                and plain
+                and sort_by == "score"
+                and connectivity == "off"
+                and not (
+                    min_fan_in or path_prefix or report or extra_terms or kind_prior or track_path
+                )
+            ),
+        )
+        ranked = await _order_window(
+            repo,
+            org,
+            ns,
+            st,
+            ranked,
+            query=query,
+            top_k=top_k,
+            path_prefix=path_prefix,
+            sort_by=sort_by,
+            min_fan_in=min_fan_in,
+            exclude_unit_ids=exclude_unit_ids,
+            focus_paths=focus_paths,
+            delivered_ranges=(
+                delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
+            ),
+        )
+        if preview:
+            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
+        section_tokens = await _serve_page(
+            repo,
+            org,
+            ns,
+            st,
+            ranked,
+            top_k=top_k,
+            token_budget=token_budget,
+            bodies=bodies,
+            track_path=track_path,
+            embedder=embedder,
+        )
+        # Explain only the picks the page kept.
+        await _cause_stage(as_sent, ranked, st)
+    return section_tokens
+
+
 async def search(
     repo: CodeRepo,
     org: str,
@@ -199,69 +302,37 @@ async def search(
         abstain_threshold=abstain_threshold,
         confident_similarity=confident_similarity,
     )
-    # Judge each namespace's code under its own endpoint policy, even in a fan-out.
-    with endpoint_posture.carrying([(org, ns)]):
-        ranked = await _rank_units(
-            repo,
-            org,
-            ns,
-            st,
-            fused,
-            query=query,
-            rerank_query=asked,
-            top_k=top_k,
-            min_fan_in=min_fan_in,
-            sort_by=sort_by,
-            kind_prior=kind_prior,
-            connectivity=connectivity,
-            path_prefix=path_prefix,
-            risk_prefetch=risk_prefetch,
-            rerank_endpoint=rerank_endpoint,
-            user_recent_dirs=user_recent_dirs,
-            preview=preview and not track_path,
-            allow_source_pick=(
-                allow_source_pick
-                and plain
-                and sort_by == "score"
-                and connectivity == "off"
-                and not (
-                    min_fan_in or path_prefix or report or extra_terms or kind_prior or track_path
-                )
-            ),
-        )
-        ranked = await _order_window(
-            repo,
-            org,
-            ns,
-            st,
-            ranked,
-            query=query,
-            top_k=top_k,
-            path_prefix=path_prefix,
-            sort_by=sort_by,
-            min_fan_in=min_fan_in,
-            exclude_unit_ids=exclude_unit_ids,
-            focus_paths=focus_paths,
-            delivered_ranges=(
-                delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
-            ),
-        )
-        if preview:
-            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
-        section_tokens = await _serve_page(
-            repo,
-            org,
-            ns,
-            st,
-            ranked,
-            top_k=top_k,
-            token_budget=token_budget,
-            bodies=bodies,
-            track_path=track_path,
-            embedder=embedder,
-        )
-        # Explain only the picks the page kept.
-        await _cause_stage(as_sent, ranked, st)
+    section_tokens = await _rank_and_serve(
+        repo,
+        org,
+        ns,
+        st,
+        fused,
+        query=query,
+        asked=asked,
+        report=report,
+        as_sent=as_sent,
+        top_k=top_k,
+        token_budget=token_budget,
+        path_prefix=path_prefix,
+        exclude_unit_ids=exclude_unit_ids,
+        user_recent_dirs=user_recent_dirs,
+        focus_paths=focus_paths,
+        delivered_ranges=delivered_ranges,
+        rerank_endpoint=rerank_endpoint,
+        allow_source_pick=allow_source_pick,
+        embedder=embedder,
+        extra_terms=extra_terms,
+        bodies=bodies,
+        min_fan_in=min_fan_in,
+        sort_by=sort_by,
+        kind_prior=kind_prior,
+        connectivity=connectivity,
+        track_path=track_path,
+        risk_prefetch=risk_prefetch,
+        plain=plain,
+        preview=preview,
+    )
     _explain_score(
         st,
         fusion_kind=fusion_kind,
