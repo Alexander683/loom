@@ -839,8 +839,21 @@ def _copies_entries(loop: Node, source: str, keys: str, target: str) -> bool:
         return False
     # An earlier diagnostic may read the item but must not change the copy or skip it.
     stops = {"break_statement", "continue_statement", "return_statement", "throw_statement"}
-    if any(_writes(n) or n.type in stops for step in body[1:-1] for n in _walk(step)):
-        return False
+    for step in body[1:-1]:
+        for node in _walk(step):
+            if _writes(node) or node.type in stops:
+                return False
+            if node.type != "identifier":
+                continue
+            if _text(node) in (keys, target):
+                return False
+            if _text(node) == source and not (
+                (lookup := node.parent)
+                and _compact(lookup) == f"{source}[{key}]"
+                and (test := lookup.parent)
+                and _field(test, "operator") == "typeof"
+            ):
+                return False
     copy = body[-1]
     if copy.type == "if_statement":
         condition = _field(copy, "condition").replace('"', "'")
@@ -929,6 +942,22 @@ def _entries(
     )
 
 
+def _collection_read(step: Node, source: str) -> bool:
+    """An earlier iteration must not expose the collection to its callback."""
+    if _untouched([step], {source}) or _binding(step)[1] == f"Object.keys({source})":
+        return True
+    return bool(
+        step.type == "expression_statement"
+        and (call := _one(step))
+        and call.type == "call_expression"
+        and _field(call, "function") == f"{source}.forEach"
+        and (callback := _one(call.child_by_field_name("arguments")))
+        and callback.type == "arrow_function"
+        and _parameter(callback)
+        and _untouched([callback], {source})
+    )
+
+
 def _receivers(
     caller: Node,
     block: Node,
@@ -945,7 +974,14 @@ def _receivers(
     keyed = False
     if caller != block:
         args = block.parent
-        if not args or not (iteration := args.parent):
+        steps = _steps(caller)
+        if (
+            not args
+            or not (iteration := args.parent)
+            or not (statement := iteration.parent)
+            or statement not in steps
+            or not all(_collection_read(s, source) for s in steps[: steps.index(statement)])
+        ):
             return ()
         callee = _compact(iteration.child_by_field_name("function"))
         if callee == f"Object.keys({source}).forEach":

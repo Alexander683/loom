@@ -245,6 +245,53 @@ def test_the_guard_must_check_the_supplied_callback(before, after):
     _check((_ROUTE.replace(before, after), _TOKEN), _RECEIPT)
 
 
+@pytest.mark.parametrize(
+    "prior",
+    [
+        "const pending = scanners.splice(0)",
+        "drain(scanners)",
+        "scanners.forEach((item, i, all) => all.pop())",
+        "scanners.forEach(item => scanners.shift())",
+    ],
+)
+def test_an_earlier_use_may_empty_the_collection(prior):
+    caller = _ROUTE.replace("  scanners.forEach", f"  {prior}; scanners.forEach")
+    _check((caller, _TOKEN), _RECEIPT)
+
+
+def test_a_nested_iteration_cannot_rebind_the_supplied_collection():
+    caller = _ROUTE.replace(
+        "  scanners.forEach", "  batches.forEach(scanners => {\n  scanners.forEach"
+    )
+    caller = caller.replace("  })\n}", "  })\n  })\n}")
+    _check((caller, _TOKEN), _RECEIPT)
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [
+        "Reflect.deleteProperty(scanners, name)",
+        "drain(scanners)",
+        "drain(names)",
+        "overwrite(chosen)",
+        "if (typeof scanners[other] === 'undefined') warn(name)",
+    ],
+)
+def test_a_copy_loop_must_preserve_its_inputs(prior):
+    caller = _KEYED.replace(
+        "    if (typeof scanners[name]", f"    {prior}; if (typeof scanners[name]"
+    )
+    _check((caller, _TOKEN), _RECEIPT)
+
+
+def test_a_diagnostic_may_read_the_item_before_copying_it():
+    caller = _KEYED.replace(
+        "    if (typeof scanners[name]",
+        "    if (typeof scanners[name] === 'undefined') warn(name);\n    if (typeof scanners[name]",
+    )
+    _check((caller, _TOKEN), _RECEIPT, _PATHS[::-1])
+
+
 def test_a_keyed_collection_can_forward_its_entries_to_the_check():
     _check((_KEYED, _TOKEN), _RECEIPT, _PATHS[::-1])
     item = _RECEIPT.replace("scanner", "station")
