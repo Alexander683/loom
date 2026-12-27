@@ -1662,7 +1662,6 @@
 37fc8ac4a681	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 380a1375e69d	WITH reversals AS ( SELECT erasure_id, count() AS n FROM loom.erasure_reversals FINAL WHERE org = {org:String} GROUP BY erasure_id ) SELECT e.id AS id, e.scope_type AS scope_type, e.fence_value AS sco
 380c647ef516	SELECT namespace, toString(argMax(memory_id, version)) AS id, argMax(tuple(tombstoned_at), version).? AS deleted_at, toString(argMax(status, version)) AS head_status, argMax(redacted_at IS NOT NULL, v
-381333d0bdc1	SELECT kind, namespace, item_key, uniqExact(actor, if(user_bound = ? AND startsWith(actor, {service:String}), user_id, ?)) AS n FROM loom.citation_credits WHERE org = {org:String} AND (kind, namespace
 381c54e5361e	DELETE FROM loom.link_target_checks WHERE (org = {org:String} AND relation = ? AND to_key IN {address_keys:Array(UInt64)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS
 382ab57c4cce	SELECT count() AS n FROM loom.learnings_supporters WHERE org = {org:String} AND user_id = {uid:String}
 382e1a02a633	SELECT count() AS n FROM loom.entity_pairs WHERE org = {org:String} AND hasAny(person_keys, {contact_keys:Array(String)}) AND NOT ((namespace, left_address) IN {ends:Array(Tuple(String, String))}) AND
@@ -2088,7 +2087,6 @@
 45a2c5702f4a	SELECT namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri, version, memory_id, state, cause, doc_revision, pass_id FROM loom.decision_sources FINAL WHERE org = {org:String} A
 45a66a7f1d88	SELECT * FROM loom.machine_identities FINAL WHERE org = {org:String} AND client_id_url = {url:String} AND active = ? AND public_client ORDER BY name LIMIT ?
 45a7b0655a04	SELECT p.pr_number AS pr_number, p.merge_commit_sha AS merge_commit_sha, p.pack_tokens AS pack_tokens, p.created_at AS created_at, ifNull(h.title, ?) AS title, ifNull(h.author, ?) AS author, h.merged_
-45b8948ea15b	SELECT kind, item_key FROM loom.read_receipts WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {run:String} AND kind IN {kinds:Array(String)} GROUP BY kind, item_key HAVING (kind, ite
 45c27f6ea19e	SELECT org, namespace, agent, user_id, session_id, memory_key, proposal_id, base_record_id, record_json, said_at, doc_namespace, source_uri, doc_user_id, quotes, state, decided_by, decided_at, created
 45c365f3f34f	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 45c48a1c4cfe	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em

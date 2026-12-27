@@ -1496,8 +1496,12 @@ async def _records_by_ids(
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
-    if pg.enabled() and await pg_records.hidden_heads(org, namespace, record_ids):
-        return []  # history reads one record: its head's writer's row hides it
+    if pg.enabled():
+        # No version of a record whose head's writer's row the request may not read.
+        hidden = await pg_records.hidden_heads(org, namespace, record_ids)
+        record_ids = [r for r in record_ids if r not in hidden]
+        if not record_ids:
+            return []
     final = "" if history else "FINAL"
     # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a

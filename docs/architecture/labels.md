@@ -2993,10 +2993,11 @@ entry that lapsed). It rewrites the three tables a labelled write stores rows in
 `memory`, `working_memory` and `documents`. A record's versions in `memory_records` carry
 the label of its writer's memory row (every version a write, a close or `loom reconcile`
 publishes under the Postgres authority, where a restamp keeps the label of the version it
-rewrites; a decision's removals in both modes), and the declassification rewrites the row
-alone: under the Postgres authority it rewrites `memory_current`, so a read of the
-record's head, which judges the head by that row, serves the record, while
-`memory.record.query` and `memory.record.history` leave its published versions out until
+rewrites; the removals of a decision's, requirement's, hypothesis's or experiment's row in
+both modes), and the declassification rewrites the row alone: under the Postgres
+authority it rewrites `memory_current`, so a read of the record's head, which judges the
+head by that row, serves the record, while `memory.record.query` and
+`memory.record.history` leave its published versions out until
 the record is written again or a `loom reconcile` over its key sends its head again with
 the row's label. The record stays hidden, never served sooner than its row. The other
 labelled tables keep the label columns of the head they are built from, so no selection
