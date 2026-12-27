@@ -301,6 +301,35 @@ async def test_an_org_plan_that_changes_nothing_answers_no_reach(
     assert out.reach is None and [r.reach_lines for r in out.rows] == [[]]
 
 
+async def test_an_org_export_records_the_org_layer_as_its_runs_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org export records as its run's read the namespace the client sent
+    with its identity, or nothing: the document is the org layer's terms, and its answer
+    names no namespace the record could read that from."""
+    from server.core import request_work
+    from server.identity.api.models_ontology_files import (
+        ExportPartial,
+        NamespaceExportOntologyOutput,
+    )
+    from server.identity.app import ontology_files
+    from server.memory.app import run_reads
+
+    async def export(input: Any) -> NamespaceExportOntologyOutput:
+        assert input.namespace == ORG_LAYER
+        return NamespaceExportOntologyOutput(
+            document="format: loom-ontology/1\n", format="yaml", terms=0, partial=ExportPartial()
+        )
+
+    monkeypatch.setattr(ontology_files, "export_ontology", export)
+    with request_work.collect_served() as served:
+        out = await org_ontology.handle_org_export_ontology(
+            models.OrgExportOntologyInput(org="acme")
+        )
+    op = OPERATIONS_BY_NAME["org.export_ontology"]
+    assert run_reads.served_names(op, "billing", served, out) == {ORG_LAYER}
+
+
 def test_a_plan_rows_candidates_are_its_terms_once_applied() -> None:
     """Fails when an org plan checks only a term's name for shadowing: a namespace term
     spelled as an alias or an inverse the file adds is shadowed too. A follow of a seed
