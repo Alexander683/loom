@@ -31,7 +31,7 @@ from server.memory.store.rows import next_version
 # ------------------------------------------------- the projection's pages and reads
 
 # The columns a copied head holds, as loom.memory_records holds them, and its label
-# columns, which a version closed or sent again from the row carries. record_id,
+# columns, which a version closed from the row carries. record_id,
 # schema_id and memory_id stay UUID columns: an alias toString(record_id) AS record_id
 # would shadow the column in the WHERE.
 _COPIED_RECORD = (

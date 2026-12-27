@@ -117,24 +117,25 @@ for `memory.set`, `memory.bulk_set` and a published revision alike
 they are cut from; set chunks from the memory row the write committed; record closes and
 restamps, with the restamped field rows; session briefs; report versions; and the
 working-memory blocks the first boot under the Postgres authority copies. Under the
-Postgres authority a record head holds no label column, and every read of a head judges
-it by its writer's memory row at the key (`pg_records._WRITER_LABEL`), so the versions
-published to ClickHouse take that row's columns: a record write's new record and field
-rows the columns of its own writer's row, whichever op writes the record, with the
-removals the op names added; the closed version it publishes of the head it replaces, and
-the one a retirement publishes of each head it deletes, those of the head's writer's row;
-and a head `loom reconcile` sends again those of its writer's row. The closes the first
-boot's copy of the heads publishes, and those `loom reconcile` sends, take the columns of
-the ClickHouse row they close. A close takes the row's label as it is at the write that
-publishes it, not the label its version was published with: when a writer's row has lost
-a removal since (a declassification, or a rewrite whose label kept none of the replaced
-row's), the closed version is published without it, and the record history serves it to
-the readers the removal left out. A row with a new key takes the defaults, but a document
-written with `moved_from` takes the label of the document it replaces, which is in the
-same org and namespace. A build that knows the columns therefore keeps a label a later
-build wrote through its own appends, replacements and deletes. A working-memory write
-instead stores the label it computes, with its head's added when it keeps the head's text
-([working memory](#working-memory)).
+Postgres authority a record head holds no label column, and every read of a head judges it
+by its writer's memory row at the key (`pg_records._served`), so the versions published to
+ClickHouse take that row's columns, which a record write, a retirement and
+`loom reconcile` read with the head (`pg_records._WRITER_LABEL`): a record write's new
+record and field rows the columns of its own writer's row, whichever op writes the record,
+with the removals the op names added; the closed version it publishes of the head it
+replaces, and the one a retirement publishes of each head it deletes, those of the head's
+writer's row; and a head `loom reconcile` sends again those of its writer's row. The
+closes the first boot's copy of the heads publishes, and those `loom reconcile` sends,
+take the columns of the ClickHouse row they close. A close takes the row's label as it is
+at the write that publishes it, not the label its version was published with: when a
+writer's row has lost a removal since (a declassification, or a rewrite whose label kept
+none of the replaced row's), the closed version is published without it, and the record
+history serves it to the readers the removal left out. A row with a new key takes the
+defaults, but a document written with `moved_from` takes the label of the document it
+replaces, which is in the same org and namespace. A build that knows the columns therefore
+keeps a label a later build wrote through its own appends, replacements and deletes. A
+working-memory write instead stores the label it computes, with its head's added when it
+keeps the head's text ([working memory](#working-memory)).
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -2588,12 +2589,18 @@ by `items` (`memory`, `working_memory` or `document`, each by its id: a memory i
 hash of a block's key, a document's address hash, so an id never names a row's content),
 by the `run` that wrote them (`''` for the rows written in no run), or by a `filter`
 (tags, `source_class`, writer, run, a time range, and `lapsed` for rows carrying a removal
-entry that lapsed). It rewrites the three tables a labelled write stores rows in: `memory`,
-`working_memory` and `documents`. The other labelled tables keep the label columns of the
-head they are built from, so no selection finds a labelled row there
-(`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
-[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
-alone, so it would serve the row to readers its items refuse.
+entry that lapsed). It rewrites the three tables a labelled write stores rows in:
+`memory`, `working_memory` and `documents`. A record's versions in `memory_records` carry
+the label of its writer's memory row (every version under the Postgres authority, a
+decision's removals in both modes), and the declassification rewrites the row alone: under
+the Postgres authority it rewrites `memory_current`, so a read of the record's head, which
+judges the head by that row, serves the record, while `memory.record.query` and
+`memory.record.history` leave its published versions out until the record is written
+again. The record stays hidden, never served sooner than its row. The other labelled
+tables keep the label columns of the head they are built from, so no selection finds a
+labelled row there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose
+label carries [per-item entries](#per-item-entries) is never selected: a narrowed label
+holds entries alone, so it would serve the row to readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read
