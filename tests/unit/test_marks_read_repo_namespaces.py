@@ -1,7 +1,8 @@
 """The namespaces a `repo` list and inspect's repository totals read
 (`marks_read.repo_namespaces`, `event_namespaces`): candidates read a page at a time, the
 ones the caller cannot read dropped before the cap of 200, a cut list noted under the op
-reading it, and the gate's own rules when auth is off; no statement runs."""
+reading it, one whose check could not be verified left out and noted, and the gate's own
+rules when auth is off; no statement runs."""
 
 from __future__ import annotations
 
@@ -19,15 +20,19 @@ CAP = marks_read.REPO_NAMESPACES_MAX
 
 
 class _Gate:
-    """A token's gate that admits the namespaces in `readable` at viewer."""
+    """A token's gate that admits the namespaces in `readable` at viewer and could not
+    verify its check of those in `unverified`; it has no `admits`, which marks."""
 
     readable: frozenset[str] = frozenset()
+    unverified: frozenset[str] = frozenset()
 
     def __init__(self, auth: Any, org: str) -> None:
         assert org == "acme"
 
-    async def admits(self, namespace: str, role: Role) -> bool:
+    async def verdict(self, namespace: str, role: Role) -> bool | None:
         assert role is Role.VIEWER
+        if namespace in self.unverified:
+            return None
         return namespace in self.readable
 
 
@@ -127,3 +132,23 @@ async def test_auth_off_asks_the_gate_for_each_namespace(
     pages.namespaces = sorted(answers)
     assert await _repo() == ["docs", "team"]
     assert asked == [("acme", ns, Role.VIEWER) for ns in pages.namespaces]
+
+
+@pytest.mark.parametrize("read", [_repo, _events])
+async def test_a_namespace_whose_check_could_not_be_verified_is_left_out_and_noted(
+    pages: _Pages, monkeypatch: pytest.MonkeyPatch, read: Any
+) -> None:
+    """Fails when a namespace Loom found, whose check could not be verified, is kept or
+    leaves no note: the answer is whole without it, so it is noted in `degraded`, naming
+    no namespace, and the request is not marked the server's."""
+    from server.auth import fail_closed
+    from server.core import request_work
+
+    pages.namespaces = ["a-open", "b-unverified", "c-secret"]
+    monkeypatch.setattr(_Gate, "readable", frozenset({"a-open"}))
+    monkeypatch.setattr(_Gate, "unverified", frozenset({"b-unverified"}))
+    request_work.begin()
+    with degradations.scoped():
+        assert await read() == ["a-open"]
+        assert degradations.current() == ["identity: mark_namespaces_unverified"]
+    assert not fail_closed.answered_unverified()

@@ -2257,11 +2257,13 @@ class CachedGate:
     with an admin grant, before the gate runs (`caller_home`); counted as
     that grant.
 
-    A refusal made because a read the check needed failed answers False and marks the
-    request the server's (`fail_closed`), as `row_in_scope` does, unless `hides_answer`
-    is False: the gate's refusals decide nothing the caller asked for (a listing or a
-    default it did not scope, an optional field), or the caller notes the failed read
-    itself."""
+    `verdict` answers None for a refusal made because a read the check needed failed, as
+    `row_reach` does. `admits` answers False for it and marks the request the server's
+    (`fail_closed`), as `row_in_scope` does, unless `hides_answer` is False: the gate's
+    refusals decide nothing the caller asked for (a listing or a default it did not scope,
+    an optional field), or the caller notes the failed read itself. The label step inside
+    the check (`namespace_labels`) still marks a label it could not verify, as under
+    `row_in_scope(hides_answer=False)`."""
 
     def __init__(
         self, auth: AuthInfo, org: str, provisioned: str = "", *, hides_answer: bool = True
@@ -2285,14 +2287,30 @@ class CachedGate:
     async def admits(
         self, namespace: str, required_role: Role, *, administers_access: bool = False
     ) -> bool:
-        """`check_authorized`'s answer; `administers_access` as an op that administers
-        access asks it (`Operation.administers_access`)."""
-        return await self._admits(
+        """`verdict` as a predicate: False for a refusal that could not be verified, which
+        marks the request the server's unless `hides_answer` is False."""
+        verdict = await self.verdict(
+            namespace, required_role, administers_access=administers_access
+        )
+        return self._noted(verdict)
+
+    async def admits_without_reach(self, namespace: str, required_role: Role) -> bool:
+        """`verdict_without_reach` as a predicate, as `admits` is."""
+        return self._noted(await self.verdict_without_reach(namespace, required_role))
+
+    async def verdict(
+        self, namespace: str, required_role: Role, *, administers_access: bool = False
+    ) -> bool | None:
+        """`check_authorized`'s answer, None for a refusal that could not be verified, which
+        the gate leaves unmarked (the label step's own mark still applies).
+        `administers_access` as an op that administers access asks it
+        (`Operation.administers_access`)."""
+        return await self._verdict(
             self.auth, namespace, required_role, administers_access=administers_access
         )
 
-    async def admits_without_reach(self, namespace: str, required_role: Role) -> bool:
-        """`admits` with own reach removed: the gate's answer for the same token with
+    async def verdict_without_reach(self, namespace: str, required_role: Role) -> bool | None:
+        """`verdict` with own reach removed: the gate's answer for the same token with
         `platform_admin`, and an `org_admin` that reaches past its claim (`org_reach`),
         lowered to `writer`, the role a sign-in carries without them
         (`login.platform_roles`, `login.roles_at_issue`), so every other rule applies as to
@@ -2301,29 +2319,32 @@ class CachedGate:
         (`tenancy.scoped_to`), so its own cell check could place an org there that the
         real token never places."""
         if not (self.auth.has_role(Role.PLATFORM_ADMIN) or org_reach(self.auth, self.org)):
-            return await self.admits(namespace, required_role)
+            return await self.verdict(namespace, required_role)
         from server.auth import tenancy
 
         try:
             await tenancy.acted_for_and_held(self.org, self.auth)
         except PermissionError:
             return False
-        return await self._admits(_without_reach(self.auth), namespace, required_role)
+        return await self._verdict(_without_reach(self.auth), namespace, required_role)
 
-    async def _admits(
+    def _noted(self, verdict: bool | None) -> bool:
+        if verdict is None and self.hides_answer:  # the server's failure
+            note_answered_unverified()
+        return bool(verdict)
+
+    async def _verdict(
         self,
         auth: AuthInfo,
         namespace: str,
         required_role: Role,
         *,
         administers_access: bool = False,
-    ) -> bool:
+    ) -> bool | None:
         try:
             await self._check(auth, namespace, required_role, administers_access)
         except PermissionError as e:
-            if self.hides_answer and getattr(e, "unverified", False):  # the server's failure
-                note_answered_unverified()
-            return False
+            return None if getattr(e, "unverified", False) else False
         return True
 
     @marks_unverified
@@ -2354,14 +2375,18 @@ class CachedGate:
         )
 
     async def _grant_role(self, namespace: str) -> Role | None:
-        """`_lookup_grant`: the subject's live grant, else the inheriting creator's."""
+        """`_lookup_grant`: the subject's live grant, else the inheriting creator's. The
+        creator is kept once read; a read that failed is noted and asked again."""
         from server.auth.service_accounts import inheriting_creator
 
         role = rank_role((await self.grants()).rank(namespace) or 0)
         if role is not None:
             return role
         if self._inherited is _UNKNOWN_GRANT:
-            self._inherited = await inheriting_creator(self.org, self.auth.subject)
+            creator, unread = await noting_failures(inheriting_creator(self.org, self.auth.subject))
+            if unread:
+                return None
+            self._inherited = creator
         if not self._inherited:
             return None
         return rank_role((await self.grants(self._inherited)).rank(namespace) or 0)

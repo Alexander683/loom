@@ -1017,29 +1017,34 @@ async def _readable_namespaces(
 ) -> list[str]:
     """The namespaces the caller reads among the pages `page_after` reads (each after the
     last namespace of the one before), at most REPO_NAMESPACES_MAX; a cut list is noted
-    under `op` with `repo_id`."""
+    under `op` with `repo_id`. Namespaces Loom finds itself: one whose check could not be
+    verified is left out too and noted (`identity: mark_namespaces_unverified`), naming
+    no namespace, and the answer is whole without it."""
     readable = _namespace_reader(org)
     found: list[str] = []
+    unverified = False
     after = ""
     while True:
         page = await page_after(after)
-        found += [ns for ns in page if await readable(ns)]
-        if len(found) > REPO_NAMESPACES_MAX:
-            degradations.partial(op, "repo_namespaces_capped", repo_id)
-            return found[:REPO_NAMESPACES_MAX]
-        if len(page) < document_marks.NAMESPACES_PAGE:
-            return found
+        verdicts = [(ns, await readable(ns)) for ns in page]
+        unverified |= any(verdict is None for _, verdict in verdicts)
+        found += [ns for ns, verdict in verdicts if verdict]
+        if len(found) > REPO_NAMESPACES_MAX or len(page) < document_marks.NAMESPACES_PAGE:
+            break
         after = page[-1]
+    if unverified:
+        degradations.partial("identity", "mark_namespaces_unverified")
+    if len(found) > REPO_NAMESPACES_MAX:
+        degradations.partial(op, "repo_namespaces_capped", repo_id)
+    return found[:REPO_NAMESPACES_MAX]
 
 
-def _namespace_reader(org: str) -> Callable[[str], Awaitable[bool]]:
-    """Whether the caller reads a namespace, through one cached gate for the token."""
+def _namespace_reader(org: str) -> Callable[[str], Awaitable[bool | None]]:
+    """Whether the caller reads a namespace, None for a check that could not be verified,
+    through one cached gate for the token (the gate's own rules with auth off, with no
+    grant to cache)."""
     auth = current_auth()
-    if auth is None:  # auth off: the gate's own rules, with no grant to cache
-        return lambda ns: _reach(org, ns)
+    if auth is None:
+        return lambda ns: row_reach(org, ns, Role.VIEWER)
     gate = CachedGate(auth, org)
-    return lambda ns: gate.admits(ns, Role.VIEWER)
-
-
-async def _reach(org: str, namespace: str) -> bool:
-    return bool(await row_reach(org, namespace, Role.VIEWER))
+    return lambda ns: gate.verdict(ns, Role.VIEWER)
