@@ -29,6 +29,10 @@ _WRITE = re.compile(r"\b(?:(?:emit|send|add|set|write)s?|emitted|sent|added|writ
 _COLLECT = re.compile(r"\b(?:collect|gather|combine|merge|aggregate|join)s?\b", re.I)
 _METHOD = re.compile(r"\b(?:" + "|".join(HTTPMethod) + r")\b")
 _CONDITION = re.compile(r"\b(?:if|when|once|after)\b([^.,?]*)", re.I)
+_ENABLED = re.compile(
+    r"(?:(?:we |you |I )?(?:add|register|enable) @|@ (?:is |gets )?(?:added|registered|enabled))",
+    re.I,
+)
 _OTHER = re.compile(
     r"\b(?:or|not|never|no|unless|instead|before|remove|delete|disable|ignore|caller|calls?|"
     r"read|parse|validate|request header|always|unconditionally)\b",
@@ -77,7 +81,15 @@ def _request(query: str) -> _Request | None:
     methods = _METHOD.findall(conditions[0] if conditions else prose)
     if len(conditions) > 1 or len(methods) > 1:
         return None
-    if not methods and (conditions or re.search(r"\bwhether\b", prose, re.I)):
+    if conditions:
+        if not _ENABLED.fullmatch(_METHOD.sub("@", conditions[0].strip())):
+            return None
+    elif methods:
+        if not re.search(
+            r"\b(?:for|on) @(?: (?:requests?|responses?))?$", _METHOD.sub("@", ask.action), re.I
+        ):
+            return None
+    elif re.search(r"\bwhether\b", prose, re.I):
         return None
     item = group = ""
     if collect := _COLLECT.search(ask.action):
@@ -124,6 +136,25 @@ def _nodes(node: Node, kind: str) -> Iterator[Node]:
         if current.type == kind:
             yield current
         stack.extend(_items(current))
+
+
+def _rebound(scope: Node, name: str) -> bool:
+    """Decline if a local declaration or assignment could change the tracked binding."""
+    body = scope.child_by_field_name("body")
+    if not body:
+        return True
+    for ident in _nodes(body, "identifier"):
+        if _text(ident) != name or not (parent := ident.parent):
+            continue
+        if ident in parent.children_by_field_name("name"):
+            return True
+        if parent.type == "expression_list" and (statement := parent.parent):
+            if parent in (
+                statement.child_by_field_name("left"),
+                statement.child_by_field_name("alias"),
+            ):
+                return True
+    return False
 
 
 def _appended(steps: list[Node], entry: str, result: str) -> str:
@@ -173,6 +204,7 @@ def _collector(helper: Node) -> tuple[set[str], set[str]] | None:
     if (
         clause.type != "range_clause"
         or not (entry := re.fullmatch(r"_, (\w+)", _child(clause, "left")))
+        or _rebound(loop, entry[1])
         or len(re.findall(rf"\b{result}\b", _text(loop))) != 2
         or not (source := _appended(_body(loop), entry[1], result))
     ):
@@ -246,7 +278,7 @@ def _site(
     params = {
         _child(p, "name"): _child(p, "type") for p in _items(node.child_by_field_name("parameters"))
     }
-    if params.get(writer) != "http.ResponseWriter":
+    if params.get(writer) != "http.ResponseWriter" or _rebound(node, writer):
         return None
     path = decl.row.path
     body = _body(node)
@@ -260,7 +292,11 @@ def _site(
         )
         if check and not branch.child_by_field_name("initializer"):
             tested = check[1]
-            if tested.endswith(".Method") and params.get(tested[:-7]) == "*http.Request":
+            if (
+                tested.endswith(".Method")
+                and params.get(tested[:-7]) == "*http.Request"
+                and not _rebound(node, tested[:-7])
+            ):
                 method = (check[2] or check[3]).upper()
             elif '"strings"' in imports and (
                 collected := _collection(body, branch, tested, value, path, decls)
@@ -297,7 +333,7 @@ def header_sites(
     candidates = {
         path
         for path, source in scripts.items()
-        if '"net/http"' in source and "Header" in source and ("Set" in source or "Add" in source)
+        if "Header().Set" in source or "Header().Add" in source
     }
     if not candidates:
         return {}
@@ -314,14 +350,13 @@ def header_sites(
             if child.type == "import_declaration"
             for spec in _nodes(child, "import_spec")
         }
-        if '"net/http"' not in imports:
-            continue
         for node in _items(root):
             if "Header" not in _text(node):
                 continue
             for name, call, writer, value in _writes(node):
                 key = digest(name)
-                if key in sites or not (decl := owners.get(node)):
+                # An aliased import still competes with a writer we can verify.
+                if key in sites or '"net/http"' not in imports or not (decl := owners.get(node)):
                     sites[key] = None
                 else:
                     sites[key] = _site(decl, call, writer, value, imports, decls, digest)

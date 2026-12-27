@@ -281,3 +281,60 @@ def test_unrelated_hyphenated_phrases_and_other_actions_do_not_open_source(query
 def test_a_commented_write_is_not_a_competing_handler():
     comment = '// out.Header().Set("X-Enabled-Verbs", "old")\n'
     assert _choose(writer=_WRITER + comment) == ("send.go",)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "when PATCH is disabled",
+        "after PATCH is removed",
+        "if PATCH is unsupported",
+        "once we drop PATCH",
+        "with PATCH disabled",
+        "following PATCH removal",
+        "until PATCH is enabled",
+    ],
+)
+def test_unsupported_method_conditions_do_not_trigger_a_read(condition):
+    query = _ASK.replace("after we add PATCH", condition)
+    catalog, _ = _catalog()
+    lazy = catalog.defer_sources(
+        lambda *_: pytest.fail("unexpected source read"), expected_commit=_HEAD
+    )
+    assert lazy
+    assert not _choose(query)
+    assert not catalog.source_paths_for(query, expected_commit=_HEAD)
+    assert not lazy.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("spelling", ['"net/http"', "`net/http`"])
+def test_an_aliased_response_writer_can_compete_with_the_indexed_writer(spelling):
+    rival = _DIRECT.replace("Retry-Window", "X-Enabled-Verbs").replace("http.", "h.")
+    rival = rival.replace('"net/http"', f"h {spelling}")
+    assert not _choose("Which file sets the X-Enabled-Verbs header?", extra={"retry.go": rival})
+
+
+@pytest.mark.parametrize("binding", ["out :=", "var out =", "out ="])
+def test_a_write_to_a_rebound_writer_cannot_prove_a_response_header(binding):
+    code = _DIRECT.replace('import "net/http"', 'import "net/http"\nimport "net/http/httptest"')
+    code = code.replace("out.Header()", f"{binding} httptest.NewRecorder()\n        out.Header()")
+    assert not _choose("Which function sends the Retry-Window header?", writer=code, collect="")
+
+
+@pytest.mark.parametrize("binding", ["bucket :=", "var bucket =", "bucket ="])
+def test_a_shadowed_loop_element_cannot_prove_the_collection(binding):
+    code = _COLLECT.replace(
+        "out = append(out, bucket.Verbs...)",
+        f"""if len(bucket.Verbs) > 0 {{
+            {binding} Bucket{{}}
+            out = append(out, bucket.Verbs...)
+        }}""",
+    )
+    assert not _choose(collect=code)
+
+
+def test_request_method_checks_need_the_original_request():
+    code = _DIRECT.replace("if r.Method", "r = &http.Request{}\n    if r.Method")
+    assert not _choose(
+        "Which file writes the Retry-Window header on PUT requests?", writer=code, collect=""
+    )
