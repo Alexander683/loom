@@ -24324,7 +24324,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      forward. `tests/unit/test_pg_records.py` and `tests/unit/test_records_boot.py` check
      N's side; the mixed-version gate does not check this rule.
 
-973. **Under the Postgres authority each record head whose projection shows its version
+984. **Under the Postgres authority each record head whose projection shows its version
      with other label columns than its writer's row is sent again once, after no process
      below migration 477 can still publish** (no migration; a `loom.mode_step_passes`
      row, `records_relabelled`; [labels](labels.md#every-rewrite-carries-them)). N's
