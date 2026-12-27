@@ -2627,6 +2627,10 @@
               "body",
               "options"
             ],
+            "platform_grants": [
+              "body",
+              "options"
+            ],
             "register_ontology": [
               "body",
               "options"
