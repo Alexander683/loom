@@ -22,6 +22,7 @@ from loom import Agent, PushError, PushNotDue, PushResult, PushSession, PushTurn
 from loom import push_session as push_module
 from loom.errors import NotAppliedError
 from loom.push_session import (
+    BATCH_THREADS,
     ISSUE_THREAD_MEDIA_TYPE,
     ISSUE_THREAD_PUT,
     OBSERVATIONS_PER_COMMIT,
@@ -699,10 +700,32 @@ async def test_an_issue_thread_goes_as_its_record_to_a_server_that_composes_it()
     assert (result.written, result.refused) == (1, {"invalid_format": 1})
 
 
-async def test_an_issue_thread_is_withheld_from_a_server_that_composes_none() -> None:
+async def test_a_batch_carries_at_most_its_bound_of_issue_threads() -> None:
+    """Fails when a put_batch carries more issue threads than the server takes in a call,
+    which it writes one by one, or a batch is cut before that bound by its threads."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT]
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="issues") as push:
+        for n in range(BATCH_THREADS + 1):
+            await push.put(_thread(f"eng-{n}"))
+            await push.put(_doc(f"page-{n}"))
+        result = await push.finish()
+    sizes = [len(b["entries"]) for b in fake.ops("knowledge.source.worker.put_batch")]
+    assert sizes == [2 * BATCH_THREADS - 1, 3] and result.written == 2 * BATCH_THREADS + 2
+
+
+async def test_an_issue_thread_is_withheld_from_a_server_that_composes_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when an issue thread is sent to a server whose claim does not list
-    `issue_thread_put`, is not counted `withheld_n1`, or goes unnamed, so a full session
-    retires its copy."""
+    `issue_thread_put`, is hashed or compressed for it, is not counted `withheld_n1`, or
+    goes unnamed, so a full session retires its copy."""
+    entry = push_module._entry
+    built: list[str] = []
+    monkeypatch.setattr(
+        push_module, "_entry", lambda doc, *sent: built.append(doc["id"]) or entry(doc, *sent)
+    )
     fake = FakeTurn()
     fake.store(["eng-7"])
     agent = await _agent(fake)
@@ -716,6 +739,7 @@ async def test_an_issue_thread_is_withheld_from_a_server_that_composes_none() ->
         for e in b["entries"]
     ] == ["a"]
     assert "eng-7" in fake.copies and result.refused == {"withheld_n1": 1}
+    assert built == ["a"]
     done = fake.ops("knowledge.source.worker.commit")[-1]
     assert (done["counts"]["listed"], done["counts"]["withheld_n1"]) == (2, 1)
 

@@ -70,6 +70,8 @@ ISSUE_THREAD_MEDIA_TYPE = "application/vnd.loom.issue-thread+json"
 #: Entries, and characters of payload, one `put_batch` carries at most.
 BATCH_ENTRIES = 500
 BATCH_PAYLOAD_CHARS = 8_000_000
+#: Issue threads one `put_batch` carries at most: the server writes each alone.
+BATCH_THREADS = 20
 #: Ids one `stored` call asks about at most.
 STORED_PAGE = 500
 #: `absent` observations one commit carries: the server's default retirements per pass.
@@ -229,7 +231,7 @@ class PushSession:
         self._seq = 0
         self._batches = 0
         self._buffer: list[dict[str, Any]] = []
-        self._buffer_chars = 0
+        self._buffer_chars = self._buffer_threads = 0
         self._named: set[str] = set()
         # Ids keep() named whose stored access list is due: each may still be put once.
         self._stale_kept: set[str] = set()
@@ -365,13 +367,15 @@ class PushSession:
             self._named.add(document_id)
             self._counts["listed"] += 1
         try:
-            entry = _entry(doc)
+            text, mime_type = _checked(doc)
         except ValueError:
             self._refuse("validation_failed")
             raise
-        if entry["mime_type"] == ISSUE_THREAD_MEDIA_TYPE and not self._threads:
+        thread = mime_type == ISSUE_THREAD_MEDIA_TYPE
+        if thread and not self._threads:
             self._refuse("withheld_n1")
             return
+        entry = _entry(doc, text, mime_type)
         chars = len(entry["payload"])
         if chars > BATCH_PAYLOAD_CHARS:
             # The server would refuse the whole call: the document alone is refused.
@@ -381,7 +385,8 @@ class PushSession:
             await self._flush()
         self._buffer.append(entry)
         self._buffer_chars += chars
-        if len(self._buffer) >= BATCH_ENTRIES:
+        self._buffer_threads += thread
+        if len(self._buffer) >= BATCH_ENTRIES or self._buffer_threads >= BATCH_THREADS:
             await self._flush()
 
     async def keep(self, ids: Iterable[str]) -> list[str]:
@@ -601,6 +606,7 @@ class PushSession:
         is counted. Each put_batch call answers at least one entry, sends smaller parts
         again, or raises, so the flush ends."""
         entries, self._buffer, self._buffer_chars = self._buffer, [], 0
+        self._buffer_threads = 0
         if not entries:
             return
         queue = deque([fresh] if (fresh := await self._unstored(entries)) else [])
@@ -733,10 +739,10 @@ def _text(doc: PushDocument) -> tuple[str, str]:
     return text, ISSUE_THREAD_MEDIA_TYPE
 
 
-def _entry(doc: PushDocument) -> dict[str, Any]:
-    """The put_batch entry of `doc`, whose id is valid. Raises ValueError for a document
-    without a title or revision, as `_text` does, or with more than 32 tags of 64
-    characters."""
+def _checked(doc: PushDocument) -> tuple[str, str]:
+    """The text `doc`, whose id is valid, sends and its media type, as `_text` answers.
+    Raises ValueError for a document without a title or revision, as `_text` does, or
+    with more than 32 tags of 64 characters."""
     missing = [f for f in ("title", "revision") if not isinstance(doc.get(f), str)]
     if missing:
         raise ValueError(f"a push document names its title and revision as text: {missing}")
@@ -744,6 +750,12 @@ def _entry(doc: PushDocument) -> dict[str, Any]:
     tags = list(doc.get("tags") or ())
     if len(tags) > _TAGS or any(not t or len(t) > _TAG_CHARS for t in tags):
         raise ValueError(f"tags: at most {_TAGS}, each 1-{_TAG_CHARS} characters")
+    return text, mime_type
+
+
+def _entry(doc: PushDocument, text: str, mime_type: str) -> dict[str, Any]:
+    """The put_batch entry of `doc`, which `_checked` passed with `text` and
+    `mime_type`."""
     raw = text.encode()
     payload, encoding = text, "identity"
     if len(raw) > GZIP_ABOVE_BYTES:
@@ -755,7 +767,7 @@ def _entry(doc: PushDocument) -> dict[str, Any]:
         "text_sha256": hashlib.sha256(raw).hexdigest(),
         "title": doc["title"][:_TITLE_CHARS],
         "mime_type": mime_type,
-        "tags": tags,
+        "tags": list(doc.get("tags") or ()),
         "payload": payload,
         "payload_encoding": encoding,
     }
@@ -775,6 +787,7 @@ def _entry(doc: PushDocument) -> dict[str, Any]:
 
 __all__ = [
     "BATCH_ENTRIES",
+    "BATCH_THREADS",
     "ISSUE_THREAD_MEDIA_TYPE",
     "ISSUE_THREAD_PUT",
     "OBSERVATIONS_PER_COMMIT",

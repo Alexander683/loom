@@ -2065,31 +2065,40 @@ not build: its copy, if it has one, stays as it is.
 The put's `mime_type` is `application/vnd.loom.issue-thread+json`, and its text the
 record as JSON:
 
-| Key                            | Value                                                                                                                          |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `title`                        | The issue's title, up to 1,000 characters. Required.                                                                           |
-| `opened_at`                    | When the issue was opened, ISO 8601 with an offset. Required.                                                                  |
-| `number`                       | The issue's key or number, up to 64 characters.                                                                                |
-| `container`, `container_label` | Where the issue lives, up to 256 characters, and what that is: `Project` (the default), `Team` or `Repository`.                |
-| `state`                        | The issue's state, up to 200 characters.                                                                                       |
-| `labels`                       | Up to 100 labels of up to 256 characters.                                                                                      |
-| `author`                       | Who opened it, a person.                                                                                                       |
-| `url`                          | The issue's `http` or `https` link, up to 2,048 characters.                                                                    |
-| `body`                         | The issue's text.                                                                                                              |
-| `comments`                     | Up to 5,000 comments, each `author`, `created_at` (required), `url`, `body` and `hidden`.                                      |
-| `events`                       | Up to 20,000 field changes, each `field` (required, up to 64 characters), `from`, `to`, `actor`, `at` (required), `url`, `id`. |
+| Key                            | Value                                                                                                                  |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `title`                        | The issue's title; cut at 1,000 characters. Required.                                                                  |
+| `opened_at`                    | When the issue was opened, ISO 8601 with an offset. Required.                                                          |
+| `number`                       | The issue's key or number; cut at 64 characters.                                                                       |
+| `container`, `container_label` | Where the issue lives, cut at 256 characters, and what that is: `Project` (the default), `Team` or `Repository`.       |
+| `state`                        | The issue's state; cut at 200 characters.                                                                              |
+| `labels`                       | The issue's labels; the first 100 are kept, each cut at 256 characters.                                                |
+| `author`                       | Who opened it, a person.                                                                                               |
+| `url`                          | The issue's link, by a put's `source_link` rule: https, a host and no user name, up to 2,048 characters.               |
+| `body`                         | The issue's text.                                                                                                      |
+| `comments`                     | The comments, each `author`, `created_at` (required), `url`, `body` and `hidden`.                                      |
+| `events`                       | The field changes, each `field` (required; cut at 64 characters), `from`, `to`, `actor`, `at` (required), `url`, `id`. |
 
-A person is `name`, `email` and `non_human`, a boolean for an account no person writes
-as. Every key but the required ones may be left out, and no other key is taken. A record
-names no upstream user id: the sender drops the authors and fields it must not send
-before the record leaves it. A change with no `url` cites the issue's.
+A person is `name` (cut at 256 characters), `email` and `non_human`, a boolean for an
+account no person writes as; an `email` that is no address is left out, and the person
+is then known by name. Every key but the required ones may be left out, and no other key
+is taken. A record names no upstream user id: the sender drops the authors and fields it
+must not send before the record leaves it. A comment's or a change's `url` follows the
+issue's rule, and a change with none cites the issue's. The payload's bound holds the
+comments and the changes: the copy keeps the newest comments that fit the document's
+bound, and shows each change's values up to 1,000 characters.
 
 A record the format refuses is answered `invalid_format`, with the dotted path of the
-first key it refused as its `reason` (`comments.3.created_at`), never a value. The turn
-counts the document `failed` under `invalid_format` in `sync.failed_reasons`, and a push
-session counts it in `result.refused`. The put's `text_sha256` is over the record, so a
-thread that did not change is `unchanged`; the worker and the SDKs write the record with
-its keys sorted for that reason.
+first key it refused as its `reason` (`comments.3.created_at`), never a value: an
+unknown key, a value of another type, a missing required value, a time without an
+offset or a link the rule refuses. The turn counts the document `failed` under
+`invalid_format` in `sync.failed_reasons`, and a push session counts it in
+`result.refused`. A thread that did not change composes the same text and is answered
+`unchanged`. The worker and the SDKs write the record with its keys sorted, so a
+revision a reader takes from the text stays the same.
+
+A `put_batch` carries at most 20 issue threads, as Loom writes each alone: the worker and
+the SDKs send a batch once it holds that many.
 
 ### A mapping's thread
 
@@ -2152,9 +2161,10 @@ further. An issue with no `opened_path` value opens at the document's creation t
 at its modified time. Every time is sent in UTC, and a link off the mapping's
 `link_origins` is sent empty.
 
-A fetched issue without its title or opening, or with a comment or a named change
-without its time or field, is not sent: the turn counts it `failed` under
-`shape_record_incomplete`. The thread's follow-ups count against the mapping's 16.
+A fetched issue without its title or opening, a comment without its time, a change
+without its field or a kept change without its time is not sent: the turn counts it
+`failed` under `shape_record_incomplete`. The thread's follow-ups count against the
+mapping's 16.
 
 ### A table's thread
 
@@ -2181,8 +2191,9 @@ worker refuses it when it starts (`shape_columns_missing`); its `body_format` is
 and it maps no `body_format` column and no field profile. The body, comments and changes take at
 most 4,000,000 bytes together, past which the row is `too_large`. A comments or changes
 value that is no JSON array of objects counts the row `failed` under
-`shape_column_invalid`. The record names no `container`: the `container` column is the
-source's item.
+`shape_column_invalid`, and a comment's or a change's `url` that the link rule refuses is
+sent empty. The record names no `container`: the `container` column is the source's
+item.
 
 ### A pushed thread
 

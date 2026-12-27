@@ -22491,19 +22491,20 @@ in ClickHouse as before.
      refuses it with 422, and an older build that took it would store the record's JSON
      as the copy's text. N lists `issue_thread_put` among a claim's `server_features`
      only once every live replica runs migration 467
-     (`instances.fleet_at_cached(ISSUE_THREAD_SHAPE_MIGRATION)`), and before then answers
-     a put or a `put_batch` entry of a record with 503 `OVERLOADED`, reason
-     `rollout_incomplete`. A worker or a push session of N sends a record only to a claim
-     that lists the word, and counts it `withheld_n1` otherwise, so worker N against
-     server N-1 sends none and its copies stay as they are; a worker of N-1 sends no
-     record. N's commit takes three more failed reasons, `invalid_format`,
-     `shape_record_incomplete` and `shape_column_invalid`. A worker of N counts a
-     document under one only in a turn whose claim listed the word, so N-1, whose commit
-     refuses a reason it does not name, never gets one. **Rollback**: N-1 keeps each copy
-     N composed, whose event turns it serves as comments; its claim lists no
-     `issue_thread_put`, so the worker sends no record and counts each `withheld_n1`.
-     `tests/unit/test_source_worker_put_shapes.py` checks N's side; the mixed-version gate
-     does not check this rule.
+     (`instances.fleet_at_cached(ISSUE_THREAD_SHAPE_MIGRATION)`), and before then
+     answers a put of a record with 503 `OVERLOADED`, reason `rollout_incomplete`, and a
+     `put_batch` entry of one with `failed`, error code `OVERLOADED`. A worker or a push
+     session of N sends a record only to a claim that lists the word, and counts it
+     `withheld_n1` otherwise, so worker N against server N-1 sends none and its copies
+     stay as they are; a worker of N-1 sends no record. N's commit takes three more
+     failed reasons, `invalid_format`, `shape_record_incomplete` and
+     `shape_column_invalid`. A worker of N counts a document under one only in a turn
+     whose claim listed the word, so N-1, whose commit refuses a reason it does not
+     name, never gets one. **Rollback**: N-1 keeps each copy N composed, whose event
+     turns it serves as comments; its claim lists no `issue_thread_put`, so the worker
+     sends no record and counts each `withheld_n1`.
+     `tests/unit/test_source_worker_put_shapes.py` checks N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

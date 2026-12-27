@@ -17156,7 +17156,7 @@ export interface KnowledgeSourceWorkerPutBatchInput {
   name: string;
   /** The claim the turn was answered with. */
   claim: string;
-  /** 1-500 documents, at most 4 of a document type, each document id once. */
+  /** 1-500 documents, at most 4 of a document type and 20 issue threads, each document id once. */
   entries: KnowledgeSourceWorkerBatchEntry[];
 }
 

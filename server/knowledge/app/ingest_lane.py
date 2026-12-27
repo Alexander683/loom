@@ -8,29 +8,33 @@ per entry is the per-entry cost a batch exists to remove.
 The entries are taken in order and the call stops at the first one that fails: that
 entry answers `failed` with the code a put of it alone would be refused with, every
 later entry answers `not_attempted`, and nothing of those is written. An entry is
-written whole or not at all. The batch is read and decided before anything is written:
-one keyed read of the copies at the entries' addresses and at the listed ids moved
-documents name (`store.documents_at`), the exclusion list, the source's controls and
-the card's tags once, each entry planned (its access list, its fields, its payload, the
-source's retention and first-run window, a document type extracted), one read of the
-person erasures' keep-out entries, one screen of every text to write, then the address
-another writer holds, the source's copy cap, the unchanged rule and each entry's label,
-as put decides them. The texts the call inflates or extracts, those of entries answered
-without a write included, hold at most `BATCH_TEXT_BYTES_MAX` bytes, however far their
-payloads inflate: the entry past it answers `failed` with `BATCH_SPLIT`. A source with
-an unfurl option then quotes the pages each entry's links point to after its text, under
-one deadline for the batch, less each page the keep-out entries it read hold, and
-screens the entries that quote one again. The entries left are written by one chunks
-insert and one documents commit; a whole-call failure of that write (the turn's guard, a
-store, the provider) writes none of them, and its first entry answers `failed`.
+written whole or not at all. Up to its first issue thread, the batch is read and decided
+before anything is written: one keyed read of the copies at the entries' addresses and
+at the listed ids moved documents name (`store.documents_at`), the exclusion list, the
+source's controls and the card's tags once, each entry planned (its access list, its
+fields, its payload, the source's retention and first-run window, a document type
+extracted), one read of the person erasures' keep-out entries, one screen of every text
+to write, then the address another writer holds, the source's copy cap, the unchanged
+rule and each entry's label, as put decides them. The texts the call inflates or
+extracts, those of entries answered without a write included, hold at most
+`BATCH_TEXT_BYTES_MAX` bytes, however far their payloads inflate: the entry past it
+answers `failed` with `BATCH_SPLIT`. A source with an unfurl option then quotes the
+pages each entry's links point to after its text, under one deadline for the batch, less
+each page the keep-out entries it read hold, and screens the entries that quote one
+again. The entries left are written by one chunks insert and one documents commit; a
+whole-call failure of that write (the turn's guard, a store, the provider) writes none
+of them, and its first entry answers `failed`.
 
 A copy a person erasure's keep-out holds is retired as the keep-out entries are read,
 before any entry is decided, as a put retires it before its screen. It stays retired
 when an earlier entry then ends the batch: that entry answers `not_attempted`, and
 `unchanged` when it is sent again.
 
-An issue thread's record (`worker_threads`) is composed as it is planned and written
-alone, in its place, once the entries before it are: the bulk write stores no turn map.
+An issue thread's record (`worker_threads`) is composed as it is planned, once the
+exclusion list and the source's controls let it in, and written alone, in its place,
+once the entries before it are: the bulk write stores no turn map. Each run of entries
+between two threads is then decided and written as one, with its own keep-out read and
+screen.
 
 A document type the deployment's extractor converts (a PDF, an office file) is sent as
 base64 of its bytes. A copy that holds the same bytes (`source_bytes_sha256`), revision
@@ -448,9 +452,6 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     textual = entry.mime_type in observations.MIME_TYPES
     if textual:
         text = _inflated(lane, entry)
-        if shaped:
-            thread = await _thread_of(text)
-            upload = worker_threads.upload_of(upload, thread)
     else:
         data = _bytes_of(entry)
     if turns.list_past_bound(turn, permissions, lane.now):
@@ -466,6 +467,9 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         raise Answered("unchanged", source_uri=uri)
     if textual:
         fmt = observations.MIME_TYPES[entry.mime_type]
+        if shaped:  # composed only once the entry is let in
+            thread = await _thread_of(text)
+            upload = worker_threads.upload_of(upload, thread)
     else:
         if _holds_bytes(lane, lane.held.get(uri), entry, upload, permissions):
             lane.admitted.append(uri)

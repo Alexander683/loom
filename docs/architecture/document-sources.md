@@ -1452,13 +1452,17 @@ longer payload refuses the call with 422. When the file bound a source's sync re
 `too_large`. Its copy stores the extractor's Markdown and the bytes' hash as
 `source_bytes_sha256`, and an
 entry whose copy holds the same bytes, revision, title and list answers `unchanged`
-without an extraction, so a batch sent again costs the extractor nothing. A document id
-appears once a call, and the call is refused with 422 otherwise.
+without an extraction, so a batch sent again costs the extractor nothing. An issue
+thread's record ([shapes](../guides/document-worker-as-a-service.md#shapes)), at most 20
+of them a call, is written alone, in its place, after the entries before it, as its
+`put` writes it: the bulk write stores no turn map. A document id appears once a call,
+and the call is refused with 422 otherwise.
 
 Each entry answers one of `put`'s statuses, `stored`, `unchanged`, `too_large`,
-`over_cap`, `over_budget` or `access_missing`, and for a document type `no_extractor`
-(no extractor of the deployment converts it, or the one it goes to refuses the server's
-credential) or `extraction_failed` (the extractor's code is the `reason`). It is
+`over_cap`, `over_budget`, `access_missing` or, for an issue thread, `invalid_format`,
+and for a document type `no_extractor` (no extractor of the deployment converts it, or
+the one it goes to refuses the server's credential) or `extraction_failed` (the
+extractor's code is the `reason`). It is
 decided as a `put` of it alone would be, with one difference: a batch never rewrites a
 copy's row alone. A new revision of a copy's text,
 or a list due a refresh at the same revision, is written whole and answers `stored`,
@@ -1472,12 +1476,14 @@ written. An entry is written whole or not at all. On a mirrored source whose nam
 has no mirror yet, the first entry whose list the call accepts makes the mirror, as a
 `put` of it would; a batch with no such entry, or one that ends before it, makes none.
 
-The call decides the whole batch before it writes: one keyed read of the copies at the
+The call decides the whole batch before it writes, up to its first issue thread: one
+keyed read of the copies at the
 entries' addresses, the exclusion list and the card's tags once, each entry's access
 list, fields and payload, one read of the person erasures' keep-out entries, one screen
 of every text, and then, entry by entry, the address another writer holds, the
 source's cap (each new copy of the call counted, the turn's access probe never, as for
-`put`), the `unchanged` rule and the entry's label. A copy a person erasure's keep-out
+`put`), the `unchanged` rule and the entry's label. Each run of entries after a thread
+takes its own keep-out read and screen. A copy a person erasure's keep-out
 holds is retired when the keep-out entries are read, as a `put` retires it before its
 screen, and stays retired when an earlier entry
 then ends the batch: its entry answers `not_attempted`, and `unchanged` when the worker
@@ -1512,8 +1518,8 @@ not computed from the writer's reads alone.
 `loom-source-sync` service and beside an account host (`host.run_once`), queues a turn's
 uploads while the claim answer lists `put_batch` and sends them before each commit, so a
 checkpoint never passes an upload that was not answered: up to `batch_entries` uploads
-(500) and 16 MiB a call, half the default request cap, or the host channel's cap, and a
-document id that is already queued sends the queue first. The queue is also sent with
+(500), 20 issue threads and 16 MiB a call, half the default request cap, or the host
+channel's cap, and a document id that is already queued sends the queue first. The queue is also sent with
 the turn's first upload to an id with no copy and with its first past the claim's
 `remaining_documents`, so `over_budget` at the claim and `over_cap` stop the fetches of
 such documents as early as when each went by `put`; an embedding refusal that starts

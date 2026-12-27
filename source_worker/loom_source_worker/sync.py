@@ -67,6 +67,9 @@ server that answers the op as unknown, a replica of an older build while builds 
 replaced, takes the batch and the rest of the turn's uploads by put, none past the
 turn's deadline.
 
+A batch carries at most BATCH_THREADS issue threads, the server's bound: it writes each
+alone, at a put's cost.
+
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). A
 reader that makes more than one upstream call in a step (`sync_types.CallsPerStep`) has
@@ -331,6 +334,9 @@ _CANARY_FIELDS = ("document_id", "member", "group")
 PUT_BATCH = "put_batch"
 # The JSON of the puts one batch carries at most, in bytes.
 BATCH_BYTES = 16 * 1024 * 1024  # not a setting: half the server's default request cap
+# The issue threads one batch carries at most: the server writes each alone, at a put's
+# cost, and refuses a call with more.
+BATCH_THREADS = 20  # not a setting: the put_batch op's wire contract
 # The word that says a commit takes the error `upstream_disabled` and its
 # `disabled_action`.
 UPSTREAM_DISABLED = "upstream_disabled"
@@ -1210,11 +1216,12 @@ class _Turn(_Paced):
         # How long the turn reads, from its claim to its deadline.
         self._length_s = read_s - self._last_batch_s
         self._deadline = now() + self._length_s
-        # The uploads waiting for the next batch, the document ids they carry, and the
-        # length of their puts' JSON.
+        # The uploads waiting for the next batch, the document ids they carry, the
+        # length of their puts' JSON and the issue threads among them.
         self._pending: list[_Upload] = []
         self._pending_ids: set[str] = set()
         self._pending_bytes = 0
+        self._pending_threads = 0
         self._batch_bytes = min(BATCH_BYTES, limits.max_put_bytes or BATCH_BYTES)
         # The uploads to ids with no copy the turn queued for a batch, and the new
         # copies the claim says the source may still keep: the first such upload goes
@@ -2219,7 +2226,8 @@ class _Turn(_Paced):
     async def _queue(self, one: _Upload) -> None:
         """Hold `one` for the next batch. The batch is sent first when `one` would pass
         its byte bound or carries a document it holds, since a call names a document
-        once, and once it holds `batch_entries` uploads."""
+        once, and once it holds `batch_entries` uploads or BATCH_THREADS issue
+        threads."""
         document_id = one.entry["document_id"]
         if self._pending and (
             self._pending_bytes + one.size > self._batch_bytes or document_id in self._pending_ids
@@ -2231,7 +2239,11 @@ class _Turn(_Paced):
         self._pending.append(one)
         self._pending_ids.add(document_id)
         self._pending_bytes += one.size
-        if len(self._pending) >= self._limits.batch_entries:
+        self._pending_threads += one.entry.get("mime_type") == issue_thread.MEDIA_TYPE
+        if (
+            len(self._pending) >= self._limits.batch_entries
+            or self._pending_threads >= BATCH_THREADS
+        ):
             await self._flush()
 
     async def _flush(self) -> None:
@@ -2248,6 +2260,7 @@ class _Turn(_Paced):
         `_Spent` drops the rest and the page is read again."""
         pending = self._pending
         self._pending, self._pending_ids, self._pending_bytes = [], set(), 0
+        self._pending_threads = 0
         take, waited = len(pending), False
         while pending:
             batch = pending[:take]

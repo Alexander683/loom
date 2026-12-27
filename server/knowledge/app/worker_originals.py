@@ -185,11 +185,37 @@ async def place(
     fmt: str,
     ingested_format: str,
 ) -> tuple[turns.Turn, turns.Copy] | Answer:
+    """Where a put of an original or a transcript writes its copy, and the copy but for
+    its text, writing nothing: as `admit` answers, then `copy_of`."""
+    admitted = await admit(turn, input, checked, now, fmt=fmt)
+    if isinstance(admitted, Answer):
+        return admitted
+    return admitted.turn, await copy_of(admitted, input, checked, ingested_format=ingested_format)
+
+
+class Admitted(NamedTuple):
+    """A put its source lets in: its turn (`put_home`'s, with its mirror for a list), its
+    copy's address and home, and the list the copy stores."""
+
+    turn: turns.Turn
+    uri: str
+    home: str
+    access: access_list.AccessList | None
+
+
+async def admit(
+    turn: turns.Turn,
+    input: KnowledgeSourceWorkerPutInput,
+    checked: turns.Upload,
+    now: datetime,
+    *,
+    fmt: str,
+) -> Admitted | Answer:
     """Where a put of an original, a transcript or an issue thread's record
-    (`worker_threads`) writes its copy, and the copy but for its text, writing nothing:
-    `unchanged` for an address the exclusion list names, then `access_missing`, then
-    `unchanged` for an upload the source's retention or first-run window keeps out
-    (`kept_by_controls`). The turn is `put_home`'s, with its mirror for a list."""
+    (`worker_threads`) writes its copy, reading nothing of its payload and writing
+    nothing: `unchanged` for an address the exclusion list names, then `access_missing`,
+    then `unchanged` for an upload the source's retention or first-run window keeps out
+    (`kept_by_controls`)."""
     src = turn.src
     uri = copy_uri(src, input.document_id)
     if await turns.excluded(turn, assigned_uri(src.source_id, input.document_id)):
@@ -208,25 +234,36 @@ async def place(
     ):
         await turns.admitted(turn, uri)
         return Answer(status="unchanged", source_uri=uri, format=fmt)
+    return Admitted(turn, uri, home, access)
+
+
+async def copy_of(
+    admitted: Admitted,
+    input: KnowledgeSourceWorkerPutInput,
+    checked: turns.Upload,
+    *,
+    ingested_format: str,
+) -> turns.Copy:
+    """The copy an admitted put writes, but for its text: its title, tags and metadata
+    from `checked` (`upload_fields`)."""
     tags, metadata = turns.upload_fields(
-        turn,
+        admitted.turn,
         input,
         checked,
-        uri,
-        await catalog_tags.wanted_for(turn.src),
+        admitted.uri,
+        await catalog_tags.wanted_for(admitted.turn.src),
         ingested_format=ingested_format,
     )
-    copy = turns.Copy(
-        uri=uri,
-        home=home,
+    return turns.Copy(
+        uri=admitted.uri,
+        home=admitted.home,
         title=checked.title,
         text="",
         revision=input.revision,
         tags=tags,
         metadata=metadata,
-        access=access,
+        access=admitted.access,
     )
-    return turn, copy
 
 
 async def _refresh(
@@ -742,7 +779,10 @@ async def _write_converted(
 __all__ = [
     "RULES_UNREAD",
     "RULES_UNREAD_ERRORS",
+    "Admitted",
     "Plan",
+    "admit",
+    "copy_of",
     "original_home",
     "place",
     "probe",

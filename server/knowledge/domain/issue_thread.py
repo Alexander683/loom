@@ -7,16 +7,22 @@ The record is JSON (docs/guides/document-worker-as-a-service.md#shapes): the iss
 fields, its author, its body, its comments and its field changes, each person a name, an
 email and whether no person writes as them. A record names no upstream user id, so its
 participants carry their email and no store id, and no `uid:` speaker key is made for
-them. The data owner filters authors and fields before the record leaves the sender: the
-server applies only the event fold and the size bound.
+them. The data owner filters authors and fields before the record leaves the sender.
+
+The format refuses what the sender controls: an unknown key, a value of another type, a
+missing required value, a time without an offset and a link a copy may not store. A
+value the upstream holds never refuses the issue: a text past its bound is cut, an email
+that is no address is left out, and the composer bounds what it shows of the comments,
+the changes and each change's values (the event fold and the size bound).
 """
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal, NamedTuple
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
 from server.knowledge.domain.kinds.issues import (
@@ -27,6 +33,7 @@ from server.knowledge.domain.kinds.issues import (
     IssueRecord,
     compose_issue,
 )
+from server.knowledge.domain.source_fields import stored_link
 
 # The media type a put, or a put_batch entry, sends an issue thread's record under.
 MEDIA_TYPE: Final = "application/vnd.loom.issue-thread+json"
@@ -39,9 +46,33 @@ PUT_FEATURE: Final = "issue_thread_put"
 # once every live process runs it, as an older build would store the record's JSON as text.
 ISSUE_THREAD_SHAPE_MIGRATION: Final = 467
 
-# An http or https link, '' for none: the composer cites it as the turn's link.
-_Url = Annotated[str, StringConstraints(max_length=2048, pattern=r"^(https?://\S+)?$")]
-_Email = Annotated[str, StringConstraints(max_length=320, pattern=r"^([^@\s]+@[^@\s]+)?$")]
+# The characters of each key a refusal's dotted path names: a key is the sender's.
+_PATH_KEY_CHARS: Final = 64
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+")
+_EMAIL_CHARS: Final = 320
+
+
+def _cut(most: int) -> BeforeValidator:
+    """A string past `most` characters, or a list past `most` items, cut to its first
+    `most`: a value the upstream holds too long to show never refuses the issue."""
+    return BeforeValidator(lambda value: value[:most] if isinstance(value, str | list) else value)
+
+
+def _stored(link: str) -> str:
+    """'' or a link a copy may store, by the put's rule (`stored_link`): https, a host and
+    no user name. The composer cites it as a turn's link, which no secret screen reads."""
+    if link and stored_link(link) is None:
+        raise ValueError("an https link with a host and no user name")
+    return link
+
+
+def _address(email: str) -> str:
+    """`email` when it is an address, else '': the person is then keyed by name."""
+    return email if len(email) <= _EMAIL_CHARS and _EMAIL.fullmatch(email) else ""
+
+
+_Url = Annotated[str, AfterValidator(_stored)]
+_Email = Annotated[str, AfterValidator(_address)]
 
 
 class _Record(BaseModel):
@@ -52,7 +83,7 @@ class ThreadPerson(_Record):
     """Who wrote a comment or made a change: a display name, an email ('' when the
     upstream has none; stored lower-cased) and whether no person writes as them."""
 
-    name: str = Field(default="", max_length=256)
+    name: Annotated[str, _cut(256)] = ""
     email: _Email = ""
     non_human: bool = False
 
@@ -66,38 +97,41 @@ class IssueThreadComment(_Record):
 
 
 class IssueThreadEvent(_Record):
-    """One field change: the field, its value before and after as shown upstream, who
-    changed it, when, and its link ('' cites the issue's)."""
+    """One field change: the field, its value before and after as shown upstream (the
+    composer cuts a long one), who changed it, when, and its link ('' cites the
+    issue's)."""
 
-    field: str = Field(..., min_length=1, max_length=64)
-    from_value: str = Field("", alias="from", max_length=1000)
-    to_value: str = Field("", alias="to", max_length=1000)
+    field: Annotated[str, _cut(64)] = Field(..., min_length=1)
+    from_value: str = Field("", alias="from")
+    to_value: str = Field("", alias="to")
     actor: ThreadPerson = ThreadPerson()
     at: AwareDatetime
     url: _Url = ""
-    id: str = Field("", max_length=128)
+    id: Annotated[str, _cut(128)] = ""
 
 
 class IssueThreadRecord(_Record):
-    number: str = Field("", max_length=64)
-    title: str = Field(..., max_length=1000)
+    """One issue. Its comments and changes take no count of their own: the payload's
+    bound holds them, and the composer keeps the newest comments within the document
+    bound and folds the changes past `events_max`."""
+
+    number: Annotated[str, _cut(64)] = ""
+    title: Annotated[str, _cut(1000)]
     container_label: Literal["Repository", "Team", "Project"] = "Project"
-    container: str = Field("", max_length=256)
-    state: str = Field("", max_length=200)
-    labels: list[Annotated[str, StringConstraints(max_length=256)]] = Field(
-        default_factory=list, max_length=100
-    )
+    container: Annotated[str, _cut(256)] = ""
+    state: Annotated[str, _cut(200)] = ""
+    labels: Annotated[list[Annotated[str, _cut(256)]], _cut(100)] = Field(default_factory=list)
     author: ThreadPerson = ThreadPerson()
     opened_at: AwareDatetime
     url: _Url = ""
     body: str = ""
-    comments: list[IssueThreadComment] = Field(default_factory=list, max_length=5000)
-    events: list[IssueThreadEvent] = Field(default_factory=list, max_length=20_000)
+    comments: list[IssueThreadComment] = Field(default_factory=list)
+    events: list[IssueThreadEvent] = Field(default_factory=list)
 
 
 class RecordInvalid(ValueError):
     """A record the format refuses. `location` names the first field that breaks it, as a
-    dotted path, never a value."""
+    dotted path of keys each cut to `_PATH_KEY_CHARS`, never a value."""
 
     def __init__(self, location: str) -> None:
         super().__init__(location)
@@ -110,7 +144,8 @@ def parse(text: str) -> IssueThreadRecord:
         return IssueThreadRecord.model_validate_json(text)
     except PydanticValidationError as e:
         first = e.errors(include_input=False, include_url=False)[0]
-        raise RecordInvalid(".".join(map(str, first["loc"])) or "record") from None
+        path = ".".join(str(key)[:_PATH_KEY_CHARS] for key in first["loc"])
+        raise RecordInvalid(path or "record") from None
 
 
 def _utc(at: datetime) -> datetime:

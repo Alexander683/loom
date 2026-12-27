@@ -35,6 +35,7 @@ from server.knowledge.api.models_knowledge import KnowledgeMediaParticipant
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.entry_links import ENTRY_FACETS_MAX, ENTRY_LINKS_MAX
 from server.knowledge.domain.group_cap import GROUP_MEMBERS_MAX
+from server.knowledge.domain.issue_thread import MEDIA_TYPE as ISSUE_THREAD_MEDIA_TYPE
 from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
@@ -1413,6 +1414,9 @@ BATCH_TEXT_BYTES_MAX = 32_000_000  # not a setting: the put_batch op's wire cont
 # Documents of a type the extractor converts that one put_batch carries at most: bounds
 # the extraction one call waits for.
 BINARY_ENTRIES_MAX = 4  # not a setting: the put_batch op's wire contract
+# Issue threads one put_batch carries at most: each is written alone, at a put's cost, so
+# this bounds the writes one call waits for.
+THREAD_ENTRIES_MAX = 20  # not a setting: the put_batch op's wire contract
 
 
 class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
@@ -1486,13 +1490,15 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
         max_length=BATCH_ENTRIES_MAX,
         fail_fast=True,
         description=f"1-{BATCH_ENTRIES_MAX} documents, at most {BINARY_ENTRIES_MAX} of a "
-        "document type, each document id once.",
+        f"document type and {THREAD_ENTRIES_MAX} issue threads, each document id once.",
     )
 
     @model_validator(mode="after")
     def _bounds(self) -> KnowledgeSourceWorkerPutBatchInput:
         if sum(e.mime_type not in MIME_TYPES for e in self.entries) > BINARY_ENTRIES_MAX:
             raise ValueError(f"entries: at most {BINARY_ENTRIES_MAX} of a document type a call")
+        if sum(e.mime_type == ISSUE_THREAD_MEDIA_TYPE for e in self.entries) > THREAD_ENTRIES_MAX:
+            raise ValueError(f"entries: at most {THREAD_ENTRIES_MAX} issue threads a call")
         if len({e.document_id for e in self.entries}) != len(self.entries):
             raise ValueError("entries: a document id is named twice")
         return self

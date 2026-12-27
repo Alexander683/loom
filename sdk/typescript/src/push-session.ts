@@ -56,6 +56,8 @@ export const ISSUE_THREAD_MEDIA_TYPE = "application/vnd.loom.issue-thread+json";
 /** Entries, and characters of payload, one `put_batch` carries at most. */
 export const BATCH_ENTRIES = 500;
 export const BATCH_PAYLOAD_CHARS = 8_000_000;
+/** Issue threads one `put_batch` carries at most: the server writes each alone. */
+export const BATCH_THREADS = 20;
 /** Ids one `stored` call asks about at most. */
 export const STORED_PAGE = 500;
 /** `absent` observations one commit carries: the server's default retirements per pass. */
@@ -242,6 +244,7 @@ export class PushSession {
   private batches = 0;
   private buffer: Entry[] = [];
   private bufferChars = 0;
+  private bufferThreads = 0;
   private readonly named = new Set<string>();
   // Ids keep() named whose stored access list is due: each may still be put once.
   private readonly staleKept = new Set<string>();
@@ -429,11 +432,12 @@ export class PushSession {
       this.refuse("validation_failed");
       throw e;
     }
-    const entry = await toEntry(doc, ...sent);
-    if (entry.mime_type === ISSUE_THREAD_MEDIA_TYPE && !this.threads) {
+    const thread = sent[1] === ISSUE_THREAD_MEDIA_TYPE;
+    if (thread && !this.threads) {
       this.refuse("withheld_n1");
       return;
     }
+    const entry = await toEntry(doc, ...sent);
     const chars = entry.payload.length;
     if (chars > BATCH_PAYLOAD_CHARS) {
       // The server would refuse the whole call: the document alone is refused.
@@ -443,7 +447,8 @@ export class PushSession {
     if (this.buffer.length && this.bufferChars + chars > BATCH_PAYLOAD_CHARS) await this.flush();
     this.buffer.push(entry);
     this.bufferChars += chars;
-    if (this.buffer.length >= BATCH_ENTRIES) await this.flush();
+    if (thread) this.bufferThreads += 1;
+    if (this.buffer.length >= BATCH_ENTRIES || this.bufferThreads >= BATCH_THREADS) await this.flush();
   }
 
   /**
@@ -664,6 +669,7 @@ export class PushSession {
     const entries = this.buffer;
     this.buffer = [];
     this.bufferChars = 0;
+    this.bufferThreads = 0;
     if (!entries.length) return;
     const fresh = await this.unstored(entries);
     const queue: Entry[][] = fresh.length ? [fresh] : [];

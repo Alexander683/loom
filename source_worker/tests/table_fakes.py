@@ -545,8 +545,12 @@ class Table(httpx.AsyncBaseTransport):
             answer.update({alias: _default(v) if too_large else v for _, v, alias in kept})
             return [answer]
         # `length` counts the bytes the table holds, half of a surrogate pair's three too;
-        # an issue thread's comments and changes count with its body.
+        # an issue thread's comments and changes count with its body, which a statement
+        # that reads a NULL as '' counts empty.
         held = None if row.body is None else row.body.encode("utf-8", "surrogatepass")
+        nulls_empty = f"ifNull(`feed`.`documents`.`{COLUMNS['body']}`, '')" in statement
+        if held is None and nulls_empty:
+            held = b""
         threaded = {key: row.thread.get(key) for key in re.findall(r" AS thread_(\w+)", statement)}
         texts = [threaded.get(key) or "" for key in ("comments", "events")]
         too_large = held is not None and len(held) + len("".join(texts).encode()) > bound

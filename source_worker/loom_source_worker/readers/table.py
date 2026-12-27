@@ -106,7 +106,14 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 from .. import budget, issue_thread
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
-from .._syntax import ProfileRefused, canonical, loads_once, utf8_size, visible_ascii
+from .._syntax import (
+    MAX_METADATA_BYTES,
+    ProfileRefused,
+    canonical,
+    loads_once,
+    utf8_size,
+    visible_ascii,
+)
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..issue_thread import DEFAULT_EVENT_FIELDS, EVENT_FIELDS_MAX, EventField, Shape
 from ..objects import (
@@ -563,10 +570,12 @@ class _Statements:
             assert columns.body is not None  # mapped on every profile of text (`_Config`)
             body = column(columns.body)
             thread = config.thread
-            # A thread's comments and changes are its text too: the bound is on all three.
+            # A thread's comments and changes are its text too: the bound is on all three,
+            # each NULL read as '', so a NULL body still bounds the other two.
             texts = [body]
             if thread is not None:
-                texts += [f"ifNull({column(c)}, '')" for c in (thread.comments, thread.events) if c]
+                named = (columns.body, thread.comments, thread.events)
+                texts = [f"ifNull({column(c)}, '')" for c in named if c]
             over = f"{' + '.join(f'length({t})' for t in texts)} > {{text_bytes:UInt64}}"
             content = [
                 title,
@@ -1250,8 +1259,10 @@ def _participants(row: dict[str, Any]) -> tuple[tuple[str, str], ...] | None:
 
 def _objects(value: object) -> list[dict[str, Any]]:
     """A thread column's comments or changes: the objects of its JSON array, none for
-    NULL or ''. Text that is no JSON array of objects refuses with
-    `shape_column_invalid`."""
+    NULL or '', each link a copy may not store (`_link`, or one past the put's 2,048
+    characters) sent as none. Text that is no JSON array of objects refuses with
+    `shape_column_invalid`; a link of another type is left for the server's format to
+    refuse."""
     if value is None or value == "":
         return []
     try:
@@ -1260,7 +1271,12 @@ def _objects(value: object) -> list[dict[str, Any]]:
         found = None
     if not isinstance(found, list) or not all(isinstance(one, dict) for one in found):
         raise ReaderError("shape_column_invalid")
-    return found
+    return [
+        {**one, "url": _link(url) if len(url) <= MAX_METADATA_BYTES else ""}
+        if isinstance(url := one.get("url"), str)
+        else one
+        for one in found
+    ]
 
 
 def _thread_record(

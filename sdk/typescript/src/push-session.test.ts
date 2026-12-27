@@ -9,6 +9,7 @@ import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
 import { NotAppliedError } from "./errors.js";
 import {
+  BATCH_THREADS,
   ISSUE_THREAD_MEDIA_TYPE,
   ISSUE_THREAD_PUT,
   OBSERVATIONS_PER_COMMIT,
@@ -641,14 +642,36 @@ describe("PushSession", () => {
     expect([result.written, result.refused]).toEqual([1, { invalid_format: 1 }]);
   });
 
+  // Fails when a put_batch carries more issue threads than the server takes in a call,
+  // which it writes one by one, or a batch is cut before that bound by its threads.
+  it("sends a batch once it holds its bound of issue threads", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT];
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      for (let n = 0; n <= BATCH_THREADS; n++) {
+        await push.put(thread(`eng-${n}`));
+        await push.put(doc(`page-${n}`));
+      }
+      return push.finish();
+    });
+    const sizes = fake.ops("knowledge.source.worker.put_batch").map((b) => (b.entries as Json[]).length);
+    expect([sizes, result.written]).toEqual([[2 * BATCH_THREADS - 1, 3], 2 * BATCH_THREADS + 2]);
+  });
+
   // Fails when an issue thread is sent to a server whose claim does not list
-  // `issue_thread_put`, is not counted `withheld_n1`, or goes unnamed, so a full session
-  // retires its copy.
+  // `issue_thread_put`, is hashed for it, is not counted `withheld_n1`, or goes unnamed,
+  // so a full session retires its copy.
   it("withholds an issue thread from a server that composes none", async () => {
     const { fake, bot } = harness();
     stores(fake, ["eng-7"]);
     const result = await PushSession.run(bot, { ...FULL, source: "issues" }, async (push) => {
-      await push.put(thread("eng-7"));
+      const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
+      try {
+        await push.put(thread("eng-7"));
+        expect(digest).not.toHaveBeenCalled();
+      } finally {
+        digest.mockRestore();
+      }
       await push.put(doc("a"));
       return push.finish();
     });

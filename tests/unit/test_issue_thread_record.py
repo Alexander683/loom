@@ -28,19 +28,26 @@ def _comment(name: str, email: str, at: str, body: str = "Seen it too.") -> dict
 @pytest.mark.parametrize(
     ("fields", "where"),
     [
-        ({"title": "x" * 1001}, "title"),
-        ({"number": "1" * 65}, "number"),
-        ({"labels": ["l"] * 101}, "labels"),
-        ({"labels": ["l" * 257]}, "labels.0"),
         ({"container_label": "Board"}, "container_label"),
         ({"url": "javascript:alert(1)"}, "url"),
+        ({"url": "http://tracker.example.com/ENG-7"}, "url"),
         ({"url": "https://tracker.example.com/" + "a" * 2048}, "url"),
-        ({"author": {"name": "Ana", "email": "ana"}}, "author.email"),
+        ({"title": 7}, "title"),
         ({"author": {"name": "Ana", "id": "u-1"}}, "author.id"),
-        ({"comments": [_comment("Ana", "", "2026-02-01")] * 5001}, "comments"),
         ({"comments": [{"created_at": "2026-02-01T10:00:00"}]}, "comments.0.created_at"),
+        (
+            {
+                "comments": [
+                    {"created_at": OPENED, "url": "https://ana:secret@tracker.example.com/c/1"}
+                ]
+            },
+            "comments.0.url",
+        ),
         ({"events": [{"field": "", "at": OPENED}]}, "events.0.field"),
-        ({"events": [{"field": "status", "at": OPENED, "from": "v" * 1001}]}, "events.0.from"),
+        (
+            {"events": [{"field": "status", "at": OPENED, "url": "http://tracker.example.com"}]},
+            "events.0.url",
+        ),
         (
             {"events": [{"field": "status", "at": OPENED, "from_value": "Todo"}]},
             "events.0.from_value",
@@ -48,16 +55,50 @@ def _comment(name: str, email: str, at: str, body: str = "Seen it too.") -> dict
         ({"store_id": "u-1"}, "store_id"),
     ],
 )
-def test_a_record_past_its_bounds_or_with_an_unknown_key_is_refused_by_its_path(
+def test_a_record_the_sender_got_wrong_is_refused_by_its_path(
     fields: dict[str, Any], where: str
 ) -> None:
-    """Fails when the format takes a value past a bound, a link that is not http or https,
-    a key it does not name (an upstream id above all), or refuses one without naming the
-    path of the field, or names a value."""
+    """Fails when the format takes a link a copy may not store (not https, with a user
+    name, or too long), a value of another type, a missing or naive time, a key it does
+    not name (an upstream id above all), or refuses one without naming the path of the
+    field, or names a value."""
     with pytest.raises(RecordInvalid) as refused:
         parse(_record(**fields))
     assert refused.value.location == where
-    assert "x" * 20 not in str(refused.value) and "javascript" not in str(refused.value)
+    assert not any(word in str(refused.value) for word in ("javascript", "secret", "aaaa"))
+
+
+def test_a_refusal_names_each_key_of_its_path_cut() -> None:
+    """Fails when a refusal names an unknown key at the length the sender wrote it: the
+    reason is answered and kept with the batch's replayed answer."""
+    with pytest.raises(RecordInvalid) as refused:
+        parse(_record(author={"k" * 5000: 1}))
+    assert refused.value.location == "author." + "k" * 64
+
+
+def test_a_value_the_upstream_holds_past_a_bound_is_cut_never_refused() -> None:
+    """Fails when an issue whose upstream values pass a bound is refused, or when they
+    are not cut to it, an email that is no address is kept, or a change's long value is
+    shown whole."""
+    model = parse(
+        _record(
+            title="t" * 1001,
+            number="1" * 65,
+            labels=["l" * 257] + ["l"] * 100,
+            author={"name": "n" * 257, "email": "ana"},
+            comments=[_comment("Ana", "", "2026-02-01T10:00:00Z")] * 5001,
+            events=[{"field": "f" * 65, "at": OPENED, "to": "v" * 1001, "id": "i" * 129}],
+        )
+    )
+    assert (len(model.title), len(model.number), len(model.author.name)) == (1000, 64, 256)
+    assert len(model.labels) == 100 and len(model.labels[0]) == 256
+    assert model.author.email == "" and len(model.comments) == 5001
+    [event] = model.events
+    assert (len(event.field), len(event.id), len(event.to_value)) == (64, 128, 1001)
+    thread = compose(
+        _record(events=[{"field": "status", "at": OPENED, "to": "v" * 1001}]), events_max=500
+    )
+    assert "v" * 1000 + "…" in thread.composed.text and "v" * 1001 not in thread.composed.text
 
 
 @pytest.mark.parametrize("text", ["", "[]", "{", '{"opened_at": "2026-02-01T09:00:00Z"}'])

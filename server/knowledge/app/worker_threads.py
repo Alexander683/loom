@@ -4,14 +4,16 @@ tracker's issue is (`issue_thread.compose`) and written as the source's copy wit
 turn map: a turn for the body, for each comment and, under a History line, for each
 field change. Taken once every live process runs
 `issue_thread.ISSUE_THREAD_SHAPE_MIGRATION`: before that a put of a record is refused
-503 `rollout_incomplete`, as an older build would store its JSON as text.
+503 `rollout_incomplete`, and a put_batch entry of one answers `failed` with
+`OVERLOADED`, as an older build would store its JSON as text.
 
-The record is never stored, only the composed text and its turn map. The copy is written
-as a transcript put's is (`worker_originals`): after the speaker suppression
-(`discussion_writes.suppressed_for_write`) and a person erasure's keep-out read on the
-composed text, by `source_worker_turns.write_copy`. Nothing here logs a field of the
-record: a record the format refuses answers `invalid_format` with the path of its first
-refused field.
+The record is read and composed only once the exclusion list, the access check and the
+source's controls let the document in, and is never stored, only the composed text and
+its turn map. The copy is written as a transcript put's is (`worker_originals`): after
+the speaker suppression (`discussion_writes.suppressed_for_write`) and a person
+erasure's keep-out read on the composed text, by `source_worker_turns.write_copy`.
+Nothing here logs a field of the record: a record the format refuses answers
+`invalid_format` with the path of its first refused field.
 """
 
 from __future__ import annotations
@@ -48,42 +50,44 @@ async def put(
     now: datetime,
 ) -> Answer:
     """A put of an issue thread's record written as the source's copy, labelled from
-    `declared` as a text put's copy is: invalid input for a payload that cannot be read
-    or is not the text `text_sha256` names, `too_large`, `invalid_format`, `unchanged`
-    for an address the exclusion list names, `access_missing`, `unchanged` for one the
-    source's retention or first-run window keeps out, then as `write` answers. Its answer
-    counts what of the upload its copy does not keep, as a text put's does."""
+    `declared` as a text put's copy is: `unchanged` for an address the exclusion list
+    names, `access_missing`, `unchanged` for one the source's retention or first-run
+    window keeps out, then invalid input for a payload that cannot be read or is not the
+    text `text_sha256` names, `too_large`, `invalid_format`, then as `write` answers.
+    Its answer counts what of the upload its copy does not keep, as a text put's does."""
     checked = turns.checked_upload(input)
-    inflated = turns.upload_text(input)
-    if inflated is None:
-        return Answer(status="too_large")
-    try:
-        thread = await composed(inflated[0])
-    except issue_thread.RecordInvalid as e:
-        return Answer(status="invalid_format", reason=e.location)
-    checked = upload_of(checked, thread)
     derive_counts: dict[str, WriteCounts] = {}
     with turns.derive_counted(turn, derive_counts):
-        answer = await _placed(turn, input, checked, thread, declared, now)
+        answer = await _admitted(turn, input, checked, declared, now)
     return turns.counted_answer(answer, checked, derive_counts)
 
 
-async def _placed(
+async def _admitted(
     turn: turns.Turn,
     input: KnowledgeSourceWorkerPutInput,
     checked: turns.Upload,
-    thread: issue_thread.Thread,
     declared: write_labels.Declared,
     now: datetime,
 ) -> Answer:
-    """The put's copy placed as an original's is (`worker_originals.place`), then written
-    under the private scope of a mirror (`write`)."""
-    placed = await worker_originals.place(
-        turn, input, checked, now, fmt="", ingested_format=issue_thread.FORMAT
+    """The put admitted as an original's is (`worker_originals.admit`), its record read
+    and composed only then, and its copy written under the private scope of a mirror
+    (`write`)."""
+    admitted = await worker_originals.admit(turn, input, checked, now, fmt="")
+    if isinstance(admitted, Answer):
+        return admitted
+    inflated = turns.upload_text(input)
+    if inflated is None:
+        return Answer(status="too_large")
+    text, _size = inflated
+    try:
+        thread = await composed(text)
+    except issue_thread.RecordInvalid as e:
+        return Answer(status="invalid_format", reason=e.location)
+    filled = upload_of(checked, thread)
+    copy = await worker_originals.copy_of(
+        admitted, input, filled, ingested_format=issue_thread.FORMAT
     )
-    if isinstance(placed, Answer):
-        return placed
-    turn, copy = placed
+    turn = admitted.turn
     turns.note_stale(turn, copy.access, now)
     async with turns.mirror_scope(turn.src, copy.home):
         return await write(turn, copy, input.document_id, thread, declared, now)

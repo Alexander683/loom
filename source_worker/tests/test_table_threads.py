@@ -120,10 +120,31 @@ async def test_a_row_is_sent_as_the_record_its_columns_hold(password: Path) -> N
     (statement,) = table.statements("body")
     column = "`feed`.`documents`.`{}`".format
     bound = " + ".join(
-        ["length(" + column("body") + ")"]
-        + [f"length(ifNull({column(name)}, ''))" for name in ("comments_json", "changes_json")]
+        f"length(ifNull({column(name)}, ''))" for name in ("body", "comments_json", "changes_json")
     )
     assert f"SELECT {bound} > {{text_bytes:UInt64}} AS too_large" in statement
+
+
+async def test_a_comment_s_or_change_s_link_a_copy_may_not_store_is_sent_empty(
+    password: Path,
+) -> None:
+    """Fails when a comment's or a change's link that is not https, names a user or is
+    past the put's bound is sent, which the server's format refuses with the whole issue,
+    or when a link a copy may store is not sent as it is."""
+    kept = "https://tracker.example.com/ENG-7#c1"
+    links = [kept, "http://tracker.example.com/c", "https://ana:token@tracker.example.com/c"]
+    links.append("https://tracker.example.com/" + "a" * 2048)
+    comments = [{**_COMMENTS[0], "url": link} for link in links]
+    events = [{**_EVENTS[0], "url": "https://ana@tracker.example.com/e"}]
+
+    sent = await _fetch(
+        Table([_row(comments=json.dumps(comments), events=json.dumps(events))]),
+        _threads(password),
+    )
+
+    record = json.loads(sent.text)
+    assert [c["url"] for c in record["comments"]] == [kept, "", "", ""]
+    assert [e["url"] for e in record["events"]] == [""]
 
 
 async def test_the_profile_names_the_fields_whose_changes_leave(password: Path) -> None:
@@ -176,6 +197,20 @@ async def test_a_thread_past_the_text_bound_is_too_large(password: Path) -> None
     await _pages(reader)
 
     assert await _refused(reader.fetch("row-1", deadline=_soon())) == "too_large"
+
+
+async def test_a_null_body_still_bounds_the_comments_and_changes(password: Path) -> None:
+    """Fails when a row with a NULL body reads its comments and changes past the bound
+    whole, rather than refusing them `too_large`, or when a NULL body within the bound is
+    refused other than as the row's defect."""
+    over = _row(comments="x" * (MAX_TEXT_BYTES + 1))
+    within = _row()
+    over.body = within.body = None
+    for row, code in ((over, "too_large"), (within, "protocol")):
+        reader = Table([row]).reader(parse_profile(json.dumps(_threads(password)).encode()))
+        await _pages(reader)
+
+        assert await _refused(reader.fetch("row-1", deadline=_soon())) == code
 
 
 async def test_a_table_without_a_thread_column_the_profile_maps_ends_the_turn(

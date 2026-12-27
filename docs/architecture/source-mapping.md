@@ -565,11 +565,11 @@ its link, revision, dates, author, tags and access read as for any fetch.
 A change to a field `event_fields` does not name is dropped before any other value of it
 is read. Every time is written in UTC, an issue without its own opening opens at the
 document's creation time, else its modified time, and a link off `link_origins` is
-written empty. A title, an opening, a comment's time or a kept change's field or time
-that is missing raises `shape_record_incomplete`, and a value of another type than its
-path reads `protocol`. Only `labels_path` and the two `items_path` read through `[*]`
-([the three rules](#the-three-rules)). The keys and the record's format are in the
-[guide](../guides/document-worker-as-a-service.md#shapes).
+written empty. A title, an opening, a comment's time, a change's field or a kept
+change's time that is missing raises `shape_record_incomplete`, and a value of another
+type than its path reads `protocol`. Only `labels_path` and the two `items_path` read
+through `[*]` ([the three rules](#the-three-rules)). The keys and the record's format
+are in the [guide](../guides/document-worker-as-a-service.md#shapes).
 
 ## HTML conversion
 
@@ -1158,13 +1158,14 @@ the fetch statement selects its thread columns as `thread_<key>` beside the docu
 own, and the document's text is the record they make with the title, body, link, author
 and creation time (`table._thread_record`), sent under the issue thread's media type for
 the server to compose ([an issue thread](#an-issue-thread)). The statement bounds the
-body, the comments and the changes together, and answers the three empty for a row over
-4,000,000 bytes. A comments or changes value that is no JSON array of objects raises
-`shape_column_invalid`, a labels value that is no array of strings `protocol`, and a row
-with no creation time or date `shape_record_incomplete`. The columns check reads the
-thread columns as it reads the mapped ones. A profile with a thread and no `body` column
-is refused at start (`shape_columns_missing`), as is one whose `body_format` is not
-`text` or that maps a `body_format` column or `fields`.
+body, the comments and the changes together, each NULL counted as empty, and answers the
+three empty for a row over 4,000,000 bytes. A comment's or a change's link that is not
+https with a host and no user name is sent empty. A comments or changes value that is no
+JSON array of objects raises `shape_column_invalid`, a labels value that is no array of
+strings `protocol`, and a row with no creation time or date `shape_record_incomplete`.
+The columns check reads the thread columns as it reads the mapped ones. A profile with a
+thread and no `body` column is refused at start (`shape_columns_missing`), as is one
+whose `body_format` is not `text` or that maps a `body_format` column or `fields`.
 
 **Removal.** `removed` answers `gone` for a row the table marks deleted or private,
 when this reader's listing read a page before it. A row that is absent by its id
@@ -1404,6 +1405,7 @@ entry answered the same way, or answered `failed` with that refusal's code:
 | A fetch fails with `access_missing` or `acl_stale`                                                                                                                                 | The code counts the document, no `put` is sent, and the turn goes on                                                                                                                                      |
 | A fetched document carries an access list and the claim answer does not list `access_lists`                                                                                        | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
 | A fetched document is an issue thread's record, or its fetch fails with `shape_record_incomplete` or `shape_column_invalid`, and the claim answer does not list `issue_thread_put` | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
+| A fetch fails with `shape_record_incomplete` or `shape_column_invalid` and the claim answer lists `issue_thread_put`                                                               | `failed` counts the document under that code and the turn goes on                                                                                                                                         |
 | `put` answers `invalid_format`                                                                                                                                                     | `failed` counts the document under `invalid_format` and the turn goes on                                                                                                                                  |
 | `put_batch` is refused whole with 413 or 422, or an entry of a call of several is answered `BATCH_SPLIT`                                                                           | The batch, or what the answer left of it, is sent again in halves until the entry at fault goes alone and is counted as its `put` would be; `BATCH_SPLIT` for a lone entry ends the turn with `internal`  |
 | A `put_batch` entry is answered `failed` with `retry_after_s`                                                                                                                      | The engine waits once a flush and sends that entry and the rest under the next key; a second wait, one over 60 seconds or one that ends after the turn stops reading ends the turn as `RATE_LIMITED` does |

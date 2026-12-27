@@ -12,15 +12,23 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.core import ttl_cache
 from server.core.errors import LoomServerError, OverloadedError
+from server.knowledge.api.models_source_worker import (
+    THREAD_ENTRIES_MAX,
+    KnowledgeSourceWorkerPutBatchInput,
+)
 from server.knowledge.app import discussion_writes
+from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import access_list, issue_thread
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.sources import mirror_uri_suffix
+from server.knowledge.store import documents as documents_repo
+from tests.unit import test_keep_out_content as kept
 from tests.unit import test_source_worker_mirrored as mirrored
 from tests.unit import test_source_worker_ops as ops
 from tests.unit import test_source_worker_put_batch as batches
@@ -215,7 +223,10 @@ def test_the_record_a_table_row_holds_composes_the_copy_the_same_record_does(
             {"events": [{"field": "status", "at": "2026-02-02T08:00:00Z", "by": "Ana"}]},
             "events.0.by",
         ),
-        ({"author": {"name": "Ana", "email": "not an address"}}, "author.email"),
+        (
+            {"comments": [{"created_at": "2026-02-01T10:00:00Z", "url": "http://a.example.com"}]},
+            "comments.0.url",
+        ),
     ],
 )
 def test_a_record_the_format_refuses_answers_invalid_format_and_writes_nothing(
@@ -293,6 +304,119 @@ def test_a_mirrored_source_writes_the_thread_into_the_mirror_with_its_list(
     assert row["namespace"] == mirrored.MIRROR
     assert access_list.from_json(row["access_json"]).emails == ("ann@example.com",)
     assert uri in maps
+
+
+def test_a_mirrored_source_s_thread_in_a_batch_lands_in_the_mirror_with_its_list(
+    world: ops._World, lane: ops._Library, maps: dict[str, TurnMap], mirror: Any
+) -> None:
+    """Fails when a mirrored source's issue thread sent in a batch lands outside the
+    mirror the batch's first list made, or without its own list or turn map."""
+    src = mirrored._mirrored(world)
+    _open(world)
+    claim = ops._claim().claim
+    bob = mirrored._list(emails=["bob@example.com"])
+    answer = batches._batch(
+        claim,
+        batches._entry("page-1", access=mirrored._list()),
+        _thread(document_id="page-2", access=bob),
+    )
+    suffix = mirror_uri_suffix(src.source_id)
+    uris = [assigned_uri(src.source_id, f"page-{n}") + suffix for n in (1, 2)]
+    assert [(r.status, r.source_uri) for r in answer.results] == [
+        ("stored", uris[0]),
+        ("stored", uris[1]),
+    ]
+    row = lane.docs[uris[1]]
+    assert row["namespace"] == mirrored.MIRROR
+    assert access_list.from_json(row["access_json"]).emails == ("bob@example.com",)
+    assert set(maps) == {uris[1]} and mirror.made == 1
+
+
+def test_a_thread_the_exclusion_list_names_is_unchanged_and_never_composed(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a put or a batch entry of a thread the source's exclusion list names is
+    composed (a record the format refuses would answer `invalid_format`) or written."""
+    src = world.assign()
+    _open(world)
+    claim = ops._claim().claim
+    names = frozenset(assigned_uri(src.source_id, d) for d in ("page-1", "page-2"))
+
+    async def excluded_addresses(turn: Any) -> frozenset[str]:
+        return names
+
+    monkeypatch.setattr(turns, "excluded_addresses", excluded_addresses)
+    uri = assigned_uri(src.source_id, "page-1")
+    answer = ops._put(claim, _thread("[1, 2]"))
+    assert (answer.status, answer.source_uri) == ("unchanged", uri)
+    batch = batches._batch(claim, _thread("[1, 2]", "page-2"), batches._entry("page-3"))
+    assert [r.status for r in batch.results] == ["unchanged", "stored"]
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-3")]
+
+
+def test_a_batch_thread_a_keep_out_holds_is_unchanged_and_its_copy_retired(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a batch stores a thread whose composed text names the person at an
+    address an erasure erased whole, keeps the source's copy there, or stops the batch."""
+    src = world.assign()
+    _open(world)
+    uri = lane.seed(src.source_id, "page-1")
+    kept._erased(monkeypatch, (kept._worker_entry(src, "page-1"),))
+    claim = ops._claim().claim
+    named = {**RECORD, "body": "Questions go to ana@acme.com"}
+    answer = batches._batch(claim, _thread(named, revision="r2"), batches._entry("page-2"))
+    assert [(r.status, r.source_uri) for r in answer.results] == [
+        ("unchanged", uri),
+        ("stored", assigned_uri(src.source_id, "page-2")),
+    ]
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-2")]
+    assert maps == {}
+
+
+def test_a_thread_after_the_entry_that_ended_the_batch_is_not_attempted(
+    world: ops._World, lane: ops._Library, maps: dict[str, TurnMap]
+) -> None:
+    """Fails when a thread after an entry that ended the batch is written, or answered
+    other than `not_attempted`."""
+    src = world.assign()
+    _open(world)
+    claim = ops._claim().claim
+    taken = assigned_uri(src.source_id, "page-2")
+    lane.docs[taken] = dict(
+        documents_repo.build_document_row(
+            prior=None,
+            org=ops.ORG,
+            namespace=ops.HOME,
+            source_uri=taken,
+            content="A member's own.",
+            actor="human:wes",
+            version=1,
+        )
+    )
+    answer = batches._batch(
+        claim, batches._entry("page-1"), batches._entry("page-2"), _thread(document_id="page-3")
+    )
+    assert [(r.status, r.error_code) for r in answer.results] == [
+        ("stored", ""),
+        ("failed", "SOURCE_ADDRESS_TAKEN"),
+        ("not_attempted", ""),
+    ]
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
+    assert maps == {}
+
+
+def test_a_batch_carries_at_most_its_bound_of_threads() -> None:
+    """Fails when a put_batch with more issue threads than the op's bound is taken: each
+    is written alone, at a put's cost, and the call waits for them all."""
+    entries = [_thread(document_id=f"page-{n}") for n in range(THREAD_ENTRIES_MAX + 1)]
+    with pytest.raises(pydantic.ValidationError) as refused:
+        KnowledgeSourceWorkerPutBatchInput(**batches._body("claim", *entries))
+    assert f"at most {THREAD_ENTRIES_MAX} issue threads" in str(refused.value)
+    KnowledgeSourceWorkerPutBatchInput(**batches._body("claim", *entries[1:]))
 
 
 def test_a_put_of_a_record_counts_the_links_and_facets_its_copy_left_out(
