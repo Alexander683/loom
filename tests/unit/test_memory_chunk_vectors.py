@@ -139,7 +139,9 @@ def test_a_chunk_build_that_keeps_its_old_graph_is_seen_by_the_chunk_index_alone
     assert builds == (CHUNK_BUILD,)
     assert vi.keeps_old_graph(kept, builds) and not vi.keeps_old_graph(kept)
     assert not vi.keeps_old_graph({**kept, "value": vi.READY}, builds)
-    assert index_state.SlotValues.of_rows([kept], builds).serving_graphs == {(NS, CHUNK_BUILD)}
+    assert index_state.SlotValues.of_rows([kept], MEMORY_CHUNK_INDEX).serving_graphs == {
+        (NS, CHUNK_BUILD)
+    }
     assert index_state.SlotValues.of_rows([kept]).serving_graphs == frozenset()
 
 

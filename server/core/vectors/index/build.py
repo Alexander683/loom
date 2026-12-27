@@ -2190,6 +2190,45 @@ def _default_asked(cls: VectorClass, states: Sequence[IndexState]) -> bool:
     return any(s.asks_default_graph() for s in states)
 
 
+async def _take_turns(
+    plane: Plane, indexed: Sequence[IndexState], env: Pass, outcome: Counter[str]
+) -> None:
+    """The turn of each unit the pass builds (`advance`), in `_turn_order`, each outcome
+    counted in `outcome`: a unit's failure is noted and counted, and the others go on."""
+    cold = await _cold_order(indexed, env)
+    for state in sorted(indexed, key=lambda s: _turn_order(s, cold)):
+        try:
+            outcome[await advance(state, env)] += 1
+        except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their stamp
+            plane.hooks.note_failure(e, "vector index build")
+            log.warning(
+                "vector index build: %s/%s stays as it is: %s",
+                log_value(state.org),
+                log_value(state.namespace),
+                error_summary(e),
+            )
+            outcome["errors"] += 1
+
+
+def _turned_off(
+    state: IndexState, built: Collection[tuple[str, str, str]], *, disabled: bool
+) -> bool:
+    """Whether the pass turns a build unit off (`turn_off`, `disable`): its `build` row is
+    not `off` and its method row holds a scan (`_TURNED_OFF`), or says `hnsw` with every
+    index turned off for the deployment (`disabled`); or it holds no override and a
+    `build` row that is neither none nor `off`, of a graph turned off for the deployment
+    or one the pass does not build (`built`, `_default_asked`)."""
+    if state.build != vi.OFF and (
+        state.method in _TURNED_OFF or (disabled and state.method == vi.HNSW)
+    ):
+        return True
+    return (
+        state.method in vi.NO_OVERRIDE
+        and state.build not in ("", vi.OFF)
+        and (disabled or (state.org, state.namespace, state.scope) not in built)
+    )
+
+
 async def run_once(plane: Plane, *, started: float | None = None) -> dict[str, int]:
     """One pass over every namespace that holds a state row. The build builds each build
     unit whose graph is asked for (`IndexState.asks_graph`): by a `method` row that says
@@ -2238,19 +2277,7 @@ async def run_once(plane: Plane, *, started: float | None = None) -> dict[str, i
     env: Pass | None = None
     if indexed:
         env = await read_pass(plane, states, indexed, refused, fleet, started=started)
-        cold = await _cold_order(indexed, env)
-        for state in sorted(indexed, key=lambda s: _turn_order(s, cold)):
-            try:
-                outcome[await advance(state, env)] += 1
-            except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their stamp
-                plane.hooks.note_failure(e, "vector index build")
-                log.warning(
-                    "vector index build: %s/%s stays as it is: %s",
-                    log_value(state.org),
-                    log_value(state.namespace),
-                    error_summary(e),
-                )
-                outcome["errors"] += 1
+        await _take_turns(plane, indexed, env, outcome)
     offs: list[IndexState] = []
     for state in states:
         lost = lost_move(state, cls) if moves else None
@@ -2261,15 +2288,7 @@ async def run_once(plane: Plane, *, started: float | None = None) -> dict[str, i
             ended = await end_move(plane, state, disabled=disabled)
             if ended is not None:
                 outcome[ended] += 1
-        elif state.build != vi.OFF and (
-            state.method in _TURNED_OFF or (disabled and state.method == vi.HNSW)
-        ):
-            offs.append(state)
-        elif (
-            state.method in vi.NO_OVERRIDE
-            and state.build not in ("", vi.OFF)
-            and (disabled or (state.org, state.namespace, state.scope) not in built)
-        ):
+        elif _turned_off(state, built, disabled=disabled):
             offs.append(state)
     swept = _sweep_due(plane)
     if (offs or swept) and await _older_build_holds(plane, env):

@@ -808,7 +808,7 @@ def test_a_graph_of_the_class_default_is_asked_for_by_its_reset_and_build_row(
 
     asked = {"set", "auto", "cleared"}
     rows = ch.run(S.state, org="o")
-    assert vi.indexed_namespaces(rows) == asked
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == asked
     assert index_state.SlotValues.of_rows(rows).graphs == asked
     assert {s.namespace for s in map(vi.index_state, ch.run(S.build_states)) if s.asks_graph()} == (
         asked

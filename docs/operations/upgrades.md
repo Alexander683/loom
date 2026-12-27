@@ -403,10 +403,11 @@ memory set answers `rollout_incomplete`. Its writes still copy each
 memory's index row into the graph the previous build serves for the namespace, and its
 memory budget counts that graph and that build. Once none is live, every memory graph
 is built again per scope, and a scope's searches scan until its graph is ready. Each
-memory namespace whose method reads a scan or `default` has both scopes turned off once
-then, since neither scope has a `build` row of its own yet: the build drops each scope's
-partitions and writes its `off` row, two turn-offs for each such namespace. A namespace-wide memory `method` row written before stays the method of
-each scope with no row of its own; no set writes that row any more. The graph of the
+memory namespace whose method reads a scan has both scopes turned off once then, since
+neither scope has a `build` row of its own yet: the build drops each scope's partitions
+and writes its `off` row, two turn-offs for each such namespace. A namespace-wide memory
+`method` row written before stays the method of each scope with no row of its own; no
+set writes that row any more. The graph of the
 namespace's memory chunks is built while either scope's method is `hnsw`. A set that
 turns it on, `hnsw` on a scope while the other holds a scan, builds it again, and so
 does a set while its build failed; `hnsw` on the second scope leaves it serving.

@@ -300,7 +300,7 @@ async def test_a_scopes_drop_waits_for_its_own_fill_alone(monkeypatch: pytest.Mo
         scope=SHARED,
     )
     env = engine.Pass(
-        plane=memory_build.MEMORY, model="m", width=4, below_age_ms=0, below_live=False
+        plane=memory_build.MEMORY, model="m", width=4, fleet=instances.Below(0, 0, None)
     )
 
     assert await engine._build(engine._Turn(state, env)) == "waiting"
@@ -646,8 +646,8 @@ async def test_the_budget_counts_a_whole_namespace_build_while_it_may_be_live(
 
 
 def test_the_graph_sums_read_the_method_and_build_rows_alone() -> None:
-    """A weigh reads each unit's `method` and `build` rows and none of the ages the build
-    decides on, and the whole builds' branch is in the statement read while one may be
+    """A weigh reads each unit's `method`, `reset` and `build` rows and none of the ages
+    the build decides on, and the whole builds' branch is in the statement read while one may be
     live alone."""
     assert "UNION ALL" not in S.graph_bytes_held and "UNION ALL" in S.graph_bytes_held_whole
     for statement in (S.graph_bytes_held, S.graph_bytes_held_whole):
@@ -677,3 +677,46 @@ def test_the_graph_sums_count_a_whole_namespace_graph_only_while_asked(tmp_path:
     assert [(s.namespace, s.scope, s.method, s.build) for s in whole] == [
         ("n", "", vi.HNSW, vi.READY)
     ]
+
+
+@needs_clickhouse
+def test_a_scope_with_no_override_asks_for_its_graph_by_its_reset_and_build_row(
+    tmp_path: Path,
+) -> None:
+    """A scope with no `method` override asks for its graph while it reads a reset, its
+    own or the namespace's, and its own `build` row is a graph's build (`vi.asks_graph`):
+    the rows a write reads, the build state, the namespaces every reset reaches and the
+    graph sums agree. A graph's build row with no reset, which a pass leaves behind an
+    erasure, asks for nothing, nor does the namespace-wide one. The chunk index reads its
+    own `build` row and its own reset the same way."""
+    ch = _Local(tmp_path)
+    graph = json.dumps({"method": vi.HNSW, "model": "m", "width": 4, vi.GRAPH_BYTES: 30})
+    ch.put("own", _slot(vi.RESET, PRIVATE), "")
+    ch.put("own", _slot(vi.BUILD, PRIVATE), vi.READY, graph)
+    ch.put("own", MEMORY_CHUNK_INDEX.own_reset, "")
+    ch.put("own", MEMORY_CHUNK_INDEX.slot(vi.BUILD), vi.READY, graph)
+    ch.put("wide", _slot(vi.METHOD, SHARED), vi.DEFAULT)
+    ch.put("wide", vi.RESET, "")
+    ch.put("wide", _slot(vi.BUILD, SHARED), vi.READY, graph)
+    ch.put("left", _slot(vi.BUILD, PRIVATE), vi.READY, graph)
+    ch.put("other", vi.RESET, "")
+    ch.put("other", vi.BUILD, vi.READY, graph)
+
+    rows = ch.run(S.state, org="o")
+    asked = {"own", "wide"}
+    assert vi.graphs_of(rows, MEMORY_INDEX).asked == asked
+    assert vi.build_targets(rows, MEMORY_INDEX) == {
+        ("own", PRIVATE): ("m", 4),
+        ("wide", SHARED): ("m", 4),
+    }
+    states = map(vi.index_state, ch.run(S.build_states))
+    assert {(s.namespace, s.scope) for s in states if s.asks_graph()} == {
+        ("own", PRIVATE),
+        ("wide", SHARED),
+    }
+    assert {r["namespace"] for r in ch.run(index_state.asked_sql(MEMORY_INDEX))} == asked
+    (row,) = ch.run(S.graph_bytes_held, org="o", ns="own", scope=PRIVATE)
+    assert (int(row["deployment"]), int(row["namespace_bytes"])) == (60, 30)
+    assert vi.graphs_of(rows, MEMORY_CHUNK_INDEX).asked == {"own"}
+    chunks = ch.run(index_state.asked_sql(MEMORY_CHUNK_INDEX))
+    assert [r["namespace"] for r in chunks] == ["own"]

@@ -141,7 +141,10 @@ memory `method` row does: a namespace-wide row written before stays the override
 scope without one, for its search and for its build. No set writes the namespace-wide
 memory rows, and no build reads the namespace-wide `build` row. A scope whose method is
 not `hnsw` holds no graph, and its partitions are dropped while the other scope's graph
-serves. A dry run prices a scope's graph by that scope's rows, and the budget weighs it
+serves. Nor does a scope whose `hnsw` is the class default, with no row or a cleared
+one: no build reads it, and the build turns off a graph its own `build` row still
+names, as it turns off a document namespace's graph of the class default once no
+longer asked for. A dry run prices a scope's graph by that scope's rows, and the budget weighs it
 beside the graph the scope already holds; a set that builds the chunk graph again too
 (below) adds the chunk graph's rows, and the chunk graph it replaces counts as its own
 ([setting a method](#setting-a-method)).
