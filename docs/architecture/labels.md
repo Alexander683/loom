@@ -117,16 +117,23 @@ for `memory.set`, `memory.bulk_set` and a published revision alike
 they are cut from; set chunks from the memory row the write committed; record closes and
 restamps, with the restamped field rows; session briefs; report versions; and the
 working-memory blocks the first boot under the Postgres authority copies. Under the
-Postgres authority a record head holds no label column, so the closed version a record
-write publishes of the head it replaces, and the one a retirement publishes of each head
-it deletes, take the columns of the head's writer's memory row at the key, which every
-read of the head judges it by (`pg_records._WRITER_LABEL`). The closes the first boot's
-copy of the heads publishes, and the closes and heads `loom reconcile` sends, take the
-defaults. A row with a new key takes the defaults, but a document written with
-`moved_from` takes the label of the document it replaces, which is in the same org and
-namespace. A build that knows the columns therefore keeps a label a later build wrote
-through its own appends, replacements and deletes. A working-memory write instead stores
-the label it computes, with its head's added when it keeps the head's text
+Postgres authority a record head holds no label column, and every read of a head judges
+it by its writer's memory row at the key (`pg_records._WRITER_LABEL`), so the versions
+published to ClickHouse take that row's columns: a record write's new record and field
+rows the columns of its own writer's row, whichever op writes the record, with the
+removals the op names added; the closed version it publishes of the head it replaces, and
+the one a retirement publishes of each head it deletes, those of the head's writer's row;
+and a head `loom reconcile` sends again those of its writer's row. The closes the first
+boot's copy of the heads publishes, and those `loom reconcile` sends, take the columns of
+the ClickHouse row they close. A close takes the row's label as it is at the write that
+publishes it, not the label its version was published with: when a writer's row has lost
+a removal since (a declassification, or a rewrite whose label kept none of the replaced
+row's), the closed version is published without it, and the record history serves it to
+the readers the removal left out. A row with a new key takes the defaults, but a document
+written with `moved_from` takes the label of the document it replaces, which is in the
+same org and namespace. A build that knows the columns therefore keeps a label a later
+build wrote through its own appends, replacements and deletes. A working-memory write
+instead stores the label it computes, with its head's added when it keeps the head's text
 ([working memory](#working-memory)).
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
@@ -1292,17 +1299,17 @@ that names the function the leg enters at and how its rows are labelled:
   head it replaces by that row too. It folds onto the head only when the request is
   served the row, keeps none of the head's values when the row carries a label and
   belongs to another writer, since reads judge the new record by its own writer's row,
-  and quotes the head in no conflict row when the row carries a label. The record and
-  its field rows it publishes to ClickHouse carry the removals, and the head's closed
-  version the label of the head's writer's row, so the record history and the record
-  query leave a version out as on ClickHouse. A decision the document still
-  states is revised, the next time the document is mined, when its row lacks one of
-  those removals. The source sync does not mine a document again for this alone: on a
-  document unchanged since, `loom decisions extract` revises its decisions. A row the run
-  leaves as it is (pinned, attested, edited or restored by a person, or with a recorded
-  outcome) keeps the label columns it has. A candidate is placed only onto a decision
-  whose row carries every removal of its label, and is compared with no decision of
-  another link scope ([decision lineage](decision-lineage.md#versions-and-scopes)); a
+  and quotes the head in no conflict row when either row carries a label. The record
+  and its field rows it publishes to ClickHouse carry the label of the decision's row,
+  and the head's closed version the label of the head's writer's row, so the record
+  history and the record query leave a version out as on ClickHouse. A decision the
+  document still states is revised, the next time the document is mined, when its row
+  lacks one of those removals. The source sync does not mine a document again for this
+  alone: on a document unchanged since, `loom decisions extract` revises its decisions. A
+  row the run leaves as it is (pinned, attested, edited or restored by a person, or with
+  a recorded outcome) keeps the label columns it has. A candidate is placed only onto a
+  decision whose row carries every removal of its label, and is compared with no decision
+  of another link scope ([decision lineage](decision-lineage.md#versions-and-scopes)); a
   version said before a decision's current one stores the removals of the decision's row
   on its closed record. When the label names a namespace (the
   document's own label does, or the decisions go to another namespace whose readers do

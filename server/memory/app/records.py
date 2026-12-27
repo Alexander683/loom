@@ -518,7 +518,7 @@ def _fold_onto_active_record(
     record_id: str,
     version: int,
     now: datetime,
-    removals: Sequence[str] = (),
+    label: Mapping[str, Any] | None = None,
     restated: bool = False,
 ) -> _RecordFold:
     """Field-level fold onto `prior_row`, the active record for this key: an empty incoming
@@ -530,7 +530,7 @@ def _fold_onto_active_record(
     keeps a value of the survivor, and each conflict row, which quotes both, take the
     strictest of the two records' classes. A conflict row has no label columns and is read
     namespace-wide (`memory.record.conflicts`), so a fold where either record carries a
-    label, `removals` for the incoming one, records none."""
+    label, `label` for the incoming one, records none."""
     own = _record_class(input)
     if prior_row is None:
         return _RecordFold(record_json, {}, "", [], [], source_class=own, fold_class=own)
@@ -547,7 +547,7 @@ def _fold_onto_active_record(
     result = combine(prior_json, record_json)
     # Text from both records: the strictest of the two classes (`strictest_of`).
     both = strictest_of(own, prior_row.source_class)
-    quoted = not removals and not _carries_label(prior_row)
+    quoted = not _carries_label(label or {}) and not _carries_label(prior_row)
     conflict_rows = [
         {
             "org": input.org,
@@ -743,9 +743,10 @@ async def write_record(
     and both flags apply there alone. A Postgres head holds no label column: its reads
     judge a record by its writer's row (`pg_records`), so the write judges the head it
     folds onto by that row too, keeps no value of another writer's head that row labels,
-    and publishes the head's closed version with that row's label; the record and its
-    field rows it publishes carry `removals`, which leaves out the conflict rows in both
-    modes.
+    and publishes the head's closed version with that row's label. The record and its
+    field rows it publishes carry the label of the writer's own row at the key, with
+    `removals` added, whichever op writes them; a record that carries a label writes no
+    conflict row in either mode.
     `retire_unless_live` retires the record in that transaction when its writer has no
     live row of the kind at the key, which the output's `_retired` says; the decision and
     kind record ops set it, since they write the record after their row. A send that fails
@@ -842,7 +843,7 @@ async def _write_in_clickhouse(
         record_id=record_id,
         version=version,
         now=now,
-        removals=removals,
+        label={"reach_removed": list(removals)},
     )
     record_json = fold.record_json
     # Supersede prior active state for this logical key before inserting: every
@@ -1009,7 +1010,8 @@ async def _write_in_postgres(
     and keeping none of its values when it is another writer's whose row carries a label
     (`_foreign_label`), then the head replaced; a record with no key commits its rows
     alone. The rows the commit owes ClickHouse carry their labels: the head's closed
-    version its writer's row's, the record and its field rows `removals`.
+    version its writer's row's, the record and its field rows the label of the writer's
+    own row at the key, read in that transaction, with `removals` added.
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -1031,10 +1033,15 @@ async def _write_in_postgres(
     # (`labels.record_pair`).
     scope = await label_scope.scope(input.org, [target_of(input.namespace)]) if memory_key else None
 
-    def build(prior: pg_records.Prior | None, version: int) -> pg_records.Written:
+    def build(
+        prior: pg_records.Prior | None, version: int, own: Mapping[str, Any]
+    ) -> pg_records.Written:
         survivor = _served_head(prior, scope)
         _check_record_version(input, None if survivor is None else survivor.version)
         given = _over_prior(input, survivor, field_map)
+        # The record is read as its writer's row at the key is (`own`), whatever op wrote
+        # it, with the removals the caller adds.
+        label = _with_removals(own, removals)
         fold = _fold_onto_active_record(
             given,
             memory_key,
@@ -1043,7 +1050,7 @@ async def _write_in_postgres(
             record_id=record_id,
             version=version,
             now=now,
-            removals=removals,
+            label=label,
             restated=_foreign_label(prior, input),
         )
         rows = _record_field_rows(given, field_map, record_id=record_id, version=version, now=now)
@@ -1063,8 +1070,6 @@ async def _write_in_postgres(
             now=now,
             source_class=fold.source_class,
         )
-        # The record and its field rows carry `removals`, as on ClickHouse.
-        label = {"reach_removed": list(removals)}
         return pg_records.Written(row, rows, fold.conflict_rows, fold, label)
 
     retired = False
@@ -1082,7 +1087,7 @@ async def _write_in_postgres(
                 retire_unless_live=retire_unless_live,
             )
         else:
-            written = build(None, next_version())
+            written = build(None, next_version(), label_scope.head_defaults())
             job = await pg_records.write_anonymous(written)
     request_work.note_accepted()
     try:
@@ -1100,6 +1105,12 @@ async def _write_in_postgres(
     )
     out._retired = retired
     return out
+
+
+def _with_removals(label: Mapping[str, Any], removals: Sequence[str]) -> dict[str, Any]:
+    """`label` (`label_scope.HEAD_COLUMNS`) with each of `removals` it lacks added."""
+    held = list(label.get("reach_removed") or ())
+    return {**label, "reach_removed": [*held, *(r for r in removals if r not in held)]}
 
 
 def _served_head(

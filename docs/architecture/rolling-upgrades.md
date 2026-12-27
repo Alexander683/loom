@@ -22807,15 +22807,19 @@ in ClickHouse as before.
      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
      check this rule.
 
-935. **Under the Postgres authority the record versions a write or a retirement publishes
-     carry their label columns** (no migration; a `record.publish` payload entry added).
-     N's record write publishes the closed version of the head it replaces with the label
-     of the head's writer's memory row at the key, and the new record and its field rows
-     with the write's removals; N's retirement publishes each closed version with its
-     writer's row's label. The label sits beside the rows of the record's entry (`label`),
-     not in them, so N-1 decodes the rows alone and sends them without it: a job N-1
-     publishes, its own or N's, lands with the defaults, as every version a Postgres
-     record write published before N, and `memory.record.history` and
+935. **Under the Postgres authority the record versions a write, a retirement, the first
+     boot's copy and `loom reconcile` publish carry their label columns** (no migration; a
+     `record.publish` payload entry added). N's record write reads its writer's memory row
+     at the key in its transaction and publishes the new record and its field rows with
+     that row's label, the op's removals added, whichever op writes the record, and the
+     closed version of the head it replaces with the label of the head's writer's row; N's
+     retirement publishes each closed version with its writer's row's label; N's first
+     boot's copy and `loom reconcile` close a ClickHouse row with its own label, and
+     `loom reconcile` sends a head again with its writer's row's. The label sits beside
+     the rows of the record's entry (`label`), not in them, so N-1 decodes the rows alone
+     and sends them without it: a job N-1 publishes, its own or N's, lands with the
+     defaults, as every version a Postgres record write published before N (a decision's
+     record took its row's removals), and `memory.record.history` and
      `memory.record.query` serve such a version to a reader a removal of the writer's row
      leaves out. N gives the rows of an N-1 job the defaults, or the label a restamped row
      holds itself, so a batch's rows share their columns in either build. **Rollback**:

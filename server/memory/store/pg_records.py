@@ -117,7 +117,8 @@ def encode_payload(
     `pg.keep_text`, a float that is not finite and a time under their tags), and the label
     columns of each record of `labels` (by record id) its rows and field rows carry, kept
     only where it is not the defaults. A field or conflict row naming a record that
-    `records` does not hold, or a label of one, is a ValueError."""
+    `records` does not hold, or a label that is not the defaults naming one, is a
+    ValueError."""
     entries: dict[str, dict[str, Any]] = {}
     memories: dict[str, dict[str, dict[str, Any]]] = {}
     for row in records:
@@ -140,6 +141,16 @@ def encode_payload(
         if label and label_scope.is_labelled(label):
             _entry(entries, rid, "label")[_LABEL] = _encoded(label_scope.carried(label))
     return {"memories": memories}
+
+
+def labels_beside(
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """`rows` (`memory_records` rows, one a record) without their label columns, and the
+    label each holds by record id, for `encode_payload`: the label rides beside the rows,
+    so a build that does not read it sends them with the defaults, as its own."""
+    bare = [{c: v for c, v in r.items() if c not in label_scope.HEAD_COLUMNS} for r in rows]
+    return bare, {str(r["record_id"]): label_scope.carried(r) for r in rows}
 
 
 def _put_classed(entry: dict[str, Any], key: str, row: Mapping[str, Any]) -> None:
@@ -492,13 +503,6 @@ _HEAD_WRITER_LIVE = (
     "AND m.agent = r.identity_agent AND m.user_id = r.user_id AND m.session_id = r.session_id "
     "AND m.row->>'memory_type' = {kind} AND m.row->>'tombstoned_at' IS NULL{also})"
 )
-# The same for a write's writer ($4, $5, $6) at the key $3 and kind $7, before it has a
-# head: `r` is a row of the bound values.
-_LIVE_WRITER = (
-    f"SELECT {_HEAD_WRITER_LIVE.format(kind='$7', also='')} FROM (SELECT $1::text AS org, "
-    "$2::text AS namespace, $3::text AS memory_key, $4::text AS identity_agent, "
-    "$5::text AS user_id, $6::text AS session_id) r"
-)
 # The label fields of the memory head of head `r`'s writer at its key, as a record write
 # reads the head it replaces and a retirement the heads it deletes: a head holds no label
 # column, so its record is read by that row (`_served`), and its closed version carries
@@ -511,6 +515,15 @@ _WRITER_LABEL = (
     "WHERE m.org = r.org AND m.namespace = r.namespace AND m.memory_key = r.memory_key "
     "AND m.agent = r.identity_agent AND m.user_id = r.user_id "
     "AND m.session_id = r.session_id) w ON true"
+)
+# The same for a write's writer ($4, $5, $6) at the key $3 and kind $7, before it has a
+# head (`live`), with the label of its memory head at the key, which the record it writes
+# carries: `r` is a row of the bound values.
+_WRITER_ROW = (
+    f"SELECT {_HEAD_WRITER_LIVE.format(kind='$7', also='')} AS live, w.* FROM (SELECT "
+    "$1::text AS org, $2::text AS namespace, $3::text AS memory_key, "
+    "$4::text AS identity_agent, $5::text AS user_id, $6::text AS session_id) r "
+    f"{_WRITER_LABEL}"
 )
 # Whether the memory head of head `r`'s writer at its key is one the condition `{admits}`
 # leaves out.
@@ -564,7 +577,8 @@ class Written(NamedTuple):
     """What a record write builds: the new record's `memory_records` row, its
     `memory_record_fields` rows and the conflict rows its fold found, whatever else the
     writer made, returned to it as it is, and the label columns the record and its field
-    rows carry (None: the defaults)."""
+    rows carry (None: the defaults): its writer's memory row's at the key, which a keyed
+    write reads before it builds (`_WRITER_ROW`), with what the writer adds."""
 
     record: dict[str, Any]
     fields: list[dict[str, Any]]
@@ -583,7 +597,7 @@ def _record(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _writer_label(row: Mapping[str, Any]) -> dict[str, Any]:
-    """The label columns a head read with `_WRITER_LABEL` carries, the defaults for a
+    """The label columns a row read with `_WRITER_LABEL` carries, the defaults for a
     writer with no memory head at the key."""
     return {
         "input_namespaces": tuple(row["input_namespaces"] or ()),
@@ -849,7 +863,7 @@ async def restamp_heads(
 
 
 async def write(
-    build: Callable[[Prior | None, int], Written],
+    build: Callable[[Prior | None, int, dict[str, Any]], Written],
     *,
     org: str,
     namespace: str,
@@ -862,13 +876,14 @@ async def write(
 ) -> tuple[jobs.Job, Written, bool]:
     """Commit a keyed record write in one transaction under the key's record lock: draw
     the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
-    with its field rows and its writer's label, call `build(prior, version)`, and replace
-    the head. The rows owed to ClickHouse go in a `record.publish` job the writer holds and
-    sends: the head's superseded version with its writer's label, and the new record and
-    its field rows with the label `build` gave them. With `retire_unless_live`, a writer
-    with no live row of the kind at the key gets no head and the job carries the record
-    retired too. Returns the job, what `build` made and whether the record was retired; a
-    lock wait past `pg_commit_lock_timeout_ms` answers a retryable 503."""
+    with its field rows and its writer's label, and the label of `writer`'s own memory row
+    at the key (`_WRITER_ROW`), call `build(prior, version, label)`, and replace the head.
+    The rows owed to ClickHouse go in a `record.publish` job the writer holds and sends:
+    the head's superseded version with its writer's label, and the new record and its
+    field rows with the label `build` gave them. With `retire_unless_live`, a writer with
+    no live row of the kind at the key gets no head and the job carries the record retired
+    too. Returns the job, what `build` made and whether the record was retired; a lock
+    wait past `pg_commit_lock_timeout_ms` answers a retryable 503."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:
@@ -888,7 +903,8 @@ async def write(
             if head is not None:
                 fields = await conn.fetch(_FIELDS_OF, org, namespace, head["record_id"])
                 prior = Prior(_record(head), [_field(f) for f in fields], _writer_label(head))
-            written = build(prior, version)
+            own = await conn.fetchrow(_WRITER_ROW, org, namespace, memory_key, *writer, schema_name)
+            written = build(prior, version, _writer_label(own))
             records = []
             labels = {str(written.record["record_id"]): written.label}
             if prior is not None:
@@ -904,9 +920,7 @@ async def write(
                     )
                 )
             records.append(written.record)
-            live = not retire_unless_live or await conn.fetchval(
-                _LIVE_WRITER, org, namespace, memory_key, *writer, schema_name
-            )
+            live = not retire_unless_live or own["live"]
             if live:
                 await _put_head(conn, written.record, written.fields)
             else:
