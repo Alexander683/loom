@@ -261,7 +261,8 @@ class AttemptBudget(TestCase):
         stopped = STOP_STREAM.read_text().splitlines()[-1]
         finished = json.dumps({"type": "result", "subtype": "success", "usage": {}})
         # Without a stop, unanswered calls count and leave the content totals unknown.
-        for result, total, calls, match_chars in ((stopped, 2, 1, 4), (finished, 4, 2, None)):
+        cases = ((stopped, 2, 1, 4, False), (finished, 4, 2, None, True))
+        for result, total, calls, match_chars, asked_counted in cases:
             with tempfile.TemporaryDirectory() as directory:
                 trial = Path(directory)
                 (trial / "agent").mkdir()
@@ -271,7 +272,7 @@ class AttemptBudget(TestCase):
                 recorded = summarize(trial)["calls"]
             # Both requests stay in the per-call diagnostics and request metrics.
             self.assertEqual([entry["tool_call_id"] for entry in recorded], ["ran", "asked"])
-            self.assertEqual([entry["call_counted"] for entry in recorded], [True, calls == 2])
+            self.assertEqual([entry["call_counted"] for entry in recorded], [True, asked_counted])
             self.assertEqual(row["parallel_tool_groups_main"], 1)
             self.assertEqual(row["tool_total_requests"], total)
             self.assertEqual(row["loom_tool_calls"], total)
