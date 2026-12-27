@@ -72,7 +72,7 @@ from loom.errors import (
     ValidationError,
     WrongCell,
 )
-from loom.per_item import LoomPerItemWarning
+from loom.per_item import LoomKeptWriteWarning, LoomPerItemWarning
 from loom.publication import PartResult, Publication, PublicationError, PublicationSet
 from loom.push_session import (
     PUSH_CONTRACT,
@@ -137,6 +137,7 @@ __all__ = [
     "LabelRefused",
     "Locked",
     "LoomError",
+    "LoomKeptWriteWarning",
     "LoomPerItemWarning",
     "MemoryGrantStore",
     "NotAppliedError",
