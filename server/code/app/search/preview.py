@@ -15,7 +15,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.search.preview_delegation import delegate_slot, plain_preview, preview_prose
 from server.code.app.search.priors import is_generated_file, is_prose_path
 from server.code.app.search.shape import is_code_word
-from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.state import CodeSearchResult, PreviewPair, _SearchState
 from server.code.domain.anchor import bare_name
 from server.code.domain.deadline import Budget
 from server.code.domain.extract.tokenize import code_tokens
@@ -80,7 +80,7 @@ def _location_questions(query: str) -> int:
     return 0
 
 
-def _file_pair(query: str) -> tuple[frozenset[str], frozenset[str]] | None:
+def _file_pair(query: str) -> PreviewPair | None:
     """Keep the two subjects separate when a question asks for two files."""
     if (
         len(query) > 512
@@ -102,18 +102,19 @@ def _file_pair(query: str) -> tuple[frozenset[str], frozenset[str]] | None:
         return None
     # A shared noun alone cannot distinguish saveReceipt from deleteReceipt.
     second = parts[1].rstrip("?").lower()
-    if action := re.fullmatch(
+    match = re.fullmatch(
         r"(?:file )?(?!implements |class )([a-z]{3,})s (?:an? |the |its )([a-z]{4,})", second
-    ):
-        needed = frozenset(action.groups())
-    elif operation := re.fullmatch(
-        r"(?:file )?implements (?:an? |the )?([a-z]{4,})(?: of [a-z ,]+)?", second
-    ):
-        needed = frozenset({operation[1]})
-    else:
+    ) or re.fullmatch(
+        r"(?:file )?implements (?:an? |the )?([a-z]{4,}) of (?:an? |the |its )"
+        r"(?:[a-z]+ )?([a-z]{4,})(?:, including [a-z ]+)?",
+        second,
+    )
+    if not match:
         return None
     left, right = (frozenset(re.findall(r"\b[a-z]{4,}\b", part.lower())) for part in parts)
-    return (left - right, needed) if needed.isdisjoint(left) else None
+    if not left.isdisjoint(match.groups()):
+        return None
+    return PreviewPair(left - right, match[1], match[2])
 
 
 def set_preview_intent(
@@ -237,19 +238,29 @@ def _mirrored_test(
     files: list[CodeUnit],
     other: CodeUnit,
     units: list[CodeUnit],
-    pair: tuple[frozenset[str], frozenset[str]],
+    pair: PreviewPair,
 ) -> list[tuple[int, CodeUnit]]:
     """Trade a duplicate test for a second operation in the same package."""
     head = files[0]
     name = bare_name(head.symbol).lower()
     target = bare_name(other.symbol)
-    left, right = pair
+    tokens = code_tokens(target)
+    # A compound can end in an abbreviated object, such as Addr for address.
+    # The action still needs an exact token of its own.
+    if pair.action not in tokens or not any(
+        word != pair.action
+        and (
+            word == pair.operand
+            or (len(word) >= 4 and target.lower().endswith(word) and pair.operand.startswith(word))
+        )
+        for word in tokens
+    ):
+        return []
     if (
         not _source_function(head)
         or not _source_function(other)
-        or name not in left
+        or name not in pair.subject
         or not target.isidentifier()
-        or not right.issubset(code_tokens(target))
         or any(_source_function(u) for u in files[1:])
         or sum(bare_name(u.symbol).lower() == name for u in units) != 1
     ):

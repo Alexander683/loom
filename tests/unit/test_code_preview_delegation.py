@@ -322,6 +322,9 @@ async def test_preview_can_use_a_duplicate_test_slot_for_the_second_file(dispatc
         "Which file handles dispatch and which file asserts the receipt was saved?",
         "Which file handles dispatch and which file asserts the receipt?",
         "Which file handles dispatch and which saves the invoice?",
+        "Which file handles dispatch and which implements the save of its invoice?",
+        "Which file handles dispatch and which implements the save?",
+        "Which file handles dispatch and which implements the save of its receipt or invoice?",
         "Which file accepts the message and which saves the receipt?",
         "Which file handles dispatch and which saves the receipt and sends a message?",
         "Which file handles dispatch and which saves the receipt in src/save.go?",
@@ -362,6 +365,26 @@ async def test_a_mirror_requires_both_rankings_and_the_same_package(
     setattr(units[slot], field, value)
     result = await run(query=_FILES)
     assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    ("symbol", "chosen"),
+    [
+        ("saveOrderAddr", True),
+        ("saveAd", False),
+        ("saveOrderTotal", False),
+        ("loadOrderAddr", False),
+    ],
+)
+async def test_a_compound_name_needs_the_action_and_object(dispatch_page, symbol, chosen):
+    units, run = dispatch_page
+    units[3].symbol = "jobs::" + symbol
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the order address?"
+    )
+    assert [u.path for u in result.units] == [
+        units[i].path for i in ((0, 2, 3) if chosen else (0, 1, 2))
+    ]
 
 
 async def test_a_mirror_cannot_move_a_file_across_the_page_or_budget(dispatch_page):

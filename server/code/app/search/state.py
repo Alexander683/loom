@@ -16,6 +16,13 @@ from server.code.domain.units import CodeUnit
 _POOL = 200
 
 
+@dataclass(frozen=True)
+class PreviewPair:
+    subject: frozenset[str]
+    action: str
+    operand: str
+
+
 @dataclass
 class CodeSearchResult:
     units: list[CodeUnit] = dc_field(default_factory=list)
@@ -88,7 +95,7 @@ class CodeSearchResult:
     # Explicit location questions that can need source files alongside tests.
     preview_locations: int = 0
     # Words specific to each of two requested files, discarded with the preview.
-    preview_pair: tuple[frozenset[str], frozenset[str]] | None = None
+    preview_pair: PreviewPair | None = None
     # The one exact definition a multi-stage trace must keep first.
     preview_trace: CodeUnit | None = None
     preview_reader: PreviewReader | None = None
