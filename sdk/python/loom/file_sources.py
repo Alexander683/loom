@@ -37,7 +37,7 @@ from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallba
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
-from loom.file_intent import _COMMAND, Sentence, command_text, sentences
+from loom.file_intent import _COMMAND, Sentence, sentences, source_command
 from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -1288,7 +1288,9 @@ class DeferredSources:
         if not query or len(query) > 256:
             return ()
         paths = self._catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or not _can_use_local(command_text(query), self._paths, self._catalog):
+        if paths or not _can_use_local(
+            source_command(query, self._catalog._owners), self._paths, self._catalog
+        ):
             return paths
         local = self._load().result().unwrap()
         return local.shortlist(query, expected_commit=expected_commit) if local else ()
@@ -1296,7 +1298,7 @@ class DeferredSources:
     async def _check_preview(
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
-        query = command_text(query)
+        query = source_command(query, self._catalog._owners)
         request = _preview_request(self._catalog, query, org, namespace, preview)
         if not request:
             return ()
@@ -1607,7 +1609,7 @@ class SourceCatalog:
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
         """Only suggest files from this live preview."""
-        query = command_text(query)
+        query = source_command(query, self.catalog._owners)
         request = _preview_request(self.catalog, query, org, namespace, preview)
         return self._confirm_request(query, request) if request else ()
 
@@ -1646,7 +1648,7 @@ class SourceCatalog:
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
-        query = command_text(query)
+        query = source_command(query, self.catalog._owners)
         if (part := string_request(self.catalog, query)) is not None:
             chosen = self._strings.get(_digest(part))
             return _locations(query, (chosen,)) if chosen else ()
