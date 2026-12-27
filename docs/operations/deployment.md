@@ -786,7 +786,8 @@ uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
 
 A read the server sends nowhere under the cell's settings, such as a memory copy's read
 of more rows than `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` lets an index read, is printed
-`not sent` with the reason and is not measured. The tool exits 0 when every read with a
+`not sent` with the reason and is not measured; run the tool again after changing a
+setting a `not sent` line names. The tool exits 0 when every read with a
 namespace of 25,000 rows passed, or when the one read `--read` names is not sent; 1 when
 one failed; and 2 when it could not measure: too few probes, a refused precondition, an
 error, or no such namespace. After a pass its last line gives the largest

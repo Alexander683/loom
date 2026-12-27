@@ -202,7 +202,9 @@ def _ivf_served_in(scope: str, *, routed: bool) -> str:
     a `routed` read, its `generation` row names centroids (`methods.generation_of`), a
     copy read as one cluster sending no such read (`memory_vector_leg._peer_copy_rows`).
     It reads no `method` or `reset` row: a namespace whose method left `ivf`, or whose
-    reset began a new build, counts until its `build` row changes."""
+    reset began a new build, counts until its `build` row changes. Nor does it read the
+    memory index budget: at `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` 0 the server scans in
+    place of all three copy reads, and the tool still probes them."""
     of = methods.build_scope("memory", scope)
     build = methods.slot("build", "memory", of)
     generation = methods.slot("generation", "memory", of)

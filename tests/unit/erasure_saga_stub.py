@@ -241,8 +241,8 @@ def _unwaited(steps: tuple[tuple[str, Any], ...]) -> tuple[tuple[str, Any], ...]
 
 def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     """`run(scope_type, scope_value)`: the saga's trace of (step, statements).
-    `run.ch.executed` holds every statement, `run.last["out"]` the saga's result. A step
-    that waits does not."""
+    `run.ch.executed` holds every statement, `run.last["out"]` the saga's result. Each
+    step's `sleep` returns at once."""
     trace: dict[str, list[tuple[str, str]]] = {}
     order: list[str] = []
     last: dict[str, Any] = {}
