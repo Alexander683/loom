@@ -15,7 +15,9 @@ from server.core.errors import ValidationError
 from server.identity.api import models_org_ontology as models
 from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
 from server.identity.api.models_ontology_files import (
+    ExportPartial,
     NamespaceApplyOntologyOutput,
+    NamespaceExportOntologyOutput,
     NamespacePlanOntologyOutput,
     PlanRow,
 )
@@ -304,14 +306,10 @@ async def test_an_org_plan_that_changes_nothing_answers_no_reach(
 async def test_an_org_export_records_the_org_layer_as_its_runs_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an org export records as its run's read the namespace the client sent
-    with its identity, or nothing: the document is the org layer's terms, and its answer
-    names no namespace the record could read that from."""
+    """Fails when an org export records nothing as its run's read: the gate hands an org op
+    no namespace, the document is the org layer's terms, and its answer names no namespace
+    the record could read that from."""
     from server.core import request_work
-    from server.identity.api.models_ontology_files import (
-        ExportPartial,
-        NamespaceExportOntologyOutput,
-    )
     from server.identity.app import ontology_files
     from server.memory.app import run_reads
 
@@ -327,7 +325,7 @@ async def test_an_org_export_records_the_org_layer_as_its_runs_read(
             models.OrgExportOntologyInput(org="acme")
         )
     op = OPERATIONS_BY_NAME["org.export_ontology"]
-    assert run_reads.served_names(op, "billing", served, out) == {ORG_LAYER}
+    assert run_reads.served_names(op, None, served, out) == {ORG_LAYER}
 
 
 def test_a_plan_rows_candidates_are_its_terms_once_applied() -> None:
