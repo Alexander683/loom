@@ -57275,7 +57275,8 @@
                 "profile",
                 "json",
                 "progress",
-                "unread"
+                "unread",
+                "presentable"
                ]
               }
              ],
@@ -57285,7 +57286,8 @@
                "dests": [
                 "json",
                 "progress",
-                "unread"
+                "unread",
+                "presentable"
                ]
               }
              ],
@@ -57425,6 +57427,21 @@
                "type": null,
                "required": false,
                "help": "Print a table of what each source's last complete full listing did not read, by reason, instead; an admin of the namespace is shown the counts",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--presentable"
+               ],
+               "dest": "presentable",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of the observed sources on every collection you read, with your presenter state, instead, then the notice a present confirms: the sources you may present your own connected account to in the dashboard's Settings → Connected accounts",
                "metavar": null
               }
              ]
@@ -58134,12 +58151,13 @@
                "const": null,
                "choices": [
                 "namespace",
-                "mirrored"
+                "mirrored",
+                "observed"
                ],
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive). Left out: namespace, or what the kind's private options set",
+               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive); observed, only the readers who presented their own account and whose last listing held the item, for a kind whose release proves it lists per person. Left out: namespace, or what the kind's private options set",
                "metavar": null
               },
               {

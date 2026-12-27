@@ -1620,6 +1620,10 @@
               "body",
               "options"
             ],
+            "source_presenter_set": [
+              "body",
+              "options"
+            ],
             "source_push_configure": [
               "body",
               "options"

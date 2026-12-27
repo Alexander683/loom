@@ -377,6 +377,14 @@ def _register_reads(ssub: Any) -> None:
         help="Print a table of what each source's last complete full listing did not read, "
         "by reason, instead; an admin of the namespace is shown the counts",
     )
+    shown.add_argument(
+        "--presentable",
+        action="store_true",
+        help="Print a table of the observed sources on every collection you read, with your "
+        "presenter state, instead, then the notice a present confirms: the sources you may "
+        "present your own connected account to in the dashboard's Settings → Connected "
+        "accounts",
+    )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
     from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
@@ -460,12 +468,14 @@ def _register_add(ssub: Any) -> None:
     )
     p_add.add_argument(
         "--access",
-        choices=("namespace", "mirrored"),
+        choices=("namespace", "mirrored", "observed"),
         default=None,
         help="Who reads the copies, chosen here and kept by every update: namespace, every "
         "reader of the namespace; mirrored, only the readers each copy's upstream permission "
-        "list admits, for a kind whose release proves it keeps them (gdrive). Left out: "
-        "namespace, or what the kind's private options set",
+        "list admits, for a kind whose release proves it keeps them (gdrive); observed, only "
+        "the readers who presented their own account and whose last listing held the item, "
+        "for a kind whose release proves it lists per person. Left out: namespace, or what "
+        "the kind's private options set",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -2646,6 +2656,14 @@ def _cmd_list(args: argparse.Namespace) -> int:
         return _call(args, "knowledge.source.list", {}, show=_print_progress)
     if args.unread:
         return _call(args, "knowledge.source.list", {}, show=_print_unread)
+    if args.presentable:
+        return _call(
+            args,
+            "knowledge.source.list",
+            {"presentable": True},
+            show=_print_presentable,
+            sent=["presentable"],
+        )
 
     def notes(out: dict[str, Any]) -> list[str]:
         return (
@@ -2746,6 +2764,36 @@ def _print_unread(out: dict[str, Any]) -> None:
     _print_table(rows)
 
 
+# What `list --presentable` prints with no observed source to present to.
+NO_PRESENTABLE = "No observed source on the collections you read."
+
+
+def _print_presentable(out: dict[str, Any]) -> None:
+    """`list --presentable`: one row an observed source, its kind, its collection and the
+    caller's presenter state ('—' for none), then the notice a present confirms. A server
+    that ignored `presentable` answers no rows, and `_call` names the field."""
+    found = out.get("presentable")
+    if not isinstance(found, list):
+        return
+    sources = [s for s in found if isinstance(s, dict)]
+    if not sources:
+        print(NO_PRESENTABLE)
+        return
+    rows = [("SOURCE", "KIND", "NAMESPACE", "YOUR STATE")]
+    rows += [
+        (
+            _one_line(str(source.get("name") or "")),
+            _one_line(str(source.get("kind") or "")),
+            _one_line(str(source.get("namespace") or "")),
+            _one_line(str(source.get("presenter_state") or "—")),
+        )
+        for source in sources
+    ]
+    _print_table(rows)
+    if notice := str(out.get("presenter_notice") or ""):
+        print(f"\nPresenting means: {_one_line(notice)}")
+
+
 # What an admin below platform admin is told of a source whose every item is private.
 PRIVATE_ONLY = "platform admins only: every item of the source is private"
 
@@ -2819,8 +2867,10 @@ _RETENTION_NOT_ADDED = "Set the retention after the upgrade with:"
 _RULES_NOT_ADDED = (
     "Add the exclusion rules after the upgrade with the SDK CLI's `sources rules add`."
 )
-# What an add sent with `--access mirrored` prints when the server stored the source
-# without `access`: an update keeps who reads a source, so only a new add changes it.
+# The add's accesses other than the default, which it sends.
+_PER_READER_ACCESS = ("mirrored", "observed")
+# What an add sent with `--access mirrored` or `observed` prints when the server stored the
+# source without `access`: an update keeps who reads a source, so only a new add changes it.
 _ACCESS_NOT_ADDED = (
     "Every reader of the namespace reads its copies. Remove it with its documents, then add "
     "it again once every replica runs this build:"
@@ -2993,7 +3043,7 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         body["mine_decisions"] = False
     # Namespace is the default, so it is never sent: an older server would name the key in
     # `ignored_args` of an add it stored as asked.
-    if args.access == "mirrored":
+    if args.access in _PER_READER_ACCESS:
         body["access"] = args.access
     # Off is the default, so it is never sent.
     if args.recording_links:
@@ -3285,7 +3335,7 @@ def _replayed_flags(
     answer's words. A config or profile read from standard input is printed as `<file>`:
     a replayed `-` would wait for input that is gone."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
-    if args.access == "mirrored":
+    if args.access in _PER_READER_ACCESS:
         flags += ["--access", args.access]
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]

@@ -1056,6 +1056,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.presenter_set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.push_configure": (
         "sdk_method",
         "dashboard",

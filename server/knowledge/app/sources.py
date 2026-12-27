@@ -212,6 +212,7 @@ from server.knowledge.domain import (
     failures,
     kinds,
     modes,
+    observed,
     rate_budget,
     recording_scope,
     reference_rules,
@@ -253,6 +254,7 @@ from server.knowledge.domain.mcp_worker_source import (
 from server.knowledge.domain.org_identity import ORG_IDENTITY_MIGRATION
 from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
+from server.knowledge.domain.source_contract import PERSON_LISTING
 from server.knowledge.domain.source_links import (
     document_addresses,
     is_slack_message_link,
@@ -304,9 +306,10 @@ _ACCESS_BY_MODE = (
     "access: a connected or crawl source is always mirrored, each copy read by the readers "
     "its upstream list admits; send access mirrored or leave it out"
 )
-# A shared add's `access: namespace` where its kind options keep the copies for members.
+# A shared add's `access` other than mirrored where its kind options keep the copies for
+# members.
 _ACCESS_BY_OPTIONS = (
-    "access: namespace, but the kind options keep the private channels' or teams' copies, "
+    "access: {access}, but the kind options keep the private channels' or teams' copies, "
     "or a participants audience's meetings, for their members; leave access out or send "
     "mirrored"
 )
@@ -321,6 +324,13 @@ _PERMISSIONS_UNREAD = (
 _CAPABILITY_MISSING = (
     "access: mirrored needs a kind whose conformance run proves document_permissions, and "
     "{kind}'s does not; leave access out to add it for every reader of the namespace"
+)
+# A shared add's `access: observed` on a kind whose release does not prove each person's
+# listing names only what that person may open.
+_OBSERVED_UNPROVEN = (
+    "access: observed needs a kind whose conformance run proves person_listing, and "
+    "{kind}'s does not ({failed}); leave access out to add it for every reader of the "
+    "namespace"
 )
 _CARD_AFTER_ADD = (
     "description, tags, item_descriptions, item_tags and authority are set with "
@@ -2023,9 +2033,15 @@ async def _require_rate_owner(src: KnowledgeSource) -> None:
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
-    from server.knowledge.app import slack_sources, tracker_sources  # they import this module
+    from server.knowledge.app import (  # they import this module
+        presenters,
+        slack_sources,
+        tracker_sources,
+    )
 
     ch.set_query_tag("knowledge.source.list")
+    if input.presentable:
+        return await presenters.list_presentable(input)
     found = await store.list_sources(input.org, input.namespace)
     states = await store.read_states(
         input.org, input.namespace, {s.name: s.source_id for s in found}
@@ -3242,7 +3258,7 @@ async def _add_admitted(
     if input.credential_mode != "shared" and input.access not in (None, domain.MIRRORED_ACCESS):
         raise BadConfigError(_ACCESS_BY_MODE, reason="access")
     if input.repo.strip() and (
-        input.credential_mode != "shared" or input.access == domain.MIRRORED_ACCESS
+        input.credential_mode != "shared" or input.access in domain.MIRROR_ACCESS
     ):
         raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
@@ -3371,6 +3387,7 @@ async def _add_shared(
     attendees = _recording_attendees(input, kind)
     private = domain.private_access(kind, options)
     members = private == "members" or attendees
+    observed_add = await _observed_add(input, kind)
     per_item = _per_item_add(input, kind, members=members)
     notice = await _recording_add_notice(input, kind)
     if not input.credential.strip():
@@ -3438,8 +3455,9 @@ async def _add_shared(
         created_by=acting_subject(),
         # Per-item access keeps each copy in the namespace's mirror for the readers its
         # upstream list admits, member access for the channel's or the team's current
-        # members, and a participants audience each meeting's for its attendees.
-        access=domain.MIRRORED_ACCESS if per_item or members else domain.NAMESPACE_ACCESS,
+        # members, a participants audience each meeting's for its attendees, and observed
+        # access each item's for the presenters whose own listing held it.
+        access=_added_access(observed_add=observed_add, per_item=per_item or members),
         tier=tier,
         tier_override=tier_override,
         tenant_key=tenant,
@@ -3483,17 +3501,88 @@ async def _add_shared(
     return out
 
 
+def _added_access(*, observed_add: bool, per_item: bool) -> str:
+    """The `access` a shared add stores: observed, mirrored for copies read per item, else
+    namespace."""
+    if observed_add:
+        return domain.OBSERVED_ACCESS
+    return domain.MIRRORED_ACCESS if per_item else domain.NAMESPACE_ACCESS
+
+
+async def _observed_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
+    """Whether a shared add sent `access: observed`, checked before any store request, in
+    this order: refused 422 `capability_missing` for a kind whose release does not prove
+    `person_listing` (`conformance.kind_person_listing`), naming the word and the failed
+    probe, else the verdict's reason; then, unless a dry run, 503 `rollout_incomplete`
+    until every live process runs `observed.OBSERVED_MIGRATION`, since an older build
+    serves no such source; then 409 while this replica serves no per-item path
+    (`_require_observed_mirror`)."""
+    if input.access != domain.OBSERVED_ACCESS:
+        return False
+    proof = conformance.kind_person_listing(kind)
+    if not proof.proven:
+        failed = f"its {proof.probe} probe failed" if proof.probe else proof.reason
+        raise BadConfigError(
+            _OBSERVED_UNPROVEN.format(kind=kind, failed=failed),
+            reason="capability_missing",
+            word=PERSON_LISTING,
+            probe=proof.probe or proof.reason,
+        )
+    if not input.dry_run:
+        await machines.require_fleet(ch.get_client(), observed.OBSERVED_MIGRATION)
+    await _require_observed_mirror()
+    return True
+
+
+async def _require_observed_mirror() -> None:
+    """409 `PRECONDITION_FAILED` while this replica serves no per-item path: an observed
+    source keeps every copy in the namespace's mirror, each read by a signed-in person.
+    `mirrored_sources_off` without sign-in or with the switch off, else
+    `mirror_readiness_red` naming each prerequisite that is not green."""
+    switch = mirror_readiness.SWITCH
+    if not settings.auth_actually_required():
+        raise PreconditionFailedError(
+            "access: observed needs sign-in, since each person presents their own account; "
+            "this deployment runs without auth",
+            reason=domain.REASON_MIRRORED_SOURCES_OFF,
+            setting=switch,
+        )
+    if not mirror_readiness.asked():
+        raise PreconditionFailedError(
+            "access: observed keeps each copy in the namespace's mirror, and mirrored "
+            f"sources are off on this deployment ({mirror_readiness.why_off()})",
+            reason=domain.REASON_MIRRORED_SOURCES_OFF,
+            setting=switch,
+        )
+    if await mirror_readiness.serving():
+        return
+    readiness = await mirror_readiness.state()
+    red = [p for p in readiness.prerequisites if p.state is not mirror_readiness.State.GREEN]
+    if not red:
+        return  # turned green since this replica last asked
+    named = "; ".join(f"{p.name} ({p.means})" for p in red)
+    raise PreconditionFailedError(
+        f"access: observed waits for mirror readiness, which is {readiness.state}: "
+        f"not green: {named}",
+        reason="mirror_readiness_red",
+        setting=switch,
+        red=[p.name for p in red],
+        next_step="Add the source once mirror readiness is green; `loom doctor` names what "
+        "each prerequisite needs.",
+    )
+
+
 def _per_item_add(input: KnowledgeSourceAddInput, kind: str, *, members: bool) -> bool:
     """Whether a shared add's copies are read per item because it sent `access: mirrored`,
     checked before any store request. Where its kind options already keep its copies for
-    their members (`members`), `access` may only agree: `namespace` is refused (`reason:
-    access`) and `mirrored` adds nothing. Otherwise `mirrored` is refused with
-    `capability_missing` for a kind whose release does not prove it keeps each item's
-    permission list (`domain.mirror_capable`), and as `mirror_refusal` says while mirrored
-    sources are off or sign-in is not required."""
+    their members (`members`), `access` may only agree: `namespace` and `observed` are
+    refused (`reason: access`) and `mirrored` adds nothing. Otherwise `mirrored` is
+    refused with `capability_missing` for a kind whose release does not prove it keeps
+    each item's permission list (`domain.mirror_capable`), and as `mirror_refusal` says
+    while mirrored sources are off or sign-in is not required."""
     if members:
-        if input.access == domain.NAMESPACE_ACCESS:
-            raise BadConfigError(_ACCESS_BY_OPTIONS, reason="access")
+        if input.access in (domain.NAMESPACE_ACCESS, domain.OBSERVED_ACCESS):
+            raise BadConfigError(_ACCESS_BY_OPTIONS.format(access=input.access), reason="access")
         return False
     if input.access != domain.MIRRORED_ACCESS:
         return False

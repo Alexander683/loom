@@ -25,6 +25,7 @@ from server.knowledge.store import (
     field_classes,
     group_members,
     item_links,
+    presenters,
     slack_removals,
     source_access,
     source_boards,
@@ -254,9 +255,35 @@ async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
     )
 
 
+async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A person's present to an observed source: the org's observed sources the list
+    reads, the person's own row, the count against the cap, and the row written."""
+    await sources.active_with_access(ORG, "observed", ch=ch)
+    await presenters.own_rows(ORG, [_SOURCE], ["reader@example.com"], ch=ch)
+    await presenters.joined_count(ORG, _SOURCE, besides="reader@example.com", ch=ch)
+    row = presenters.presenter_row(
+        ORG,
+        NS,
+        _SOURCE,
+        "reader@example.com",
+        connection_id="conn-1",
+        consented_at=_DATED,
+        notice_version=1,
+        version=1,
+    )
+    await presenters.write([row], ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case("source_overlap_count", documents.__name__, _overlap, {}),
+        Case(
+            "observed_presenter_statements",
+            presenters.__name__,
+            _presenters,
+            {"storage_authority": ("clickhouse",)},
+            rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
+        ),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case(
             "item_link_reads",
