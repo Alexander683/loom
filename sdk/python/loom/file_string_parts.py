@@ -27,9 +27,11 @@ _CHANGE = re.compile(
     r"(?:rearrange|reorder|sort) (\w+)",
     re.I,
 )
+_ARCHIVE_NAME = r"(?:source )?archive(?: file)?(?: ?name)?"
 _BOUNDARY = re.compile(
-    r"(?:given|for|with) (?:an? |the )?(?:source )?archive(?: file)?(?: ?name)? "
-    r"whose ([a-z]+(?: [a-z]+)?) (?:contains|includes|has) ([a-z]+),? "
+    rf"(?:(?:given|for|with) (?:an? |the )?{_ARCHIVE_NAME} whose |"
+    rf"(?:my|our|an?|the) {_ARCHIVE_NAME}'s )"
+    r"([a-z]+(?: [a-z]+)?) (?:contains|includes|has) ([a-z]+)[,.]? "
     rf"{_FIND}(?:line|code|step) (?:that )?(?:picks|selects|finds|chooses) (?:the )?"
     r"(?:last |rightmost )?([a-z]+) (?:(?:marking|that marks) (?:the )?boundary between|"
     r"separating|that separates) (?:the )?([a-z]+(?: [a-z]+)?) and (?:the )?([a-z]+)",
@@ -42,6 +44,9 @@ _SEPARATORS = {
     "dot": ".",
     "period": ".",
     "plus": "+",
+}
+_PLURALS = {
+    word + ("es" if word.endswith(("sh", "s")) else "s"): char for word, char in _SEPARATORS.items()
 }
 
 
@@ -56,23 +61,29 @@ def string_request(catalog: FileCatalog, query: str) -> str | None:
     )
     split = (
         "archive" in prose
-        and "whose " in prose
+        and ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}['’]s ", prose))
         and ("boundary between" in prose or "separat" in prose)
     )
     if not (order or split) or not all(m.path.endswith(".py") for m in catalog._modules):
         return None
     parts = sentences(query)
-    if split and len(parts) == 1 and (cut := _BOUNDARY.fullmatch(parts[0].action.lower())):
+    if (
+        split
+        and 1 <= len(parts) <= 2
+        and (len(parts) == 1 or not parts[0].asked)
+        and (cut := _BOUNDARY.fullmatch(". ".join(p.action.lower() for p in parts)))
+    ):
         field, plural, word, left, right = cut.groups()
         char = _SEPARATORS.get(word)
         if (
             char
-            and field == left
-            and left.split()[-1] != right
-            and plural == word + ("es" if word.endswith(("sh", "s")) else "s")
+            and char == _PLURALS.get(plural)
+            and left in (field, field.split()[-1])
+            and right != field.split()[-1]
             and any("filename" in name.split("_") for name in catalog._owners)
         ):
-            return f"split:{char}:{left}:{right}"
+            # The shorter reference still needs the full label on the checked operand.
+            return f"split:{char}:{field}:{right}"
     if order and 1 <= len(parts) <= 2 and (match := _ORDER.fullmatch(parts[0].action)):
         owner, separator, field = match.groups()
         if len(parts) == 2:

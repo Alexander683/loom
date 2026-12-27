@@ -32,6 +32,10 @@ _BOUNDARY = (
     "Given a source archive whose shipment code contains underscores, "
     "point out the line that picks the underscore marking the boundary between shipment code and revision."
 )
+_REPORT = (
+    "My source archive's shipment code contains hyphens. "
+    "Show me the line that picks the dash marking the boundary between the code and revision."
+)
 _PARSE = """\
 def parse_bundle_filename(filename):
     if filename.endswith('.tar.gz'):
@@ -116,6 +120,38 @@ def test_an_archive_suffix_check_precedes_a_right_split_on_the_named_separator()
         _BOUNDARY.replace("underscore", "hyphen").replace("revision", "zone"),
         (_PATH,),
     )
+
+
+def test_a_separate_archive_report_supplies_the_full_field_and_separator():
+    source = _PARSE.replace("'_'", "'-'")
+    _check(source, _REPORT, (_PATH,))
+    _check(
+        source, _REPORT.replace("hyphens", "dashes").replace("the dash ", "the hyphen "), (_PATH,)
+    )
+    _check(
+        _PARSE,
+        _REPORT.replace("hyphens", "underscores").replace("the dash ", "the underscore "),
+        (_PATH,),
+    )
+    _check(source.replace("shipment code", "item code"), _REPORT)
+    _check(source.replace("empty shipment code", "empty code"), _REPORT)
+    _check(source, _REPORT, rival=source.replace("parse_bundle", "parse_package"))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPORT.replace("hyphens", "underscores"),
+        _REPORT.replace("the dash", "the dot"),
+        _REPORT.replace("the code and", "the label and"),
+        _REPORT.replace("the code and", "the item code and"),
+        _REPORT.replace("revision", "code"),
+        _REPORT.replace("hyphens.", "hyphens?"),
+        _REPORT + " Where are the results checked?",
+    ],
+)
+def test_a_conflicting_archive_report_cannot_supply_a_boundary(query):
+    _check(_PARSE.replace("'_'", "'-'"), query, reads=0)
 
 
 @pytest.mark.parametrize(
