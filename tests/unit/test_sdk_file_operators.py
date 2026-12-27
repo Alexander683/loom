@@ -328,6 +328,17 @@ def test_decimal_components_keep_the_default_while_wildcards_can_override_it():
     ("path", "old", "new"),
     [
         (_READ, "strip_prefix('*')", "strip_prefix('5')"),
+        (
+            _READ,
+            "if d < b'0' || d > b'9' {\n            break;",
+            "if !d.is_ascii_digit() { return Err(Fault::Empty);",
+        ),
+        (
+            _READ,
+            "} else {\n            let (second, rest) = read_number",
+            "} else if implicit { return Err(Fault::Empty); } else {\n"
+            "            let (second, rest) = read_number",
+        ),
         (_READ, "read_number(rest, key)", "read_number(raw, key)"),
         (
             _READ,
@@ -347,3 +358,29 @@ def test_the_displayed_digits_must_follow_the_same_numeric_parse(path, old, new)
     texts[path] = texts[path].replace(old, new)
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+def test_a_prior_wildcard_can_only_set_the_flag_for_non_numeric_input():
+    texts = _numeric()
+    texts[_READ] = (
+        texts[_READ]
+        .replace("let (second, rest) = if", "let mut seen = false; let (second, rest) = if")
+        .replace("if implicit", "seen = true; if implicit")
+        .replace(
+            """        let (third, rest) = read_number(rest, key)?;
+        (Some(third), rest)""",
+            """        if let Some((_, rest)) = any(rest) {
+            (None, rest)
+        } else if seen {
+            return Err(Fault::Empty);
+        } else {
+            let (third, rest) = read_number(rest, key)?;
+            (Some(third), rest)
+        }""",
+        )
+    )
+    _assert_pair(texts, _QUERY, (_READ, _WRITE))
+    for new in ("let mut seen = true;", "let mut seen = false; let seen = true;"):
+        changed = {**texts, _READ: texts[_READ].replace("let mut seen = false;", new)}
+        local = _catalog(changed).with_sources(changed, expected_commit=_HEAD)
+        assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)

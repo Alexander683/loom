@@ -303,7 +303,7 @@ def _pair(step: Node, rest: str) -> str:
     return _text(first) if first.type == "identifier" and _text(first) != rest else ""
 
 
-def _value_arm(body: list[Node], rest: str) -> list[Node]:
+def _value_arm(body: list[Node], rest: str, *, false_flags: set[str] | None = None) -> list[Node]:
     """Take the branch that produces the optional value, past an empty case."""
     if len(body) != 1 or body[0].type != "if_expression":
         return body
@@ -320,10 +320,14 @@ def _value_arm(body: list[Node], rest: str) -> list[Node]:
             return []
     other = _steps(empty.child_by_field_name("alternative"))
     if len(other) == 1 and other[0].type == "if_expression":
-        if not re.fullmatch(
-            r"\w+", _code(other[0].child_by_field_name("condition"))
-        ) or not re.fullmatch(
-            r"\{returnErr\([\w:(),]+\);\}", _code(other[0].child_by_field_name("consequence"))
+        guard = _code(other[0].child_by_field_name("condition"))
+        if (
+            not re.fullmatch(r"\w+", guard)
+            or false_flags is not None
+            and guard not in false_flags
+            or not re.fullmatch(
+                r"\{returnErr\([\w:(),]+\);\}", _code(other[0].child_by_field_name("consequence"))
+            )
         ):
             return []
         other = _steps(other[0].child_by_field_name("alternative"))

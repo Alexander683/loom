@@ -207,10 +207,16 @@ def _digits(mod: _Module, steps: list[Node], field: str, rest: str) -> tuple[str
     """All three components must call the decimal reader on the current remainder."""
     digits = []
     decimal = ""
+    false_flags: set[str] = set()
     for step in steps:
         name = _pair(step, rest)
         expr = step.child_by_field_name("value")
+        # A wildcard-only write cannot change a false flag on the numeric path.
+        binding = name or _text(step.child_by_field_name("pattern"))
+        false_flags.discard(binding)
         if not name or not expr:
+            if _code(expr) == "false":
+                false_flags.add(binding)
             continue
         if decimal:
             if (
@@ -220,13 +226,15 @@ def _digits(mod: _Module, steps: list[Node], field: str, rest: str) -> tuple[str
                 continue
             body = _steps(expr.child_by_field_name("consequence"))
             if body and body[0].type == "assignment_expression":
-                if _text(body.pop(0).child_by_field_name("left")) == field:
+                assigned = _text(body.pop(0).child_by_field_name("left"))
+                if assigned == field:
                     return ()
+                false_flags.discard(assigned)
             # A wildcard can replace the default only when its reader accepts a digit.
             if len(body) == 1 and body[0].type == "if_expression":
                 if not _skips_digits(mod, body[0], rest):
                     return ()
-                body = _value_arm(body, rest)
+                body = _value_arm(body, rest, false_flags=false_flags)
             if not body or _pair(body[0], rest) != name:
                 return ()
             expr = body[0].child_by_field_name("value")
@@ -239,7 +247,7 @@ def _digits(mod: _Module, steps: list[Node], field: str, rest: str) -> tuple[str
         len(digits) != 3
         or decimal in mod.imports
         or not (fn := mod.functions.get(decimal))
-        or _decimal(fn) not in ("u32", "u64", "u128")
+        or _decimal(fn, prefix=True) not in ("u32", "u64", "u128")
     ):
         return ()
     return tuple(digits)
