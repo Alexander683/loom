@@ -417,3 +417,33 @@ def test_a_static_template_literal_can_name_the_build_mode(query):
 )
 def test_suggestions_keep_the_order_of_the_literals_and_the_alternatives(value, expected):
     _check((_READ.replace("'Try a conversion.'", value), _LABEL), _EXAMPLE, expected)
+
+
+@pytest.mark.parametrize(
+    "hint",
+    [
+        r"Try a\nconversion.",
+        r"Try a\tconversion.",
+        r"Try a\u0020conversion.",
+        r"Try a con\x76ersion.",
+    ],
+)
+def test_an_escaped_hint_preserves_the_words(hint):
+    caller = _READ.replace("Try a conversion.", hint)
+    for query in _FORMAT, _EXAMPLE:
+        _check((caller, _LABEL), query, _PATHS)
+
+
+@pytest.mark.parametrize(
+    "hint",
+    [
+        r"Don\'t try a conversion.",
+        r"Don\u0027t try a conversion.",
+        r"Do\tnot try a conversion.",
+        r"Don\u{2019}t try a conversion.",
+        r"Do n\x6ft try a conversion.",
+        "Don’t try a conversion.",
+    ],
+)
+def test_an_escaped_negative_remains_negative(hint):
+    _check((_READ.replace("Try a conversion.", hint), _LABEL), _EXAMPLE)

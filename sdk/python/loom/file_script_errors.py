@@ -431,6 +431,19 @@ def _condition(guard: Node) -> tuple[str, Node] | None:
     return (rejected, value) if value and rejected in ("null", "undefined") else None
 
 
+def _escaped(fragment: str) -> str:
+    """Keep word breaks and negations when decoding a static error string."""
+    code = fragment[1:]
+    if code in {"\r", "\n", "\r\n", "\u2028", "\u2029"}:
+        return ""
+    if code in {"n", "t", "r", "f", "b", "v", "0"}:
+        return " "
+    if re.fullmatch(r"(?:x[\da-fA-F]{2}|u(?:[\da-fA-F]{4}|\{[\da-fA-F]{1,6}\}))", code):
+        value = int(code[1:].strip("{}"), 16)
+        return chr(value) if value <= 0x10FFFF else " "
+    return code if len(code) == 1 else " "
+
+
 def _message(guard: Node) -> tuple[str, list[Node]] | None:
     statement = _statement(guard.child_by_field_name("consequence"))
     if not statement or statement.type != "throw_statement":
@@ -453,6 +466,8 @@ def _message(guard: Node) -> tuple[str, list[Node]] | None:
             for child in _children(node):
                 if child.type == "string_fragment":
                     text.append(_text(child))
+                elif child.type == "escape_sequence":
+                    text.append(_escaped(_text(child)))
                 elif child.type == "template_substitution" and (value := _one(child)):
                     text.append(" ")
                     values.append(value)
@@ -461,7 +476,7 @@ def _message(guard: Node) -> tuple[str, list[Node]] | None:
             values.append(node)
         else:
             return None
-    return "".join(text), values
+    return "".join(text).replace("’", "'"), values
 
 
 def _returned(fn: Node) -> Node | None:
@@ -544,7 +559,7 @@ def _other_type(step: Node, name: str) -> bool:
 
 def _suggestion(text: str, terms: _Terms) -> _Words:
     words: set[bytes] = set()
-    for sentence in re.split(r"[.!?;]", text):
+    for sentence in re.split(r"[.!?;]", " ".join(text.split())):
         sentence = re.split(r"\b(?:instead of|rather than)\b", sentence, maxsplit=1, flags=re.I)[0]
         if re.search(r"\b(?:not|never|without|no|avoid)\b|n't\b", sentence, re.I):
             continue
