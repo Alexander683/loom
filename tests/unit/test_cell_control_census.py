@@ -308,9 +308,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of an index table or its staging table (the documents'
-    # through `_from_copy`, the insert a revision's copy shares; the memory chunk index's,
-    # loom.memory_chunk_vectors or its staging table, through its own `_fill`; a vector
-    # class's through `fill_sql`), the graph mutation of a
+    # through `_from_copy`, the insert a revision's copy shares; the memory and memory chunk
+    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables, each
+    # through its own `_fill`; a vector class's through `fill_sql`), the graph mutation of a
     # staging partition and the swap of its parts into the index table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
