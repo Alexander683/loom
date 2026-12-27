@@ -295,27 +295,44 @@ On the list, a term's row says where a file or a starter last set the term (**Ap
 
 ## From a SKOS taxonomy
 
-Loom reads no SKOS or RDF. A team that keeps a taxonomy in SKOS maps the concepts its agents need into a `loom-ontology/1` file on its own machine and applies that file through the plan, so the review step stays. This script, with [rdflib](https://rdflib.readthedocs.io/) installed, prints one entity type per `skos:Concept`: the name from `skos:prefLabel` in snake case, `aliases` from `skos:altLabel`, `description` from `skos:definition`, and `parent_type` from `skos:broader` when the concept has exactly one broader concept in the file.
+Loom reads no SKOS or RDF. A team that keeps a taxonomy in SKOS maps the concepts its agents need into a `loom-ontology/1` file on its own machine and applies that file through the plan, so the review step stays. This script, with [rdflib](https://rdflib.readthedocs.io/) installed, prints one entity type per `skos:Concept` with a `skos:prefLabel` in one language (`LANG`, untagged labels included): the name from the label in snake case, `aliases` from `skos:altLabel` (the first 16 of at most 64 characters, which is what a term takes), `description` from `skos:definition`, and `parent_type` when the concept has exactly one broader concept the script mapped, stated by `skos:broader` on it or `skos:narrower` on the parent.
 
 ```python
-import json, re, sys
+import json
+import re
+import sys
+
 from rdflib import Graph
 from rdflib.namespace import RDF, SKOS
 
+LANG = "en"  # labels in other languages are left out; untagged labels are kept
 g = Graph().parse(sys.argv[1])  # Turtle, RDF/XML or JSON-LD
-name = {c: re.sub(r"\W+", "_", str(label).lower()).strip("_")
-        for c in g.subjects(RDF.type, SKOS.Concept)
-        if (label := g.value(c, SKOS.prefLabel)) is not None}
+
+
+def texts(concept, prop):
+    return sorted(
+        {str(t) for t in g.objects(concept, prop) if getattr(t, "language", None) in (None, LANG)}
+    )
+
+
+name = {}
+for concept in g.subjects(RDF.type, SKOS.Concept):
+    labels = texts(concept, SKOS.prefLabel)
+    slug = re.sub(r"\W+", "_", labels[0].lower()).strip("_")[:200] if labels else ""
+    if slug:
+        name[concept] = slug
 terms = []
 for concept, term_name in sorted(name.items(), key=lambda item: item[1]):
     term = {"kind": "entity_type", "name": term_name}
-    parents = [name[p] for p in g.objects(concept, SKOS.broader) if p in name]
+    broader = {*g.objects(concept, SKOS.broader), *g.subjects(SKOS.narrower, concept)}
+    parents = sorted({name[b] for b in broader if b in name})
     if len(parents) == 1:  # parent_type is one subclass parent
         term["parent_type"] = parents[0]
-    if aliases := sorted({str(a) for a in g.objects(concept, SKOS.altLabel)}):
+    # a term takes at most 16 aliases of 1 to 64 characters
+    if aliases := [a for a in texts(concept, SKOS.altLabel) if 0 < len(a) <= 64][:16]:
         term["aliases"] = aliases
-    if definition := g.value(concept, SKOS.definition):
-        term["description"] = str(definition)
+    if definitions := texts(concept, SKOS.definition):
+        term["description"] = definitions[0]
     terms.append(term)
 json.dump({"format": "loom-ontology/1", "terms": terms}, sys.stdout, indent=2)
 ```
@@ -326,7 +343,9 @@ loom ontology apply ontology.json            # the plan; nothing is written
 loom ontology apply ontology.json --apply
 ```
 
-Cut the file down to the types agents name before the plan: extraction offers 20 types per input, and a scheme often holds hundreds of concepts, many of them topics or instances rather than types. A concept with several broader concepts gets no parent type, since `skos:broader` may be partitive or multiple where `parent_type` is one subclass parent. The plan refuses, on its row, a type with more than three parent types above it; two concepts whose labels give one name make the file list that name twice, and the plan refuses the whole file.
+Cut the file down to the types agents name before the plan: extraction offers 20 types per input, and a scheme often holds hundreds of concepts, many of them topics or instances rather than types. A single broader concept becomes the parent type even when SKOS means a part or a topic by it, and agents read a parent type as "a kind of", so check each `parent_type` in the plan; a concept with several broader concepts gets none.
+
+The plan refuses, on its row, a type with more than three parent types above it, an alias another term already has or a name that folds to another term's (`policy` and `policies`, or a seed relation's, such as `references`). `--apply` then writes nothing; drop or rename what the row names, or pass `--skip-refused` to write the rest. Two concepts whose labels give one name make the file list that name twice, and the plan refuses the whole file.
 
 ## Where to use it
 
