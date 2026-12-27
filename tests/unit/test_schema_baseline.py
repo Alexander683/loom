@@ -572,7 +572,7 @@ def test_the_journal_files() -> None:
         "460_unspaced_word_split.sql",
         "461_vector_default_graph_gate.sql",
         "462_decision_lineage_links_gate.sql",
-        "462_memory_scope_builds.sql",
+        "463_memory_scope_builds.sql",
     ]
 
 
