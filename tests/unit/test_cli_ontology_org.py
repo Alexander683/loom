@@ -1,10 +1,12 @@
 """`loom ontology --scope org` against a fake server: each vocabulary op is sent as its org
 op, an action the org scope does not take is refused before any call, `--reach` adds the
-REACH column and is refused outside the org scope, an org write prints the lines of its
-reach, and in a namespace an org term is hidden and shown, never retired."""
+REACH column and is refused outside the org scope, an org write and each org dry run and
+plan print the lines of its reach, a plan's under each row too, and in a namespace an org
+term is hidden and shown, never retired."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,9 +14,11 @@ from typing import Any
 import httpx
 import pytest
 from loom import cli, cli_ontology
+from loom.cli_apply import APPLY_HINT
 
+from tests.unit import test_cli_ontology_files as files
 from tests.unit.test_cli_curator import _wired
-from tests.unit.test_cli_ontology import LIST, REGISTER, SET_INHERITED, Server, _term
+from tests.unit.test_cli_ontology import BLOCKS, LIST, REGISTER, SET_INHERITED, Server, _term
 
 # The org op each namespace op is sent as, and back.
 NAMESPACE_OP = {org: ns for ns, org in cli_ontology.ORG_OPS.items()}
@@ -50,6 +54,28 @@ def org_wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., 
         return _wired(monkeypatch, tmp_path, OrgServer(*terms))
 
     return wire
+
+
+class OrgFileServer(files.Server):
+    """The plan, apply, list and export of `files.Server`, sent as the org ops. Records
+    the op each request named."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ops: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        self.ops.append(op)
+        inner = NAMESPACE_OP.get(op, op)
+        return super().__call__(
+            httpx.Request("POST", f"http://example.invalid/v1/{inner}", content=request.content)
+        )
+
+
+@pytest.fixture
+def org_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> OrgFileServer:
+    return _wired(monkeypatch, tmp_path, OrgFileServer())
 
 
 def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
@@ -96,6 +122,114 @@ def test_an_org_write_prints_its_reach(
     )
     assert code == 0 and "dry_run" not in server.bodies(REGISTER)[-1]
     assert out.splitlines()[-1] == REACH["lines"][0]
+
+
+@pytest.mark.parametrize(
+    ("argv", "action"),
+    [
+        (["hide", "blocks"], "hide"),
+        (["unhide", "blocks"], "show"),
+        (["follow", "blocks"], "follow"),
+        (["set", "blocks", "--memory-facts"], "use_for_memory_facts"),
+        (["set", "blocks", "--no-memory-facts"], "stop_using_for_memory_facts"),
+    ],
+)
+def test_an_org_set_inherited_dry_run_prints_its_reach_before_the_hint(
+    org_wired: Callable[..., OrgServer],
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    action: str,
+) -> None:
+    """Fails when an org hide, unhide, follow or memory-facts change says what it would do
+    but not which namespaces it reaches, or when --json prints more than the answer."""
+    server = org_wired(BLOCKS)
+    code, out, err = _run(capsys, *argv, "--scope", "org")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [server.consequence, *REACH["lines"], APPLY_HINT]
+    body = server.bodies(SET_INHERITED)[-1]
+    assert (body["action"], body["dry_run"]) == (action, True)
+    code, out, _ = _run(capsys, *argv, "--scope", "org", "--json")
+    assert code == 0 and json.loads(out)["reach"] == REACH
+
+
+def test_an_org_retire_or_restore_dry_run_is_the_org_registers_with_its_reach(
+    org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an org retire or restore without --apply previews the status alone,
+    asking no dry run that refuses as --apply would and says where it reaches, or when a
+    namespace's sends a register."""
+    receipt = _term("receipt", origin="org", status="tombstoned")
+    server = org_wired(INVOICE, receipt, _term("vendor"))
+    code, out, err = _run(capsys, "retire", "invoice", "--scope", "org")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == ["status: accepted -> retired", *REACH["lines"], APPLY_HINT]
+    body = server.bodies(REGISTER)[-1]
+    assert (body["name"], body["status"], body["dry_run"]) == ("invoice", "tombstoned", True)
+    code, out, _ = _run(capsys, "restore", "receipt", "--scope", "org")
+    assert out.splitlines() == ["status: retired -> accepted", *REACH["lines"], APPLY_HINT]
+    code, out, _ = _run(capsys, "retire", "invoice", "--scope", "org", "--json")
+    printed = json.loads(out)
+    assert code == 0 and "dry_run" not in printed["register_ontology"]
+    assert (printed["preview"]["name"], printed["preview"]["reach"]) == ("invoice", REACH)
+    sent = len(server.bodies(REGISTER))
+    code, out, _ = _run(capsys, "retire", "vendor")
+    assert (code, len(server.bodies(REGISTER))) == (0, sent)
+    assert out.splitlines() == ["status: accepted -> retired", APPLY_HINT]
+    text = "Not registered: invoice is the parent type of bill; choose another ..."
+    detail = {"code": "VALIDATION_FAILED", "reason": "type_has_children", "message": text}
+    server.refusal = (422, {"detail": detail | {"children": ["bill"]}})
+    code, out, _ = _run(capsys, "retire", "invoice", "--scope", "org")
+    assert (code, out) == (1, "")
+
+
+def test_an_org_plan_prints_each_rows_reach_under_it_and_the_plans_after_the_totals(
+    org_files: OrgFileServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an org plan's row leaves out where its change reaches, prints it apart
+    from its consequence, or when --json prints more than the plan."""
+    path = tmp_path / "ontology.yaml"
+    path.write_text("format: loom-ontology/1\nterms: []\n", encoding="utf-8")
+    delivered = "Delivered to agents in 3 namespaces (has usage notes)."
+    org_files.plan = files._plan(
+        files.ADD | {"reach_lines": [delivered]},
+        files.CHANGE | {"reach_lines": ["Copied in payments.", "Hidden in ops."]},
+        files.SAME | {"reach_lines": []},
+        reach=REACH,
+    )
+    code, out, err = _run(capsys, "apply", str(path), "--scope", "org")
+    assert (code, err, org_files.ops) == (0, "", ["org.plan_ontology"])
+    lines = out.splitlines()
+    assert lines[1].startswith("add     entity_type/invoice   Adds invoice;")
+    assert lines[2] == f"    {delivered}"
+    assert lines[3].startswith("change  entity_type/customer  Applies the file's usage notes")
+    assert lines[4:6] == ["    Copied in payments.", "    Hidden in ops."]
+    assert lines[6].startswith("    usage_notes: loom - (ann, ")
+    assert lines[7:] == ["Add 1 · Change 1 · Refused 0 · 1 same", *REACH["lines"], APPLY_HINT]
+    code, out, _ = _run(capsys, "apply", str(path), "--scope", "org", "--json")
+    assert code == 0 and json.loads(out) == org_files.plan
+
+
+def test_an_org_accept_dry_run_prints_the_reach_of_its_rows_and_of_its_plan(
+    org_files: OrgFileServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an in-memory apply at the org scope prints its plan's rows without
+    where they reach, as `apply` prints them."""
+    invoice = files._type("invoice", "pending")
+    org_files.terms = [invoice | {"origin": "org", "sha256": files.SHA, "aliases": []}]
+    org_files.exported = files._exported(invoice)
+    offered = "Extraction offers it in 3 namespaces."
+    accepted = files._row("entity_type", "invoice", "change", consequence="Accepts invoice.")
+    org_files.plan = files._plan(accepted | {"reach_lines": [offered]}, reach=REACH)
+    code, out, err = _run(capsys, "accept", "invoice", "--scope", "org")
+    assert (code, err) == (0, "")
+    assert out.splitlines()[1:] == [
+        "change  entity_type/invoice  Accepts invoice.",
+        f"    {offered}",
+        "Change 1 · Refused 0 · 0 same",
+        *REACH["lines"],
+        APPLY_HINT,
+    ]
+    assert "org.plan_ontology" in org_files.ops
 
 
 @pytest.mark.parametrize("action", ["try", "verbs", "stale"])

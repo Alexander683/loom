@@ -148,6 +148,11 @@ each saves only over the term as it read it: a term someone changed or added sin
 refused, naming who and when, and a save that would leave the term as it stands changes
 nothing.
 
+With --scope org, a run without --apply asks the org op's dry run or plan, which refuses as
+--apply would, and prints where the change reaches in the org's namespaces, a sentence a
+line (`Copied in payments.`); a plan prints each row's sentences indented under the row
+and the whole plan's after the totals.
+
 `closure` follows one relation the namespace marks transitive from an entity, in one
 direction, through the facts recorded in memories, and prints each entity reached with
 the chain of facts behind it. An alias of the relation walks as its name does, and its
@@ -163,7 +168,8 @@ list for `applied` (with --source its one file, or null), for a run without --ap
 `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer for the
 term, null from a server that cannot try one), `preview_without` (the fields a server a
 release behind could not try, which the preview leaves out; absent when none) and `new`
-for `set`, and for `stale` `{"namespace": ..., "terms": [...]}`, each term as listed with
+for `set`, with `preview`, the org register's dry run, for `retire` and `restore` with
+--scope org, and for `stale` `{"namespace": ..., "terms": [...]}`, each term as listed with
 its `confirm_command`, or null and the `confirm_refusal` that says why the server would
 refuse it.
 
@@ -1841,7 +1847,8 @@ async def _set_inherited(
     args: argparse.Namespace, agent: Any, kind: str, term: Mapping[str, Any], action: str
 ) -> int:
     """One `namespace.set_inherited_ontology` action: its dry run prints what it changes,
-    and --apply sends it over the term as read (`if_match_sha256`)."""
+    at the org scope with where it reaches, and --apply sends it over the term as read
+    (`if_match_sha256`)."""
     name, namespace = str(term["name"]), agent.namespace
     source = "org" if term.get("origin") == "org" else "seed"
     # a seed relation's memory-facts use is the org's choice where the org layer holds a
@@ -1882,7 +1889,7 @@ async def _set_inherited(
         lines = [_line(answer.get("consequence"))]
         if folds := answer.get("folds"):
             lines.append(f"spellings: {', '.join(map(_line, folds))}")
-        print("\n".join([*lines, APPLY_HINT]))
+        print("\n".join([*lines, *reach_lines(answer), APPLY_HINT]))
     else:
         print("\n".join([_INHERITED_DONE[action].format(**words), *reach_lines(answer)]))
     cli_output.print_notes(answer)
@@ -2086,9 +2093,7 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     if term.get("sha256"):
         body["if_match_sha256"] = term["sha256"]
     if args.dry_run:
-        said = f"status: {status_word(term)} -> {status_word(body)}\n{APPLY_HINT}"
-        print(_dump({"register_ontology": body}) if args.json else said)
-        return 0
+        return await _status_dry_run(args, agent, term, body)
     answer = await _registered(agent, args, body)
     if args.json:
         print(_dump(answer))
@@ -2106,6 +2111,27 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     else:
         print(f"Restored {_line(name)}.")
     cli_output.print_notes(answer)
+    return 0
+
+
+async def _status_dry_run(
+    args: argparse.Namespace, agent: Any, term: Mapping[str, Any], body: Mapping[str, Any]
+) -> int:
+    """`retire` or `restore` without --apply: the status it moves. At the org scope the org
+    register's dry run refuses as --apply would and says where the change reaches; a
+    namespace's register takes no dry run."""
+    tried: dict[str, Any] | None = None
+    if isinstance(agent, _OrgScope):
+        tried = await _registered(agent, args, {**body, "dry_run": True})
+    if args.json:
+        out: dict[str, object] = {"register_ontology": body}
+        if tried is not None:
+            out["preview"] = tried
+        print(_dump(out))
+    else:
+        said = f"status: {status_word(term)} -> {status_word(body)}"
+        print("\n".join([said, *reach_lines(tried or {}), APPLY_HINT]))
+    cli_output.print_notes(tried)
     return 0
 
 
@@ -2576,8 +2602,9 @@ def render_plan(
     answer: Mapping[str, Any], *, every: bool = False, with_base: bool = False
 ) -> list[str]:
     """`ACTION  KIND/NAME  CONSEQUENCE` for each row an apply changes or refuses (every row
-    with `every`), under a change or a conflict one line per field, under a conflict the
-    flags that resolve it; then the totals."""
+    with `every`), under an org plan's row the lines of its reach, under a change or a
+    conflict one line per field, under a conflict the flags that resolve it; then the
+    totals."""
     rows = [r for r in answer.get("rows") or () if isinstance(r, Mapping)]
     names: dict[str, int] = {}
     for r in rows:
@@ -2597,6 +2624,8 @@ def render_plan(
         if i == 0:
             continue
         r = shown[i - 1]
+        # an org plan's row: where its change reaches, read as part of its consequence
+        lines += [f"    {_line(said)}" for said in r.get("reach_lines") or ()]
         if r.get("action") in ("change", "conflict"):
             lines += [_field_line(f, r, with_base) for f in r.get("fields") or ()]
         if r.get("action") == "conflict":
@@ -3038,8 +3067,8 @@ async def _in_memory_apply(
     done: str,
 ) -> int:
     """One apply of `terms`, edited from their exported fields, with `only` naming them and
-    each term's recorded source kept: the dry run prints the plan's rows; --apply prints
-    `done`."""
+    each term's recorded source kept: the dry run prints the plan's rows, and at the org
+    scope its reach, as `apply` does; --apply prints `done`."""
     body: dict[str, Any] = {
         "document": json.dumps({**doc, "terms": list(terms)}),
         "format": "json",
@@ -3054,6 +3083,7 @@ async def _in_memory_apply(
         else:
             lines = render_plan(plan)
             lines += _accept_parents(args, agent, plan, terms)
+            lines += reach_lines(plan)
             lines.append("Nothing was changed." if blocked else APPLY_HINT)
             print("\n".join(lines))
         return 1 if blocked else 0
