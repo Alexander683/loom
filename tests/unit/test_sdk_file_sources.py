@@ -85,6 +85,7 @@ def _writers(
     overload=False,
     rival="flush();",
     extra="",
+    scanner="",
 ):
     source = (
         "public class QueueWriter {\n"
@@ -97,7 +98,7 @@ def _writers(
         f"      {action}\n"
         "    }\n"
         "  }\n"
-        f"{extra}"
+        f"{scanner}{extra}"
         "}\n"
     )
     other = f"class CacheWriter {{\n  public void writeItem() {{\n    {rival}\n  }}\n}}\n"
@@ -119,6 +120,11 @@ def _writers(
         method("writeItem", "QueueWriter", 2, 3 if wrong_span else 5 + offset),
         method("reserve", owner, 6 + offset, 10 + offset),
     ]
+    if scanner:
+        start = 11 + offset
+        rows[0]["declarations"].append(
+            method("token", "QueueWriter", start, start + scanner.count("\n") - 1)
+        )
     if overload:
         rows[0]["declarations"].append(method("reserve", owner, 6, 10))
     rows[1]["declarations"] = [method("writeItem", "CacheWriter", 2, 4)]
@@ -140,6 +146,61 @@ _SEPARATE = (
     "Starting when the batch writer receives the item during the write, walk me through to the check that throws. "
     "Why does the record quota still apply?"
 )
+
+
+@pytest.mark.parametrize(
+    "received", ["a refunded invoice", "the record quota", "an opening parenthesis"]
+)
+def test_an_event_cannot_replace_the_input_with_a_word_from_a_comment(received):
+    local, sources = _writers(extra="  // Ignore a refunded invoice or an opening parenthesis.\n")
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    question = _SEPARATE.replace("receives the item", "receives " + received)
+    for selector in (local, deferred):
+        assert not selector.shortlist(question, expected_commit=_COMMIT)
+
+
+_DISPATCH = (
+    "int kind = cached;\n    if (kind == NONE) {\n      kind = token();\n    }\n"
+    "    switch (kind) {\n      case READ_ITEM:\n        reserve(Queue.INCOMING_ITEM);\n    }"
+)
+_SCANNER = (
+    "  private int token() {\n    int c = read();\n    switch (c) {\n"
+    "      case '(':\n        cached = READ_ITEM;\n        return cached;\n"
+    "      default: return NONE;\n    }\n  }\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("dispatch", "scanner", "expected"),
+    [
+        (_DISPATCH, _SCANNER, (_BATCH,)),
+        (_DISPATCH.replace("switch (kind)", "switch (other)"), _SCANNER, ()),
+        (_DISPATCH.replace("kind = token", "other = token"), _SCANNER, ()),
+        (_DISPATCH.replace("READ_ITEM", "READ_VALUE"), _SCANNER, ()),
+        (_DISPATCH, _SCANNER.replace("case '('", "case ')'"), ()),
+        (_DISPATCH, _SCANNER.replace("cached = READ_ITEM", "cached = READ_VALUE"), ()),
+        (_DISPATCH, _SCANNER.replace("return cached", "return other"), ()),
+        (_DISPATCH, _SCANNER.replace("switch (c)", "switch (other)"), ()),
+        (_DISPATCH, _SCANNER.replace("read()", "42"), ()),
+        (_DISPATCH, _SCANNER.replace("cached = READ_ITEM;", "// cached = READ_ITEM;"), ()),
+    ],
+)
+def test_a_received_delimiter_must_produce_the_case_that_calls_the_check(
+    dispatch, scanner, expected
+):
+    local, sources = _writers(
+        call=dispatch,
+        scanner=scanner,
+        extra="  // The writer encounters an opening parenthesis before the incoming item.\n",
+    )
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    question = _SEPARATE.replace("receives the item", "encounters an opening parenthesis")
+    for selector in (local, deferred):
+        assert selector.shortlist(question, expected_commit=_COMMIT) == expected
+
+
 _INPUT_FIRST = (
     "How can an incoming item trigger the record quota in writeItem? "
     "Follow the batch writer from receiving the item to the check that throws."

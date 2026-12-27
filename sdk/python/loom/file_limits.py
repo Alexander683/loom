@@ -7,7 +7,11 @@ from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING
 
+from loom.file_endpoints import _parser, _text
+
 if TYPE_CHECKING:
+    from tree_sitter import Node
+
     from loom.file_catalog import FileCatalog, _Declaration
 
 _HEADER = re.compile(
@@ -47,7 +51,69 @@ _BINDING = re.compile(r"(?:\w+ )?\w+ = \w+(?:\(\))?;")
 _CASE = re.compile(r"case [A-Za-z_]\w*:")
 
 
-def _calls(opening: list[str]) -> Iterator[tuple[str, str]]:
+_REFRESH = re.compile(
+    r"int (\w+) = (\w+); if \(\1 == \w+\) \{ \1 = (\w+)\(\); \} "
+    r"switch \(\1\) \{ case (\w+):"
+)
+_READ = re.compile(r"(?:int|char) (\w+) = \w+\((?:true|false)?\);")
+
+
+def _returned_symbol(block: Node, cache: str, label: str) -> str:
+    """Match a character switch on a fresh read, directly in the scanner body."""
+    symbols = []
+    for node in block.named_children:
+        if (
+            node.type != "switch_expression"
+            or not (previous := node.prev_named_sibling)
+            or not (read := _READ.fullmatch(_text(previous)))
+            or _text(node.child_by_field_name("condition")) != f"({read[1]})"
+            or not (arms := node.child_by_field_name("body"))
+        ):
+            continue
+        for group in arms.named_children:
+            if group.type != "switch_block_statement_group" or group.named_child_count != 3:
+                continue
+            case, *steps = group.named_children
+            if (char := re.fullmatch(r"case '(.)'", _text(case))) and [
+                _text(step) for step in steps
+            ] == [f"{cache} = {label};", f"return {cache};"]:
+                symbols.append(char[1])
+    return symbols[0] if len(symbols) == 1 else ""
+
+
+def _received(
+    lines: list[str], rows: list[_Declaration], owner: _Declaration, refresh: re.Match[str]
+) -> str:
+    if len(rows) != 1:
+        return ""
+    row = rows[0]
+    if (
+        row.kind != "function"
+        or row.tier != "treesitter"
+        or row.qualified != owner.qualified.rpartition(".")[0] + "." + refresh[3]
+        or not 1 <= row.start < row.end <= len(lines)
+        or row.end - row.start > 256
+    ):
+        return ""
+    source = "\n".join(lines[row.start - 1 : row.end])
+    if len(source) > 16384 or "\\u" in source or not (parser := _parser()):
+        return ""
+    root = parser.parse(source.encode()).root_node
+    if root.has_error or len(root.named_children) != 1:
+        return ""
+    method = root.named_children[0]
+    if (
+        method.type != "method_declaration"
+        or _text(method.child_by_field_name("name")) != row.name
+        or _text(method.child_by_field_name("parameters")) != "()"
+        or _text(method.child_by_field_name("type")) != "int"
+        or not (body := method.child_by_field_name("body"))
+    ):
+        return ""
+    return _returned_symbol(body, refresh[2], refresh[4])
+
+
+def _calls(opening: list[str]) -> Iterator[tuple[str, str, re.Match[str] | None]]:
     """Only the first call, either directly or at the start of a switch arm."""
     i = 1
     while i < len(opening):
@@ -72,12 +138,12 @@ def _calls(opening: list[str]) -> Iterator[tuple[str, str]]:
         else:
             break
     if i < len(opening) and (call := _CALL.fullmatch(opening[i])):
-        yield call[1], call[2]
+        yield call[1], call[2], _REFRESH.fullmatch(" ".join(opening[i - 6 : i])) if i >= 7 else None
 
 
 def limit_checks(
     catalog: FileCatalog, sources: Mapping[str, str]
-) -> Iterator[tuple[str, str, str, str]]:
+) -> Iterator[tuple[str, str, str, str, str]]:
     """Only one declaration per method name in this file, including overloads."""
     if not any(p.endswith(".java") for p in sources):
         return
@@ -86,6 +152,7 @@ def limit_checks(
         for row in rows:
             if row.path.endswith(".java"):
                 by_path[row.path][name].append(row)
+    scans = 0
     for path, methods in by_path.items():
         candidates = [
             n for n in methods if len(catalog._owners[n]) > 1 and re.search("[a-z][A-Z]", n)
@@ -97,8 +164,8 @@ def limit_checks(
         for name in candidates:
             body = bodies.get(name, [])
             if bound := _limit(body):
-                yield name, path, bound, ""
-            for helper, arg in _calls(body):
+                yield name, path, bound, "", ""
+            for helper, arg, refresh in _calls(body):
                 called = bodies.get(helper)
                 if (
                     called
@@ -108,4 +175,11 @@ def limit_checks(
                     == methods[helper][0].qualified.rpartition(".")[0]
                     and (bound := _limit(called))
                 ):
-                    yield name, path, bound, arg
+                    symbol = ""
+                    # Bound optional scanner parses even for overlapping declaration spans.
+                    if refresh and scans < 8:
+                        scans += 1
+                        symbol = _received(
+                            lines, methods.get(refresh[3], []), methods[name][0], refresh
+                        )
+                    yield name, path, bound, arg, symbol
