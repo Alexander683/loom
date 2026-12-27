@@ -4276,6 +4276,9 @@ ANY_CLASS_UNDER_HELD_BY: dict[str, dict[str, str]] = {
         for name in ("decision_maker", "owner")
     },
     "decision_versions": {"statement": f"{_M}.models_temporal:DecisionVersionOut.statement"},
+    "changes": {
+        name: f"{_M}.models_trust:RevisionChange.{name}" for name in ("current", "proposed")
+    },
     "lineage": {
         name: f"{_M}.models_temporal:LineageOut.{name}" for name in ("source_title", "speaker")
     },

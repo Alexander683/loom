@@ -299,6 +299,13 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # which that document's upstream wrote, as a quote's are (no other answer holds them
     # under these keys: `ANY_CLASS_UNDER_HELD_BY`)
     "decision_versions": frozenset({"statement"}),
+    # a proposed revision's changed fields (`RevisionChange` under `changes`), as the
+    # decision's active record and the revision's record hold them: a later statement mined
+    # from a meeting, chat, email, issue or document wrote the revision, which keeps no class
+    # of it and no basis of the owner or decision maker it names, so its text is fenced as a
+    # decision version's statement is and a person in it as one with no basis (no other
+    # answer holds these fields under this key: `ANY_CLASS_UNDER_HELD_BY`)
+    "changes": frozenset({"current", "proposed"}),
     "lineage": frozenset({"source_title", "speaker"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),

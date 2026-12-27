@@ -49228,6 +49228,8 @@ impl DecisionRecordInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionReviewOutput {
+    #[serde(default = "default_decision_review_output_audience")]
+    pub audience: Option<String>,
     pub changed: bool,
     pub memory_id: String,
     pub namespace: String,
@@ -49444,6 +49446,12 @@ pub struct DecisionReviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -49485,10 +49493,17 @@ pub struct DecisionReviewInput {
         deserialize_with = "present_value"
     )]
     pub proposed_revision_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl DecisionReviewInput {
     pub fn new(memory_id: impl Into<String>, action: DecisionReviewInputAction) -> Self {
         Self {
+            audience: None,
             org: None,
             namespace: None,
             memory_id: memory_id.into(),
@@ -49498,7 +49513,16 @@ impl DecisionReviewInput {
             reason: None,
             note: None,
             proposed_revision_id: None,
+            include_per_item: None,
         }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -49530,6 +49554,14 @@ impl DecisionReviewInput {
     }
     pub fn proposed_revision_id(mut self, proposed_revision_id: impl Into<String>) -> Self {
         self.proposed_revision_id = Some(proposed_revision_id.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -173581,6 +173613,9 @@ fn default_decision_record_output_degraded() -> Vec<String> {
 }
 fn default_decision_record_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_review_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_review_output_review_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")

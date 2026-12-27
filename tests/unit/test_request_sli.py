@@ -1592,6 +1592,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The admin check of the read receipts of a namespace an `audit.reads` call names:
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
+        # The writer check of a review queue list of the owner_inactive kind, which names
+        # whose account left: it refuses the whole list `writer_required` and serves no
+        # part of it without the check, and an unverified verdict refuses and marks.
+        ("server/memory/app/review_queue.py", "departed_owner_tags", cond),
         # The admin check that adds the suggestions naming an entity address to the first
         # page of its `entity.history`: an unread check leaves them out and marks (also
         # named in `degraded`: `identity: address_suggestions_unverified`).

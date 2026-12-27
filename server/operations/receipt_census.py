@@ -87,7 +87,8 @@ _ASSISTANT_OPS: Final = ("assistant.ask",)
 # memory.append_batch stores episodic rows, which carry no embedding, so its write runs no
 # conflict check and serves no peers to receipt.
 _WRITE_OPS: Final = (
-    "context.offload", "entity.decide", "experiment.record", "hypothesis.record", "knowledge.add",
+    "context.offload", "decision.review", "entity.decide", "experiment.record",
+    "hypothesis.record", "knowledge.add",
     "knowledge.bulk_add", "knowledge.dataset_approve", "knowledge.delete", "knowledge.draft_decide",
     "knowledge.update_metadata", "knowledge.upsert", "memory.append_batch", "memory.consolidate",
     "memory.import_curated", "memory.move", "memory.record.write", "memory.set_aside",

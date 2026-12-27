@@ -388,7 +388,7 @@ class CorrectFields(BaseModel):
     decision_maker: str | None = Field(default=None, max_length=200)
 
 
-class DecisionReviewInput(BaseModel):
+class DecisionReviewInput(PerItemInput, AudienceInput):
     org: str
     # The namespace the caller works in; the decision's own namespace is found from its id.
     namespace: str
@@ -421,7 +421,7 @@ class DecisionReviewInput(BaseModel):
     proposed_revision_id: str = Field(default="", max_length=64)
 
 
-class DecisionReviewOutput(BaseModel):
+class DecisionReviewOutput(AudienceEcho):
     # False when no review record was written: a repeat of the same action by the same
     # caller (a confirm at the same content, the rejecter's or the withdrawer's retry),
     # which still finishes any write an earlier attempt left undone.

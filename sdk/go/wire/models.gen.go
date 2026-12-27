@@ -8479,6 +8479,7 @@ type DecisionRecordOutput struct {
 
 // DecisionReviewInput is the request to decision.review.
 type DecisionReviewInput struct {
+	Audience           Optional[string]        `json:"audience,omitempty"`
 	Org                string                  `json:"org"`
 	Namespace          string                  `json:"namespace"`
 	MemoryID           string                  `json:"memory_id"`
@@ -8488,6 +8489,7 @@ type DecisionReviewInput struct {
 	Reason             *string                 `json:"reason,omitempty"`
 	Note               *string                 `json:"note,omitempty"`
 	ProposedRevisionID *string                 `json:"proposed_revision_id,omitempty"`
+	IncludePerItem     json.RawMessage         `json:"include_per_item,omitempty"`
 }
 
 // DecisionReviewOutput is the response from decision.review.
@@ -8496,6 +8498,7 @@ type DecisionReviewOutput struct {
 	DidYouMean         *map[string]string          `json:"did_you_mean,omitempty"`
 	Mirrored           *bool                       `json:"mirrored,omitempty"`
 	Degraded           *[]string                   `json:"degraded,omitempty"`
+	Audience           Optional[string]            `json:"audience,omitempty"`
 	Changed            bool                        `json:"changed"`
 	MemoryID           string                      `json:"memory_id"`
 	Namespace          string                      `json:"namespace"`
