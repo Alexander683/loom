@@ -299,6 +299,8 @@ _CONTRAST = "My TicketLog shows two entries, but the screen displays one. "
         "My TicketLog shows two entries in the list, but the screen displays one on a slow link. "
         "Where does AccountData load the balance before sending the response?",
         _CONTRAST + "Which method in AccountData loads the balance?",
+        "My client sends bytes even for HEAD, but the balance is stale in my TicketLog test. "
+        "Can you point me to the part of AccountData that loads the balance?",
         "My client sends the update over HTTP, but the balance is stale in my TicketLog test. "
         "Can you point me to the part of AccountData that loads the balance?",
         "Two entries in a collection of TicketLog events differ only in price. "
@@ -331,6 +333,11 @@ def test_a_two_name_catalog_hit_can_describe_one_requested_class(query: str) -> 
         "My TicketLog shows two entries on main, but the screen displays one. ",
         "My TicketLog shows two entries on HEAD, but the screen displays one. ",
         "My TicketLog shows one on main, but the screen displays one. ",
+        "My TicketLog shows two entries on the latest commit, but the screen displays one. ",
+        "My TicketLog shows two entries in the billing directory, but the screen displays one. ",
+        "My TicketLog shows two entries for HEAD, but the screen displays one. ",
+        "Two entries in a collection of TicketLog events differ only on main. ",
+        "Two entries in a collection of TicketLog events differ only in package. ",
         "My request is for the TicketLog file, but the UI is optional. ",
         "My primary target is TicketLog, but the UI is optional. ",
         "My task is locating TicketLog, but the UI is out of scope. ",
@@ -361,6 +368,9 @@ def test_a_request_in_the_report_keeps_its_own_class(lead: str) -> None:
         "before showing me the log writer?",
         "Can you show me the part of AccountData that loads the balance "
         "after you show me the log writer?",
+        "Can you show me the part of AccountData that loads the balance "
+        "followed immediately by the log writer?",
+        "Can you show me the part of AccountData that loads the balance versus the log writer?",
         "Where does AccountData load the balance before listing the log writer?",
         "Can you show me the part of AccountData that loads the balance "
         "before walking through the log writer?",

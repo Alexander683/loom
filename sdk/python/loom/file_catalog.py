@@ -30,11 +30,10 @@ from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
 from loom.file_ownership import needs_copy
 from loom.file_reported_owner import request as reported_owner
-from loom.file_scoped_pairs import restricted_location
+from loom.file_scoped_pairs import _MORE_ACTIONS, restricted_location
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
-    _OTHER_INTENT,
     _OTHER_OWNER,
     _QUESTION_START,
     _complete,
@@ -84,21 +83,21 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         or _ordered_anchors(lead.text) != names[:1]
         or lead.text.split().count(names[0]) != 1
         or _ordered_anchors(question.text) != names[1:]
-        or _OTHER_INTENT.search(question.text)
         or _OTHER_OWNER.search(question.text)
         or class_request(lead.text)
         or re.search(r"\b(?:sources?|definitions?|implementations?)\b", question.text, re.I)
         or re.search(
             r"\b(?:also|another|too|together|both|each|plus|alongside|as well|"
-            r"in addition|including|besides|with|followed by|next to|beside|paired|"
+            r"in addition|including|besides|with|next to|beside|paired|vs|versus|"
             r"additionally|previous|instead|excluding|except|neither|nor|references?|"
             r"callers?|callees?|targets?|outputs?|results?|path (?:of|to)|methods)\b",
             lead.text + " " + question.text,
             re.I,
         )
         or re.search(
-            r"\b(?:files?|classes|method|modules?|optional|asked|ask|branches|branch|fork|"
-            r"checkout|revisions?|tags?|versions?|repos?|repositories|folders?|directories|"
+            r"\b(?:files?|classes|method|modules?|optional|asked|ask|branch(?:es)?|forks?|"
+            r"checkouts?|revisions?|tags?|versions?|refs?|commits?|main|master|releases?|"
+            r"repos?|repositor(?:y|ies)|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies)|trees?)|"
             r"answer|question|task|goal|request|scope|locating|finding|seeking)\b",
             lead.text,
             re.I,
@@ -112,10 +111,17 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     # In a location phrase, list is a noun. Keep the original words
     # for the two observation checks below.
     statement = re.sub(r"\b(in|on) (a|the) list(?= but |$)", r"\1 \2 collection", report)
+    # A method in a report about transferring bytes can name an
+    # HTTP verb. Keep other uses of HEAD as a checkout constraint.
+    statement = re.sub(
+        r"\b(sends?|receives?|returns?) (bytes|data) (?:even )?for HEAD\b",
+        r"\1 \2",
+        statement,
+    )
     if not simple_report(statement) or re.search(
         r"\b(?:that|which|whose|who|then|and|or|not|never|so|yet|thus|hence|therefore|"
-        r"while|since|because|essential|your|you|reply|snippets?|response)\b",
-        report,
+        r"while|since|because|essential|your|you|reply|snippets?|response|head)\b",
+        statement,
         re.I,
     ):
         return False
@@ -137,7 +143,11 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         # Limit the observation to a noun phrase and an optional modifier.
         word = r"(?!(?:on|over|for|in|at|from|under|using|against)\b)[a-z]+"
         phrase = rf"{word}(?: {word}){{0,2}}"
-        modifier = rf"(?: (?:on|in) (?:an?|the) {word}(?: {word})?| (?:over|for) [A-Z]+)?"
+        modifier = (
+            rf"(?: (?:on|in) (?:an?|the) (?:{word} )?"
+            r"(?:connection|link|network|path|list|table|line|row|screen|page|display)|"
+            r" (?:over|for) [A-Z]+)?"
+        )
         observation = subject + observed + phrase + modifier
         if not re.fullmatch(observation, contrast[0]):
             return False
@@ -151,7 +161,7 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
             return False
     elif len(contrast) != 1 or not re.fullmatch(
         rf"The [a-z]+(?: [a-z]+)? in (?:an?|the) [a-z]+ of {context} [a-z]+ "
-        r"(?:differs?|disagrees?) (?:only )?(?:in|on|about) [a-z]+",
+        r"(?:differs?|disagrees?) (?:only )?(?:in|about) [a-z]+",
         report,
     ):
         return False
@@ -177,12 +187,16 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         "",
         action,
     )
-    return not restricted_location(action) and not re.search(
-        r"\b(?:and|or|but|then|not|never|no|so|yet|while|me|us|you|your|please|"
-        r"before|after|during|once|until|when|follow|along|alongside|"
-        r"where|which|what|how|why|who|else|method|class(?:es)?)\b",
-        action,
-        re.I,
+    return (
+        not restricted_location(action)
+        and not _MORE_ACTIONS.search(action)
+        and not re.search(
+            r"\b(?:and|or|but|then|not|never|no|so|yet|while|me|us|you|your|please|"
+            r"before|after|during|once|until|when|follow|along|"
+            r"where|which|what|how|why|who|else|class(?:es)?)\b",
+            action,
+            re.I,
+        )
     )
 
 
