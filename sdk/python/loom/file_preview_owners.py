@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from loom.file_intent import ClassRole, class_role, class_roles, sentences, simple_report
 from loom.file_scoped_pairs import (
     OTHER_CLASS_TARGET,
+    GuardedCall,
     directories_agree,
     indexed_class,
     indexed_method,
@@ -218,30 +219,66 @@ _Words = frozenset[bytes]
 _Call = tuple[_Words, tuple[_Words, ...]]
 
 
+def _leaf(node: Node | None, words: Callable[[str], _Words]) -> _Words:
+    """A dotted expression passes its last member, not its owner."""
+    if node and node.type == "attribute":
+        node = node.child_by_field_name("attribute")
+    if node and node.type == "identifier" and node.text:
+        return words(node.text.decode())
+    return frozenset()
+
+
 def _arguments(call: Node, words: Callable[[str], _Words]) -> Iterator[_Words]:
     """A simple interpolation passes its expression, not the surrounding prose."""
     args = call.child_by_field_name("arguments")
     if not args:
         return
     for arg in args.named_children:
+        if arg.type == "keyword_argument":
+            if not (value := arg.child_by_field_name("value")):
+                continue
+            arg = value
+        if direct := _leaf(arg, words):
+            yield direct
         parts = arg.named_children if arg.type == "concatenated_string" else [arg]
         for part in parts:
             if part.type != "string":
                 continue
             for child in part.named_children:
                 if child.type == "interpolation" and (
-                    value := child.child_by_field_name("expression")
+                    field := _leaf(child.child_by_field_name("expression"), words)
                 ):
-                    if value.type == "identifier" and value.text:
-                        yield words(value.text.decode())
+                    yield field
+
+
+def _destination(
+    guard: Node, stmt: Node, receiver: Node | None, words: Callable[[str], _Words]
+) -> _Words:
+    # A list can build the message assigned immediately after the branch.
+    if (
+        receiver
+        and receiver.type == "identifier"
+        and not stmt.next_named_sibling
+        and (after := guard.next_named_sibling)
+        and after.type == "expression_statement"
+        and after.end_byte - after.start_byte <= 256
+        and (
+            joined := re.fullmatch(
+                rb"""self\.(\w+)\s*=\s*(?:""|'')\.join\((\w+)\)""", after.text or b""
+            )
+        )
+        and receiver.text == joined[2]
+    ):
+        return words(joined[1].decode())
+    return _leaf(receiver, words)
 
 
 def observed_calls(
-    guard: Node, calls: dict[Node, _Call], words: Callable[[str], _Words]
-) -> Iterator[_Call]:
+    guard: Node, test: _Words, calls: dict[Node, _Call], words: Callable[[str], _Words]
+) -> Iterator[GuardedCall]:
     """Keep calls in the guarded block separate, including formatted arguments."""
     block = guard.child_by_field_name("consequence")
-    if not block:
+    if not block or not test:
         return
     for stmt in block.named_children:
         if stmt.type in {"comment", "import_statement", "import_from_statement"}:
@@ -250,9 +287,15 @@ def observed_calls(
             return
         if expr.type == "assignment":
             continue
-        if expr in calls:
-            label, objects = calls[expr]
-            yield label, objects + tuple(_arguments(expr, words))
+        if expr in calls and (fn := expr.child_by_field_name("function")):
+            receiver = fn.child_by_field_name("object")
+            yield GuardedCall(
+                test,
+                calls[expr][0],
+                _leaf(fn, words),
+                _destination(guard, stmt, receiver, words),
+                tuple(_arguments(expr, words)),
+            )
 
 
 class _Observation(NamedTuple):
@@ -264,9 +307,7 @@ class _Observation(NamedTuple):
     destination: _Words = frozenset()
 
     def supported(self, site: Method) -> bool:
-        if site.declaration is not self.method or (
-            self.destination and self.destination.isdisjoint(site.body)
-        ):
+        if site.declaration is not self.method:
             return False
         # The report must describe a condition and the question must add
         # a detail from the body. A class name alone supports neither.
@@ -280,15 +321,17 @@ class _Observation(NamedTuple):
                     for test in site.conditions
                 )
             )
-        for test, verb, objects in site.guarded_calls:
-            if self.verbs.isdisjoint(verb) or not (observed - self.action) & test:
+        for call in site.guarded_calls:
+            if self.verbs.isdisjoint(call.verb) or not (observed - self.action) & call.test:
                 continue
             # Name an option in the call itself or pass a reported object
             # to the operation. A different call cannot supply the object.
             if self.argument:
-                if any(self.action <= arg for arg in objects[1:]):
+                if self.destination and self.destination.isdisjoint(call.receiver):
+                    continue
+                if any(self.action <= arg for arg in call.arguments):
                     return True
-            elif len(observed) >= 2 and self.action <= objects[0]:
+            elif len(observed) >= 2 and self.action <= call.operation:
                 return True
         return False
 
@@ -332,9 +375,9 @@ def _check_action(
             return None
         # A decision about what to use can be an assignment. Other
         # explicit actions need a call that names the operation.
+        if predicate in ("", "use"):
+            return _Observation(method, noun, context, frozenset())
         verbs = frozenset(terms("enable attach" if predicate == "enable" else predicate))
-        if not verbs and predicate not in ("", "use"):
-            return None
         return _Observation(method, noun, context, verbs)
     # A demonstrative refers to objects already described in the report.
     direct = re.fullmatch(r"(?:these|those|that) ([a-z]+)(?: to its ([a-z]+))?", details)

@@ -332,10 +332,10 @@ def _branch(
                 condition_operands=tuple(actions.condition_operands),
                 invocations=tuple(actions.invocations.values()),
                 guarded_calls=tuple(
-                    (predicates[i], verb, objects)
+                    call
                     for i, branch in enumerate(guards)
-                    for verb, objects in file_preview_owners.observed_calls(
-                        branch, actions.invocations, words
+                    for call in file_preview_owners.observed_calls(
+                        branch, predicates[i], actions.invocations, words
                     )
                 ),
                 choices=tuple(

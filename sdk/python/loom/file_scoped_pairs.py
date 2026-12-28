@@ -206,6 +206,14 @@ class MappingKey(NamedTuple):
     spellings: _Words
 
 
+class GuardedCall(NamedTuple):
+    test: _Words
+    verb: _Words
+    operation: _Words
+    receiver: _Words
+    arguments: tuple[_Words, ...]
+
+
 class Method(NamedTuple):
     declaration: _Declaration
     operation: _Words
@@ -221,7 +229,7 @@ class Method(NamedTuple):
     reinserted_keys: tuple[MappingKey, ...] = ()
     key_domains: tuple[tuple[bytes, _Words, bytes], ...] = ()
     condition_operands: tuple[_Words, ...] = ()
-    guarded_calls: tuple[tuple[_Words, _Words, tuple[_Words, ...]], ...] = ()
+    guarded_calls: tuple[GuardedCall, ...] = ()
 
     @property
     def identifiers(self) -> _Words:

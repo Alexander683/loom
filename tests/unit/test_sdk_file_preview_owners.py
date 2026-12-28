@@ -897,3 +897,32 @@ def test_a_formatted_argument_carries_a_reported_name() -> None:
     local = _catalog(rows).with_sources(src, expected_commit=_PIN)
     assert local
     assert local._check_preview(_MIXED + _TWO_ACTIONS, "org", "code-a", preview) == (_TWO, _ONE)
+
+
+@pytest.mark.parametrize(
+    ("line", "valid"),
+    [
+        ("self.message.append(envelope.names)", True),
+        ("self.message.append(names.id)", False),
+        ("self.archive.append(names)\n            self.message.append(envelope.id)", False),
+        ("self.message.archive.append(names)", False),
+        ('items.append(f"data: {names}")\n        self.msg = "".join(items)', True),
+        ('items.append(f"data: {names}")\n        self.msg = "".join(other)', False),
+        ('items.append(f"data: {names}")\n        self.archive = "".join(items)', False),
+    ],
+)
+def test_an_observed_call_needs_the_actual_argument_and_destination(line: str, valid: bool) -> None:
+    src = {
+        **_OBSERVED,
+        _TWO: (
+            _OBSERVED[_TWO]
+            .replace("if envelope:", "items = []\n        if envelope:")
+            .replace("self.message.append(names)", line)
+        ),
+    }
+    rows, preview = _evidence(src)
+    local = _catalog(rows).with_sources(src, expected_commit=_PIN)
+    assert local
+    assert local._check_preview(_MIXED + _TWO_ACTIONS, "org", "code-a", preview) == (
+        (_TWO, _ONE) if valid else ()
+    )
