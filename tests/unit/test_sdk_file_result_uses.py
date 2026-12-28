@@ -260,3 +260,80 @@ def test_scope_and_negation_are_not_context(modification: str) -> None:
     _check(
         _FILES, _QUERY.replace("The thumbnail image looks small.", modification), (), links=_LINK
     )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("image.resize", "image.can_resize"),
+        ("image.resize", "image.get_resize"),
+        ("calculate_scale", "can_calculate_scale"),
+        ("calculate_scale", "calculate_scale2"),
+        ("image.width", "(yield image.width)"),
+        (
+            "class Thumbnail:",
+            "class Thumbnail:\n    global calculate_scale\n    calculate_scale = lambda image: 1",
+        ),
+    ],
+)
+def test_all_parts_of_the_binding_and_operation_must_match(old: str, new: str) -> None:
+    files = {k: s.replace(old, new) for k, s in _FILES.items()}
+    _check(files, _QUERY, (), links=_LINK)
+
+
+def test_a_package_can_hide_a_module_with_the_same_name() -> None:
+    files = {**_FILES, "lib/scale/__init__.py": "calculate_scale = lambda image: 1\n"}
+    _check(files, _QUERY, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("self.content", "self.content2"),
+        ("self.content", "self.get_content"),
+        ("head[::2]", "head[1::2]"),
+        ("head[:2]", "head[:1]"),
+        ("head[::2] == b'\\0\\0'", "head[:2] == codecs.BOM_UTF16_BE"),
+        ("head[::2] == b'\\0\\0'", "head[::2] == b'x'"),
+        (
+            "if head[::2] == b'\\0\\0':\n        return",
+            "if False:\n        if head[::2] == b'\\0\\0':\n            return",
+        ),
+        (
+            "if head[::2] == b'\\0\\0':\n        return",
+            "if head:\n        def unused():\n            if head[::2] == b'\\0\\0':\n                return",
+        ),
+    ],
+)
+def test_only_matching_byte_positions_in_the_detector_count(old: str, new: str) -> None:
+    assert any(old in s for s in _BLOB.values())
+    files = {k: s.replace(old, new) for k, s in _BLOB.items()}
+    _check(files, _READ, (), links=_LINK)
+
+
+def test_a_count_of_nulls_can_guard_the_byte_order_check() -> None:
+    files = dict(_BLOB)
+    files["lib/detect.py"] = r"""import codecs
+null = "\x00".encode("ascii")
+pair = null * 2
+
+def detect_text_encoding(raw):
+    head = raw[:4]
+    if head[:2] in (codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE):
+        return "utf-16"
+    count = head.count(null)
+    if count == 2:
+        if head[1::2] == pair:
+            return "utf-16-le"
+        if head[::2] == pair:
+            return "utf-16-be"
+    return None
+"""
+    _check(files, _READ, tuple(reversed(files)), links=_LINK)
+    for old, new in [
+        ("count == 2", "count == 3"),
+        ("null * 2", "null * 3"),
+        ("head.count", "other.count"),
+    ]:
+        changed = {k: t.replace(old, new) for k, t in files.items()}
+        _check(changed, _READ, (), links=_LINK)

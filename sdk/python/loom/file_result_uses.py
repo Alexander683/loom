@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom.file_intent import paired_locations, simple_report
 from loom.file_lookups import _body
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _ordered_anchors
-from loom.file_subjects import _direct_import
+from loom.file_subjects import _direct_import, _scope
 from loom.file_validators import _bindings, _name
 
 if TYPE_CHECKING:
@@ -37,7 +37,7 @@ class Request(NamedTuple):
     use: Use
 
     def names(self, name: str, terms: _Terms) -> bool:
-        return bool(re.fullmatch("[a-zA-Z_]+", name)) and tuple(terms(name)) == self.operation
+        return bool(re.fullmatch("[a-z]+_[a-z]+", name)) and tuple(terms(name)) == self.operation
 
     def matches(self, consumed: Use) -> bool:
         return (
@@ -154,16 +154,20 @@ def candidate(link: Link, req: Request | Encoding, terms: _Terms) -> bool:
     )
 
 
-def _returning(fn: ast.FunctionDef) -> bool:
-    """Require a nontrivial computation on the argument."""
-    if (
+def _one_argument(fn: ast.FunctionDef) -> bool:
+    return not (
         fn.decorator_list
         or len(fn.args.args) != 1
         or fn.args.posonlyargs
         or fn.args.kwonlyargs
         or fn.args.vararg
         or fn.args.kwarg
-    ):
+    )
+
+
+def _returning(fn: ast.FunctionDef) -> bool:
+    """Require a nontrivial computation on the argument."""
+    if not _one_argument(fn):
         return False
     argument = fn.args.args[0].arg
     match _body(fn):
@@ -171,7 +175,15 @@ def _returning(fn: ast.FunctionDef) -> bool:
             return any(_name(item) == argument for item in ast.walk(expr)) and not any(
                 isinstance(
                     item,
-                    (ast.Lambda, ast.IfExp, ast.GeneratorExp, ast.comprehension, ast.NamedExpr),
+                    (
+                        ast.Lambda,
+                        ast.IfExp,
+                        ast.GeneratorExp,
+                        ast.comprehension,
+                        ast.NamedExpr,
+                        ast.Yield,
+                        ast.YieldFrom,
+                    ),
                 )
                 for item in ast.walk(expr)
             )
@@ -195,7 +207,7 @@ def _use(fn: ast.FunctionDef, name: str, terms: _Terms, owner: str) -> Use | Non
         ]:
             if (
                 name != helper
-                or not all(re.fullmatch("[a-zA-Z_]+", word) for word in (result, action, source))
+                or not all(re.fullmatch("[a-z]+", word) for word in (result, action, source))
                 or source != receiver
                 or result != arg
                 or not any(a.arg == receiver for a in fn.args.args)
@@ -209,35 +221,100 @@ def _use(fn: ast.FunctionDef, name: str, terms: _Terms, owner: str) -> Use | Non
     return None
 
 
-_BYTE_ORDER = re.compile(r"utf-(16|32)-(le|be)")
-
-
-def _prefix(value: ast.expr, name: str) -> bool:
-    return _name(value) == name or (
+def _indices(value: ast.expr, name: str) -> tuple[int, ...]:
+    """Take a literal slice of the inspected four bytes, without executing code."""
+    if _name(value) == name:
+        return (0, 1, 2, 3)
+    if not (
         isinstance(value, ast.Subscript)
         and isinstance(value.slice, ast.Slice)
         and _name(value.value) == name
-    )
+    ):
+        return ()
+    parts: list[int | None] = []
+    for v in (value.slice.lower, value.slice.upper, value.slice.step):
+        if v is None:
+            parts.append(None)
+        elif isinstance(v, ast.Constant) and type(v.value) is int and 0 <= v.value <= 4:
+            parts.append(v.value)
+        else:
+            return ()
+    return tuple(range(4))[slice(*parts)] if parts[-1] != 0 else ()
 
 
-def _formats(fn: ast.FunctionDef, tree: ast.Module) -> frozenset[str]:
-    """Look for explicit endian codecs returned after checking a prefix for a mark."""
-    names = _bindings(fn)
+def _zeros(tree: ast.Module) -> dict[str, int] | None:
+    """Recognize named null bytes and short repeated nulls in declaration order."""
+    counts: dict[str, int] = {}
+    writes = _bindings(tree)
     if (
-        len(fn.args.args) != 1
-        or fn.args.posonlyargs
-        or fn.args.kwonlyargs
-        or fn.args.vararg
-        or fn.args.kwarg
-        or fn.decorator_list
-        or names["codecs"]
-        or _bindings(tree)["codecs"] != 1
+        writes["codecs"] != 1
+        or "codecs" in _scope(tree).redirected
         or not any(
             isinstance(node, ast.Import)
             and any(item.name == "codecs" and not item.asname for item in node.names)
             for node in tree.body
         )
     ):
+        return None
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        name = _name(node.targets[0])
+        if not name or writes[name] != 1:
+            continue
+        match node.value:
+            case (
+                ast.Call(
+                    func=ast.Attribute(value=ast.Constant(value="\0"), attr="encode"),
+                    args=[ast.Constant(value="ascii")],
+                    keywords=[],
+                )
+                | ast.Constant(value=b"\0")
+            ):
+                counts[name] = 1
+            case ast.BinOp(
+                left=ast.Name(id=base), op=ast.Mult(), right=ast.Constant(value=int(size))
+            ):
+                if size in (2, 3) and counts.get(base) == 1:
+                    counts[name] = size
+    return counts
+
+
+_PROBES = {
+    "utf-16-le": (1, 3),
+    "utf-16-be": (0, 2),
+    "utf-32-le": (1, 2, 3),
+    "utf-32-be": (0, 1, 2),
+}
+
+
+def _probe(step: ast.stmt, sample: str, zeros: dict[str, int], count: int = 0) -> str:
+    match step:
+        case ast.If(
+            test=ast.Compare(left=read, ops=[ast.Eq()], comparators=[expected]),
+            body=[ast.Return(value=ast.Constant(value=str(codec)))],
+            orelse=[],
+        ):
+            indices = _indices(read, sample)
+            if not indices or indices != _PROBES.get(codec) or count not in (0, len(indices)):
+                return ""
+            if (
+                isinstance(expected, ast.Constant)
+                and expected.value == b"\0" * len(indices)
+                or zeros.get(_name(expected)) == len(indices)
+            ):
+                return codec
+    return ""
+
+
+def _formats(
+    fn: ast.FunctionDef, tree: ast.Module, load: Callable[[ast.Module], dict[str, int] | None]
+) -> frozenset[str]:
+    """Check the mark and the null positions that distinguish byte order."""
+    if not _one_argument(fn):
+        return frozenset()
+    names = _bindings(fn)
+    if names["codecs"]:
         return frozenset()
     arg = fn.args.args[0].arg
     match _body(fn):
@@ -256,32 +333,56 @@ def _formats(fn: ast.FunctionDef, tree: ast.Module) -> frozenset[str]:
         case _:
             return frozenset()
 
-    marks = set()
-    formats = set()
+    declared = load(tree)
+    if declared is None:
+        return frozenset()
+    zeros = {n: v for n, v in declared.items() if not names[n]}
+    marks: set[str] = set()
+    formats: set[str] = set()
+    counter = ""
     for step in steps:
-        if isinstance(step, (ast.Return, ast.Raise)):
-            break
-        if not isinstance(step, ast.If):
-            continue
         match step:
+            case ast.Assign(
+                targets=[ast.Name(id=bound)],
+                value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=base), attr="count"),
+                    args=[ast.Name(id=zero)],
+                    keywords=[],
+                ),
+            ) if base == sample and zeros.get(zero) == 1 and names[bound] == 1:
+                counter = bound
             case ast.If(
                 test=ast.Compare(left=head, ops=[ast.In()], comparators=[ast.Tuple(elts=values)]),
                 body=[ast.Return(value=ast.Constant(value=str(base)))],
                 orelse=[],
-            ) if _prefix(head, sample):
+            ):
+                indices = _indices(head, sample)
                 for item in values:
                     if isinstance(item, ast.Attribute) and _name(item.value) == "codecs":
                         if flag := re.fullmatch(r"BOM_UTF(16|32)_(LE|BE)", item.attr):
-                            if base == "utf-" + flag[1]:
+                            if base == "utf-" + flag[1] and indices == tuple(
+                                range(int(flag[1]) // 8)
+                            ):
                                 marks.add(base + "-" + flag[2].lower())
-        for check in ast.walk(step):
-            match check:
-                case ast.If(
-                    test=ast.Compare(left=probe, ops=[ast.Eq()]),
-                    body=[ast.Return(value=ast.Constant(value=str(codec)))],
-                ):
-                    if _prefix(probe, sample) and _BYTE_ORDER.fullmatch(codec) and codec in marks:
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=key),
+                    ops=[ast.Eq()],
+                    comparators=[ast.Constant(value=int(size))],
+                ),
+                body=body,
+                orelse=[],
+            ) if key == counter and size in (2, 3):
+                for check in body:
+                    if not (codec := _probe(check, sample, zeros, size)):
+                        break
+                    if codec in marks:
                         formats.add(codec)
+            case ast.If():
+                if (codec := _probe(step, sample, zeros)) in marks:
+                    formats.add(codec)
+            case _:
+                break
     return frozenset(formats)
 
 
@@ -332,7 +433,12 @@ def _codec(
                 body=[consume],
             ),
         ]:
-            if helper != name or checked != result or source != subject:
+            if (
+                helper != name
+                or checked != result
+                or source != subject
+                or not re.fullmatch("[a-z]+", receiver)
+            ):
                 return None
         case _:
             return None
@@ -398,6 +504,8 @@ class ResultIndex:
         self._bindings = cache(_bindings)
         self._returns = cache(_returning)
         self._formats = cache(_formats)
+        self._zeros = cache(_zeros)
+        self._scope = cache(_scope)
         self._functions: dict[_Declaration, _Function] = {}
 
     def record(
@@ -414,6 +522,7 @@ class ResultIndex:
             not caller
             or not target
             or target[1]
+            or link.target.path[:-3] + "/__init__.py" in self._sources
             or len(self._catalog._owners[link.target.name]) != 1
         ):
             return None
@@ -430,7 +539,7 @@ class ResultIndex:
                 link.target.name,
                 self._terms,
                 owner,
-                lambda: self._formats(target[0], target[2]),
+                lambda: self._formats(target[0], target[2], self._zeros),
             )
         if not use or not _direct_import(tree, link, self._sources):
             return None
@@ -440,7 +549,7 @@ class ResultIndex:
             (tree, cls.name if cls else fn.name),
         ):
             writes = self._bindings(scope)
-            if writes["*"] or writes[name] != 1:
+            if writes["*"] or writes[name] != 1 or name in self._scope(scope).redirected:
                 return None
         if cls and self._bindings(cls)[fn.name] != 1:
             return None
