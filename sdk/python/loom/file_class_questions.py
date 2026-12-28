@@ -61,7 +61,27 @@ def reinserts(node: Node) -> bool:
     )
 
 
-def guarded_action(node: Node, words: Callable[[str], frozenset[bytes]]) -> frozenset[bytes]:
+def call_objects(node: Node, words: Callable[[str], frozenset[bytes]]) -> frozenset[bytes]:
+    """Keep the named operation, receiver and direct arguments of this call together."""
+    parts: set[bytes] = set()
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        if current.type == "identifier":
+            parts.update(words((current.text or b"").decode()))
+        elif current is node or current.type in {
+            "argument_list",
+            "attribute",
+            "keyword_argument",
+            "subscript",
+        }:
+            pending.extend(current.named_children)
+    return frozenset(parts)
+
+
+def guarded_action(
+    node: Node, words: Callable[[str], frozenset[bytes]]
+) -> tuple[frozenset[bytes], frozenset[bytes]] | None:
     """A decision can select a call or a literal option on the first line of its branch."""
     block = node.child_by_field_name("consequence")
     if (
@@ -70,19 +90,19 @@ def guarded_action(node: Node, words: Callable[[str], frozenset[bytes]]) -> froz
         or not (step := block.named_child(0))
         or step.type not in {"return_statement", "expression_statement"}
     ):
-        return frozenset()
+        return None
     if step.named_child_count != 1:
-        return frozenset()
+        return None
     call = step.named_child(0)
     if not call or call.type != "call" or not (fn := call.child_by_field_name("function")):
-        return frozenset()
+        return None
     if fn.type == "attribute":
         fn = fn.child_by_field_name("attribute")
     if not fn or fn.type != "identifier":
-        return frozenset()
+        return None
     name = (fn.text or b"").decode()
     if name != "setdefault":
-        return words(leading(name))
+        return words(leading(name)), call_objects(call, words)
     args = call.child_by_field_name("arguments")
     if (
         args
@@ -93,8 +113,8 @@ def guarded_action(node: Node, words: Callable[[str], frozenset[bytes]]) -> froz
     ):
         match = re.fullmatch(rb"""['"]([a-z_]+)['"]""", field.text or b"")
         if match:
-            return words(leading(match[1].decode()))
-    return frozenset()
+            return words(leading(match[1].decode())), call_objects(call, words)
+    return None
 
 
 class Question(NamedTuple):
@@ -113,9 +133,6 @@ class Question(NamedTuple):
         ]
         first, _, rest = self.action.partition(" ")
         verb = next(terms(first), b"")
-        asked = set(terms(rest))
-        if not asked:
-            return False
         if first in {"decide", "decides", "choose", "chooses"}:
             decision = re.fullmatch(
                 r"to ([a-z]+) (?:the |an? )?(?:final )?((?:[A-Za-z]+ )?[A-Za-z]+) in ([a-z]+) "
@@ -126,11 +143,11 @@ class Question(NamedTuple):
                 return False
             choice, subject, mode = (set(terms(part)) for part in decision.groups())
             return any(
-                subject <= method.identifiers.union(terms(self.owner.name))
+                subject <= objects.union(terms(self.owner.name))
                 and mode.intersection(guard)
                 and choice.intersection(operation)
                 for method in members
-                for guard, operation in method.choices
+                for guard, operation, objects in method.choices
             )
         movement = first in {"move", "moves"} and re.fullmatch(
             r"(?:(?:older|newer|shorter|longer|smaller|larger|earlier|later|higher|lower) )?"
@@ -151,7 +168,16 @@ class Question(NamedTuple):
         for method in members:
             identifiers = method.identifiers
             if obj and verb in method.verbs and set(terms(obj[1])) <= identifiers:
-                return True
+                noun = set(terms(obj[1].split()[-1]))
+                name = method.declaration.qualified.rpartition("::")[2]
+                if (
+                    verb in terms(leading(name))
+                    and noun <= method.operation
+                    or any(
+                        verb in action and noun <= objects for action, objects in method.invocations
+                    )
+                ):
+                    return True
             # A mapping can move an entry by popping and reinserting its key.
             if (
                 movement
@@ -202,6 +228,19 @@ def _observation(report: str, name: str) -> bool:
         or re.search(r"\b(?:and|but|at|on|in|request|code)\b", text, re.I)
     ):
         return False
+    else:
+        # A recognized first-person setup has already been checked after the class.
+        return _simple_observation(text)
+    # An ordinal inside the test input is a data position.
+    statement = re.sub(
+        r"(?<=ing the )(?:first|last) (?=(?:[a-z]+ )?(?:entry|row|item|element|record)\b)",
+        "",
+        text,
+    )
+    return not class_request(statement) and _simple_observation(text)
+
+
+def _simple_observation(text: str) -> bool:
     return bool(
         not _OTHER_INTENT.search(text)
         and not restricted_location(text)

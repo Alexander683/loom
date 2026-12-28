@@ -209,6 +209,7 @@ class _MethodActions:
         self.verbs = set(words(file_scoped_pairs.leading(name)))
         self.splits: list[file_scoped_pairs.Split] = []
         self.rejections: list[file_scoped_pairs.Rejection] = []
+        self.invocations: list[tuple[_Words, _Words]] = []
         self.reinserts = False
 
     def observe(self, node: Node, words: Callable[[str], _Words]) -> None:
@@ -219,7 +220,10 @@ class _MethodActions:
                 self.splits.append(pair)
             self.reinserts = self.reinserts or file_class_questions.reinserts(node)
         elif node.type == "call" and (action := file_scoped_pairs.call(node)):
-            self.verbs.update(words(action))
+            verb = words(action)
+            self.verbs.update(verb)
+            if verb and (objects := file_class_questions.call_objects(node, words)):
+                self.invocations.append((verb, objects))
 
 
 def _branch(
@@ -307,8 +311,9 @@ def _branch(
                 ),
                 returned=file_reported_owner.returned(body, words),
                 reinserts=actions.reinserts,
+                invocations=tuple(actions.invocations),
                 choices=tuple(
-                    (predicates[i], op)
+                    (predicates[i], *op)
                     for i, branch in enumerate(guards)
                     if (op := file_class_questions.guarded_action(branch, words))
                 ),

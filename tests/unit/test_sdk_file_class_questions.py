@@ -32,6 +32,7 @@ _AGAIN = "Where does TaxService make this distinction?"
     [
         f"{_ASK} {_REPORT}",
         f"{_TEST} {_AGAIN}",
+        f"In an OrderPage test, sending the last charge entry sets a pending amount. {_AGAIN}",
         "My basket has a pending charge, but the amount is missing in my OrderPage test. Can you point me to the part of TaxService that records the charge?",
         "I registered an OrderPage for a new account. Which part of TaxService records the pending charge?",
     ],
@@ -341,3 +342,36 @@ def test_a_decision_needs_evidence_for_the_whole_object(obj: str, accepted: bool
     query = f"Where does TaxService decide to round the {obj} in retail mode? My OrderPage returns a receipt."
     assert local
     assert local.shortlist(query, expected_commit=_COMMIT) == ((_PAIR[1],) if accepted else ())
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _ASK,
+        "Where does TaxService decide to round the charge in retail mode?",
+    ],
+)
+def test_unrelated_calls_cannot_supply_an_action_object(question: str) -> None:
+    source = """class TaxService:
+    def process(self, charge, refund):
+        if charge.pending:
+            return self.cancel_charge(charge)
+        if charge.retail:
+            return self.round_refund(refund)
+        return self.record_refund(refund)
+"""
+    files = {**_FILES, _PAIR[1]: source}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(f"{question} {_REPORT}", expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "extra", ["the failing method has to be listed", "I would appreciate its method"]
+)
+def test_a_report_about_a_test_cannot_hide_a_second_request(extra: str) -> None:
+    report = f"In an OrderPage test, sending a charge fails and {extra} as well."
+    c = _catalog(_listing(_FILES))
+    local = c.with_sources(_FILES, expected_commit=_COMMIT)
+    assert local and local.shortlist(f"{report} {_ASK}", expected_commit=_COMMIT) != (_PAIR[1],)
