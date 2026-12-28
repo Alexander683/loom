@@ -25393,7 +25393,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       check N's side, and the mixed-version gate does not check this rule
       ([a source's containers](document-sources.md#a-sources-containers)).
 
-1021. **A search's `linked_to` reads a board and matches link attributes** (no
+1022. **A search's `linked_to` reads a board and matches link attributes** (no
       migration; wire change; nothing stored). N's `linked_to` takes `attributes`, the
       values a link's attributes hold, with `relations`, and at a board's address,
       `github://<owner>/projects/<n>`, reads the board's links, where no item is stored.
