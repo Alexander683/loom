@@ -673,8 +673,9 @@ class ResultIndex:
                 )
                 # An explicit replacement can use an alias for the class or module.
                 if use and any(
-                    attr == fn.name or (module and attr == link.target.name)
-                    for _, attr in self._replacements(tree)
+                    attr in (fn.name, link.target.name)
+                    for scope in (tree, target[2])
+                    for _, attr in self._replacements(scope)
                 ):
                     return None
         if (

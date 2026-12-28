@@ -66,6 +66,7 @@ def candidate(fn: ast.FunctionDef, helper: ast.FunctionDef) -> bool:
 
 
 _ERRORS = {"OSError", "AttributeError", "Exception"}
+_BUILTINS = {"len", "isinstance", "bytes", "str"}
 
 
 def _safe_try(step: ast.Try) -> bool:
@@ -138,7 +139,8 @@ def producer(
 ) -> bool:
     """Check the measurement against the names visible in the helper."""
     steps = _body(fn)
-    if not (size := _returned(fn)):
+    size = _returned(fn)
+    if not replaced.isdisjoint(_BUILTINS):
         return False
     if isinstance(steps[0], ast.Try) and any(
         writes.get(name) or name in redirected or local.get(name) or name in replaced
@@ -256,10 +258,7 @@ def measurement(
 ) -> tuple[str, str] | None:
     if not candidate(fn, helper):
         return None
-    if any(
-        writes.get(name) or name in redirected or bindings.get(name)
-        for name in ("len", "isinstance", "bytes", "str")
-    ):
+    if any(writes.get(name) or name in redirected or bindings.get(name) for name in _BUILTINS):
         return None
     fields = _consumer(fn, call)
     if not fields:

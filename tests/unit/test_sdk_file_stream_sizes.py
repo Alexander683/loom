@@ -220,3 +220,19 @@ def test_a_class_mangles_a_private_import_in_the_method() -> None:
     use = _CALLER.replace("measure", "__measure") + "\n_ImageEntry__measure = len"
     helper = _DIRECT.replace("measure", "__measure")
     _check({_MEASURE: helper, _USE: use}, _ASK, (), links=_LINK)
+
+
+@pytest.mark.parametrize("scope", ["class Override:", "def install():"])
+def test_an_earlier_write_can_change_a_direct_import(scope: str) -> None:
+    setup = f"from . import metrics as m\n{scope}\n    m.measure = len\n"
+    if scope.startswith("def"):
+        setup += "install()\n"
+    _check({_MEASURE: _DIRECT, _USE: setup + _CALLER}, _ASK, (), links=((1, 2, 0, 0),))
+
+
+@pytest.mark.parametrize(
+    "value", ["len = lambda x: 0", "isinstance = lambda x, y: True", "bytes = int"]
+)
+def test_helper_can_replace_a_builtin_in_the_caller(value: str) -> None:
+    helper = _DIRECT + f"\nfrom . import entry as m\nm.{value}"
+    _check({_MEASURE: helper, _USE: _CALLER}, _ASK, (), links=_LINK)
