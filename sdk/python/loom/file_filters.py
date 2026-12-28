@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterator
 from hashlib import sha256
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from loom.file_callbacks import _binding, _compact, _shadowed, _steps
@@ -151,6 +152,10 @@ def _uses(roots: list[Node]) -> Iterator[tuple[Node, bool]]:
             node.type == "unary_expression" and _child(node, "operator") == "delete"
         ):
             target = node.child_by_field_name("argument")
+        if writing and node.type in ("member_expression", "subscript_expression"):
+            # The property or computed index is read to choose the write target.
+            target = node.child_by_field_name("object")
+            writing = False
         pending.extend((child, writing or child == target) for child in node.named_children)
 
 
@@ -250,26 +255,39 @@ def _iteration(loop: Node, keys: str) -> tuple[str, str] | None:
     return i, key
 
 
-def _falls_through(steps: list[Node]) -> bool:
-    # A computed key list can be followed by logging and validation.
-    # Do not cross an early return to reach an unused loop.
+def _caught(steps: list[Node]) -> set[str]:
+    """An uninitialized binding can hold an error from a catch block."""
+    captured = set()
+    for declaration, check in pairwise(steps):
+        name, value = _binding(declaration)
+        if not name or value or check.type != "try_statement":
+            continue
+        catch = check.child_by_field_name("handler")
+        if not catch or not (arg := _child(catch, "parameter")).isidentifier():
+            continue
+        statements = _steps(catch)
+        if len(statements) == 1 and _compact(statements[0]).removesuffix(";") == f"{name}={arg}":
+            captured.add(name)
+    return captured
+
+
+def _falls_through(steps: list[Node], captured: set[str]) -> bool:
+    # Do not cross an early exit to reach an unused loop.
     for step in steps:
         if step.type not in ("lexical_declaration", "if_statement", "try_statement"):
             return False
-        if any(node.type == "return_statement" for node, _ in _uses([step])):
-            return False
-        if any(node.type == "throw_statement" for node, _ in _uses([step])):
-            # Propagating a captured error need not prevent a normal read.
-            guard = _guard(step)
-            body = _steps(step, "consequence")
-            if not (
-                len(body) == 1
-                and body[0].type == "throw_statement"
-                and len(args := _items(body[0])) == 1
-                and args[0].type == "identifier"
-                and guard == f"({_text(args[0])})"
-            ):
+        for node, _ in _uses([step]):
+            if node.type == "return_statement":
                 return False
+            if node.type == "throw_statement":
+                args = _items(node)
+                if not (
+                    len(args) == 1
+                    and (name := _text(args[0])) in captured
+                    and _guard(step) == f"({name})"
+                    and _steps(step, "consequence") == [node]
+                ):
+                    return False
     return True
 
 
@@ -288,11 +306,12 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
     if (
         returned[0].type != "function_expression"
         or _shadowed(returned[0], {result, filtered})
-        or not _falls_through(tail[1:-1])
+        or not _falls_through(tail[1:-1], set())
     ):
         return False
     # Ignore type queries. A later read of the original entries or a
     # second write into the filtered object invalidates the evidence.
+    captured = _caught(tail[1:-1])
     for node, writing in _uses(tail[1:]):
         if node.type in (
             "identifier",
@@ -304,11 +323,19 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
                 return False
             if writing and token in (filtered, result):
                 return False
+            if token == filtered:
+                parent = node.parent
+                if not parent or parent.child_by_field_name("object") != node:
+                    return False
+                if parent.type != "subscript_expression" and not (
+                    parent.type == "member_expression" and _child(parent, "property") == "length"
+                ):
+                    return False
     consumer = _steps(returned[0])
     for i, loop in enumerate(consumer):
         if loop.type != "for_statement" or not (pair := _iteration(loop, filtered)):
             continue
-        if not _falls_through(consumer[:i]):
+        if not _falls_through(consumer[:i], captured):
             return False
         body = _steps(loop)
         if (

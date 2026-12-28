@@ -291,6 +291,45 @@ def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:
   }""",
     )
     assert _check(_INCLUDED, source) == (_PATH,)
+    for change in (
+        "filtered.splice(0)",
+        "filtered.pop()",
+        "filtered.reverse()",
+        "take(filtered)",
+        "filtered",
+    ):
+        assert not _check(
+            _REPORT,
+            source.replace(
+                "return function visit", f"const removed = {change}; return function visit"
+            ),
+        )
+        assert not _check(
+            _REPORT,
+            source.replace(
+                "for (let i = 0; i < filtered.length",
+                f"const removed = {change}; for (let i = 0; i < filtered.length",
+            ),
+        )
+
+    for expr in ("active", "filtered", "names", "handlers"):
+        guard = f"if ({expr}) {{ throw {expr} }} "
+        assert not _check(
+            _REPORT, source.replace("return function visit", guard + "return function visit")
+        )
+        assert not _check(
+            _REPORT,
+            source.replace(
+                "for (let i = 0; i < filtered.length", guard + "for (let i = 0; i < filtered.length"
+            ),
+        )
+    captured = source.replace(
+        "return function visit() {",
+        "let failure: unknown; try { validate(active) } catch (err) { failure = err } "
+        "return function visit() { if (failure) { throw failure }",
+    )
+    assert _check(_REPORT, captured) == (_PATH,)
+    assert not _check(_REPORT, captured.replace("let failure: unknown;", "let failure = true;"))
     for where in ("return function visit", "for (let i = 0; i < filtered.length"):
         for exit_statement in ("return 7;", "throw new Error();", "if (true) return 7;"):
             assert not _check(_REPORT, source.replace(where, exit_statement + " " + where))
@@ -302,7 +341,9 @@ def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:
     )
 
 
-@pytest.mark.parametrize("property_access", [".collectHandlers", "['collectHandlers']"])
+@pytest.mark.parametrize(
+    "property_access", [".collectHandlers", "['collectHandlers']", "[collectHandlers.name]"]
+)
 def test_exporting_a_function_on_a_registry_does_not_replace_it(property_access: str) -> None:
     prefix = (
         "const registry: Record<string, unknown> = {}; registry"
