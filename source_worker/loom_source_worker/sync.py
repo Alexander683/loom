@@ -1102,7 +1102,7 @@ class _Turn(_Paced):
         self._cursor_held = False
         # The capability words proven for the spec; a server that names none, or the
         # generic op tool that leaves an empty list out, proves none. The turn's own
-        # qualification keeps only the words its report proves (`_qualify_spec`).
+        # qualification drops a removal word its report does not prove (`_qualify_spec`).
         proven = source.get("proven")
         self._proven = frozenset(
             one for one in (proven if isinstance(proven, list) else []) if isinstance(one, str)
@@ -1505,9 +1505,11 @@ class _Turn(_Paced):
                 return
             result = harness.failed(subject, "harness_error", stage="live", now=_utc_now)
         self._qualification = result.wire()
-        # The report is of the spec the turn binds and newer than the claim's: a word it
-        # does not prove proves no removal in this turn either.
-        self._proven &= {r.word for r in result.results if r.outcome == "proven"}
+        # The report is of the spec the turn binds and newer than the claim's: a removal
+        # word it does not prove proves no removal in this turn either.
+        self._proven -= {
+            word for word in (REMOVAL_EVIDENCE, COMPLETE_ENUMERATION) if not result.proves(word)
+        }
         if self._links:
             self._link_check = result.link_pattern_check()
         # The access probe goes with a report that passes `document_permissions`: only
