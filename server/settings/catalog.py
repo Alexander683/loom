@@ -3947,6 +3947,36 @@ class KnowledgeSettings(BaseModel):
     # (docs/architecture/content-shards.md#a-change-of-model): each holds both models'
     # vectors and codes on its shards until its switch ends.
     content_model_switches: int = Field(default=4, ge=1)
+    # Seconds a content writer's lease lives past its last renewal
+    # (docs/architecture/content-writers.md#leases): a holder renews every sixth of it,
+    # counts itself lost past half of it, and a take after a holder's loss waits it plus the
+    # send bound before its first insert.
+    content_writer_lease_ttl_seconds: int = Field(default=30, ge=6, le=300)
+    # Seconds from a content writer's first queued change to the batch that writes it; a
+    # synchronous write is a batch of its own at once
+    # (docs/architecture/content-writers.md#where-writers-run).
+    content_writer_batch_seconds: Annotated[float, LIVE] = Field(default=10.0, gt=0, le=600)
+    # Seconds a content writer keeps a lease it ran no batch under, then releases it, so
+    # only namespaces written within it hold a lease
+    # (docs/architecture/content-writers.md#leases).
+    content_writer_idle_release_seconds: int = Field(default=3600, ge=60)
+    # Seconds a synchronous write waits for its bucket's writer to start after a take before
+    # it answers writer_starting with retry_after_s, writing nothing
+    # (docs/architecture/content-writers.md#leases).
+    content_writer_start_wait_seconds: float = Field(default=5.0, ge=0, le=60)
+    # The first port of the writer listener on the pods' private network, where content
+    # writers take forwarded writes and handover requests: each process binds the first free
+    # port from it, among content_writer_ports, and names it in its leases. 0: no listener,
+    # and this process holds no writer lease
+    # (docs/architecture/content-writers.md#forwarding).
+    content_writer_port: int = Field(default=0, ge=0, le=65535)
+    # How many ports from content_writer_port the processes of one pod may bind: at least
+    # its web processes.
+    content_writer_ports: int = Field(default=64, ge=1, le=1024)
+    # The writer listener's secret, held only by the server pods, which send it with every
+    # forwarded write and handover request; a request without it is refused. Required with
+    # content_writer_port.
+    content_writer_secret: str = ""
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,
@@ -4415,12 +4445,13 @@ class KnowledgeSettings(BaseModel):
     # documents one commit of a worker's turn may report as removed, 500 at most.
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # The share of the copies of a source assigned to a worker subject that one full turn may
-    # retire because its listing no longer names them. A turn that finds more absent retires none
-    # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the
-    # share of a recording source's copies its open store deletions may be while it follows the
-    # store: past it, each governance pass removes none until one finds them within it, and
-    # turning following off cancels them. A source of fewer than 20 copies is not held; 1 never
-    # holds.
+    # retire because its listing no longer names them, judged per declared partition: each
+    # partition of 20 copies or more on its own, the other copies pooled. A partition that
+    # finds more absent retires none of them until `knowledge.source.sync_now` with
+    # `accept_absent` accepts the loss. Also the share of a recording source's copies its open
+    # store deletions may be while it follows the store: past it, each governance pass removes
+    # none until one finds them within it, and turning following off cancels them. A source or
+    # partition of fewer than 20 copies is not held; 1 never holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
     # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
