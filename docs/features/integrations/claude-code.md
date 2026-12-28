@@ -317,6 +317,10 @@ record of the reads and searches it checked (paths, line ranges and search patte
 prompt or file content) stays until the server has stored it, at most seven days
 (`LOOM_SHUNT_REPORT=off` keeps none).
 
+The [code hook diagnostics](../../guides/code-hook-in-other-clients.md#check-it)
+use a bounded log of checkout identifiers and decision reasons in `~/.loom/state/`
+unless `LOOM_SHUNT_REPORT=off`.
+
 Under `~/.loom/state/` the plugin keeps one small file for each notice shown once and each
 attention line shown weekly, per server, org and namespace: when it was shown, with a
 count or a version. It holds no prompt or memory content
@@ -1654,7 +1658,7 @@ A `+` written as is also works, since the server reads a space in the toolset as
 The entry lists the coding tools and `loom_search`, `loom_fetch`, `loom_query` and
 `loom_op` once each. Do not add a second MCP entry for the read tools: it lists a second
 `loom_search` and `loom_op` and reads nothing this one cannot. The default endpoint stays
-`?toolset=coding`, and the plugin's evals and listing ceiling are measured on it.
+`?toolset=coding&schema_profile=plugin`. The plugin's evals and listing ceiling use that endpoint.
 
 - **Every mode keeps the read tools.** `mode` leaves the `context` tools listed: code
   mode lists the code tools and the four tools of `context`, memory mode every tool but
@@ -2003,16 +2007,18 @@ reads](../../architecture/labels.md#per-item-reads-and-attribution)). At session
 but not after a compaction, the primer's pack also counts the person's kept memories that
 they still read, whoever wrote them, a bot acting for them included (`kept_count` on
 `context.pack`, answered as `kept`). When there are any, one line follows the other
-notices, with the dashboard's Memories page, in the namespace that holds them when one
-does:
+notices, with the dashboard's Memories page on its **Kept for you** status, in the
+namespace that holds them:
 
 ```text
-12 memories are kept in your own scope because they drew on items only some readers may open: https://loom.example.com/memories?namespace=dev
+12 memories are kept in your own scope because they drew on items only some readers may open: https://loom.example.com/memories?namespace=dev&status=kept
 ```
 
-The Memories page has no filter for kept rows, so the link narrows it to that namespace
-alone. A count past 10,000 is shown as `10,000+`. A memory whose person deleted it, that
-drew on an item whose access list no longer admits them, or that a [lapsed
+That status lists the rows the line counts in its namespace (`memory.list kept_only`).
+When they sit in several namespaces, the line says how many, and the link opens the one
+that holds the most: `… may open, in 3 namespaces; the one that holds the most: <link>`.
+A count past 10,000 is shown as `10,000+`. A memory whose person deleted it,
+that drew on an item whose access list no longer admits them, or that a [lapsed
 removal](../../architecture/labels.md#lapsed-removals) hides from them, is not counted. A
 count that cannot be read whole prints no line rather than a short one: when a grant, the
 label state or an item's access list it needs could not be read, or the count takes more

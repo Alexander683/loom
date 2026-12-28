@@ -4380,7 +4380,8 @@ worker subject to qualify the source's spec at its next claim
 reads `knowledge.source.inspect` every 10 seconds, and once more when `--wait` seconds
 have passed (600 by default, at most 3600), and once the report lands it prints each
 declared capability word as `proven <day>`, `failed: <rule>`, `not proven: <reason>` or
-`declared, not proven yet`, then the link pattern's fixture check:
+`declared, not proven yet`, then the link pattern's fixture check. A proven
+`person_listing` adds `· enumeration complete` or `· enumeration incomplete`:
 
 ```bash
 loom knowledge source sync-now --namespace docs --name decks --qualify
@@ -4443,8 +4444,9 @@ wiki: contract: proven listing (2026-12-01), list_changes (2026-12-01); failed r
 wiki: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h); failures: 3 failed (item) · 12 failed (dependency) · 5 queued
 ```
 
-The contract line adds the link pattern's check, `requalify` when a run lost a word an
-earlier run proved, and whether a pending revision is approvable. The success age runs
+The contract line adds `enumeration complete` or `enumeration incomplete` beside the day
+of a proven `person_listing`, the link pattern's check, `requalify` when a run lost a word
+an earlier run proved, and whether a pending revision is approvable. The success age runs
 from the source's registration when no turn has succeeded yet. The health line adds
 `paused until <time>` while the upstream budget holds the source back, and the failures
 when the entry counts them.
@@ -4651,9 +4653,11 @@ is `other_document`, whose hits name no speaker. The map keys each block's creat
 their page store user id (`uid:notion:<id>`), and every later write of the page leaves
 out the blocks of a person a keep-out entry on that key names, keeping everyone else's
 whole. The [person erasure](../architecture/speaker-erasure.md)'s preview and erasure take
-that id as an upstream id, `notion:<user id>`, and find the person's blocks by it; a
-`notion` source answers `no_author_ids` while the request gives none, since no email
-finds them and no name does either: a block's turn names no speaker. A page's windows are
+that id as an upstream id, `notion:<user id>`, and find the person's blocks by it, as
+the preview does by the id the workspace's user list holds under the person's email; a
+`notion` source answers `no_author_ids` while neither gives one (`directory_unreadable`
+when the list could not be read), since no email finds the blocks by itself and no name
+does either: a block's turn names no speaker. A page's windows are
 cut at its turns' edges, as a meeting's are.
 
 A child page is a document of its own. The child pages a read page holds are kept in the

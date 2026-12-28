@@ -1232,8 +1232,10 @@ values of `search_top_k_max`, `knowledge_fetch_max_items`,
 `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
 numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
-`loom_op` there routes a count of documents matching text to `insights.query` with
-`doc_sets` and a count of items by facet value to `knowledge.query`, says issues and
+With `LOOM_CH_ANALYSIS_ENABLED=true` on a full server, `loom_op` also routes a count
+of documents matching text to `insights.query` with `doc_sets`. By default MCP omits
+that operation from listings, help and routing. In either case, `loom_op` routes
+a count of items by facet value to `knowledge.query`, says issues and
 releases are read with `loom_search` and `loom_fetch`, names the help call and gives a
 `knowledge.catalog` call as its example, all within the 280 characters the `compact` and
 `plugin` profiles keep, then the empty-result sentence. It names no write op.
@@ -1319,7 +1321,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 118,278 | 118.3 | 29,569 |
+| `core`, `full` | 9 | 118,333 | 118.3 | 29,583 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1331,12 +1333,12 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `atomic`, `standard` | 11 | 25,853 | 25.9 | 6,463 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,461 | 74.5 | 18,615 |
-| `assistant`, `standard` | 39 | 73,641 | 73.6 | 18,410 |
-| `all`, `standard` | 89 | 150,619 | 150.6 | 37,654 |
-| `context`, `standard` | 4 | 12,867 | 12.9 | 3,216 |
-| `core+context`, `standard` | 11 | 30,530 | 30.5 | 7,632 |
-| `coding+context`, `standard` | 26 | 51,647 | 51.6 | 12,911 |
+| `readonly`, `standard` | 53 | 70,507 | 70.5 | 17,626 |
+| `assistant`, `standard` | 38 | 69,898 | 69.9 | 17,474 |
+| `all`, `standard` | 88 | 146,665 | 146.7 | 36,666 |
+| `context`, `standard` | 4 | 12,741 | 12.7 | 3,185 |
+| `core+context`, `standard` | 11 | 30,404 | 30.4 | 7,601 |
+| `coding+context`, `standard` | 26 | 51,521 | 51.5 | 12,880 |
 
 Other combinations of the selectors:
 
@@ -1345,18 +1347,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 20,582 | 20.6 | 5,145 |
 | `tasks`, `compact` | 16 | 15,095 | 15.1 | 3,773 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 54 | 57,631 | 57.6 | 14,407 |
-| `assistant`, `compact` | 39 | 58,895 | 58.9 | 14,723 |
-| `all`, `compact` | 89 | 112,069 | 112.1 | 28,017 |
-| `context`, `compact` | 4 | 10,970 | 11.0 | 2,742 |
-| `core+context`, `compact` | 11 | 22,060 | 22.1 | 5,515 |
-| `coding+context`, `compact` | 26 | 39,571 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 733,889 | 733.9 | 183,472 |
+| `readonly`, `compact` | 53 | 55,120 | 55.1 | 13,780 |
+| `assistant`, `compact` | 38 | 56,386 | 56.4 | 14,096 |
+| `all`, `compact` | 88 | 109,558 | 109.6 | 27,389 |
+| `context`, `compact` | 4 | 10,963 | 11.0 | 2,740 |
+| `core+context`, `compact` | 11 | 22,053 | 22.1 | 5,513 |
+| `coding+context`, `compact` | 26 | 39,564 | 39.6 | 9,891 |
+| `all`, `full` | 88 | 720,483 | 720.5 | 180,120 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 173,474 | 173.5 | 43,368 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,316 | 97.3 | 24,329 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,377 | 44.4 | 11,094 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 174,509 | 174.5 | 43,627 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 105 | 169,520 | 169.5 | 42,380 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 93,362 | 93.4 | 23,340 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,251 | 44.3 | 11,062 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 107 | 170,555 | 170.6 | 42,638 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1603,7 +1605,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   agent holds no rows, and a read that names no `agent` is not narrowed to it:
   `memory.ask` reads across agents and `mentor.brief` briefs the namespace's top writer,
   as `memory.search`, `memory.list` and `memory.history` already read across agents.
-  `insights.query` answers open analytical questions in SQL over the tables
+  On a full server with `LOOM_CH_ANALYSIS_ENABLED=true`,
+  `insights.query` answers analytical questions in SQL over the tables
   `insights.catalog` lists, held to the token's org and namespace by ClickHouse
   ([assistant design](../architecture/assistant.md#the-analysis-op)). A
   read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for a
