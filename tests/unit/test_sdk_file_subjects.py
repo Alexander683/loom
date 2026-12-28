@@ -114,10 +114,15 @@ def test_actions_in_both_named_classes(deferred: bool, query: str) -> None:
         read.assert_called_once_with(_COMMIT, catalog.source_paths)
 
 
-def test_a_business_order_in_one_class_and_a_formatter_in_another_do_not_imply_sorting() -> None:
-    first = _FIRST.replace("transfer", "order")
+@pytest.mark.parametrize(
+    "object_name", ["order payload", "ordered items", "round trip ticket", "resort tickets"]
+)
+def test_a_business_order_in_one_class_and_a_formatter_in_another_do_not_imply_sorting(
+    object_name: str,
+) -> None:
+    first = _FIRST.replace("transfer.payload", "transfer." + object_name.replace(" ", "_"))
     second = _SECOND.replace("balance", "formatter")
-    query = "Where does Courier dispatch the order payload and where does Ledger store the invoice formatter?"
+    query = f"Where does Courier dispatch the {object_name} and where does Ledger store the invoice formatter?"
     files = _files(first, second)
     catalog = _catalog(_listing(first, second))
     reader = Mock(return_value=files)

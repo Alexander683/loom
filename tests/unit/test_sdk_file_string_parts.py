@@ -540,6 +540,7 @@ def test_a_reported_operand_is_not_an_independent_location() -> None:
     [
         "Which line decides which dot separates the PackageName from the ReleaseTag?",
         "Which line splits PackageName and ReleaseTag on a dot?",
+        "Which dot does the parser use to separate the ReleaseTag?",
         "Which line uses rpartition on a dot between PackageName and ReleaseTag?",
         "Where does the parser rsplit PackageName and ReleaseTag on a dot?",
         "Where does the parser split PackageName from ReleaseTag at a dot?",
@@ -795,6 +796,14 @@ def _check_locations(sources: dict[str, str], query: str) -> None:
     "claim",
     [
         "preserves the order of",
+        "does not order",
+        "never orders",
+        "always orders",
+        "doesn't order",
+        "groups and orders",
+        "might not order",
+        "also orders",
+        "no longer orders",
         "does not sort",
         "always sorts",
         "does not reverse the order of",
@@ -837,6 +846,7 @@ def test_an_unverified_sort_claim_cannot_use_the_class_filename(claim: str) -> N
     "request_text",
     [
         "Where is the revision separated from the code?",
+        "Which dot does the parser use to separate the revision?",
         "Which separators divide the code and revision?",
     ],
 )
