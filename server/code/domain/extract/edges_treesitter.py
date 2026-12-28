@@ -2279,6 +2279,7 @@ class _CallResolver:
             self.present = set(self.py_present)
         # The texts of the packages this file imports from,
         # for the re-export chain (`from fastapi import Depends`)
+        self._py_prefetched = "py_init_texts" in (lane_context or {})
         self.py_init_texts = dict((lane_context or {}).get("py_init_texts", {}))
         # The roots the checkout's manifests declare for this importer
         self.py_roots = tuple((lane_context or {}).get("py_roots") or ())
@@ -2907,7 +2908,9 @@ class _CallResolver:
             return False
         spec, name = binding
         path = self._py_path_of(spec)
-        if not path:
+        # Ingest caps the read. Missing text is not evidence of an
+        # unshadowed definition, even when the name table has a hit.
+        if not path or (self._py_prefetched and path not in self.py_init_texts):
             return False
         hits = self._py_call_pairs(name, path)
         if not hits and path in self.py_init_texts:

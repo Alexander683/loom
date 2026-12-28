@@ -197,7 +197,7 @@ def test_a_comprehension_target_cannot_bind_to_an_outer_import(expr: str) -> Non
 
 
 def _package_calls(
-    files: dict[str, bytes], *, restricted: bool = True
+    files: dict[str, bytes], *, restricted: bool = True, prefetched: int | None = None
 ) -> list[tuple[int, str, float]]:
     pf = parse_file("app/main.py", files["app/main.py"])
     assert pf
@@ -217,7 +217,9 @@ def _package_calls(
         None,
         {
             "py_present": set(files),
-            "py_init_texts": {path: files[path].decode() for path in pf.includes if path in files},
+            "py_init_texts": {
+                path: files[path].decode() for path in pf.includes[:prefetched] if path in files
+            },
         },
     )
     return [(e.line, e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "calls"]
@@ -454,3 +456,14 @@ def test_an_unread_export_destination_can_change_its_binding() -> None:
         "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
     }
     assert _package_calls(files) == []
+
+
+@pytest.mark.parametrize("count", [0, 32])
+def test_an_incomplete_source_read_cannot_verify_a_replaced_declaration(count: int) -> None:
+    files = {f"dep{i}.py": b"def run(): pass\n" for i in range(count)}
+    imports = "".join(f"import dep{i}\n" for i in range(count))
+    files["pkg/impl.py"] = b"def helper(): pass\nfrom utility import helper\n"
+    files["app/main.py"] = (
+        imports + "from pkg.impl import helper as fast\ndef run(): return fast()\n"
+    ).encode()
+    assert _package_calls(files, prefetched=count) == []
