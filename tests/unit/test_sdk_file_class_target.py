@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from loom.code import CodeClient
+from loom.file_catalog import FileCatalog
 from loom.file_selection import shortlist, tool_files
 
+from tests.unit.test_sdk_file_java_conditions import _catalog as _java_catalog
 from tests.unit.test_sdk_file_preview_owners import (
     _ASK,
     _FILES,
@@ -429,36 +430,34 @@ def test_a_class_request_that_needs_a_source_check_keeps_that_check() -> None:
     assert not _catalog(rows).shortlist(query, expected_commit=_PIN)
 
 
-def _java_rows() -> list[dict[str, Any]]:
-    rows, _ = _evidence(_DATA)
-    for row in rows:
-        row["path"] = row["path"].replace(".py", ".java")
-        cls, member = row["declarations"]
-        member["qualified_name"] = cls["qualified_name"] + "." + member["name"]
-    return rows
+_LOG, _ACCOUNT = "src/TicketLog.java", "src/AccountData.java"
+
+
+def _accounts(member: str, extra: str = "") -> FileCatalog:
+    return _java_catalog(
+        {
+            _LOG: """class TicketLog {
+    TicketLog() {}
+    boolean same(AccountData a, AccountData b) { return a.id == b.id; }
+}""",
+            _ACCOUNT: """class AccountData {
+    int id;
+    AccountData() {}
+    int loadBalance() { return id; }
+"""
+            + member
+            + "\n}\n"
+            + extra,
+        }
+    )
 
 
 @pytest.mark.parametrize("kind", ["constructor", "conflict"])
 def test_a_constructor_can_share_the_only_class_name(kind: str) -> None:
-    rows = _java_rows()
-    for row in rows:
-        cls, method = row["declarations"]
-        cls["end_line"] = row["loc"] = 6
-        row["declarations"].append(
-            {
-                **method,
-                "start_line": 4,
-                "end_line": 5,
-                "qualified_name": cls["qualified_name"] + "." + method["name"],
-            }
-        )
-        method["name"] = cls["name"]
-        method["qualified_name"] = cls["qualified_name"] + "." + cls["name"]
-    if kind == "conflict":
-        rows[1]["declarations"][1]["qualified_name"] = "src.west::Other.AccountData"
-    choice = _catalog(rows).shortlist(_CONTRAST + _ACTION, expected_commit=_PIN)
-    expected = ("src/west.java",) if kind == "constructor" else ("src/east.java", "src/west.java")
-    assert choice == expected
+    extra = "class Other { void AccountData() {} }" if kind == "conflict" else ""
+    catalog = _accounts("", extra)
+    choice = catalog.shortlist(_CONTRAST + _ACTION, expected_commit=catalog.commit)
+    assert choice == ((_ACCOUNT,) if kind == "constructor" else (_LOG, _ACCOUNT))
 
 
 @pytest.mark.parametrize(
@@ -541,45 +540,39 @@ def test_a_comparison_needs_the_class_equality_method(method: str) -> None:
     read.assert_not_called()
 
 
-@pytest.mark.parametrize("method", ["equals", "loadBalance"])
-def test_an_equality_method_can_use_java_member_names(method: str) -> None:
-    rows = _java_rows()
-    cls, member = rows[1]["declarations"]
-    member.update(name=method, qualified_name=cls["qualified_name"] + "." + method)
-    query = (
-        "Two entries in a collection of TicketLog events differ only in price. "
-        "Which file contains the AccountData comparison that can treat them as equal?"
-    )
-    paths = _catalog(rows).shortlist(query, expected_commit=_PIN)
-    assert paths == (
-        ("src/west.java",) if method == "equals" else ("src/east.java", "src/west.java")
-    )
+_COMPARISON = (
+    "Two entries in a collection of TicketLog events differ only in price. "
+    "Which file contains the AccountData comparison that can treat them as equal?"
+)
+_EQUALS = "public boolean equals(Object o) { return o instanceof AccountData a && id == a.id; }"
 
 
-@pytest.mark.parametrize("kind", ["function", "method", "class"])
-def test_an_enclosing_declaration_rules_out_a_direct_equality_method(kind: str) -> None:
-    rows = _java_rows()
+@pytest.mark.parametrize("member", [_EQUALS, "", _EQUALS.replace("equals", "consistent")])
+def test_an_equality_method_can_use_java_member_names(member: str) -> None:
+    catalog = _accounts(member)
+    paths = catalog.shortlist(_COMPARISON, expected_commit=catalog.commit)
+    assert paths == ((_ACCOUNT,) if member == _EQUALS else (_LOG, _ACCOUNT))
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "Object token() {\nreturn new Object() {\n" + _EQUALS + "\n};\n}",
+        "class Token {\n" + _EQUALS + "\n}",
+        "Object token() {\nclass Token {\n" + _EQUALS + "\n}\nreturn new Token();\n}",
+    ],
+)
+def test_an_enclosing_declaration_rules_out_a_direct_equality_method(member: str) -> None:
+    catalog = _accounts(member)
+    assert catalog.shortlist(_COMPARISON, expected_commit=catalog.commit) == (_LOG, _ACCOUNT)
+
+
+@pytest.mark.parametrize("path", ["src/west.py", "src/west.java"])
+def test_a_class_qualified_under_another_module_cannot_narrow_the_pair(path: str) -> None:
+    rows, _ = _evidence(_DATA)
+    rows[1]["path"] = path
     owner, member = rows[1]["declarations"]
-    rows[1]["loc"] = owner["end_line"] = 9
-    member.update(
-        name="equals", qualified_name=owner["qualified_name"] + ".equals", start_line=5, end_line=5
-    )
-    # A method returning an anonymous object can contain another equals.
-    rows[1]["declarations"].append(
-        {
-            **member,
-            "name": "token",
-            "kind": kind,
-            "qualified_name": owner["qualified_name"] + ".token",
-            "start_line": 3,
-            "end_line": 7,
-        }
-    )
-    query = (
-        "Two entries in a collection of TicketLog events differ only in price. "
-        "Which file contains the AccountData comparison that can treat them as equal?"
-    )
-    assert _catalog(rows).shortlist(query, expected_commit=_PIN) == (
-        "src/east.java",
-        "src/west.java",
-    )
+    owner["qualified_name"] = "src.east::AccountData"
+    separator = "." if path.endswith(".java") else "::"
+    member["qualified_name"] = owner["qualified_name"] + separator + member["name"]
+    assert _catalog(rows).shortlist(_CONTRAST + _ACTION, expected_commit=_PIN) == (_ONE, path)

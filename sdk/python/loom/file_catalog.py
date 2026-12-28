@@ -405,9 +405,12 @@ class FileCatalog:
         # A Java constructor shares the class name and has its own row.
         rows = self._matches(name)
         owners = [r for r in rows if r.kind == "class"]
-        if len(owners) != 1 or not owners[0].qualified.endswith("::" + name):
+        if len(owners) != 1:
             return None
         owner = owners[0]
+        module = owner.path.rpartition(".")[0].replace("/", ".")
+        if owner.qualified != module + "::" + name:
+            return None
         if not all(
             r is owner
             or (
