@@ -444,35 +444,35 @@ def _stops(step: ast.stmt) -> bool:
 
 
 def _invalidated(
-    node: ast.AST, parameters: frozenset[str], initializers: dict[ast.Attribute, ast.Name]
+    node: ast.AST,
+    parameters: frozenset[str],
+    initializers: dict[ast.Attribute, ast.Name],
+    receivers: set[ast.AST],
 ) -> tuple[str, str] | None:
     """Only trust a direct lookup on an input with no competing source."""
+    # Parents precede children in ast.walk. Account for the receiver of
+    # each supported access. An unaccounted use, even in an expression
+    # like 'headers or {}', can let an alias change the mapping.
+    if isinstance(node, ast.Attribute) and _name(node.value) == "self":
+        receivers.add(node.value)
     match node:
-        case ast.Assign(_, ast.Name("self")) | ast.AnnAssign(_, _, ast.Name("self")):
+        case ast.Expr(ast.Call(_, args, _)):
+            # Passing the instance as an argument to a standalone call
+            # does not bind a second name to it in the constructor.
+            receivers.update(arg for arg in args if _name(arg) == "self")
+        case ast.Name("self") if node not in receivers:
             return "", ""
-        case ast.Tuple(values, ast.Load()) | ast.List(values, ast.Load()):
-            if any(
-                _name(value) == "self"
-                or (isinstance(value, ast.Attribute) and _name(value.value) == "self")
-                for value in values
-            ):
-                return "", ""
-        case ast.Assign(_, ast.Attribute(ast.Name("self"), attr)) | ast.AnnAssign(
-            _, _, ast.Attribute(ast.Name("self"), attr)
-        ):
-            # A local alias can change the mapping before the read. Do not
-            # assume its contents survive an untracked reference.
-            return attr, ""
+        case ast.Call(ast.Attribute(ast.Attribute(ast.Name("self"), _) as obj, "get"), _, _):
+            receivers.add(obj)
         case ast.Call(
-            ast.Attribute(ast.Attribute(ast.Name("self"), attr), "clear" | "popitem" | "update"),
-            _,
-            _,
+            ast.Attribute(ast.Attribute(ast.Name("self"), attr) as obj, "pop"), [key, *_], _
+        ) | ast.Subscript(
+            ast.Attribute(ast.Name("self"), attr) as obj, key, ast.Del() | ast.Store()
         ):
-            return attr, ""
-        case ast.Call(
-            ast.Attribute(ast.Attribute(ast.Name("self"), attr), "pop"), [key, *_], _
-        ) | ast.Subscript(ast.Attribute(ast.Name("self"), attr), key, ast.Del() | ast.Store()):
+            receivers.add(obj)
             return attr, _literal(key).lower()
+        case ast.Attribute(ast.Name("self"), attr, ast.Load()) if node not in receivers:
+            return attr, ""
         case ast.Assign([ast.Attribute(ast.Name("self"), _) as target], value) | ast.AnnAssign(
             ast.Attribute(ast.Name("self"), _) as target, _, value
         ):
@@ -541,13 +541,16 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
     attribute_writes: dict[str, int] = {}
     cleared: dict[tuple[str, str], int] = {}
     initializers: dict[ast.Attribute, ast.Name] = {}
+    receivers: set[ast.AST] = set()
     first: dict[str, ast.Name] = {}
     for node in ast.walk(fn):
         if fn.name == "__init__" and isinstance(node, ast.Name) and node.id in parameters:
             prev = first.get(node.id)
             if not prev or (node.lineno, node.col_offset) < (prev.lineno, prev.col_offset):
                 first[node.id] = node
-        if fn.name == "__init__" and (invalid := _invalidated(node, parameters, initializers)):
+        if fn.name == "__init__" and (
+            invalid := _invalidated(node, parameters, initializers, receivers)
+        ):
             line = getattr(node, "lineno", 0)
             cleared[invalid] = min(cleared.get(invalid, line), line)
         if (

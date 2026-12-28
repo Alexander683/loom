@@ -523,6 +523,12 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
         "payload.clear(); self.headers = dict(payload)",
         "self.headers = dict(payload); owner = self; owner.headers.clear()",
         "self.headers = dict(payload); alias, = (self.headers,); alias.clear()",
+        "self.headers = dict(payload); headers = self.headers or {}; headers.pop('billing', None)",
+        "(self.headers or {}).pop('billing', None)",
+        "headers = self.headers if self.headers else {}; headers.clear()",
+        "self.headers = dict(payload); more = {'mapping': self.headers}; more['mapping'].clear()",
+        "owner = self or alternate; owner.headers.clear()",
+        "discard(self.headers)",
         'self.headers |= {"billing": None}',
     ]:
         changed = billing.replace(
@@ -532,6 +538,8 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
     for before in [
         'self.headers.pop("other", None)',
         "self.other.clear()",
+        "self.tags = [self.id]",
+        "other = self.other or {}; other.clear()",
         "self.headers = Headers(payload)",
         "headers = self.other; headers.clear()",
         'self.headers["other"] = None',
