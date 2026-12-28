@@ -15519,6 +15519,23 @@ export interface KnowledgeSourceOverlap {
   items?: number;
 }
 
+export interface KnowledgeSourceObserved {
+  /** People presenting their own account to the source. */
+  presenters: number;
+  /** Presenters whose last complete listing is older than the bound (knowledge_source_acl_stale_seconds), or who have none: they read nothing from it until their nex */
+  stale: number;
+  /** People who presented while the source's rate cannot list them at its cadence; each is admitted, in the order they presented, once it can. */
+  waiting: number;
+  /** Presenters whose first listing has not completed. */
+  in_progress: number;
+  /** Seconds between two listings of each presenter: the source's listing_cadence_s, within a sync pass's interval and half the bound. */
+  cadence_s: number;
+  /** The smallest cadence at which the source's rate lists every presenter and every waiting person; a cadence below it is refused (cadence_unmeetable). */
+  smallest_cadence_s: number;
+  /** Listing requests a day the presenters' own accounts send at the cadence, an estimate from the largest listing. */
+  listing_requests_per_day: number;
+}
+
 export interface KnowledgeSourceMiningView {
   mine_decisions?: boolean;
   origin?: string;
@@ -15558,23 +15575,6 @@ export interface KnowledgeSourceMiningNotice {
   count?: number;
   channels?: string[];
   notice_sha256?: string;
-}
-
-export interface KnowledgeSourceObserved {
-  /** People presenting their own account to the source. */
-  presenters: number;
-  /** Presenters whose last complete listing is older than the bound (knowledge_source_acl_stale_seconds), or who have none: they read nothing from it until their nex */
-  stale: number;
-  /** People who presented while the source's rate cannot list them at its cadence; each is admitted, in the order they presented, once it can. */
-  waiting: number;
-  /** Presenters whose first listing has not completed. */
-  in_progress: number;
-  /** Seconds between two listings of each presenter: the source's listing_cadence_s, within a sync pass's interval and half the bound. */
-  cadence_s: number;
-  /** The smallest cadence at which the source's rate lists every presenter and every waiting person; a cadence below it is refused (cadence_unmeetable). */
-  smallest_cadence_s: number;
-  /** Listing requests a day the presenters' own accounts send at the cadence, an estimate from the largest listing. */
-  listing_requests_per_day: number;
 }
 
 export interface KnowledgeSourceGroupEvidenceShown {

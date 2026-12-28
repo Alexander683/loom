@@ -84,7 +84,7 @@ def joined(state: str) -> bool:
 # (`instances.fleet_at_cached`), so no row of either names a person while a process whose
 # erasure knows neither table could run one. No observed source exists before
 # `OBSERVED_MIGRATION`'s fleet mark.
-LISTING_MIGRATION: Final = 500
+LISTING_MIGRATION: Final = 511
 # The most seconds a presenter's last complete listing admits them after it started,
 # whatever knowledge_source_acl_stale_seconds says: half the listing rows' TTL, a literal
 # in LISTING_MIGRATION, so no listing a presenter is judged by expires.

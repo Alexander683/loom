@@ -81071,6 +81071,18 @@ pub struct KnowledgeSourceOverlap {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceObserved {
+    pub presenters: Integer,
+    pub stale: Integer,
+    pub waiting: Integer,
+    pub in_progress: Integer,
+    pub cadence_s: Integer,
+    pub smallest_cadence_s: Integer,
+    pub listing_requests_per_day: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceMiningValue {
     pub id: String,
     #[serde(default = "default_knowledge_source_mining_value_name")]
@@ -81135,18 +81147,6 @@ pub struct KnowledgeSourceMiningView {
     pub pending_notice: Option<KnowledgeSourceMiningNotice>,
     #[serde(default = "default_knowledge_source_mining_view_not_mined")]
     pub not_mined: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct KnowledgeSourceObserved {
-    pub presenters: Integer,
-    pub stale: Integer,
-    pub waiting: Integer,
-    pub in_progress: Integer,
-    pub cadence_s: Integer,
-    pub smallest_cadence_s: Integer,
-    pub listing_requests_per_day: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

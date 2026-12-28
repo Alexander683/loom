@@ -30980,6 +30980,18 @@ class KnowledgeSourceOverlap(TypedDict, total=False):
     items: NotRequired[int]
 
 
+class KnowledgeSourceObserved(TypedDict, total=False):
+    "An observed source's presenters and listing, as an administrator of its namespace"
+
+    presenters: Required[int]
+    stale: Required[int]
+    waiting: Required[int]
+    in_progress: Required[int]
+    cadence_s: Required[int]
+    smallest_cadence_s: Required[int]
+    listing_requests_per_day: Required[int]
+
+
 class KnowledgeSourceMiningView(TypedDict, total=False):
     "A source's decision mining: its switch and why it holds, what it mines, its budget"
 
@@ -31027,18 +31039,6 @@ class KnowledgeSourceMiningNotice(TypedDict, total=False):
     count: NotRequired[int]
     channels: NotRequired[list[str]]
     notice_sha256: NotRequired[str]
-
-
-class KnowledgeSourceObserved(TypedDict, total=False):
-    "An observed source's presenters and listing, as an administrator of its namespace"
-
-    presenters: Required[int]
-    stale: Required[int]
-    waiting: Required[int]
-    in_progress: Required[int]
-    cadence_s: Required[int]
-    smallest_cadence_s: Required[int]
-    listing_requests_per_day: Required[int]
 
 
 class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):

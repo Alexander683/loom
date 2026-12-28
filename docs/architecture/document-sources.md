@@ -4962,8 +4962,8 @@ that does not run the migration that adds the presenter table
 `mirrored_sources_off`); and [mirror readiness](#mirror-readiness) not green (409
 `mirror_readiness_red` naming each red prerequisite). Only its presenters' own accounts
 list it, never its credential, so `check`, `rotate`, `sync_now` and an update of its
-items, file kinds, kind options or config answer 422 `SOURCE_NOT_SERVED`, naming the
-removal with its documents and the new add that change what it reads.
+items, file kinds, config or other kind options answer 422 `SOURCE_NOT_SERVED`, naming
+the removal with its documents and the new add that change what it reads.
 
 #### The listing pass
 
@@ -5101,9 +5101,8 @@ add or update with a cadence above half the bound is refused 422 `BAD_CONFIG`
 below the smallest cadence the source's rate meets for every presenter and waiting
 person is refused 422 `cadence_unmeetable`, naming that smallest cadence
 (`observed_listing.cadence_check`). An update of an observed source takes these two
-options sent alone, which only the listing pass reads; any other change of it answers
-422 `SOURCE_NOT_SERVED` until the build that serves its reads
-(`sources._observed_options_alone`). The estimate takes each listing to send as many
+options sent alone, which only the listing pass reads; one that sends any other change
+with them answers 422 `SOURCE_NOT_SERVED` (`sources._observed_options_alone`). The estimate takes each listing to send as many
 requests as the most any presenting or waiting person's last complete listing sent, and
 at least what listing the stored items takes at the kind's page size, all a source no
 presenter has listed yet has to go on. Each presenter's listing may use half their

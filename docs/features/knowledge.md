@@ -4111,7 +4111,7 @@ prerequisite in `red` and the setting in `setting`, while
 [mirror readiness](../architecture/document-sources.md#mirror-readiness) is not green.
 As for a mirrored source, the choice holds for the source's life. Only its presenters'
 own accounts list it, never its credential, so `check`, `rotate`, `sync_now` and an
-`update` of its items, file kinds, kind options or config answer 422
+`update` of its items, file kinds, config or other kind options answer 422
 `SOURCE_NOT_SERVED`, whose message names the removal with its documents and the new add
 that change what it reads.
 
@@ -4125,8 +4125,8 @@ cadence used is at least the sync interval
 half is refused 422 `BAD_CONFIG`, `reason: kind_options`, and one below the smallest
 cadence the source's rate can list every presenter at is refused 422
 `cadence_unmeetable`, with that cadence in `smallest_s`. An update of an observed source
-takes `listing_cadence_s` and `single_presenter_offer` sent alone; any other change of it
-answers 422 `SOURCE_NOT_SERVED` until the build that serves its reads. The rate is
+takes `listing_cadence_s` and `single_presenter_offer` sent alone; one that sends any
+other change with them answers 422 `SOURCE_NOT_SERVED`. The rate is
 checked against the requests each presenter's last complete listing sent, lookups
 included, in the part of
 each sync interval a pass's mirrored sources start in, where the source's listings run.

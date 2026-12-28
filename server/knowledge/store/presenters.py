@@ -28,6 +28,7 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import Any, Final
 
+from server.core import governance_journal
 from server.core.ch import decision_reads, own_write_reads, query_tag
 from server.core.ch_stream import stream_rows
 from server.core.ch_writes import committed_insert_settings
@@ -446,12 +447,14 @@ async def delete_superseded(
             },
         )
     passes = [str(r["pass_id"]) for r in found]
-    for batch in batched(passes, PASSES_PER_DELETE):
-        await client.execute(
-            f"DELETE FROM {LISTING_TABLE} WHERE org = {{org:String}} AND source_id = {{id:String}} "
-            "AND pass_id IN {passes:Array(String)} SETTINGS lightweight_deletes_sync = 0",
-            params={"org": org, "id": source_id, "passes": list(batch)},
-        )
+    with governance_journal.not_journalled("knowledge.observed_listing"):
+        for batch in batched(passes, PASSES_PER_DELETE):
+            await client.execute(
+                f"DELETE FROM {LISTING_TABLE} WHERE org = {{org:String}} "
+                "AND source_id = {id:String} AND pass_id IN {passes:Array(String)} "
+                "SETTINGS lightweight_deletes_sync = 0",
+                params={"org": org, "id": source_id, "passes": list(batch)},
+            )
     return len(passes)
 
 

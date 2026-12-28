@@ -382,8 +382,7 @@ def test_an_observed_update_below_what_its_presenters_and_rate_need_is_refused(
     waiting ones included: 37 listings of 100 requests, four at once at 3 a second, take
     1,850 s of the sixth of each cadence they start in, so 1,860 s is the smallest. Or
     when an observed source refuses the update of the options only it takes, which its
-    listing pass reads, or takes any other change before the build that serves its
-    reads."""
+    listing pass reads, or takes another change sent with them."""
 
     async def _tally(org: str, source_id: str, **_: Any) -> presenter_store.Tally:
         return presenter_store.Tally(

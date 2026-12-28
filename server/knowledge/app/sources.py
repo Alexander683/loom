@@ -360,12 +360,15 @@ _PER_ITEM_FIXED = (
     "documents and add a new source under another name"
 )
 # An observed source: only its presenters' own accounts list it (`domain.is_observed`),
-# never a turn under its credential. A removed observed source keeps its name too.
+# never a turn under its credential. A removed observed source keeps its name too. An
+# update of the options only its listing pass reads, sent alone, is taken
+# (`_observed_options_alone`).
 _OBSERVED_FIXED = (
     "source {name!r} is observed: only its presenters' own accounts list it, never its "
-    "credential, so check, rotate, sync_now and a change of its items, file kinds, kind "
-    "options or config do not serve it; to change what it reads, remove it with its "
-    "documents and add a new source under another name"
+    "credential, so check, rotate, sync_now and a change of its items, file kinds, config "
+    "or kind options other than listing_cadence_s and single_presenter_offer do not serve "
+    "it; to change what it reads, remove it with its documents and add a new source under "
+    "another name"
 )
 # A shared add's `access: observed` on a kind whose release does not prove each person's
 # listing names only what that person may open.
@@ -4830,10 +4833,9 @@ _OBSERVED_ONLY = frozenset({domain.OBSERVED_ACCESS})
 
 def _observed_options_alone(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> bool:
     """Whether `input` updates the observed `src` and sends nothing but kind options only
-    an observed source takes (its listing cadence, its single-presenter offer): this
-    build's listing pass reads them and no read path does, so it takes them, while every
-    other change of an observed source waits for the build that serves its reads
-    (`_require_served`)."""
+    an observed source takes (its listing cadence, its single-presenter offer), which its
+    listing pass reads; every other change of an observed source, these options sent with
+    one included, is refused (`_require_served`)."""
     sent = sent_options(input.kind_options)
     if not (sent and domain.is_observed(src)) or domain.changed_fields(input) - {"kind_options"}:
         return False

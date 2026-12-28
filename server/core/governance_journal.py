@@ -1175,6 +1175,17 @@ _PATHS: dict[str, PathRule] = {
             "reader is served"
         ),
     ),
+    # The listing pass of an observed source (`presenters.delete_superseded`).
+    "knowledge.observed_listing": PathRule(
+        "housekeeping",
+        frozenset({"loom.knowledge_presenter_listing"}),
+        "worker",
+        reason=(
+            "deletes an observed source's listings that no presenting or waiting person's "
+            "row names: those a later complete listing replaced, failed ones and a stopped "
+            "person's, upstream addresses and edit times that no read admits by"
+        ),
+    ),
     "knowledge.catalog_index_purge": PathRule(
         "housekeeping",
         frozenset({"loom.knowledge_catalog_index"}),
