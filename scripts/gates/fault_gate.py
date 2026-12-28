@@ -227,8 +227,10 @@ async def _self_check(runner: Runner) -> list[str]:
         "agent": AGENT,
         "memory_key": "planted-foreign",
         "value": f"{foreign.sentinel} planted",
+        "labels": [],
     }
-    a = await wl.client.call(runner.d.servers["A"].url, "memory.set", body, org=erased.org)
+    url = runner.d.servers["A"].url
+    a = await wl.client.call(url, "memory.set", body, org=erased.org, writes_in=namespace)
     if a.status != 200:
         return [f"the cross-org plant answered {a}"]
     await wl.read(schedule.Op("memory.get", erased.org, namespace, "-", "-", "planted-foreign"))
