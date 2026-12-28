@@ -298,6 +298,13 @@ class _Decl(NamedTuple):
     node: Node
 
 
+def _conditional_import(spec: Node) -> bool:
+    # Go unquotes paths and discards carriage returns in raw strings.
+    # Treat escaped paths as unresolved instead of decoding Go literals.
+    path = _child(spec, "path")
+    return not path or "\\" in path or path[1:-1].replace("\r", "") == "C"
+
+
 def _decls(
     catalog: FileCatalog,
     sources: Mapping[str, str],
@@ -335,7 +342,7 @@ def _decls(
         conditional = variants is not None and (
             path in variants
             or any(
-                _child(spec, "path") in ('"C"', "`C`")
+                _conditional_import(spec)
                 for child in items
                 if child.type == "import_declaration"
                 for spec in _nodes(child, "import_spec")

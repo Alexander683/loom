@@ -381,3 +381,9 @@ def test_type_switch_and_sibling_keys_preserve_the_requested_flow():
 def test_historical_architectures_are_still_filename_constraints(suffix: str) -> None:
     assert not _pick(pair=(f"xml_{suffix}.go", "reserve.go"))
     assert not _pick(pair=("xml_writer.go", f"reserve_linux_{suffix}.gen.go"))
+
+
+@pytest.mark.parametrize("escaped", [r"\x43", r"\103", r"\u0043", r"\U00000043"])
+def test_an_escaped_import_can_also_require_cgo(escaped: str) -> None:
+    helper = _HELPER.replace("package records", f'package records\nimport "{escaped}"\nvar _ C.int')
+    assert not _pick(helper=helper)
