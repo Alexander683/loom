@@ -409,13 +409,17 @@ does not, or the caller's own person entry, which the audience does not hold
 ([labels](../architecture/labels.md#reading-a-shadow)). They are counted where `audience`
 is and in the same way: a `memory.search` over the caller's namespaces ranks them with the
 fact leg of its main vector search, and the documents leg's vector leg in one scan beside
-its page; each counts those at or above its page's last row. A count reads only the labels
-whose every entry the caller holds, so it counts no row the caller could not read. The leg
-reads `partial` with `audience` when no count read them (a keyword-only search, a search
-of one memory namespace, a list), when the count fails, runs past its wait or is not sent
-for want of a free pool slot, and when their label carries mirrored items or the shadow
-holds more labels than one read loads or one statement binds. A narrowed summary states
-no `label` count, as it states no `audience` count.
+its page; each counts those at or above its page's last row. `memory.record.query` counts
+the records of those labels updated no earlier than the last row of its full page, or
+every one its page could hold when the page is shorter, and `memory.record.history` the
+versions of the record; a record of one user, which neither serves to an audience, leaves
+the leg `partial` with `audience`. A count reads only the labels whose every entry the
+caller holds, so it counts no row the caller could not read. The leg reads `partial` with
+`audience` when no count read them (a keyword-only search, a search of one memory
+namespace, a list other than the record reads), when the count fails, runs past its wait
+or is not sent for want of a free pool slot, and when their label carries mirrored items
+or the shadow holds more labels than one read loads or one statement binds. A narrowed
+summary states no `label` count, as it states no `audience` count.
 
 `labelled_namespace` counts namespaces, not items: the namespaces a read over several
 left out because their caller reads every namespace of their default label and the

@@ -9,7 +9,7 @@ the loader answering `label_scope.scope` and a leg driven alone reading the same
 (`_common.NARROWING`), so the analyzer resolves the label columns in every place a
 statement puts them. A read under a scope an open publication request widens renders the
 requested version's term (`label.requested`), and the counts of what an audience withheld
-for their label read those rows alone (`label.withheld_count`).
+for their label read those rows alone (`label.withheld_count`, `label.record_audience`).
 """
 
 from __future__ import annotations
@@ -179,6 +179,38 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
+
+
+async def _record_audience(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.record.query, with no predicate and with one, and memory.record.history for
+    an audience that narrows the read, under a scope whose shadow holds a set the audience
+    withheld: the records and versions written for no one user, and beside each read what
+    the audience cost it, the rows of that set and those written for one user."""
+    from server.auth import reach
+    from server.memory.api.models_records import MemoryRecordHistoryInput, MemoryRecordQueryInput
+    from server.memory.app import records
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        return LabelScope(targets=key, withhold={naming.shadow_of(t): (11,) for t in key or (NS,)})
+
+    query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="vendor")
+    group = reach.Audience("group", name="g", sent="group:g")
+    previous = label_scope._loader
+    label_scope.install(load)
+    try:
+        with reach.bound(reach.Reach(org=ORG, audience=group), metered=False):
+            await records.handle_memory_record_query(query)
+            await records.handle_memory_record_query(
+                query.model_copy(update={"filters": {"a": "x"}})
+            )
+            await records.handle_memory_record_history(
+                MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=_RECORD_ID)
+            )
+    finally:
+        label_scope._loader = previous
+
+
 # One active record with a key, so its writer's row is read.
 _RECORD_WRITERS = rows_by_substring(
     {
@@ -314,4 +346,5 @@ def cases() -> list[Case]:
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
+    out.append(Case("label.record_audience", "server.memory.app.records", _record_audience, {}))
     return out
