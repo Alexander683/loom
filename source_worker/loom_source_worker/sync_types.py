@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, get_args, runtime_checkable
 
 from .budget import Observation
 from .field_profile import FieldCounts
 
+# Why a document is sent to nobody: it carries no access list the reader can read, or
+# one read upstream longer ago than the source's permission lag. None of it left the
+# worker.
+Withheld = Literal["access_missing", "acl_stale"]
 ReaderCode = Literal[
     "reconnect_required",
     "access_revoked",
@@ -31,13 +36,18 @@ ReaderCode = Literal[
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
-    # The document carries no access list the reader can read, or one read upstream
-    # longer ago than the source's permission lag: none of it left the worker.
-    "access_missing",
-    "acl_stale",
+    Withheld,
     # The upstream reports another API version than the one its mapping was reviewed
     # against: a person reviews the mapping again.
     "api_version_changed",
+    # The row names an object outside the buckets and prefixes its profile allows: no
+    # request was made for it.
+    "object_outside",
+    # A thread's record could not be built: a value it needs is missing, or a column of
+    # an issue's comments or changes, or of an email thread's messages, is no JSON array
+    # of objects (`issue_thread`, `email_thread`).
+    "shape_record_incomplete",
+    "shape_column_invalid",
 ]
 # The codes that concern one document: the engine counts it and goes on with the turn. A
 # code added here that it counts `failed` is a new reason of a commit's `failed_reasons`,
@@ -49,8 +59,10 @@ ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
         "denied",
         "not_found",
         "profile_refused",
-        "access_missing",
-        "acl_stale",
+        *get_args(Withheld),
+        "object_outside",
+        "shape_record_incomplete",
+        "shape_column_invalid",
     }
 )
 
@@ -58,12 +70,12 @@ ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
 class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
-    headers alone (`budget.observation`), which the turn reports to the server. `detail`
-    is text the approved mapping itself holds, never the upstream's, or with
-    `api_version_changed` the version the upstream reported, at most 64 visible ASCII
-    characters: with `upstream_disabled`, what an upstream admin does to turn the API on
-    again. `follow_up` says a fetch failed in a call after its first, one that reads more
-    of the document: the document is counted under that reason, and the failure says
+    headers alone (`budget.observation`), which the turn reports to the server. With
+    `upstream_disabled`, `detail` is text the approved mapping holds, never the
+    upstream's: what an upstream admin does to turn the API on again; with
+    `api_version_changed`, the version the upstream reported, at most 64 visible ASCII
+    characters. `follow_up` says a fetch failed in a call after its first, one that reads
+    more of the document: the document is counted under that reason, and the failure says
     nothing of whether the document is there or readable."""
 
     def __init__(
@@ -91,7 +103,11 @@ class StepSpent(ReaderError):
 
 @dataclass(frozen=True)
 class Listed:
-    """One listed document. A string the listing does not give is empty."""
+    """One listed document. A string the listing does not give is empty. `checkpoint`
+    resumes the listing after this document, from a reader whose documents may name a
+    file (`OriginalReader`); any other resumes only after a page, and gives none.
+    `partition` names the container or region the upstream keeps the document in, ''
+    for none."""
 
     id: str
     revision: str
@@ -100,6 +116,8 @@ class Listed:
     link: str
     created_at: str = ""
     author: str = ""
+    checkpoint: str = ""
+    partition: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,7 +130,9 @@ class Page:
     so a call that stops before the listing's end leaves it true on its last page.
     `gone` names ids the upstream reported removed. The checkpoint resumes the listing
     after this page. `total_estimate` is how many documents the upstream says the listing
-    names, when it says; None otherwise."""
+    names, when it says; None otherwise. `leg` names the part of a listing the page
+    belongs to, such as the table reader's `walk` or `changes`; '' for a listing of one
+    part. A turn passes at most one file it gives up in each."""
 
     items: list[Listed]
     gone: list[str]
@@ -120,6 +140,7 @@ class Page:
     complete: bool
     more: bool = False
     total_estimate: int | None = None
+    leg: str = ""
 
 
 @dataclass(frozen=True, repr=False)
@@ -162,12 +183,41 @@ class FacetOut:
     value: str
 
 
+# Not settings: the seconds a turn keeps for the put after a file's upload, and the
+# slowest read of a file a turn plans for, in bytes a second. A file starts only when the
+# turn has the time left to carry it at that rate.
+ORIGINAL_RESERVE_S: Final = 120
+ORIGINAL_MIN_BYTES_PER_S: Final = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True, repr=False)
+class OriginalRow:
+    """A file a row names in an object store, as the row states it: the turn uploads its
+    bytes as the document's original and puts it in place of a text. `filename` is the
+    key's last segment; `started_at` (ISO 8601 with an offset), `recording_link` and
+    `participants` (name and email, the email '' for none) describe a recording, and are
+    empty when the row gives none."""
+
+    bucket: str
+    key: str
+    filename: str
+    media_type: str
+    size_bytes: int
+    content_sha256: str
+    started_at: str = ""
+    recording_link: str = ""
+    participants: tuple[tuple[str, str], ...] = ()
+
+
 @dataclass(frozen=True, repr=False)
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
-    mark the copy as its source's; `mime_type` says what `text` is, `text/plain` or
-    `text/markdown`. `access` is the upstream's list of who may read it, from a reader
-    that reads one; None when the document carries none. `created_at` (ISO 8601 with an
+    mark the copy as its source's; `mime_type` says what `text` is, `text/plain`,
+    `text/markdown` or an issue or email thread's record (`issue_thread.MEDIA_TYPE`,
+    `email_thread.MEDIA_TYPE`), and `mailbox` the mailbox an email thread was read from,
+    as its record names it ('' for any other document). `access` is the upstream's list
+    of who may read it, from a reader that reads one; None when the document carries
+    none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
@@ -183,7 +233,10 @@ class SyncDocument:
     None when the reader declares nothing; `derived_from_run` a run whose recorded reads
     it derives from, '' for none. `dropped` counts the elements the HTML conversion of its
     text left out, as `(kind, count)` pairs in order of kind (`html_text.DROPPED_KINDS`);
-    empty for a document no conversion made."""
+    empty for a document no conversion made. `original` names the file a document is
+    read from, which the turn uploads in place of `text`; None for a document of text.
+    `partition` names the container or region the upstream keeps it in, as its listing
+    does, '' for none."""
 
     id: str
     title: str
@@ -206,6 +259,35 @@ class SyncDocument:
     labels: tuple[str, ...] | None = None
     derived_from_run: str = ""
     dropped: tuple[tuple[str, int], ...] = ()
+    original: OriginalRow | None = None
+    mailbox: str = ""
+    partition: str = ""
+
+
+class ObjectMissing(Exception):
+    """The store holds no object at the row's key."""
+
+
+class ObjectMismatch(Exception):
+    """The object is not the file its row states: its size or SHA-256 differs, or the
+    store serves it under a content encoding. `what` says which."""
+
+    def __init__(self, what: Literal["size", "sha256", "encoding"]) -> None:
+        self.what = what
+        super().__init__(what)
+
+
+class ObjectRefused(Exception):
+    """The store refused to serve the object to the worker, with an answer it gives again
+    at the next read: its policy's, or one about how it keeps the object. The object may
+    still be there."""
+
+
+class SignatureRefused(ObjectRefused):
+    """The store refused the signature of a read before it took any read the turn's
+    credential signed, by serving it or by refusing it with a code other than the
+    signing's: a wrong secret, which every read gets, or a key whose path the store
+    writes otherwise than the signer, which only that key's reads get."""
 
 
 @dataclass(frozen=True)
@@ -331,14 +413,14 @@ class IdentityReader(Protocol):
 
 @runtime_checkable
 class CallsPerStep(Protocol):
-    """A reader whose one step (a page, a fetch, a removal check) may send the upstream
-    more than one call, such as a listing level or a follow-up. The turn sets
-    `before_call` to wait for its share of the upstream budget, and the reader awaits it
-    before each call of a step after the first, which the turn's own step allowed: every
-    call the upstream gets is then one step of the share. A removal check is no step of
-    the turn: the reader awaits `before_call` before its first call too, so a check that
-    calls nothing spends none. `calls` counts the calls it handed on to be sent (a
-    mapped reader's to its binder), which the turn's log line names."""
+    """A reader whose one step (a page, a fetch) may send the upstream more than one
+    call, such as a listing level or a follow-up. The turn sets `before_call` to wait for
+    its share of the upstream budget, and the reader awaits it before each call of a step
+    after the first, which the turn's own step allowed: every call the upstream gets is
+    then one step of the share. A removal check is no step of the turn: the reader awaits
+    `before_call` before its first call too, so a check that calls nothing spends none.
+    `calls` counts the calls it handed on to be sent (a mapped reader's to its binder),
+    which the turn's log line names."""
 
     before_call: Callable[[], Awaitable[None]]
     calls: int
@@ -352,6 +434,27 @@ class Paced(Protocol):
     after the first of them the pace alone lets the next start at the soonest."""
 
     def paced_s(self) -> float: ...
+
+
+@runtime_checkable
+class OriginalReader(Protocol):
+    """A reader whose documents may name an original (`SyncDocument.original`), each of
+    them when `reads_files` is True. Each listed document that may name one carries its
+    own checkpoint (`Listed.checkpoint`), so a turn that gives up a file can resume the
+    listing after it."""
+
+    reads_files: bool
+
+    def open_original(
+        self, original: OriginalRow, *, deadline: float
+    ) -> AbstractAsyncContextManager[AsyncIterator[bytes]]:
+        """The bytes of `original`, a chunk at a time, read once the context is entered.
+        Entering raises `ObjectMissing` or `ObjectRefused` for an object the store does
+        not serve, `ObjectMismatch` for one whose size is not the row's or that the store
+        serves encoded, and `ReaderError` for any other failure; the chunks raise
+        `ObjectMismatch` for bytes that are not the row's, before the last chunk is
+        given, so a body that carries them ends short."""
+        ...
 
 
 @runtime_checkable
@@ -399,9 +502,14 @@ class RevisionCarriesAccess(Protocol):
     """A reader whose listed revision names when each document's access list was read
     upstream, when `revision_carries_access` is True: a list read again is a new
     revision, so a copy at the listed revision holds the newest list the upstream has,
-    and a mirrored turn never fetches it again only to read its list."""
+    and a mirrored turn never fetches it again only to read its list.
+    `content_revision` is the part of such a revision that names the content alone: a
+    document listed at a new revision whose content part is its copy's is sent again for
+    its list alone."""
 
     revision_carries_access: bool
+
+    def content_revision(self, revision: str) -> str: ...
 
 
 @runtime_checkable
@@ -413,6 +521,25 @@ class RemovalNeedsProof(Protocol):
     only when the claim names `complete_enumeration`."""
 
     removal_needs_proof: bool
+
+
+@runtime_checkable
+class ReadsMailboxes(Protocol):
+    """A reader that reports the evidence of the mailboxes its mapping names: each one's
+    `address`, `type`, `converted_from` and `credential_scope`, '' when unreported, or
+    `failed` when its read failed. The server decides from it which mailboxes the
+    source may read."""
+
+    async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class ReadsThreads(Protocol):
+    """A reader whose documents are thread records the server composes: `thread_type` is
+    their media type (`issue_thread.MEDIA_TYPE` or `email_thread.MEDIA_TYPE`), '' for a
+    reader of other documents."""
+
+    thread_type: str
 
 
 @runtime_checkable

@@ -92,7 +92,7 @@ from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter, SpecCheck, SpecParser
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
-from server.live.domain import checks, hop_grant, mapped, schema_text, spec
+from server.live.domain import checks, hop_grant, schema_text, spec
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, Spec, instant, op_mode
 from server.live.store import sources
@@ -1053,9 +1053,7 @@ def _operation_card(row: SourceRow, active: ActiveOp) -> LiveOperationCard:
             "probed_at": active.probed_at,
             "probe_reason": active.probe_reason,
             "credential_mode": op_mode(op, row),
-            # An approved POST is one the admin attested: a spec with an unattested one
-            # is never stored.
-            "attested": "live_op" in op.body and mapped.sends_post(op.body["live_op"]),
+            "attested": engines.attested(row.engine, op),
         }
     )
 
@@ -1464,10 +1462,12 @@ async def _check_catalogues(
 ) -> None:
     """Refuse a spec's entity catalogues until every live replica reads them (503
     `rollout_incomplete`: an older build would approve or rewrite the spec without them),
-    and any catalogue a check against the namespace's entity kinds `kinds` refuses (422,
-    `reason` the first problem's code), before anything is stored."""
+    and any catalogue a check against the namespace's entity kinds `kinds` and its
+    catalogues' states refuses (422, `reason` the first problem's code), before anything is
+    stored."""
     await machines.require_fleet(get_client(), ENTITY_CATALOG_MIGRATION)
-    found = catalogues.problems(kinds, ns, head, parsed)
+    states = await catalogues.namespace_states(head.org, ns)
+    found = catalogues.problems(kinds, states, ns, head, parsed)
     if found:
         raise ValidationError(
             "; ".join(p.text for p in found),

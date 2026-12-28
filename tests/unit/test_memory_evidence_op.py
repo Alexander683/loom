@@ -274,6 +274,43 @@ async def test_a_row_that_names_no_class_is_named_imported(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("found_by", ["key", "open user"])
+async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
+    monkeypatch: pytest.MonkeyPatch, found_by: str
+) -> None:
+    """Fails when the links of a row stored in its target's derived shadow, or the turns
+    they name, are read under the target alone: an extraction links a fact it stores apart
+    under the namespace the fact is in, and stores the turns of a call per-item reads
+    attribute there too, so its evidence would read as none. The target is read too, where
+    a consolidation links a summary's sources and an earlier capture stored its turns; by
+    `memory_id` and the links' ids alone either way."""
+
+    class _Apart(_Row):
+        namespace = "ns~derived"
+
+    head = {"mid": "mem-1", "stored_in": "ns~derived", "value": _Row.value, "source_class": ""}
+    link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 3}
+    turn = {"eid": "e1", "role": "user", "observed_at": datetime(2026, 1, 5), "content": "Max!"}
+    ch = _FakeCH(links=[link], evidence=[turn], heads=[head])
+
+    async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        return _Apart() if found_by == "key" else None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    user = "x" if found_by == "key" else "*"
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(org="o", namespace="ns", agent="a", user_id=user, memory_key="k")
+    )
+    assert out.found and out.memory_id == "mem-1"
+    (links,) = [c for c in ch.calls if "mid" in c]
+    assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    (turns,) = [c for c in ch.calls if "ids" in c]
+    assert (turns["ns"], turns["ids"]) == (["ns", "ns~derived"], ["e1"])
+    assert [(it.evidence_id, it.content) for it in out.items] == [("e1", "Max!")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("user_id", "session_id"), [("*", "-"), ("u", "*")])
 @pytest.mark.parametrize(
     ("stored", "named"), [("imported", "imported"), ("asserted", ""), ("", "imported")]

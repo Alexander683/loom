@@ -1,10 +1,11 @@
 """A source worker's originals against a running server and its ClickHouse: an upload
 under the turn's claim is the sync's, stored where the source's copies live, refused to
-any other caller, claim or source and to a body that does not hash as sent; a put with
-no upload says whether the bytes are needed, and with one extracts a document and stores
-it with the file as its original; an upload of other bytes, or another org's, is not the
-put's; a transcript put stores a meeting copy and names the path it refuses; and the
-open jobs of several addresses are read in one statement, and counted but for one.
+any other caller, claim or source, a query naming another org's source among them, and
+to a body that does not hash as sent; a put with no upload says whether the bytes are
+needed, and with one extracts a document and stores it with the file as its original; an
+upload of other bytes, or another org's, is not the put's; a transcript put stores a
+meeting copy and names the path it refuses; and the open jobs of several addresses are
+read in one statement, and counted but for one.
 
 The document cases skip when the server's extractor declares no PDF, as the probe
 answers it (`no_extractor`)."""
@@ -23,7 +24,13 @@ import pytest
 from tests.fixtures.office_files import pdf
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
-from tests.integration.test_source_worker_turn_ch import HOME, _assigned, _claimed, _post
+from tests.integration.test_source_worker_turn_ch import (
+    HOME,
+    NONE_LEFT_OUT,
+    _assigned,
+    _claimed,
+    _post,
+)
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -123,6 +130,15 @@ def test_an_upload_under_the_claim_is_the_syncs_where_the_source_lives(
     assert wrong.status_code == 422, wrong.text[:300]
     assert wrong.json()["detail"]["code"] == "CHECKSUM_MISMATCH"
     assert len(_uploads(ch_client, org)) == 1
+    # A query naming another org's source, under either turn's claim, is refused by the
+    # role gate before any claim is read: the answer tells nothing of that org's turns.
+    other, _, theirs = _turn(base, mint_test_token, ch_client, worker_source_org, "orig-up-other")
+    for sent in (claim, theirs["claim"]):
+        foreign = _upload(base, worker, other, PAGE, claim=sent, source="notes")
+        assert foreign.status_code == 403, foreign.text[:300]
+        assert foreign.json()["detail"]["code"] == "AUTH_INSUFFICIENT", foreign.text[:300]
+        assert sent not in foreign.text
+    assert _uploads(ch_client, other) == []
 
 
 def test_a_document_original_is_asked_for_then_extracted_and_kept_as_its_original(
@@ -173,7 +189,12 @@ def test_a_document_original_is_asked_for_then_extracted_and_kept_as_its_origina
 
     # The same bytes need no upload; a new title writes the text again, read from no file.
     again = _post(base, worker, PUT, {**mine, **_original(PAGE)})
-    assert again.json() == {"status": "unchanged", "source_uri": uri, "format": "pdf"}
+    assert again.json() == {
+        "status": "unchanged",
+        "source_uri": uri,
+        "format": "pdf",
+        **NONE_LEFT_OUT,
+    }
     retitled = _post(base, worker, PUT, {**mine, **_original(PAGE, title="Spring tides")})
     assert retitled.json()["status"] == "stored", retitled.text[:300]
     assert downloaded() == PAGE

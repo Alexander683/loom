@@ -35,6 +35,7 @@ from server.memory.domain.webhook_events import (
     ERASURE_NOTICE,
     EVENT_TYPES,
     MEMORY_EVENT_TYPES,
+    STATE_CHANGED,
     backoff_seconds,
     event_body,
     memory_change,
@@ -246,12 +247,12 @@ def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
         "memory.redacted",
         "memory.erased",
     }
-    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE}
+    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE, STATE_CHANGED}
     with pytest.raises(PydanticValidationError):
         WebhookRegisterInput(
             org="acme", namespace="chat", url="https://x", secret_ref=REF, events=["memory.read"]
         )
-    # The notice goes only to a webhook that names it.
+    # A source event goes only to a webhook that names it.
     assert WebhookRegisterInput(
         org="acme", namespace="chat", url="https://x", secret_ref=REF
     ).events == list(MEMORY_EVENT_TYPES)
@@ -864,7 +865,10 @@ async def test_a_rollback_announces_revisions_revivals_and_tombstones(
         ],
         remove=[act("born_later", "remove", 0)],
     )
-    await rb.apply_rollback("acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied())
+    checked = await rb.refuse_before_writes("acme", [("chat", plan)], applied_at=NOW, ch=object())
+    await rb.apply_rollback(
+        "acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied(), checked=checked
+    )
     assert len(announced) == 2  # one insert a batch: the reinstated, then the removed
     assert _events(announced) == {
         ("memory.revised", "changed"),
@@ -908,7 +912,10 @@ async def test_a_rollback_names_its_caller_not_the_historical_writer(
         reinstate=[RollbackAction("bot", "u1", "-", "changed", "reinstate", 20, 10)],
         remove=[],
     )
-    await rb.apply_rollback("acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied())
+    checked = await rb.refuse_before_writes("acme", [("chat", plan)], applied_at=NOW, ch=object())
+    await rb.apply_rollback(
+        "acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied(), checked=checked
+    )
     (row,) = ch.inserted("memory_webhook_outbox")
     assert (row["event_type"], row["actor"]) == ("memory.revised", "user:bob")
 
@@ -1189,6 +1196,9 @@ async def _run_saga(monkeypatch: pytest.MonkeyPatch, *, scope_type: str, value: 
     async def noop(*a: Any, **k: Any) -> None:
         return None
 
+    async def none_waiting(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return []
+
     async def erased(org: str, namespaces: Any, erasure_id: str) -> None:
         calls.append((org, namespaces))
 
@@ -1203,6 +1213,8 @@ async def _run_saga(monkeypatch: pytest.MonkeyPatch, *, scope_type: str, value: 
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga, "_census_tail", noop)
     monkeypatch.setattr(saga.audit, "emit", noop)
+    # No erasure of the scope waits for a reconcile.
+    monkeypatch.setattr(saga.erasure_ledger, "waiting", none_waiting)
     monkeypatch.setattr(app, "announce_erasure", erased)
     await saga.run_saga(
         input=ErasureRequestInput(

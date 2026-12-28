@@ -116,10 +116,13 @@ def test_every_copy_row_holds_the_write_columns_and_never_the_partition_key() ->
     assert set(label_scope.DEPENDENT_COLUMNS) <= set(vector_copy.COPY_COLUMNS)
 
 
-def test_the_gate_is_the_tables_migration() -> None:
-    migration = ROOT / "schemas/migrations" / f"{vector_copy.COPY_MIGRATION}_chunk_ivf.sql"
+def test_the_vector_gate_names_its_migration() -> None:
+    """A write that stores no chunk vector and the clear pass wait for the fleet at this
+    constant, and the runner's check of the copies is keyed on the same file."""
+    name = f"{vector_copy.VECTORS_IN_COPY_MIGRATION}_chunk_vectors_in_copy.sql"
+    migration = ROOT / "schemas/migrations" / name
     assert migration.is_file()
-    assert "CREATE TABLE IF NOT EXISTS loom.chunk_ivf" in migration.read_text(encoding="utf-8")
+    assert "VECTORS_IN_COPY_MIGRATION" in migration.read_text(encoding="utf-8")
 
 
 def test_the_copy_is_a_dependent_stamped_table() -> None:
@@ -127,3 +130,13 @@ def test_the_copy_is_a_dependent_stamped_table() -> None:
     columns; and its inserts carry the retention stamps its TTL reads."""
     assert "loom.chunk_ivf" in label_scope.DEPENDENT_TABLES
     assert "loom.chunk_ivf" in STAMPED_TABLES
+
+
+def test_a_copy_row_takes_the_access_set_its_document_is_given() -> None:
+    """An access mirror's row carries its document's set, by (org, namespace, address);
+    a document the sets do not name, and every row with no sets, stays in set 0."""
+    mirror = "acl-0123456789abcdef01234567"
+    rows = [_chunk(0, namespace=mirror), _chunk(1, namespace=mirror, source_uri="doc://b")]
+    sets = {("acme", mirror, "doc://a"): 42}
+    assert [r["set_id"] for r in vector_copy.copy_rows(rows, sets=sets)] == [42, 0]
+    assert [r["set_id"] for r in vector_copy.copy_rows(rows)] == [0, 0]

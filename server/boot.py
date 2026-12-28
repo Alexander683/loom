@@ -430,6 +430,20 @@ async def require_session_protection(ch: Any) -> None:
     await latch_at_boot(ch)
 
 
+async def log_mirror_readiness() -> None:
+    """Log mirror readiness and each prerequisite that is not green, once. Startup decides
+    nothing: readiness is evaluated where the switch is read (`mirror_readiness.serving`),
+    as the fleet mark turns true only once the last replica of a roll starts."""
+    from server.knowledge.app import mirror_readiness
+
+    readiness = await mirror_readiness.state()
+    logging.getLogger(__name__).log(
+        logging.INFO if mirror_readiness.settled(readiness) else logging.WARNING,
+        "mirror readiness %s",
+        mirror_readiness.describe(readiness),
+    )
+
+
 async def reassert_session_protection(ch: Any) -> None:
     """Persist an on switch again on each beat. A live mirror is not read here: the boot
     set its latch, and a mirror made since set it at its creation."""
@@ -504,6 +518,25 @@ def operator_orgs() -> set[str]:
     return repos.operator_orgs() | sources.operator_orgs()
 
 
+async def refuse_moved_away(ch: Any) -> None:
+    """Refuse to serve stores `loom deployment move` moved the deployment away from, or whose
+    every org an absorb into another deployment took (`server.core.moved_away`), before any
+    migration writes to them."""
+    from server.core import moved_away
+
+    refusal = await moved_away.moved_refusal(ch)
+    if refusal is not None:
+        logging.getLogger(__name__).error("%s", refusal)
+        raise RuntimeError(refusal)
+
+
+async def after_connect(ch: Any) -> None:
+    """Once ClickHouse answers: register what `/v1/health/ready` checks, each answering
+    not-ready until its state loads, then refuse stores the deployment moved away from."""
+    register_readiness_checks(ch)
+    await refuse_moved_away(ch)
+
+
 async def require_storage_authority(ch: Any) -> None:
     """The memory authority this replica is configured for, checked against the
     deployment's record (`server.core.pg_profile`), once `start_postgres` and the
@@ -566,6 +599,25 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
     await latch_boot.copy_at_boot(ch)
     await carry_moved_queues(ch)
     await content_keys.seal_at_boot(sealed_tables())
+
+
+def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import capture_boot
+
+    # Any entry refuses the boot, one an unfinished erasure reaches too.
+    return capture_boot.mode_step(ch)
+
+
+async def start_model_switches() -> None:
+    """Under the Postgres authority, the content namespaces that serve another embedding
+    model than `content_embedding_model` names switch to it, a few at a time, and those
+    switching to another model switch to it instead (`model_switch.start_at_boot`). A
+    previous model the settings refuse stops the boot, and so does a content model they
+    refuse in a cell with content namespaces; a namespace serving a model this process
+    cannot embed with switches too, and is logged. Under ClickHouse-only, nothing."""
+    from server.knowledge.app import model_switch
+
+    await model_switch.start_at_boot()
 
 
 def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
@@ -1031,17 +1083,24 @@ def _record_fields(ch: Any, unfinished: Unfinished) -> Step:
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
 # process runs in chunks, importing its plane's module itself. A CLI command that must not run
 # before the copies refuses until each has passed (`server.cli._ch.check_mode_steps`). A step
-# named `table_copied:<table>` copies the ClickHouse table <table>, which no server statement
-# but org deletion's, and the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a
-# delete already masked (such as the step's own), reads or writes once the step passed (the
-# Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
+# named `table_copied:<table>` copies the ClickHouse table <table>. Once the step passed, no
+# server statement reads or writes that table but those tests/integration/_moved_tables.py
+# exempts, org deletion's among them; the Postgres-mode integration runs check it.
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
+    # First: refuses the boot while the capture inbox holds an entry, before any step has
+    # copied or emptied a table.
+    "captures_landed": _captures_landed,
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
-    # Before the task copy, which reads from this head the spellings of the users of
-    # unfinished erasures.
+    # These three before the task copy, which reads from their heads the spellings of the
+    # users of unfinished erasures: the registry, every single sign-on link, unlinked ones
+    # too, and every person's email alias, removed ones too. An open erasure deletes its
+    # person's aliases from the head when it resumes (pg_person_aliases.delete). The links'
+    # and the aliases' ClickHouse rows stay.
     COPY_NAMESPACES: _copy_namespaces,
+    "table_copied:sso_links": _copy_sso_links,
+    "table_copied:person_aliases": _copy_person_aliases,
     # The live tasks, then the lease KeeperMap emptied and the task stamps moved past
     # ClickHouse's.
     "tasks_copied": _tasks_copied,
@@ -1086,11 +1145,6 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:oauth_state": _copy_oauth_state,
     # Every SCIM user, deactivated and deleted ones too.
     "table_copied:scim_users": _copy_scim_users,
-    # Every single sign-on link, unlinked ones too; the ClickHouse rows stay.
-    "table_copied:sso_links": _copy_sso_links,
-    # Every person's email alias, removed ones too; an open erasure deletes its person's
-    # from the head when it resumes (pg_person_aliases.delete). The ClickHouse rows stay.
-    "table_copied:person_aliases": _copy_person_aliases,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The text each document head held, kept for the restore horizon, then every head
@@ -1499,12 +1553,15 @@ async def probe_providers(ch: Any) -> None:
     report, the vector capabilities and the similarity gates; none while the model work
     gate is closed."""
     from server.core.model_work_gate import get_model_work_gate
+    from server.observability import roots
 
     if get_model_work_gate().closed:
         return
-    await provider_report()
-    await probe_vector_capabilities(ch)
-    await calibrate_similarity_gates()
+    # One unit of boot work, whose model calls belong to no request.
+    with roots.background("provider_probe"):
+        await provider_report()
+        await probe_vector_capabilities(ch)
+        await calibrate_similarity_gates()
 
 
 async def provider_report() -> None:
@@ -1631,9 +1688,13 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
     loops = [cell.start_refresh_loop()]
     if settings.cell:
         from server.core import cell_router
+        from server.observability import roots
 
         # What the heartbeat's `router` key reports, and what a new org's recording reads.
-        loops.append(cell_router.start_reader())
+        # The reader's task copies this context: its router reads are plumbing and
+        # export no span.
+        with roots.untraced():
+            loops.append(cell_router.start_reader())
     return loops
 
 
@@ -1668,6 +1729,29 @@ async def ensure_default_namespace() -> None:
     await _warn_of_resting_protection()
 
 
+async def configure_org_directory() -> list[str]:
+    """With no router under the ClickHouse authority and auth on, give each org this
+    deployment's configuration names, and `self_signup_org`, a row in the deployment's own
+    org directory (`local_orgs.configure`), so its owner claim can be issued and its org
+    admins made, and return the orgs it gave one. Nothing elsewhere: a cell's orgs are the
+    router's, a Postgres deployment with no router keeps no directory, and with auth off no
+    org op runs. An absorb's run calls this too (`instance_absorb.give_rows_back`)."""
+    from server.core import cell, org_registry
+
+    if not org_registry.gates_locally():
+        return []
+    from server.auth import local_orgs
+
+    # The orgs of the operator's code and tracker entries count as configured.
+    cell.set_operator_orgs(operator_orgs)
+    written = await local_orgs.configure(local_orgs.configured())
+    if written:
+        logging.getLogger(__name__).info(
+            "gave configured orgs a row in the org directory: %s", log_value(", ".join(written))
+        )
+    return written
+
+
 async def _warn_of_resting_protection() -> None:
     """Say that the memory protection stored for these namespaces keeps nothing while the
     server requires no sign-in: no call can be told from a person's."""
@@ -1700,6 +1784,19 @@ def start_probe_listener() -> Listener | None:
     if not settings.cell_probe_port:
         return None
     return cell_probe.start_listener()
+
+
+async def start_content_writers(ch: Any) -> Any:
+    """This process's writer listener (LOOM_CONTENT_WRITER_PORT), where the content writers
+    it holds take forwarded writes and handover requests; None when the port is unset.
+    Refuses the boot without the Postgres authority or the listener's secret, or when the
+    batch log's table could lose an acknowledged row
+    (docs/architecture/content-writers.md)."""
+    if not settings.content_writer_port:
+        return None
+    from server.knowledge.app import writer_listener
+
+    return await writer_listener.start(ch)
 
 
 async def open_sealed_values() -> list[asyncio.Task[None]]:
@@ -2026,10 +2123,11 @@ async def leave_deployment(ch: Any, *, budget_s: float) -> None:
 
 
 async def _disconnect(ch: Any) -> None:
-    from server.core.ch import disconnect_analyst_client
+    from server.core.ch import disconnect_analyst_client, disconnect_content_shard_clients
 
     await ch.disconnect()
     await disconnect_analyst_client()
+    await disconnect_content_shard_clients()
 
 
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:

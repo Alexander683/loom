@@ -56,9 +56,11 @@ import {
   copyCountsLine,
   detailsHidden,
   excludedWords,
+  failedObjects,
   heldLinkText,
   isAssignedSource,
   isWorkerSource,
+  laggingLine,
   canReadAgain,
   channelName,
   channelStatusWords,
@@ -67,8 +69,10 @@ import {
   slackErrorShown,
   slackFollowLine,
   slackRowLine,
+  objectCounts,
   outsideBound,
   NO_CONTROLS_REASON,
+  NO_SOURCE_SWITCHES,
   PRIVACY_AND_RETENTION,
   PROFILE_CHANGED,
   rateLimitLine,
@@ -80,6 +84,7 @@ import {
   revokedSourceLines,
   silentLine,
   sourceActions,
+  sourceSwitches,
   SYNC_OFF,
   syncBadge,
   TIP_LINE_STATUSES,
@@ -102,6 +107,8 @@ import {
   type PlaceNoun,
   type SourceAction,
   type SourceCaller,
+  type SourceForm,
+  type SourceSwitches,
   type SyncTone,
 } from "../lib/knowledgeSources";
 import { NotAppliedError } from "../lib/notApplied";
@@ -115,6 +122,7 @@ import { NameBadge } from "../components/AgentBadge";
 import { ColumnValue } from "../components/ColumnValue";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
+import { schemesFor } from "../api/sourcePush";
 import {
   holdLink,
   openHoldItems,
@@ -134,6 +142,7 @@ import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
 import type { WhoAdds } from "./Catalogue";
+import type { SourceRowActions } from "../flows/SourceDetailsDialog";
 import { SourcesTabs, sourcesTabOf } from "./SourcesTabs";
 import { sourceColumns } from "../lib/sourceColumns";
 import { docsUrl } from "../lib/docsLinks";
@@ -217,7 +226,11 @@ function Said({ text }: { text: string }) {
 const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning", danger: "danger", muted: "neutral" };
 
 /** The kinds whose items, or a recording source's settings, the row menu edits. */
-const EDITED_KINDS = ["gdrive", "notion", "linear", "slack", "recording"];
+const EDITED_KINDS = ["gdrive", "github", "notion", "linear", "slack", "recording"];
+
+/** A row menu item, with the verb of the dialog it opens where the source's details offer
+ *  that item too. */
+type SourceMenuItem = RowMenuItem & { verb?: "edit" | "sync" };
 
 /** The Library's Sources toggle, by its `data-focus-key`: its press keeps the focus on it. */
 export const SOURCES_TOGGLE_FOCUS = "sources-toggle";
@@ -232,12 +245,8 @@ type State =
       enabled: boolean;
       accepts: boolean;
       selfService: boolean;
-      /** A slack source may read private channels of a restricted place here. */
-      slackPrivateChannels: boolean;
-      /** Such a source may keep its private channels for each channel's members here. */
-      slackPrivateChannelMembers: boolean;
-      /** A tracker source may keep its private teams for each team's members here. */
-      linearPrivateTeamMembers: boolean;
+      /** What the list offers a source added here. */
+      switches: SourceSwitches;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
       /** How many sources have withheld copies, in words; "" for none. */
@@ -328,7 +337,7 @@ function SourceRow({
   const turn = typeof s.worker?.status === "string" ? s.worker : null;
   // Its copies are stored and no read serves them: how many, since when, and when they go.
   const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, Date.now(), s.tier_check);
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, { tierCheck: s.tier_check });
   // Its last full listing dropped more copies than one turn may retire: they stay in
   // search until someone accepts the loss.
   const held = assigned ? absentHeldLine(s.sync) : "";
@@ -361,6 +370,10 @@ function SourceRow({
   // A source whose copies live in a mirror: whether media waits for the transcriber and
   // why some went untranscribed, without the mirror's figures.
   const transcriptionLines = transcriptionCodeLines(s.kind, s.sync.transcription_codes);
+  // An assigned source read from a manifest of bucket objects: its rows by media type, and
+  // how many their objects kept out. The counts line's tip says why.
+  const failed = assigned ? failedObjects(s.sync.unconverted_reasons) : 0;
+  const objectLines = assigned ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""].filter(Boolean) : [];
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
@@ -368,6 +381,7 @@ function SourceRow({
   // it stopped reading, and a warning once it follows Slack's deletions and edits more
   // than 26 hours late. The follow times themselves are in its details.
   const limit = privateSync ? "" : rateLimitLine(s.sync);
+  const lagging = privateSync ? "" : laggingLine(s);
   const slack = s.kind === "slack" && !privateSync;
   const stoppedChannels = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok" && !miningPending(c)) : [];
   const channelLine = stoppedChannels.length
@@ -520,7 +534,7 @@ function SourceRow({
             )}
           </div>
         )}
-        {[...windowLines, ...transcriptionLines].map((line) => (
+        {[...windowLines, ...transcriptionLines, ...objectLines].map((line) => (
           <div key={line} className="text-xs text-text-muted tabular-nums break-words">
             {line}
           </div>
@@ -653,6 +667,7 @@ function SourceRow({
         {channelLine && <div className="text-xs text-text-muted break-words">{channelLine}</div>}
         {limit && <div className="text-xs text-text-muted break-words">{limit}</div>}
         {follow?.behind && <div className="text-xs text-warn break-words">{follow.text}</div>}
+        {lagging && <div className="text-xs text-warn break-words">{lagging}</div>}
         {errorShown && <div className="text-xs text-text-muted break-words">{s.sync.error}</div>}
       </div>
       {items.length > 0 && <RowMenu name={s.name} items={items} onOpen={onMenu} />}
@@ -756,6 +771,8 @@ function ScopedSourcesList({
   // never opens on items the server may no longer hold.
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
+  // The form of a second add the first routed a tracker's customer requests to.
+  const [routing, setRouting] = useState<SourceForm | null>(null);
   // `change` is the pending change a `stop-deletion` stops; `rules` opens `privacy` at the
   // source's exclusion rules.
   const [acting, setActing] = useState<{
@@ -780,10 +797,9 @@ function ScopedSourcesList({
     if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
   }, [connection]);
   // Details is a read: any reader may open it. Where its focus goes: `channels`, opened
-  // from "Read a channel again…", on the Channels heading; `waiting`, opened from the
-  // mining switch's answer, on the channels waiting for the mining notice.
+  // from "Read a channel again…", on the Channels heading.
   const [details, setDetails] = useState<string | null>(null);
-  const [detailsFocus, setDetailsFocus] = useState<"" | "channels" | "waiting">("");
+  const [detailsFocus, setDetailsFocus] = useState<"" | "channels">("");
   // The person's own worker accounts, in the Library's section: the entry shows once the
   // server answered `ok` to a one-row read, whatever the caller may add here, since the
   // server decides who may hold an account. A refusal, a deployment with no source worker,
@@ -806,6 +822,8 @@ function ScopedSourcesList({
     setReading(true);
     setNonce((n) => n + 1);
   };
+  // Who may save Edit items on `s`: a connected source is its owner's, else the place's.
+  const canManage = (s: KnowledgeSource) => (s.credential_mode === "connected" ? connectedManageable : manageable);
   // Edit items closed: the list is read again, as its save may have changed the items.
   const closeEdit = () => {
     setActing(null);
@@ -836,9 +854,7 @@ function ScopedSourcesList({
           enabled: r.enabled,
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
-          slackPrivateChannels: r.slack_private_channels === true,
-          slackPrivateChannelMembers: r.slack_private_channel_members === true,
-          linearPrivateTeamMembers: r.linear_private_team_members === true,
+          switches: sourceSwitches(r),
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
@@ -882,12 +898,12 @@ function ScopedSourcesList({
     org,
     state.kind === "ready" && state.sources.some((s) => s.on_hold) ? [namespace] : [],
   );
-  const menu = (s: KnowledgeSource): RowMenuItem[] => {
+  const menu = (s: KnowledgeSource): SourceMenuItem[] => {
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;
     const act = (verb: Verb) => () => setActing({ verb, source: s });
     const check: RowMenuItem = { label: "Check", icon: "check", onSelect: act("check") };
-    const sync: RowMenuItem = { label: "Sync now", icon: "refresh", onSelect: act("sync") };
+    const sync: SourceMenuItem = { label: "Sync now", icon: "refresh", onSelect: act("sync"), verb: "sync" };
     const rotate: RowMenuItem = { label: "Rotate credential", icon: "key", onSelect: act("rotate") };
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A namespace admin's, on every source: a source whose copies live elsewhere takes no
@@ -904,14 +920,14 @@ function ScopedSourcesList({
     // A mirrored source's list answers no held count, so its row has no Held link: an
     // admin opens its held values here, before Privacy and retention….
     const held: RowMenuItem = { label: "Held values…", icon: "lock", onSelect: act("held") };
-    const withPrivacy = (items: RowMenuItem[]): RowMenuItem[] => {
+    const withPrivacy = (items: SourceMenuItem[]): SourceMenuItem[] => {
       const at = items.findIndex((item) => item.label === retire.label);
       const added = s.access === "mirrored" ? [held, privacy] : [privacy];
       return manageable && at >= 0 ? [...items.slice(0, at), ...added, ...items.slice(at)] : items;
     };
     // An ended session gives every item a reason, which keeps each focusable; otherwise
     // another change on the page, or the read after an item editor closes, disables them.
-    const disable = (items: RowMenuItem[]) =>
+    const disable = (items: SourceMenuItem[]): SourceMenuItem[] =>
       items.map((item) => ({
         ...item,
         disabled: busy || reloadingItems,
@@ -923,7 +939,7 @@ function ScopedSourcesList({
     // accepted; nothing else of it is changed here. `sourceActions` says which of them
     // this caller is offered, with a team source's link to a member's account and its unlinks.
     if (isWorkerSource(s)) {
-      const item: Record<SourceAction["action"], RowMenuItem> = {
+      const item: Record<SourceAction["action"], SourceMenuItem> = {
         "edit-assignment": { label: "Edit assignment", icon: "pencil", onSelect: act("edit-assignment") },
         "edit-selection": { label: "Edit selection", icon: "pencil", onSelect: act("edit-selection") },
         pause: { label: "Pause", icon: "pause", onSelect: act("pause") },
@@ -942,7 +958,7 @@ function ScopedSourcesList({
       };
       const offered = sourceActions(s, caller);
       const shown = offered.filter(({ action }) => action !== "edit-assignment" || !previewUnserved);
-      const items: RowMenuItem[] = shown.map(({ action, reason }) => ({ ...item[action], reason }));
+      const items: SourceMenuItem[] = shown.map(({ action, reason }) => ({ ...item[action], reason }));
       // What the server behind a registration's account supports: a read, not an action on
       // the source, so `sourceActions` does not list it. The entry carries the connection
       // only for its owner, and an assigned source reads through no account of the caller's.
@@ -981,12 +997,13 @@ function ScopedSourcesList({
     // the server may withhold from an owner whose account standing it cannot confirm;
     // check, sync, retire and the connection stay.
     const edited = s.kind === "recording" ? "settings" : "items";
-    const edit: RowMenuItem | null =
+    const edit: SourceMenuItem | null =
       !closed && !detailsHidden(s) && EDITED_KINDS.includes(s.kind)
         ? {
             label: s.kind === "recording" ? EDIT_RECORDING_LABEL : "Edit items",
             icon: "pencil",
             onSelect: act("edit"),
+            verb: "edit",
             reason: expired
               ? `Sign in again to edit ${edited}.`
               : itemsStale && reading
@@ -1017,8 +1034,9 @@ function ScopedSourcesList({
         icon: "connect",
         onSelect: () => setConnection({ kind: s.kind }),
       });
-    // Push notifications serve only a shared-credential source read by the whole namespace.
-    if (!closed && served && ["gdrive", "notion", "linear"].includes(s.kind)) {
+    // Push notifications serve only a shared-credential source read by the whole namespace,
+    // of a kind one of the signing schemes serves.
+    if (!closed && served && schemesFor(s.kind).length > 0) {
       items.splice(items.indexOf(sync) + 1, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
     }
     // A Slack channel that became private or shared, or that the app left, is read again
@@ -1034,6 +1052,23 @@ function ScopedSourcesList({
       });
     return disable(withPrivacy(items));
   };
+  // What the details of the source `name` offer of its row menu: its Edit items, on the
+  // source as the list answered it, and its Sync now, each as the menu has it.
+  const rowActions = (name: string): SourceRowActions | undefined => {
+    const s = state.kind === "ready" ? state.sources.find((row) => row.name === name) : undefined;
+    if (!s) return undefined;
+    const items = menu(s);
+    const edit = items.find((item) => item.verb === "edit");
+    const sync = items.find((item) => item.verb === "sync");
+    const availability = (item: RowMenuItem) => ({ reason: item.reason ?? null, disabled: item.disabled === true });
+    return {
+      edit: edit ? { ...availability(edit), source: s, canManage: canManage(s) } : null,
+      sync: sync ? { ...availability(sync), worker: workerKind(s) } : null,
+      onEditClosed: closeEdit,
+      onUpdated: () => toast(`Updated ${s.name}`, "ok"),
+      onSynced: reload,
+    };
+  };
   const close = (v: boolean) => {
     if (!v) setActing(null);
   };
@@ -1042,7 +1077,9 @@ function ScopedSourcesList({
   // sooner, so the toast offers one. With sync off nothing runs, and the list says so. One
   // stored without a field the form sent (`complete` false) gets no toast: the dialog says
   // what it lacks.
-  const added = (name: string, shared: boolean, complete: boolean) => {
+  /** A source added here: the list is read again and, for one stored whole, a toast says
+   *  so, with the mining switch the server chose by default (`mining`, "" for none). */
+  const added = (name: string, shared: boolean, complete: boolean, mining = "") => {
     reload();
     if (!complete) return;
     const syncs = state.kind === "ready" && state.enabled;
@@ -1055,11 +1092,34 @@ function ScopedSourcesList({
         (e: unknown) => toastError(`Couldn't request a sync of ${name}`, e),
       );
     };
+    const then = mining ? ` ${mining}.` : "";
     toast(
-      syncs ? `Added ${name}. The first sync runs at the next scheduled pass.` : `Added ${name}`,
+      syncs
+        ? `Added ${name}. The first sync runs at the next scheduled pass.${then}`
+        : `Added ${name}${mining ? `.${then}` : ""}`,
       "ok",
       syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
     );
+  };
+  // Added from the Library's dialog, to the place it picked: here, or elsewhere, where the
+  // list in view holds nothing new to read and Open is the toast's one action. Sync now is
+  // on the source's row there. One stored without a field keeps Open in a toast that is no
+  // success.
+  const addedTo = (
+    destinations: SourceDestinations,
+    name: string,
+    to: { namespace: string; title: string },
+    shared: boolean,
+    complete: boolean,
+    mining: string,
+  ) => {
+    if (to.namespace === namespace) {
+      added(name, shared, complete, mining);
+      return;
+    }
+    toast(`Added ${name} to ${to.title}${mining ? `. ${mining}.` : ""}`, complete ? "ok" : "info", {
+      action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
+    });
   };
 
   // A recording source's Zoom check that failed or went stale: another one starts.
@@ -1281,8 +1341,8 @@ function ScopedSourcesList({
               onExclusionsChanged?.();
             }}
             onShowDocuments={onShowDocuments}
+            actions={rowActions(details)}
             focusChannels={detailsFocus === "channels"}
-            focusWaiting={detailsFocus === "waiting"}
             siblings={state.kind === "ready" ? state.sources.map((s) => s.name) : []}
             listed={
               state.kind === "ready"
@@ -1301,25 +1361,34 @@ function ScopedSourcesList({
               namespace,
               label: place.label,
               noun: place.noun,
-              teamMembers: state.kind === "ready" && state.linearPrivateTeamMembers,
+              switches: state.kind === "ready" ? state.switches : NO_SOURCE_SWITCHES,
             }}
             admin={manageable}
             destinations={destinations}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, to, shared, complete) => {
-              if (to.namespace === namespace) {
-                added(name, shared, complete);
-                return;
-              }
-              // It landed elsewhere: the list in view holds nothing new to read, and Open
-              // is the toast's one action. Sync now is on the source's row there. One stored
-              // without a field keeps Open in a toast that is no success.
-              toast(`Added ${name} to ${to.title}`, complete ? "ok" : "info", {
-                action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
-              });
+            onAdded={(name, to, shared, complete, mining) => addedTo(destinations, name, to, shared, complete, mining)}
+            onAssigned={assigned}
+            onRouteCustomerRequests={setRouting}
+          />
+        </Suspense>
+      )}
+      {/* A tracker's customer requests, routed from the add above to a restricted place the
+          person picks: a second add over the first, which stays as it was. */}
+      {routing && destinations && (
+        <Suspense fallback={null}>
+          <AddSourceToDestination
+            org={org}
+            opened={null}
+            admin={false}
+            destinations={destinations}
+            seed={routing}
+            layer="confirm"
+            onOpenChange={(v) => {
+              if (!v) setRouting(null);
             }}
+            onAdded={(name, to, shared, complete, mining) => addedTo(destinations, name, to, shared, complete, mining)}
             onAssigned={assigned}
           />
         </Suspense>
@@ -1333,13 +1402,13 @@ function ScopedSourcesList({
             label={place.label}
             noun={place.noun}
             allowShared={manageable}
-            slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
-            slackPrivateChannelMembers={state.kind === "ready" && state.slackPrivateChannelMembers}
-            linearPrivateTeamMembers={state.kind === "ready" && state.linearPrivateTeamMembers}
+            slackPrivateChannels={state.kind === "ready" && state.switches.slackPrivateChannels}
+            slackPrivateChannelMembers={state.kind === "ready" && state.switches.slackPrivateChannelMembers}
+            linearPrivateTeamMembers={state.kind === "ready" && state.switches.teamMembers}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, _to, shared, complete) => added(name, shared, complete)}
+            onAdded={(name, _to, shared, complete, mining) => added(name, shared, complete, mining)}
             onAssigned={assigned}
           />
         </Suspense>
@@ -1365,7 +1434,7 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               source={acting.source}
-              canManage={acting.source.credential_mode === "connected" ? connectedManageable : manageable}
+              canManage={canManage(acting.source)}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
                 listFocus.current?.focus();
@@ -1373,11 +1442,6 @@ function ScopedSourcesList({
               onClose={closeEdit}
               onUpdated={() => {
                 toast(`Updated ${acting.source.name}`, "ok");
-              }}
-              onShowWaiting={() => {
-                closeEdit();
-                setDetailsFocus("waiting");
-                setDetails(acting.source.name);
               }}
             />
           )}

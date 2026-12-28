@@ -28,6 +28,7 @@ SITES = {
     "server/insights/store/usage.py::held_ch_bytes": "source",
     "server/insights/store/usage_measures.py::storage_by_namespace": "source",
     # Never a mirror's rows through the guard.
+    "server/cli/authority_mover.py::_check_lockable": "a message",
     "server/cli/authority_mover.py::_holds_copied": "a Postgres statement",
     "server/cli/authority_mover.py::_pages": "the tables the authority move copies",
     "server/cli/authority_mover.py::_partition_fingerprints": "the tables the authority move copies",
@@ -35,6 +36,10 @@ SITES = {
     "server/cli/authority_mover.py::copy_scope": "a Postgres statement",
     "server/cli/backup.py::_cmd_restore": "a message",
     "server/cli/backup.py::_next_steps": "a message",
+    "server/cli/backup.py::_print_plan": "a message",
+    "server/cli/backup.py::_read_unsure": (
+        "DROP TABLE of the definition-only copy a restore's read made, which reads no rows"
+    ),
     "server/cli/backup.py::_restore_failure": "a message",
     "server/cli/backup.py::_take": "SYSTEM SYNC REPLICA reads no rows",
     "server/cli/backup.py::_take_backup_definitions": "a restore, which publishes the mirrors it writes",
@@ -42,7 +47,44 @@ SITES = {
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
     "server/cli/cell_writers.py::_view_reads_outside": "a message",
+    "server/cli/deployment_move.py::_check_no_copy_mark": "a deployment move's own clients",
+    "server/cli/deployment_move.py::_check_unclaimed": "a deployment move's own clients",
+    "server/cli/deployment_move.py::_moves": "a deployment move's own clients",
+    "server/cli/deployment_move.py::_next_epoch": "a deployment move's own clients",
+    "server/cli/deployment_move.py::_recorded_authority": "a deployment move's own clients",
+    "server/cli/deployment_move.py::_release_source": "a deployment move's own clients",
+    "server/cli/deployment_move.py::check_direction": "a message",
+    "server/cli/deployment_move.py::forget_moves": "a deployment move's own clients",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
+    "server/cli/instance_absorb.py::_abandon_on": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_bucket_objects": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_directory_states": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_forget_move": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_landed_rows": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_move_row": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_plan": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_refuse_absorbed_elsewhere": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_refuse_custom_retention": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_refuse_moved_away": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_refuse_other_postgres": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_released_since": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_source_deployment": "an absorb's own clients",
+    "server/cli/instance_absorb.py::write": "an absorb's own clients",
+    "server/cli/move_ch.py::_copy_keys": "a deployment move's own clients",
+    "server/cli/move_ch.py::_copy_partition": "a deployment move's own clients",
+    "server/cli/move_ch.py::_copy_relaid": "a deployment move's own clients",
+    "server/cli/move_ch.py::_copy_table": "a deployment move's own clients",
+    "server/cli/move_ch.py::_newest_ledger_row": "an absorb's own clients",
+    "server/cli/move_ch.py::_select": "a deployment move's own clients",
+    "server/cli/move_ch.py::cost": "an absorb's own clients",
+    "server/cli/move_ch.py::create_staging": "a deployment move's or an absorb's own client",
+    "server/cli/move_ch.py::hold_views": "a deployment move's own clients",
+    "server/cli/move_ch.py::ledger_marks": "an absorb's own clients",
+    "server/cli/move_ch.py::live_processes": "a deployment move's or an absorb's own clients",
+    "server/cli/move_ch.py::readable_rows": "a deployment move's own clients",
+    "server/cli/move_ch.py::recorded": "a deployment move's own clients",
+    "server/cli/move_ch.py::tally": "a deployment move's own clients",
+    "server/cli/move_ch.py::unsettled_views": "a deployment move's or an absorb's own clients",
     "server/code/app/index/retire.py::refresh_code_views": (
         "SYSTEM REFRESH VIEW, which the guard passes as touching no rows"
     ),
@@ -65,10 +107,19 @@ SITES = {
     "server/core/rmt_carry.py::_newest_versions": "a carried memory table",
     "server/core/rmt_carry.py::_writers_sql": "system.processes",
     "server/core/schema/block_columns.py::apply": "the migration runner's client",
+    "server/core/schema/content_migrate.py::set_figure": (
+        "ALTER TABLE MODIFY SETTING on a content shard's own tables, which reads no rows"
+    ),
     "server/core/schema/mode_views.py::statement": "a view's DDL",
     "server/core/schema/prechecks.py::_refuse_while_held": "the migration runner's client",
     "server/core/schema/preflight.py::_readable": "the migration runner's client",
     "server/core/schema/preflight.py::replicas_sql": "a system table on every replica",
+    "server/core/schema/staging_tables.py::staging_ddl": (
+        "a restore's, a deployment move's or an absorb's client"
+    ),
+    "server/core/schema/staging_tables.py::staging_engine_ddl": (
+        "a restore's, a deployment move's or an absorb's client"
+    ),
     "server/core/schema/table_rebuild.py::apply": "the migration runner's client",
     "server/core/schema/table_rebuild.py::copy_sql": (
         "the runner's twin copy, or the shared table's unpartition copy"
@@ -180,7 +231,9 @@ _NAMED_AT_RUN_TIME = re.compile(
 _STATEMENT_CALL = re.compile(
     r"query(?:_(?!tag$)\w+)?|raw_\w+|execute|insert(?:_df|_arrow)?|create_insert_context|command"
 )
-_CLIENT_PARAMS = {"ch", "client"}
+# `src`, `dst` and `tgt` name the clients a deployment move and an absorb open on the
+# source and target ClickHouse.
+_CLIENT_PARAMS = {"ch", "client", "dst", "src", "tgt"}
 
 
 def _constant(node: ast.expr) -> bool:
@@ -420,6 +473,9 @@ def test_a_message_site_that_can_send_a_statement_is_caught() -> None:
     for source, sends in (
         ("async def f(ch, table): ...", "takes the client `ch`"),
         ("async def f(c: CHClient, table): ...", "takes the client `c`"),
+        ("async def f(src, table): ...", "takes the client `src`"),
+        ("async def f(dst, table): ...", "takes the client `dst`"),
+        ("async def f(tgt, target): ...", "takes the client `tgt`"),
         ("async def f(t):\n    await run(get_client(), t)", "calls `get_client`"),
         ("async def f(t):\n    await other.query_all(t)", "calls `other.query_all`"),
         ("async def f(t):\n    await other.raw_stream(t)", "calls `other.raw_stream`"),

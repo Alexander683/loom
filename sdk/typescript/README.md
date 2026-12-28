@@ -35,10 +35,13 @@ const pack = new Datapack("dev", "local", {
 });
 const bot = pack.agent("assistant");
 
-// write: dedup, conflict detection and validity dates are the server's job
+// write: dedup, conflict detection and validity dates are the server's job; `labels: []`
+// says the value was not read through Loom, which a bot's write that read nothing declares
 await bot.remember("seat_pref", "Prefers an aisle seat on long flights.", {
   userId: "u-42",
   tags: ["travel"],
+  labels: [],
+  wait_for_verdict: true, // so the search below finds it
 });
 
 // read: semantic search over every agent's memories in the namespace
@@ -284,14 +287,17 @@ The Loom assistant answers a question about a namespace as your token: it reads
 only what you may read, and each answer spends from the namespace's daily model
 cost cap. `loom.assistant.stream` yields the text as it is written, then the answer
 with the citations the server checked against Loom; `loom.assistant.ask`, the op,
-returns one whole:
+returns one whole. With `citationRetry: true`, a `textRetry` event says the text so far
+is void: a citation failed its check and the answer writes its text again.
 
 ```ts
 for await (const event of loom.assistant.stream({
   namespace: "support",
   question: "When are deploys frozen?",
+  citationRetry: true,
 })) {
   if (event.type === "text") process.stdout.write(event.text);
+  else if (event.type === "textRetry") process.stdout.write("\n(rewriting)\n");
   else if (!event.answer.citations.some((c) => c.verified)) console.log("\n(no verified citation)");
 }
 ```
@@ -515,15 +521,17 @@ caps.callable(namespace);                             // every served op this to
 ## Push documents from your own service
 
 A push source is a document source your own service sends to Loom; a namespace admin
-assigns it to the service account your service runs as, with reader `push` and
-`PUSH_PROFILE_DIGEST`. `PushSession.run` runs one turn: it skips each document already
-stored at its revision, sends the rest in batches and records the progress. A full
-session (`full: true`) replaces the source's set: `finish()` retires every copy it did
-not name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a
-large set with incremental sessions, then run one full session that names the unchanged
-documents with `keep()`. On a source assigned `mirrored`, `keep()` returns the ids whose
-stored access list is older than half the source's `permission_lag_bound_s`: send those
-again with `put()`, with their current `access`.
+assigns it to the service account your service runs as, with reader `push`,
+`PUSH_PROFILE_DIGEST` and a `max_documents` that holds the whole set: past it, 2,000 by
+default, a new document is counted `over_cap` and not stored. `PushSession.run` runs one
+turn: it skips each document already stored at its revision, sends the rest in batches
+and records the progress. A full session (`full: true`) replaces the source's set:
+`finish()` retires every copy it did not name. A turn lasts the server's
+`knowledge_source_sync_max_pass_seconds`, so load a large set with incremental sessions,
+then run one full session that names the unchanged documents with `keep()`. On a source
+assigned `mirrored`, `keep()` returns the ids whose stored access list is older than half
+the source's `permission_lag_bound_s`: send those again with `put()`, with their current
+`access`.
 
 ```ts
 import { type Agent, PushSession } from "@clickhouse/loom";
@@ -644,7 +652,7 @@ import { loomTools } from "@clickhouse/loom/integrations/mastra";
 const tools = loomTools(bot, { userId: "u-42" }); // new Agent({ id, name, model, instructions, tools }) from @mastra/core/agent
 ```
 
-Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x, whose dependencies need Node 22.22 or later).
+Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x or 1.91.x, whose dependencies need Node 22.22 or later).
 
 `LoomMemoryStorage` implements Mastra's native memory storage domain for one resource:
 

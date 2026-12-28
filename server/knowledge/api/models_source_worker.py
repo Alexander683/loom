@@ -26,6 +26,7 @@ from pydantic import (
     StringConstraints,
     model_validator,
 )
+from pydantic.config import JsonDict
 
 from server.core import gcra
 from server.core.input_bounds import ClosedModel
@@ -33,9 +34,11 @@ from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.api.models_contract import DeclaredContract, DeclaredContractField
 from server.knowledge.api.models_knowledge import KnowledgeMediaParticipant
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
+from server.knowledge.domain.email_thread import MEDIA_TYPE as EMAIL_THREAD_MEDIA_TYPE
 from server.knowledge.domain.entry_links import ENTRY_FACETS_MAX, ENTRY_LINKS_MAX
 from server.knowledge.domain.group_cap import GROUP_MEMBERS_MAX
-from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, WORDS, Word
+from server.knowledge.domain.issue_thread import MEDIA_TYPE as ISSUE_THREAD_MEDIA_TYPE
+from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, PERSON_LISTING, WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
 from server.knowledge.domain.source_worker_observations import (
@@ -44,6 +47,7 @@ from server.knowledge.domain.source_worker_observations import (
     MAX_TAGS,
     MAX_TITLE_CHARS,
     MIME_TYPES,
+    PARTITIONS_MAX,
 )
 from server.knowledge.domain.source_worker_schedule import (
     CURSOR_HOLD_PASSES,
@@ -96,6 +100,28 @@ def _reader_key(key: str) -> str:
 
 
 _ReaderKey = Annotated[str, AfterValidator(_reader_key)]
+
+PARTITION_MAX_CHARS = 128  # not a setting: the put and commit ops' wire contract
+_CONTROL_CHARS = r"\x00-\x1f\x7f"
+_CONTROL = re.compile(f"[{_CONTROL_CHARS}]")
+# What `_partition` checks, as the put's JSON Schema names it.
+_PARTITION_SCHEMA: JsonDict = {
+    "maxLength": PARTITION_MAX_CHARS,
+    "pattern": f"^[^{_CONTROL_CHARS}]*$",
+}
+
+
+def _partition(partition: str) -> str:
+    # Checked here, as `_reader_key` is, so the JSON Schema of a map keyed by partition
+    # stays a map.
+    if len(partition) > PARTITION_MAX_CHARS or _CONTROL.search(partition):
+        raise ValueError(
+            f"a partition is at most {PARTITION_MAX_CHARS} characters, none a control character"
+        )
+    return partition
+
+
+_Partition = Annotated[str, AfterValidator(_partition)]
 _ReaderLeaf = (
     bool | Annotated[int, Field(ge=0, le=10_000_000)] | Annotated[str, Field(max_length=200)]
 )
@@ -296,6 +322,16 @@ class KnowledgeSourceWorkerQualify(BaseModel):
     revision: bool = Field(False, exclude_if=lambda revision: not revision)
 
 
+class KnowledgeSourceWorkerMailbox(BaseModel):
+    """One mailbox a mail source names, as a claim answers it."""
+
+    address: str
+    # '' when the turn reads the mailbox's threads; else why it is withheld: `mailbox_pending`
+    # or `mailbox_unmapped` until the worker's evidence admits it, or `mailbox_refused:<rule>`
+    # for one the guard refused. The worker reports the evidence of every mailbox either way.
+    withheld: str = ""
+
+
 class KnowledgeSourceWorkerTurn(BaseModel):
     """The source a claimed turn syncs, as its assignment registered it."""
 
@@ -321,7 +357,8 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     full: bool
     # The cursor the worker's last commit stored for this registration; '' = none.
     checkpoint: str = ""
-    # Documents the source may still keep.
+    # Documents the source may still keep: its `max_documents` less its copies, each
+    # part of an email thread one.
     remaining_documents: int = 0
     # The host's ids of the documents on the source's exclusion list, as this claim
     # read it: the turn skips them, and an upload of one stores nothing.
@@ -348,15 +385,20 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # under `removal_evidence`, and on what a complete listing leaves unnamed only under
     # `complete_enumeration`.
     proven: list[Word] = Field(default_factory=list)
-    # The turns in a row that may still keep the cursor on a page where a document failed
-    # with `upstream_unavailable` or `timeout`, so the next turn lists that page again; at
-    # 0 the turn moves on and the document stays counted failed.
+    # The turns that may still keep the cursor on a page where a document failed with
+    # `upstream_unavailable` or `timeout`, counted until a commit moves it, so the next turn
+    # lists that page again; at 0 the turn moves on and the document stays counted failed.
     cursor_hold_left: int = Field(default=0, ge=0, le=CURSOR_HOLD_PASSES)
     # The earliest item time a new copy is stored at, ISO 8601 in UTC: the later of the
     # source's retention cut-off and its first-run window's floor. The turn fetches no
     # listed document older than it that holds no copy; a put of one stores nothing. ''
     # for none.
     item_floor: str = ""
+    # Of a mail source, from a server that lists `mail_sources`: each mailbox it names and
+    # whether this turn withholds it. None for any other source.
+    mailboxes: list[KnowledgeSourceWorkerMailbox] | None = Field(
+        default=None, exclude_if=lambda mailboxes: mailboxes is None
+    )
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -365,9 +407,10 @@ class KnowledgeSourceWorkerAttention(BaseModel):
     namespace: str
     name: str
     # `needs_reconnect`, `blocked`, `revoked` or `upstream_disabled`; on a `none` answer
-    # also `qualification_required`: a mirrored source whose per-document permissions are
-    # not proven, by a worker that does not put the access probe or after a probe that
-    # failed. Its turns go on, each copy read through its own access list.
+    # also `qualification_required`: a mirrored source other than a push source whose
+    # per-document permissions are not proven, by a worker that does not put the access
+    # probe or after a probe that failed. Its turns go on, each copy read through its own
+    # access list.
     status: str
     # The error code a `blocked` source ended on; '' for another status.
     reason: str = ""
@@ -377,7 +420,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `claimed`: a turn is the caller's; `none`: nothing to do now.
     status: str
     # With `none`: seconds until the caller's next source is due, 15 at least and the
-    # deployment's sync interval at most.
+    # deployment's sync interval at most; 15 to a claim that names a source another turn
+    # of it holds.
     retry_after_s: int = 0
     # With `claimed`: the turn's proof, sent with every commit. A secret of the turn.
     claim: str = ""
@@ -402,6 +446,14 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `api_version_hold`: a commit takes the error `api_version_changed` and its
     # `observed_api_version`. `originals`: a put takes `payload_kind` `original` and
     # `transcript`, and POST /v1/knowledge.upload takes an upload under the turn's claim.
+    # `mail_sources`: a mail source's turn names its `mailboxes`, and the last commit's
+    # `mailbox_evidence` is stored. `issue_thread_put`: a put takes an issue thread's record
+    # and composes it. `email_thread_put`: a put takes an email thread's record and composes
+    # it, refusing a thread from a mailbox the source's guard does not admit.
+    # `person_listing`: a commit's `qualification` may name the word, its proven result
+    # with `enumeration_complete`. `partitions`: a put and a put_batch entry take
+    # `partition` and store it, a stored copy answers it, a commit takes
+    # `counts.absent_by_partition`, and the absent share is judged per partition.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -444,6 +496,14 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         "total its `absent` observations add up to over the turn's commits; 0 until the "
         "listing completed.",
     )
+    absent_by_partition: dict[_Partition, Annotated[int, Field(ge=0)]] = Field(
+        default_factory=dict,
+        max_length=PARTITIONS_MAX,
+        fail_fast=True,
+        description=f"The `absent` count by the partition of each absent copy, at most "
+        f"{PARTITIONS_MAX} partitions; a copy of no partition, or of one left out, counts in "
+        "`absent` alone.",
+    )
     access_missing: int = Field(
         default=0,
         ge=0,
@@ -459,8 +519,17 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     withheld_n1: int = Field(
         default=0,
         ge=0,
-        description="Documents the worker kept back: they carry an access list and the "
-        "server stores none.",
+        description="Documents the worker kept back from a server that cannot store them: "
+        "one that carries an access list where the server stores none, a file where the "
+        "server takes none, or an issue or email thread's record where the server composes "
+        "none.",
+    )
+    mailbox_refused: int = Field(
+        default=0,
+        ge=0,
+        description="Email threads not stored because the source's guard does not admit "
+        "their mailbox: the claim named it withheld, or a put of one answered "
+        "`mailbox_refused`. Each is sent again once the mailbox is admitted.",
     )
     fields_dropped: int = Field(
         default=0,
@@ -503,7 +572,8 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     object_refused: int = Field(
         default=0,
         ge=0,
-        description="Objects their bucket refused to the worker's credential (HTTP 401 or 403).",
+        description="Objects their bucket refused to serve the worker: a 4xx answer other "
+        "than 404, 408 and 429, such as AccessDenied.",
     )
     object_outside: int = Field(
         default=0,
@@ -626,6 +696,19 @@ class KnowledgeSourceWorkerWordResult(ClosedModel):
         pattern=r"^[A-Za-z0-9_./-]*$",
         description="The name of the fixtures directory the word was judged on; '' for none.",
     )
+    enumeration_complete: bool | None = Field(
+        None,
+        description="On a proven person_listing result only: whether each person's listing "
+        "holds every item that person can open.",
+    )
+
+    @model_validator(mode="after")
+    def _flag_on_a_proven_person_listing(self) -> KnowledgeSourceWorkerWordResult:
+        if self.enumeration_complete is not None and (
+            self.word != PERSON_LISTING or self.outcome != "proven"
+        ):
+            raise ValueError("enumeration_complete is sent on a proven person_listing alone")
+        return self
 
 
 class KnowledgeSourceWorkerCheck(ClosedModel):
@@ -737,8 +820,9 @@ class KnowledgeSourceWorkerTableContract(BaseModel):
     )
     deletion_mode: Literal["column", "snapshot", "listing"] = Field(
         ...,
-        description="How a document goes: a row marked deleted, a row no longer in the "
-        "table, or a document a complete listing no longer names.",
+        description="How a document goes: a row marked deleted, or private under a profile "
+        "without allow_private; a row no longer in the table; or a document a complete "
+        "listing no longer names.",
     )
     permission_lag_s: int | None = Field(
         None,
@@ -752,6 +836,26 @@ class KnowledgeSourceWorkerTableContract(BaseModel):
     )
 
 
+class KnowledgeSourceWorkerMailboxEvidence(ClosedModel):
+    """What the worker read of one mailbox its mapping names."""
+
+    address: str = Field(..., max_length=254, description="The mailbox's address.")
+    type: Literal["shared", "group", "list", "resource", "user", ""] = Field(
+        "", description="The mailbox's type as the directory reports it; '' for none."
+    )
+    converted_from: Literal["user", ""] = Field(
+        "", description="`user` when the directory reports it converted from a user mailbox."
+    )
+    credential_scope: Literal["mailboxes", "wider", "unscoped", ""] = Field(
+        "",
+        description="What the credential reaches: `mailboxes`, the named set; `wider`, more; "
+        "`unscoped`, the provider cannot scope it; '' when the mapping reports none.",
+    )
+    failed: bool = Field(
+        False, description="The read failed: the mailbox keeps the evidence stored before."
+    )
+
+
 class KnowledgeSourceWorkerCommitInput(BaseModel):
     """Record a claimed turn's progress, and with `done` its outcome, which ends the
     turn. The claim must still be current: 409 CLAIM_LOST once the turn ran past its
@@ -759,17 +863,23 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     worker subject, and nothing is written. A commit whose `seq` is not above the turn's
     last one changes nothing and answers `ok`, so a retry is safe. `observations` name
     documents the upstream no longer serves: the source's copy of each is retired before
-    the checkpoint is stored. An `absent` one is accepted only in a `full` turn of a
-    `listed` source, with `listing: complete`, no `error` and `counts.listed` above 0;
-    anywhere else the whole commit is refused. When the turn's absent total
-    (`counts.absent`, or the `absent` observations sent so far when that is larger) is
-    over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source of 20
-    copies or more, the commit's `absent` observations retire nothing, the commit is
-    recorded and the answer's `absent_held` is that total, until
-    `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn.
-    Legal holds that cannot be read, or a hold placed while the commit runs, keep a
+    the checkpoint is stored, or, on a last commit with `error: access_revoked`, with
+    the source's other copies once the commit is recorded. An `absent` one is accepted
+    only in a `full` turn of a `listed` source, with `listing: complete`, no `error` and
+    `counts.listed` above 0; anywhere else the whole commit is refused. When the turn's
+    absent total (`counts.absent`, or the `absent` observations sent so far when that is
+    larger) is over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source
+    of 20 documents or more, the commit's `absent` observations retire nothing, the commit
+    is recorded and the answer's `absent_held` is that total, until
+    `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn. The
+    share is judged per partition the copies were put with: each partition of 20
+    documents or more on its own, every other document pooled, a copy's partition read
+    from the copy and never from the commit. A partition over its share holds its
+    observations and is named in `held_partitions`, while the other partitions' are
+    retired. Legal holds that cannot be read, or a hold placed since its read, keep a
     reported copy and refuse the commit with 503 HOLDS_UNREADABLE, and no checkpoint is
-    stored. `error: access_revoked` retires every copy of the source."""
+    stored, except on a last commit with `error: access_revoked`, which retires every copy
+    of the source and is recorded while the holds are unread."""
 
     model_config = _PRIVATE
 
@@ -926,6 +1036,14 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "does not count refuses the commit. Stored with each commit and shown on the source "
         "as `sync.dropped_elements`; empty when the turn left none out.",
     )
+    mailbox_evidence: list[KnowledgeSourceWorkerMailboxEvidence] | None = Field(
+        None,
+        max_length=500,
+        description="With `done`, of a mail source, to a server that lists `mail_sources`: "
+        "the evidence of every mailbox the worker's mapping names, those the claim withheld "
+        "included; a mailbox of the source the list leaves out is one the mapping does not "
+        "name. None reports nothing.",
+    )
     total_estimate: int | None = Field(
         None,
         ge=0,
@@ -937,6 +1055,18 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
 
+class KnowledgeSourceWorkerHeldPartition(BaseModel):
+    """A partition of a source whose absent documents are over its share of them."""
+
+    # The partition's name, as puts sent it; '' for the pooled documents: those put with
+    # no partition, or with one of fewer than 20 documents or past the 256 largest.
+    partition: str
+    # The partition's absent total.
+    absent: int
+    # The documents, an email thread once, the partition held when its share was measured.
+    copies: int
+
+
 class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # `ok`: recorded, or already recorded by an earlier commit of the turn.
     status: str
@@ -944,13 +1074,20 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     next_due_s: int = 0
     # The registration's id.
     source_id: str = ""
-    # Copies this commit retired: the accepted observations the source held a copy of,
-    # and with `access_revoked` the copies retired before the answer.
+    # Copies this commit retired, each part of an email thread counted: those of the
+    # accepted observations the source held a copy of, and with `access_revoked` the
+    # copies retired before the answer.
     retired: int = 0
-    # The turn's absent total while its `absent` observations are held, over the share
-    # of the source's copies one turn may retire: none of them was retired, and the
-    # turn sends no further one. 0 when none is held.
+    # The absent total the turn holds, over the share of the documents, an email thread
+    # once, one turn may retire (the source's, or with partitions the held partitions'):
+    # none of those observations was retired, and the turn sends no further one of them.
+    # 0 when none is held.
     absent_held: int = 0
+    # The partitions whose absences are held, by name; empty when none is, and for a
+    # source of no partition of 20 documents or more, which `absent_held` names whole.
+    held_partitions: list[KnowledgeSourceWorkerHeldPartition] = Field(
+        default_factory=list, max_length=PARTITIONS_MAX + 1
+    )
     # For a commit that carried `qualification`: `stored`; `stored_revision` on a turn that
     # qualified a revision of the spec, stored beside the assigned spec's report;
     # `other_digest` when the report judged another spec than the turn's, which is not
@@ -965,6 +1102,9 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
 class KnowledgeSourceWorkerStoredInput(BaseModel):
     """Read one page of what a claimed source holds: for each copy the host's document
     id, the revision it was uploaded at, its stored hash and whether it is searchable.
+    An email thread written in parts is one item, its first part's, searchable only
+    while every part is, at the first part's revision, so a page may hold fewer items
+    than the copies it passed.
     With `document_ids` the pages hold the source's copies of those documents and no
     other: a document the source holds no copy of is left out. No document text is
     answered. The claim must be current: 409 CLAIM_LOST otherwise, and for any caller
@@ -1009,6 +1149,8 @@ class KnowledgeSourceWorkerStoredItem(BaseModel):
     # When the copy's access list was read upstream, ISO 8601; '' for a copy stored
     # without one.
     access_checked_at: str = ""
+    # The partition the copy was put with; '' for none.
+    partition: str = ""
 
 
 class KnowledgeSourceWorkerStoredOutput(BaseModel):
@@ -1034,8 +1176,7 @@ class _TurnCall(BaseModel):
 
 class KnowledgeSourceWorkerDocument(BaseModel):
     """The fields of one uploaded document: a put's, and each entry's of a put_batch,
-    which widens `mime_type` and `payload_encoding` to a document type's bytes. Each of
-    the two names the encodings it takes."""
+    which widens `mime_type` to a document type's bytes."""
 
     model_config = _PRIVATE
 
@@ -1104,7 +1245,11 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         f"(`gzip`), at most {MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as "
         "invalid input.",
     )
-    payload_encoding: str = Field("identity", description="How `payload` carries the text.")
+    # Every encoding an upload may name; a put narrows it, and a put_batch entry
+    # redeclares it with its own description.
+    payload_encoding: Literal["identity", "gzip", "base64"] = Field(
+        "identity", description="How `payload` carries the text."
+    )
     access: AccessListIn | None = Field(
         None,
         description="Who may read the document, as the upstream listed it: required on a "
@@ -1147,6 +1292,19 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         "('' for none): while the source holds a copy there, the source's first-run window "
         "does not keep the document out.",
     )
+    partition: _Partition = Field(
+        "",
+        description="The partition the document belongs to, a container or region the "
+        "upstream names; the absent share is judged per partition. '' for none.",
+        json_schema_extra=_PARTITION_SCHEMA,
+    )
+
+
+# The thread records' media types as one pattern. re.escape writes `-` as `\-`, which a
+# JSON Schema reader's unicode pattern refuses, and `-` needs no escape outside a class.
+_THREAD_PATTERN = "|".join(
+    re.escape(t).replace(r"\-", "-") for t in (ISSUE_THREAD_MEDIA_TYPE, EMAIL_THREAD_MEDIA_TYPE)
+)
 
 
 class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
@@ -1169,12 +1327,13 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     store, is not stored and answers `access_missing` with its `reason`; at the same
     revision, text and tags, a changed list, or one older than half the turn's
     `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
-    a namespace source `access` is refused as invalid input. A turn whose `qualify` names
-    `revision` puts the access probe alone: any other document is refused as invalid
-    input with `reason` `revision_turn`. The well-formed `links` and `facets` are kept
-    with the copy, and the answer counts the others (`links_invalid`, `facets_invalid`)
-    and what the copy's derive did not store (`links_invalid`, `links_refused`,
-    `links_capped`, `facets_dropped`).
+    a namespace source `access` is refused as invalid input. At the same revision and
+    text, another `partition` rewrites the document row alone and answers `unchanged`. A
+    turn whose `qualify` names `revision` puts the access probe alone: any other document
+    is refused as invalid input with `reason` `revision_turn`. The well-formed `links`
+    and `facets` are kept with the copy, and the answer counts the others
+    (`links_invalid`, `facets_invalid`) and what the copy's derive did not store
+    (`links_invalid`, `links_refused`, `links_capped`, `facets_dropped`).
 
     Once the claim's `server_features` lists `originals`, a put may carry a file instead
     of text (`payload_kind` `original`), uploaded first with POST /v1/knowledge.upload
@@ -1196,7 +1355,30 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     `extractor_unavailable`: put again later), an audio or video format is queued for
     transcription (`queued`) and its transcript stored as the copy once it is ready, and
     an upload whose size or SHA-256 is not the put's answers `object_mismatch`, storing
-    nothing. `format` names the format the file is read as."""
+    nothing. `format` names the format the file is read as.
+
+    Once the claim's `server_features` lists `issue_thread_put`, a text put may carry an
+    issue thread as one JSON record (`mime_type` application/vnd.loom.issue-thread+json:
+    its number, title, state, labels, author, body, comments and field changes), which
+    the server composes as a native tracker's issue: head lines, the body, a turn per
+    comment and, under a History line, a turn per field change. `text_sha256` is the
+    record's; a title of '' takes the issue's number and title (the document id when
+    it has neither), and an empty `created_at` or `source_author` the record's. A record
+    the format refuses answers `invalid_format` with the first field it breaks as
+    `reason`; before every live process composes records, such a put is refused 503
+    `rollout_incomplete`.
+
+    Likewise, once it lists `email_thread_put`, a text put may carry an email thread as
+    one JSON record (`mime_type` application/vnd.loom.email-thread+json: the mailbox it
+    was read from, the conversation id and the messages). A thread from a mailbox the
+    source does not name, or one its personal-mailbox guard does not admit, answers
+    `mailbox_refused` with the rule as `reason` (`mailbox_unnamed` or one of the guard's
+    rules) and writes nothing; any other is composed as one document per part, a part
+    past the message bound or the thread window continuing the one before it, a turn per
+    message. Each part takes one of the source's `max_documents`. A thread of more than
+    50 parts answers `too_large` and writes nothing, and one whose write stops at a part,
+    such as a new part past the source's cap (`over_cap`), answers that part's status,
+    the parts before it kept."""
 
     model_config = _PRIVATE
 
@@ -1215,9 +1397,10 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     )
     mime_type: str = Field(
         "",
-        pattern=r"^(text/(plain|markdown))?$",
-        description="What the text is: text/plain or text/markdown; required with `text` "
-        "and refused with the other kinds.",
+        pattern=rf"^(text/(plain|markdown)|{_THREAD_PATTERN})?$",
+        description="What the text is: text/plain, text/markdown, or an issue or email "
+        f"thread's record ({ISSUE_THREAD_MEDIA_TYPE}, {EMAIL_THREAD_MEDIA_TYPE}); required "
+        "with `text` and refused with the other kinds.",
     )
     payload: str = Field(
         "",
@@ -1313,14 +1496,19 @@ _PUT_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 
 class KnowledgeSourceWorkerPutOutput(BaseModel):
     # `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`,
-    # and with an original or a transcript `queued`, `upload_required`, `object_mismatch`,
-    # `no_extractor`, `extraction_failed` or `extractor_unavailable`.
+    # with an original or a transcript `queued`, `upload_required`, `object_mismatch`,
+    # `no_extractor`, `extraction_failed` or `extractor_unavailable`, with an issue or
+    # email thread's record `invalid_format`, and with an email thread's
+    # `mailbox_refused`.
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""
     # With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with
-    # `extraction_failed`: the extractor's or the transcriber's code. Left out of every
-    # other answer, so a worker that sends no list reads the answer it read before.
+    # `extraction_failed`: the extractor's or the transcriber's code; with
+    # `invalid_format`: the first field of the record the format refuses, as a dotted
+    # path; with `mailbox_refused`: the rule (`mailbox_unnamed`, or the personal-mailbox
+    # guard's pending or refused rule). Left out of every other answer, so a worker that
+    # sends no list reads the answer it read before.
     reason: str = Field(default="", exclude_if=lambda reason: not reason)
     # With an original: the format the server reads it as. Left out of every other answer.
     format: str = Field(default="", exclude_if=lambda fmt: not fmt)
@@ -1342,13 +1530,17 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
 
 
 BATCH_ENTRIES_MAX = 500  # not a setting: the put_batch op's wire contract
-# Bytes of text, inflated or extracted, the entries of one put_batch hold at most: eight
-# texts at the live bound. A gzip payload inflates far past its size, and a call holds
-# every text until its one write.
+# Bytes of text, inflated or extracted, one put_batch reads at most, an entry's answered
+# without a write included: eight texts at the live bound. A gzip payload inflates far
+# past its size, and a call holds every text it writes until its one write.
 BATCH_TEXT_BYTES_MAX = 32_000_000  # not a setting: the put_batch op's wire contract
 # Documents of a type the extractor converts that one put_batch carries at most: bounds
 # the extraction one call waits for.
 BINARY_ENTRIES_MAX = 4  # not a setting: the put_batch op's wire contract
+# Threads, issue or email, one put_batch carries at most: each is written alone, at a
+# put's cost, so this bounds the writes one call waits for.
+THREAD_ENTRIES_MAX = 20  # not a setting: the put_batch op's wire contract
+_THREAD_TYPES = frozenset({ISSUE_THREAD_MEDIA_TYPE, EMAIL_THREAD_MEDIA_TYPE})
 
 
 class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
@@ -1365,8 +1557,9 @@ class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
         ...,
         max_length=127,
         pattern=r"^(text/(plain|markdown)|application/[a-z0-9][a-z0-9.+-]{0,100})$",
-        description="What the payload is: text/plain or text/markdown, or a document type "
-        "the extractor converts (such as application/pdf), sent as base64.",
+        description="What the payload is: text/plain or text/markdown, an issue or email "
+        f"thread's record ({ISSUE_THREAD_MEDIA_TYPE}, {EMAIL_THREAD_MEDIA_TYPE}), or a "
+        "document type the extractor converts (such as application/pdf), sent as base64.",
     )
     payload: str = Field(
         ...,
@@ -1392,25 +1585,34 @@ class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
 
 class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
     """Upload 1-500 documents of a claimed source in one call, each decided as a put
-    decides one. The entries are taken in order, each written whole or not at all, and the
+    decides one. The entries are taken in order, each written whole or not at all but an
+    email thread, whose parts are written in turn: one that stops at a part answers that
+    part's status and keeps the parts before it, one the call's unfurl deadline defers at
+    a later part answers `not_attempted` with every entry after it and keeps the parts
+    already written, and `stored` lists either not current until it is sent again. The
     call stops at the first entry that fails: `results` holds one status per entry, in
     order. The statuses are put's (`stored`, `unchanged`, `too_large`, `over_cap`,
-    `over_budget`, `access_missing`), `no_extractor` (no extractor of the deployment
-    converts the document type, or the one it goes to refuses the server's credential)
-    and `extraction_failed` (with the extractor's code as `reason`) for a document type,
-    `failed` for the entry that stopped the batch, with `error_code` (the code a put of
-    it alone would be refused with; `BATCH_SPLIT` when the embedder refused a window of
-    several entries as too long, or when the texts of the entries up to it pass
-    32,000,000 bytes: send it and the rest in smaller batches; and `EXTRACTOR_UNAVAILABLE`
-    or `PROVIDER_UNAVAILABLE` with `retry_after_s`), and `not_attempted` for every entry
-    after it, which nothing wrote. A copy that holds the entry's text under another
-    revision, or a list due a refresh, is written whole and answers `stored`, where a put
-    rewrites its row alone and answers `unchanged`. A document type whose stored copy
-    holds the same bytes, revision and title answers `unchanged` and is not extracted.
-    Send each call with an Idempotency-Key (`_idempotency_key` over MCP) that names this
-    batch of this turn: a call sent again with its key answers what the first answered and
-    writes nothing. 409 CLAIM_LOST when the claim is not current before any entry is
-    answered, and for any caller but the source's worker subject."""
+    `over_budget`, `access_missing`, `invalid_format` for an issue or email thread's
+    record, which is written alone, in its place, and `mailbox_refused` for an email
+    thread from a mailbox the source's guard does not admit), `no_extractor` (no
+    extractor of the deployment converts the document type, or the one it goes to
+    refuses the server's credential) and `extraction_failed` (with the extractor's code
+    as `reason`) for a document type, `failed` for the entry that stopped the batch,
+    with `error_code` (the code a put of it alone would be refused with; `BATCH_SPLIT`
+    when the embedder refused a window of several entries as too long, or when the texts
+    of the entries up to it pass 32,000,000 bytes: send it and the rest in smaller
+    batches; and a dependency's code (the extractor, the embedder or a store) with
+    `retry_after_s`) and, but for `BATCH_SPLIT`, the class of that failure in `category`
+    and `retryable`, and `not_attempted` for every entry after it, which nothing wrote. A
+    copy that holds the entry's text under another revision or `partition`, or a list due
+    a refresh, is written whole and answers `stored`, where a put rewrites its row alone
+    and answers `unchanged`; an issue or email thread's copy is written as its put writes
+    it. A document type whose stored copy holds the same bytes, revision, partition and
+    title answers `unchanged` and is not extracted. Send each call with an
+    Idempotency-Key (`_idempotency_key` over MCP) that names this batch of this turn: a
+    call sent again with its key answers what the first answered and writes nothing. 409
+    CLAIM_LOST when the claim is not current before any entry is answered, and for any
+    caller but the source's worker subject."""
 
     model_config = _PRIVATE
 
@@ -1420,13 +1622,15 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
         max_length=BATCH_ENTRIES_MAX,
         fail_fast=True,
         description=f"1-{BATCH_ENTRIES_MAX} documents, at most {BINARY_ENTRIES_MAX} of a "
-        "document type, each document id once.",
+        f"document type and {THREAD_ENTRIES_MAX} issue or email threads, each document id once.",
     )
 
     @model_validator(mode="after")
     def _bounds(self) -> KnowledgeSourceWorkerPutBatchInput:
         if sum(e.mime_type not in MIME_TYPES for e in self.entries) > BINARY_ENTRIES_MAX:
             raise ValueError(f"entries: at most {BINARY_ENTRIES_MAX} of a document type a call")
+        if sum(e.mime_type in _THREAD_TYPES for e in self.entries) > THREAD_ENTRIES_MAX:
+            raise ValueError(f"entries: at most {THREAD_ENTRIES_MAX} threads a call")
         if len({e.document_id for e in self.entries}) != len(self.entries):
             raise ValueError("entries: a document id is named twice")
         return self
@@ -1434,12 +1638,16 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
 
 class KnowledgeSourceWorkerBatchResult(BaseModel):
     # Put's `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or
-    # `access_missing`; a document type's `no_extractor` or `extraction_failed`; `failed`
-    # for the entry that ended the batch, and `not_attempted` for each entry after it.
+    # `access_missing`; an issue or email thread's `invalid_format`; an email thread's
+    # `mailbox_refused`; a document type's
+    # `no_extractor` or `extraction_failed`; `failed` for the entry that ended the batch,
+    # and `not_attempted` for each entry after it.
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""
     # With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with
+    # `invalid_format`: the first field of the record the format refuses; with
+    # `mailbox_refused`: the rule; with
     # `extraction_failed`: the extractor's code; with `failed`: the error's reason, when it
     # names one.
     reason: str = ""
@@ -1447,6 +1655,15 @@ class KnowledgeSourceWorkerBatchResult(BaseModel):
     error_code: str = ""
     # With `failed`: seconds to wait before sending the entry again; 0 for no wait.
     retry_after_s: int = 0
+    # With `failed`: whose move the failure is, as an error with that code is classed:
+    # `input`, `auth`, `capacity`, `dependency`, `configuration` or `internal`; a
+    # dependency that cannot answer now is `dependency` whatever its code. '' with
+    # `BATCH_SPLIT`, the worker's cue to send smaller batches and no error a caller sees,
+    # which has no class.
+    category: str = ""
+    # With `failed`: whether the entry sent again unchanged can succeed later, after
+    # `retry_after_s` when that is above 0.
+    retryable: bool = False
     # The entry's declared links not kept, malformed or over a bound, and its copy's
     # links its derive held back (`item_links.HELD_BACK`) or whose attribute or address
     # the write found not of its type.
@@ -1645,9 +1862,9 @@ class KnowledgeSourceWorkerPutIdentitiesOutput(BaseModel):
     users_refused: int = 0
     # Groups stored, with their members or with none.
     groups_written: int = 0
-    # Groups stored with no member, because they were sent incomplete or with more members
-    # than one group holds, or not stored, because they passed the bound on one source's
-    # groups, had a blank id or repeated an id of the page; each counted once.
+    # Groups stored with no member, because they were sent incomplete, or not stored,
+    # because they passed the bound on one source's groups, had a blank id or repeated an
+    # id of the page; each counted once.
     groups_incomplete: int = 0
     # Groups not stored, because the source's copies are not mirrored.
     groups_skipped: int = 0

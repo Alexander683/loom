@@ -5,11 +5,12 @@ A request's principals are its subject, the groups that list it, the agent an
 end-user token signs in, everyone in the org and the public principal. On a
 collection, the best role any of them holds on the collection or on one of its
 ancestors decides, but the public principal's: its grant opens only the collection
-it names, at most to read; nothing else does. A token's
-namespace claim or an org admin role reaches no collection, and a scoped or
-delegated token reaches one no further than its own claim (and its creator's
-role, read as the creator's own requests read it) there. A child only adds to
-what its parents grant: to narrow, it is detached.
+it names, at most to read; nothing else does. A token's namespace claim or an org
+admin role opens no collection, though an org admin's own token administers access
+(the grant ops, `authz._administers_access`) on every shared collection the tree
+holds. A scoped or delegated token reaches one no further than its own claim (and
+its creator's role, read as the creator's own requests read it) there. A child
+only adds to what its parents grant: to narrow, it is detached.
 
 A personal collection belongs to the one end user its name is derived from;
 it takes no grant and sits in no tree. A `col-` name that is in no tree (deleted,
@@ -284,7 +285,12 @@ async def principals(auth: AuthorizationClaims, org: str) -> list[str]:
 
 def owns_personal(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
     """True when `namespace` is the personal collection of the end user `auth` runs as."""
-    return bool(principal_id(auth.subject, USER)) and namespace == personal_name(org, auth.subject)
+    return owns_personal_subject(org, auth.subject, namespace)
+
+
+def owns_personal_subject(org: str, subject: str, namespace: str) -> bool:
+    """True when `namespace` is the personal collection of the end user `subject`."""
+    return bool(principal_id(subject, USER)) and namespace == personal_name(org, subject)
 
 
 def _best(
@@ -387,6 +393,22 @@ async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
     return _best(maps, collections.lineage(namespace), public)
 
 
+async def person_role(org: str, person: str, namespace: str) -> Role | None:
+    """The role `person`'s own grants give them on `namespace`, read with no request auth,
+    for a pass that decides for a person who is not calling: admin on their own personal
+    collection, `granted_role` on a shared collection, and on any other namespace the best
+    live grant under the spellings the directory ties to them. A failed read raises, the
+    directory's included (`aliases.aliases_of`), so a pass never takes a read that failed
+    for a person who holds nothing."""
+    if is_personal(namespace):
+        return Role.ADMIN if owns_personal_subject(org, person, namespace) else None
+    if is_collection(namespace):
+        return await granted_role(org, person, namespace)
+    from server.auth import aliases, authz  # authz imports this module
+
+    return await authz.read_grant_role(org, namespace, await aliases.aliases_of(org, person))
+
+
 async def granted_classes_of(org: str, subject: str, namespace: str) -> frozenset[str]:
     """The field classes `subject`'s grants list on the collection `namespace`, read as
     `granted_role` reads its role. A failed read raises."""
@@ -463,6 +485,23 @@ async def _grant_maps(org: str, subjects: list[str]) -> list[grant_cache.GrantMa
         batch = subjects[i : i + _GRANT_READS_AT_ONCE]
         maps.extend(await asyncio.gather(*(grant_cache.grant_map(org, s) for s in batch)))
     return maps
+
+
+def reach_map(collection: str, grants: Iterable[tuple[str, str, int]]) -> dict[str, int]:
+    """Each subject's best rank among `grants`, the live (namespace, subject, rank) grants
+    on `collection`'s lineage (`server.identity.store.grants.lineage_grants`): what the
+    collection's readers hold through grants, as `_best` reads them. The public
+    principal's grant counts on `collection` alone, at most viewer, so a collection placed
+    under one granted to the public gains nothing from it. A subject with no rank is left
+    out."""
+    viewer = grant_rank("viewer")
+    ranks: dict[str, int] = {}
+    for namespace, subject, rank in grants:
+        if is_public(subject):
+            rank = min(rank, viewer) if namespace == collection else 0
+        if rank > ranks.get(subject, 0):
+            ranks[subject] = rank
+    return ranks
 
 
 async def audience_collections(org: str, principals: Sequence[str]) -> set[str]:

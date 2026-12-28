@@ -125,12 +125,12 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     async def members_by_group(org: str, groups: Any) -> dict[str, list[str]]:
         return {g: w.members.get(g, []) for g in groups if g.startswith("group:")}
 
-    async def lineage_reach(org: str, names: list[str], **_: Any) -> dict[str, int]:
-        ranks: dict[str, int] = {}
-        for ns in names:
-            for subject, role in w.grants.get(ns, {}).items():
-                ranks[subject] = max(grant_rank(role), ranks.get(subject, 0))
-        return ranks
+    async def lineage_grants(org: str, names: list[str], **_: Any) -> list[tuple[str, str, int]]:
+        return [
+            (ns, subject, grant_rank(role))
+            for ns in names
+            for subject, role in w.grants.get(ns, {}).items()
+        ]
 
     async def audience_namespaces(org: str, audience: reach.Audience) -> frozenset[str]:
         w.reach_reads += 1
@@ -155,7 +155,7 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
     monkeypatch.setattr(sharing, "granted_role", granted_role)
     monkeypatch.setattr(sharing, "members_by_group", members_by_group)
-    monkeypatch.setattr(label_settings.grants_repo, "lineage_reach", lineage_reach)
+    monkeypatch.setattr(label_settings.grants_repo, "lineage_grants", lineage_grants)
     monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
     monkeypatch.setattr(namespace_labels, "holds", holds)
     monkeypatch.setattr(label_settings.audit, "emit", emit)
@@ -1255,10 +1255,11 @@ def test_mcp_refuses_every_label_field_and_its_dry_run(name: str) -> None:
         "label_person_writes": False,
         "declassify_review": False,
     }[name]
-    for op, model in (
-        ("namespace.register", _register(**{name: value}, dry_run=True)),
-        ("collection.settings_set", _change(**{name: value}, dry_run=True)),
+    # Each op's hook is called with its own input model, as the transport calls it.
+    for op, model, empty in (
+        ("namespace.register", _register(**{name: value}, dry_run=True), _register()),
+        ("collection.settings_set", _change(**{name: value}, dry_run=True), _change()),
     ):
         person_fields = OPERATIONS_BY_NAME[op].person_fields
         assert person_fields is not None and person_fields(model) == (name,)
-        assert person_fields(_register()) == ()
+        assert person_fields(empty) == ()

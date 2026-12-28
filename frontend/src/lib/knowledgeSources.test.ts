@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  addedNotMined,
+  MIRRORED_NOT_MINED,
+  ROLLING_NOT_MINED,
+  takesUnfurl,
+  unfurlCountsLine,
+  unfurlLine,
   BLANK_SYNC,
   BLOCKED_ACTION,
   BLOCKED_LINE,
@@ -24,6 +30,9 @@ import {
   commentsChoice,
   addFileType,
   DEFAULT_FILE_TYPES,
+  containerLabel,
+  containerLine,
+  containersShownLine,
   DEFAULT_INCLUDE,
   detailsHidden,
   credentialLabel,
@@ -41,7 +50,7 @@ import {
   NO_IDENTITY_SOURCE_LINE,
   noIdentitySource,
   hasExclusionList,
-  hasMiningSwitch,
+  heldPartitionLines,
   isRolling,
   rollingChoice,
   rollingDaysValid,
@@ -57,6 +66,7 @@ import {
   mediaKindsNotice,
   parseFileTypes,
   kindLabel,
+  laggingLine,
   databaseIds,
   meetingIds,
   missingScopeLine,
@@ -83,6 +93,9 @@ import {
   sourceNameProblem,
   sourceOfTags,
   notImported,
+  objectCounts,
+  OBJECT_REASONS,
+  failedObjects,
   sourceActions,
   syncBadge,
   syncCounts,
@@ -110,11 +123,11 @@ import {
   cadenceRefusal,
   cadenceRefusalLine,
   hoursMinutes,
+  transcriptionLines,
   unshareBoundOf,
   unshareFields,
   unshareLine,
   unshareSeconds,
-  transcriptionLines,
   type KnowledgeSourceTranscription,
   windowDaysProblem,
   windowLine,
@@ -170,14 +183,14 @@ describe("syncBadge", () => {
       revoked_purge_at: "2026-12-23T10:00:00+00:00",
     });
     const before = Date.parse("2026-12-20T00:00:00Z");
-    expect(syncBadge(revoked, undefined, 0, "", before)).toEqual({
+    expect(syncBadge(revoked, undefined, 0, "", { now: before })).toEqual({
       text: "Credential revoked",
       tone: "danger",
       tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
     });
     // Past the deletion time a rotation no longer saves the copies.
     const after = Date.parse("2026-12-23T10:00:00Z");
-    expect(syncBadge(revoked, undefined, 0, "", after).tip).toBe(
+    expect(syncBadge(revoked, undefined, 0, "", { now: after }).tip).toBe(
       "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Loom has been deleting the source's copies since Dec 23, 2026, 10:00 UTC; rotate it to read the source again.",
     );
     // An older server answers the status without the times.
@@ -343,16 +356,16 @@ describe("syncBadge", () => {
     });
     // Any kind's budget pause is the time the next request goes out while it is ahead.
     const paused = sync({ status: "rate_limited", error: "rate_limited", paused_until: "2026-03-01T12:30:00+00:00" });
-    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T12:00:00Z")).tip).toBe(
+    expect(syncBadge(paused, "shared", 0, "", { now: Date.parse("2026-03-01T12:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
     );
-    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+    expect(syncBadge(paused, "shared", 0, "", { now: Date.parse("2026-03-01T13:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     // An older server's answer for a chat source names its back-off in next_due_at alone: a
     // past one is never shown as the time the source goes on.
     const older = sync({ status: "rate_limited", error: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
-    expect(syncBadge(older, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+    expect(syncBadge(older, "shared", 0, "", { now: Date.parse("2026-03-01T13:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     const limited = sync({
@@ -404,7 +417,7 @@ describe("syncBadge", () => {
   it("tips a source blocked for its tier with the line that names both tiers", () => {
     const held = sync({ status: "blocked", reason: "tier_mismatch" });
     const check = { state: "mismatch", tier: "staging", deployment_tier: "production" };
-    expect(syncBadge(held, "shared", 0, "", Date.now(), check)).toEqual({
+    expect(syncBadge(held, "shared", 0, "", { tierCheck: check })).toEqual({
       text: "Blocked",
       tone: "warn",
       tip: tierLine(check),
@@ -412,7 +425,7 @@ describe("syncBadge", () => {
     expect(tierLine(check)).toMatch(/^Sync stopped: tier staging does not match this production deployment\./);
     expect(syncBadge(held).tip).toBe(BLOCKED_LINE.tier_mismatch);
     expect(
-      syncBadge(sync({ status: "blocked", reason: "holds_unreadable" }), "shared", 0, "", Date.now(), check).tip,
+      syncBadge(sync({ status: "blocked", reason: "holds_unreadable" }), "shared", 0, "", { tierCheck: check }).tip,
     ).toBe(BLOCKED_LINE.holds_unreadable);
     expect(BLOCKED_ACTION.get("tier_mismatch")).toBe("tier");
   });
@@ -640,6 +653,24 @@ describe("a held retirement", () => {
     );
   });
 
+  // Fails when a held partition is not named with its own counts, when the pooled documents
+  // read as a partition with an empty name, or when a line stays once nothing is held.
+  it("each held partition has a line of its own counts", () => {
+    const parts = {
+      ...HELD,
+      held_partitions: [
+        { partition: "", absent: 10, copies: 30 },
+        { partition: "eu-west", absent: 50, copies: 50 },
+      ],
+    };
+    expect(heldPartitionLines(parts)).toEqual([
+      "Held: documents of small or no partitions (10 of 30 documents absent)",
+      "Held: partition eu-west (50 of 50 documents absent)",
+    ]);
+    expect(heldPartitionLines({ ...parts, absent_held: 0 })).toEqual([]);
+    expect(heldPartitionLines(HELD)).toEqual([]);
+  });
+
   // Fails when a source that holds nothing, or one a server a release behind lists, says
   // a retirement is held.
   it("nothing held gives no line", () => {
@@ -694,6 +725,39 @@ describe("a held retirement", () => {
   });
 });
 
+describe("a source's containers", () => {
+  // Fails when a Linear project, which its turn knows by id alone, reads as a bare id, or
+  // when a channel's or a repository's name gains a prefix.
+  it("a Linear project is named by its id, a channel and a repository by their names", () => {
+    expect(containerLabel("linear", "0b6d7a52")).toBe("project 0b6d7a52");
+    expect(containerLabel("slack", "design")).toBe("design");
+    expect(containerLabel("github", "acme/api")).toBe("acme/api");
+  });
+
+  // Fails when a row names no container, or when a server a release behind, which sends
+  // no `lagging_container`, gets a "behind" line.
+  it("the row names the container behind longest, and nothing when none is", () => {
+    expect(laggingLine({ kind: "slack", sync: { lagging_container: "design" } })).toBe("Behind: design");
+    expect(laggingLine({ kind: "linear", sync: { lagging_container: "0b6d7a52" } })).toBe("Behind: project 0b6d7a52");
+    expect(laggingLine({ kind: "github", sync: { lagging_container: "acme/api" } })).toBe("Behind: acme/api");
+    expect(laggingLine({ kind: "slack", sync: { lagging_container: "" } })).toBe("");
+    expect(laggingLine({ kind: "slack", sync: {} })).toBe("");
+  });
+
+  // Fails when the ids shown read as all the container's given-up documents.
+  it("a container's given-up documents list five ids and say there are more", () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    expect(containerLine({ failing_items: 7, failing_item_ids: ids })).toBe("7 given up: a, b, c, d, e, …");
+    expect(containerLine({ failing_items: 2, failing_item_ids: ["a", "b"] })).toBe("2 given up: a, b");
+    expect(containerLine({ failing_items: 0, failing_item_ids: [] })).toBe("");
+  });
+
+  it("a table that lists every container says nothing of the rest", () => {
+    expect(containersShownLine(50, 73)).toBe("Showing 50 of 73 containers; failing and behind first");
+    expect(containersShownLine(3, 3)).toBe("");
+  });
+});
+
 describe("syncCounts", () => {
   it("says nothing before a first turn, then only the counts that are not zero past the first two", () => {
     expect(syncCounts(sync())).toBe("");
@@ -741,6 +805,27 @@ describe("syncCounts", () => {
     expect(unconvertedDetail({ profile_refused: 2, too_large: 1 })).toBe(
       "refused by the field profile: 2; over the size limit: 1",
     );
+  });
+
+  // Fails when a reason a turn over bucket objects records is shown as its code, or when
+  // the failed objects or the object counts are not the ones the turn reported.
+  it("words a manifest's object reasons and counts its objects", () => {
+    for (const reason of [...OBJECT_REASONS, "extraction_failed"])
+      expect(unconvertedDetail({ [reason]: 1 })).not.toContain(reason);
+    expect(unconvertedDetail({ object_outside: 1, object_refused: 2 })).toBe(
+      "object refused by its bucket: 2; object outside the profile's buckets: 1",
+    );
+    expect(
+      failedObjects({ object_missing: 1, object_mismatch: 2, object_refused: 1, object_outside: 1, too_large: 4 }),
+    ).toBe(5);
+    expect(failedObjects({ too_large: 1 })).toBe(0);
+    expect(failedObjects(undefined)).toBe(0);
+    expect(objectCounts({ objects_audio: 3, objects_video: 1, objects_document: 12 })).toBe(
+      "Objects: 3 audio, 1 video, 12 documents",
+    );
+    expect(objectCounts({ objects_audio: 0, objects_video: 0, objects_document: 1 })).toBe("Objects: 1 document");
+    expect(objectCounts({ objects_audio: 0, objects_video: 0, objects_document: 0 })).toBe("");
+    expect(objectCounts({})).toBe("");
   });
 });
 
@@ -1216,15 +1301,38 @@ describe("the comments choice", () => {
   });
 });
 
-describe("a rolling Drive source", () => {
-  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace", mine_decisions: true } as const;
+// Fails when an add offers a mining choice for a source the server never mines, or sends
+// the choice made before the form's audience made it one.
+describe("a new source never mined", () => {
+  const on = { ...emptySourceForm(), name: "src", credential: "{}", mineDecisions: "on" as const };
 
-  it("is every Drive source but one assigned to a worker subject, and has no mining switch", () => {
+  it("is rolling, or kept for its channels' or teams' members or its meetings' attendees", () => {
+    expect(addedNotMined({ ...on, kind: "gdrive" })).toBe(ROLLING_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "notion" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "namespace" })).toBe("");
+    const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };
+    expect(addedNotMined({ ...teams, privateTeams: "members" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...teams, privateTeams: "namespace" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "recording", audience: "participants" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "recording", audience: "namespace" })).toBe("");
+  });
+
+  it("sends no mining switch, whatever was chosen", () => {
+    const sent = (f: SourceForm) => sourceAddBody("acme", "eng", f, true);
+    expect(sent({ ...on, kind: "slack", privateChannels: "members" })).not.toHaveProperty("mine_decisions");
+    expect(sent({ ...on, kind: "slack", privateChannels: "namespace" })).toHaveProperty("mine_decisions", true);
+    expect(sent({ ...on, kind: "recording", audience: "participants" })).not.toHaveProperty("mine_decisions");
+  });
+});
+
+describe("a rolling Drive source", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" } as const;
+
+  it("is every Drive source but one assigned to a worker subject", () => {
     expect(isRolling({ kind: "gdrive" })).toBe(true);
     expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
     expect(isRolling({ kind: "notion" })).toBe(false);
-    expect(hasMiningSwitch(shared)).toBe(false);
-    expect(hasMiningSwitch({ ...shared, kind: "notion" })).toBe(true);
   });
 
   it("answers its window only where the server states it", () => {
@@ -1695,7 +1803,8 @@ describe("accessRuleWords", () => {
       });
       expect(policy("unavailable", "mirrored_sources_off")).toMatchObject({
         stated: true,
-        policy: "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+        policy:
+          "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
         token: "",
       });
       for (const reason of ["", "a_later_reason", "toString"]) {
@@ -1833,7 +1942,7 @@ describe("accessRuleWords", () => {
       expect(policy("unavailable", "worker_paused").policy).toBe("Nobody can read this source while it is paused.");
       // A live registration keeps no copy for the sentence to name.
       expect(policy("unavailable", "mirrored_sources_off").policy).toBe(
-        "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs.",
+        "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet.",
       );
       // A reason it does not know keeps the fallback, and a registration that does not
       // decode states no rule.
@@ -2769,5 +2878,45 @@ describe("groupEvidenceLine", () => {
     expect(noIdentitySource(org, false)).toBe(false);
     expect(noIdentitySource({ ...org, identity_source: ["it", "directory"] }, true)).toBe(false);
     expect(noIdentitySource({ ...org, mode: "source" }, true)).toBe(false);
+  });
+});
+
+describe("unfurl", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" };
+  // Fails when the dashboard offers the option where the server refuses it, or hides it
+  // where the server takes it.
+  it("is taken by a namespace source and an assigned one alone", () => {
+    expect(takesUnfurl(shared)).toBe(true);
+    for (const access of ["namespace", "mirrored"]) {
+      expect(
+        takesUnfurl({ kind: "mcp", credential_mode: "worker", access, worker_subject: "svc:r", managed_by: "user:a" }),
+      ).toBe(true);
+    }
+    expect(takesUnfurl({ kind: "mcp", credential_mode: "worker", access: "namespace" })).toBe(false);
+    expect(takesUnfurl({ ...shared, credential_mode: "connected" })).toBe(false);
+    expect(takesUnfurl({ ...shared, access: "mirrored" })).toBe(false);
+  });
+
+  // Fails when a count of 0, an outcome nobody names, or a turn with none reads as a count.
+  it("words the last sync's counts in outcome order", () => {
+    expect(unfurlCountsLine({ failed: 1, fetched: 2, over_limit: 0, other: 5 })).toBe("Last sync: 2 fetched, 1 failed");
+    expect(unfurlCountsLine(undefined)).toBe("");
+    expect(unfurlCountsLine({ fetched: 0 })).toBe("");
+  });
+
+  it("says Off with no option and one link in the singular", () => {
+    expect(unfurlLine(null)).toBe("Off");
+    const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+    const view = {
+      hosts: ["a.example.com"],
+      per_item: 1,
+      timeout_s: 5,
+      max_chars: 2000,
+      key_pattern_count: 0,
+      limits,
+      readable: true,
+      active: true,
+    };
+    expect(unfurlLine(view)).toBe("a.example.com · 1 link per item, 5 s, 2,000 characters per page");
   });
 });

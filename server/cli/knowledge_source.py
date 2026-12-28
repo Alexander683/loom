@@ -1,11 +1,13 @@
-"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`,
-`import-archive` and its `worker-*` commands: a namespace's document sources over a running
-server's `knowledge.source.*` ops, as the token's principal. `inspect` prints one stored
-source and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push`
-reads, starts, confirms and ends the change notifications a source's provider sends; its
-commands are in `server.cli.knowledge_source_push`. `import-archive` uploads a chat
-source's workspace export, previews its import and confirms it, and cancels or undoes an
-import; it is in `server.cli.knowledge_source_archive`. Items are given as pasted links
+"""`loom knowledge source list|inspect|check|locate|add|update|rotate|sync-now|assign|exclude|
+push|remove`, `import-archive` and its `worker-*` commands: a namespace's document sources
+over a running server's `knowledge.source.*` ops, as the token's principal. `inspect`
+prints one stored source and `check` probes one; both are in
+`server.cli.knowledge_source_inspect`. `locate`, in `server.cli.knowledge_source_locate`,
+prints where Loom stands on links or stored addresses. `push` reads, starts, confirms and
+ends the change notifications a source's provider sends; its commands are in
+`server.cli.knowledge_source_push`. `import-archive` uploads a chat source's workspace
+export, previews its import and confirms it, and cancels or undoes an import; it is in
+`server.cli.knowledge_source_archive`. Items are given as pasted links
 (`--link`), as `TYPE[:VALUE]` (`--item`) or as JSON objects (`--item-json`), a recording
 source's meetings as `--meeting-id` or its whole config as a JSON file (`--config`), and
 one that reads named people needs `--participants-notified`, worded as Slack's notice;
@@ -30,14 +32,19 @@ CLI's `loom sources retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
-call. `sync-now` records a sync request and prints when its sync pass starts; `list` names
+call. `sync-now` records a sync request and prints when its sync pass starts; with
+`--qualify` it waits for the source's qualification report and with `--retry` it
+re-queues the items given up by failure class. Those flags, and the contract and sync
+health lines `list` prints, are in `server.cli.knowledge_source_sync`. `list` names
 on stderr each source archived, or to be archived, with its date and the replacements the
 caller reaches, each source whose sync pass held a retirement, which `sync-now
 --accept-absent` accepts, and for a Slack source how far it follows Slack's deletions and
 edits, until when Slack limited it, each channel it stopped reading with the command that
 reads it again or removes it, and a token refused as revoked with when its copies are
 deleted and the rotation that stops it, and to a namespace admin each assigned source's
-copies withheld for a stale access list and documents not stored without one. `assign`
+copies withheld for a stale access list and documents not stored without one; `list
+--unresolved` prints instead, to a namespace admin, each source's links whose target does
+not resolve, in words, or the answer as JSON with `--json`. `assign`
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
 `namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
@@ -73,7 +80,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, tzinfo
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Literal, get_args, get_origin
+from typing import Any, Final, Literal, get_args, get_origin
 from urllib.parse import urljoin
 
 from server.cli._client import (
@@ -91,6 +98,7 @@ from server.cli._client import (
     post_op,
     print_notes,
     printed_command,
+    refuse_unapplied,
     refused_for_agent,
     sdk_words,
     server_shown,
@@ -98,6 +106,7 @@ from server.cli._client import (
     stored_without,
     typed_command,
     unapplied,
+    undeclared_hint,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -120,11 +129,49 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_add(ssub)
     _register_update(ssub)
     _register_rotate(ssub)
-    p_sync = ssub.add_parser(
-        "sync-now",
-        help="Record a request to sync a source and print when its sync pass starts; nothing "
-        "is fetched on the request (knowledge.source.sync_now).",
+    _register_sync_now(ssub)
+    _register_assign(ssub)
+    p_remove = ssub.add_parser(
+        "remove",
+        help="Retire a source: its row goes inactive and its credential is cleared. The "
+        "copies of a mirrored source and of one assigned to a worker subject always go; "
+        "for an assigned source the answer's documents_pending counts those still live "
+        "(knowledge.source.remove).",
     )
+    _common(p_remove)
+    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_remove.add_argument(
+        "--confirm", required=True, help="Type the source's name again to confirm"
+    )
+    p_remove.add_argument(
+        "--delete-documents",
+        action="store_true",
+        help="Remove the source's documents for good, every copy, which cannot be restored; "
+        "a namespace source's documents stay by default",
+    )
+    _removal_options(p_remove, "privacy, with --delete-documents only")
+    p_remove.set_defaults(func=_cmd_remove)
+    _register_exclude(ssub)
+    _register_push(ssub)
+    _register_archive(ssub)
+    _register_worker_setup(ssub)
+    _register_worker_resources(ssub)
+    _register_worker_capabilities(ssub)
+    _register_worker_links(ssub)
+    _register_live(ssub)
+    _register_search(ssub)
+
+
+def _register_sync_now(ssub: Any) -> None:
+    # Imported here: the module takes its helpers from this one.
+    from server.cli import knowledge_source_sync as sync
+
+    text = (
+        "Record a request to sync a source and print when its sync pass starts; nothing is "
+        "fetched on the request (knowledge.source.sync_now). --qualify then waits for the "
+        "qualification report (knowledge.source.inspect)."
+    )
+    p_sync = ssub.add_parser("sync-now", help=text, description=text)
     _common(p_sync)
     p_sync.add_argument("--name", required=True, help="The source's name in the namespace")
     p_sync.add_argument(
@@ -132,13 +179,57 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         action="store_true",
         help="List every document, not only those changed since the last sync",
     )
-    p_sync.add_argument(
+    mode = p_sync.add_mutually_exclusive_group()
+    mode.add_argument(
         "--accept-absent",
         action="store_true",
         help="Run a full sync pass that may retire every document the source no longer lists. "
         "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
+    mode.add_argument(
+        "--qualify",
+        action="store_true",
+        help="Ask the worker of a source assigned to a worker subject to qualify its spec at "
+        "its next claim, wait for the report and print each declared word proven with its "
+        "date or failed with its reason; a native kind's words are printed and nothing is "
+        "asked",
+    )
+    mode.add_argument(
+        "--retry",
+        type=sync.retry_classes,
+        metavar="CLASSES",
+        help="Give the items given up with these failure classes one more try: item, "
+        "dependency, or both separated by a comma; prints how many were re-queued",
+    )
+    p_sync.add_argument(
+        "--wait",
+        type=sync.wait_seconds,
+        default=None,
+        metavar="SECONDS",
+        help=f"With --qualify: how long to wait for the report, 0 to "
+        f"{sync.QUALIFY_WAIT_MAX_S} (default {sync.QUALIFY_WAIT_DEFAULT_S}); 0 returns once "
+        "the request is recorded",
+    )
+    p_sync.add_argument(
+        "--profile-digest",
+        type=sync.digest_hex,
+        default=None,
+        metavar="DIGEST",
+        help="With --qualify: the SHA-256 of a revision of the spec mounted beside the "
+        "assigned one; waits for the revision's report and prints whether it can be "
+        "approved, which `loom knowledge source assign --profile-digest` does",
+    )
+    p_sync.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the op's answer as JSON; with --qualify, the last answer of each op "
+        "under its name",
+    )
     p_sync.set_defaults(func=_cmd_sync_now)
+
+
+def _register_assign(ssub: Any) -> None:
+    """`assign`: a source's worker assignment, with its access, identity and mail options."""
     p_assign = ssub.add_parser(
         "assign",
         help="Assign a source to a worker subject, or change that assignment; who reads the "
@@ -168,7 +259,11 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--generation", required=True, type=int, help="The connection's generation, from 1"
     )
     p_assign.add_argument(
-        "--profile-digest", required=True, help="The approved reader profile's SHA-256"
+        "--profile-digest",
+        required=True,
+        help="The approved reader profile's SHA-256. On an assigned source another digest "
+        "approves that revision of its spec, refused until the revision qualifies "
+        "(sync-now --qualify --profile-digest)",
     )
     p_assign.add_argument(
         "--selection",
@@ -243,6 +338,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "reads, so each declares labels or derived_from_run. Left out, the source keeps its "
         "own",
     )
+    _mailing(p_assign, shape=True)
+    _mining(p_assign, left_out=_MINING_LEFT_OUT_ASSIGN)
     p_assign.add_argument(
         "--preview-sha256",
         default="",
@@ -255,52 +352,53 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--dry-run", action="store_true", help="Preview the assignment and write nothing"
     )
     p_assign.set_defaults(func=_cmd_assign)
-    p_remove = ssub.add_parser(
-        "remove",
-        help="Retire a source: its row goes inactive and its credential is cleared. The "
-        "copies of a mirrored source and of one assigned to a worker subject always go; "
-        "for an assigned source the answer's documents_pending counts those still live "
-        "(knowledge.source.remove).",
-    )
-    _common(p_remove)
-    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
-    p_remove.add_argument(
-        "--confirm", required=True, help="Type the source's name again to confirm"
-    )
-    p_remove.add_argument(
-        "--delete-documents",
-        action="store_true",
-        help="Remove the source's documents for good, every copy, which cannot be restored; "
-        "a namespace source's documents stay by default",
-    )
-    _removal_options(p_remove, "privacy, with --delete-documents only")
-    p_remove.set_defaults(func=_cmd_remove)
-    _register_exclude(ssub)
-    _register_push(ssub)
-    _register_archive(ssub)
-    _register_worker_setup(ssub)
-    _register_worker_resources(ssub)
-    _register_worker_capabilities(ssub)
-    _register_worker_links(ssub)
-    _register_live(ssub)
-    _register_search(ssub)
 
 
 def _register_reads(ssub: Any) -> None:
-    """`list`, then `inspect` and `check`."""
-    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
+    """`list`, then `inspect`, `check` and `locate`."""
+    text = (
+        "List the namespace's sources, items and sync state, with each source's contract "
+        "words and sync health (knowledge.source.list)."
+    )
+    unresolved = (
+        " With --unresolved, each source's links whose target does not resolve, by "
+        "relation, scheme and container, with sample addresses; links to schemes the source "
+        "declares unresolvable are counted apart. Namespace admins only."
+    )
+    p_list = ssub.add_parser("list", help=text, description=text + unresolved)
     _common(p_list)
-    p_list.add_argument(
+    shown = p_list.add_mutually_exclusive_group()
+    shown.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the answer as JSON, as the command does without --progress, --unread or "
+        "--unresolved; with --unresolved, in place of its report",
+    )
+    shown.add_argument(
         "--progress",
         action="store_true",
         help="Print a table of each source's first and last complete listing, listing "
         "progress, write rate and last good pass instead",
+    )
+    shown.add_argument(
+        "--unread",
+        action="store_true",
+        help="Print a table of what each source's last complete full listing did not read, "
+        "by reason, instead; an admin of the namespace is shown the counts",
+    )
+    p_list.add_argument(
+        "--unresolved",
+        action="store_true",
+        help="Print each source's unresolved references in words (namespace admins)",
     )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
     from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
 
     register_knowledge_source_inspect_cli(ssub)
+    from server.cli.knowledge_source_locate import register_knowledge_source_locate_cli
+
+    register_knowledge_source_locate_cli(ssub)
 
 
 def _register_exclude(ssub: Any) -> None:
@@ -363,8 +461,9 @@ def _register_add(ssub: Any) -> None:
         help="Register a source from links or items (a recording source: meeting ids with "
         "--meeting-id, or a --config file that names people to read), "
         "probed with the credential before anything is stored; a source added with a "
-        "credential file is read by every reader of the namespace; a namespace admin may "
-        "declare its upstream rate (knowledge.source.add).",
+        "credential file is read by every reader of the namespace unless added with "
+        "--access mirrored; a namespace admin may declare its upstream rate "
+        "(knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -372,6 +471,15 @@ def _register_add(ssub: Any) -> None:
         "--kind",
         help="The source kind: gdrive, github, linear, notion, recording or slack; recording "
         "when --config is given and --kind is not",
+    )
+    p_add.add_argument(
+        "--access",
+        choices=("namespace", "mirrored"),
+        default=None,
+        help="Who reads the copies, chosen here and kept by every update: namespace, every "
+        "reader of the namespace; mirrored, only the readers each copy's upstream permission "
+        "list admits, for a kind whose release proves it keeps them (gdrive). Left out: "
+        "namespace, or what the kind's private options set",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -439,7 +547,8 @@ def _register_add(ssub: Any) -> None:
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
     p_add.add_argument("--profile-file", metavar="FILE", help=_PROFILE_FILE_ADD)
-    p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
+    _mining(p_add, left_out=_MINING_LEFT_OUT_ADD)
+    _mining_options(p_add)
     p_add.add_argument(
         "--backfill-days",
         type=_backfill_days,
@@ -453,7 +562,22 @@ def _register_add(ssub: Any) -> None:
     _kind_option(p_add)
     _rating(p_add)
     _tiering(p_add)
+    _duplicate_reason(p_add, "; a source with a shared credential only")
     p_add.set_defaults(func=_cmd_add)
+
+
+def _duplicate_reason(p: argparse.ArgumentParser, tail: str) -> None:
+    """`--duplicate-reason` of `add` and `update`, its help ending with `tail`."""
+    # Loaded with the parser tree already: no start of `loom` loads more for it.
+    from server.knowledge.domain.sources import DUPLICATE_REASON_CHARS
+
+    p.add_argument(
+        "--duplicate-reason",
+        default=None,
+        metavar="TEXT",
+        help="Why the source is kept beside another registration of the same upstream, at "
+        f"most {DUPLICATE_REASON_CHARS} characters, shown by inspect{tail}",
+    )
 
 
 # The tiers `--tier` takes; `update` takes `inherit` too, which sends ''.
@@ -676,9 +800,9 @@ _UPDATE_HELP = (
     "followed channels or change its backfill window, change its file kinds or turn its "
     "decision mining on or off, the added items probed with the stored credential; pause or "
     "resume a source's sync; set a source's card; declare its upstream rate; set the age past "
-    "which its copies are rechecked live; preview and apply a change of its link profile; or "
-    "cancel and resume the backfill an apply starts "
-    "(knowledge.source.update)."
+    "which its copies are rechecked live; preview and apply a change of its link profile; "
+    "cancel and resume the backfill an apply starts; or set the hosts whose pages its "
+    "items' links are quoted from (knowledge.source.update)."
 )
 
 
@@ -732,9 +856,11 @@ def _register_update(ssub: Any) -> None:
         "replaces the stored one",
     )
     _mining(p_update)
+    _mining_options(p_update)
     _pausing(p_update)
     _attesting(p_update)
     _carding(p_update)
+    _mailing(p_update, shape=False)
     _kind_option(p_update)
     p_update.add_argument(
         "--rolling-days",
@@ -763,7 +889,68 @@ def _register_update(ssub: Any) -> None:
         "--resume, which resumes a paused source). A namespace admin's, given alone.",
     )
     _tiering(p_update, update=True)
+    _unfurling(p_update)
+    _duplicate_reason(p_update, "; '' clears it. A namespace admin's, given alone.")
     p_update.set_defaults(func=_cmd_update)
+
+
+def _unfurling(p: argparse.ArgumentParser) -> None:
+    """The unfurl option's flags of `update`, each None or [] when not given."""
+    p.add_argument(
+        "--unfurl-host",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help="A host whose pages the links in the source's items are quoted from, after each "
+        "item's text; under outbound_hosts_mode=enforce, one on the outbound host allowlist. "
+        "Repeatable: the flags name the whole list. The unfurl options go alone, a namespace "
+        "admin's; an update keeps what it does not name",
+    )
+    for flag, what in (
+        ("--unfurl-per-item", "Links quoted per item"),
+        ("--unfurl-timeout-s", "Seconds one item's fetches may take together"),
+        ("--unfurl-max-chars", "Characters kept per quoted page"),
+    ):
+        p.add_argument(
+            flag,
+            type=_unfurl_limit,
+            default=None,
+            metavar="N",
+            help=f"{what}, at most the deployment's limit; setting takes that limit",
+        )
+    p.add_argument(
+        "--unfurl-key-pattern",
+        action="append",
+        default=[],
+        metavar="RE",
+        help="An RE2 pattern: a link one matches may carry a key and is never requested. "
+        "Repeatable: the flags name the whole list",
+    )
+    p.add_argument(
+        "--no-unfurl-key-patterns",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Clear the source's unfurl key patterns",
+    )
+    p.add_argument(
+        "--no-unfurl",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Turn unfurl off: no link of the source's items is quoted from its next change",
+    )
+
+
+def _unfurl_limit(value: str) -> int | str:
+    """An unfurl limit: a whole number, or `setting` to take the deployment's."""
+    if value == _SETTING:
+        return value
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError(
+            f"a whole number, or {_SETTING} to take the deployment's limit"
+        )
+    return int(value)
 
 
 def _recheck_seconds(value: str) -> int:
@@ -1093,20 +1280,203 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
     )
 
 
-def _mining(p: argparse.ArgumentParser) -> None:
+# What `--mining` left out stores on `add`, and on `assign`, whose first call makes the source.
+_MINING_LEFT_OUT_ADD = "Left out: the default for the source's origin."
+_MINING_LEFT_OUT_ASSIGN = (
+    "Left out: on the call that makes the source, the default for its origin; on a later "
+    "call, the stored switch."
+)
+
+
+def _mining(p: argparse.ArgumentParser, *, left_out: str = "") -> None:
     """`--mining` and `--no-mining`; with neither, `mining` is None and the op keeps the
-    stored value."""
+    stored value, or for a new source takes the default for its origin (`left_out`, the
+    help's sentence saying so)."""
     group = p.add_mutually_exclusive_group()
     group.add_argument(
         "--mining",
         dest="mining",
         action="store_true",
         default=None,
-        help="Mine decisions from this source's documents.",
+        help=f"Mine decisions from this source's documents. {left_out}".rstrip(),
     )
     group.add_argument(
         "--no-mining", dest="mining", action="store_false", default=None, help=_NO_MINING
     )
+
+
+# The word a mining option flag takes to go back to the deployment's value, and the words
+# that reset the selection and the exclusions.
+_DEFAULT = "default"
+_SELECT_ALL = "all"
+_EXCLUDE_NONE = "none"
+# The bounds of the options `knowledge.source.update` takes (`KnowledgeSourceMiningOptions`).
+# A test holds them equal: importing the model here would load it at every start of `loom`.
+MINING_BUDGET_MAX = 100_000  # not a setting: a copy of the op's `le` bound
+QUIET_PERIOD_MAX = 604_800  # not a setting: a copy of the op's `le` bound
+# The dests of the mining option flags, each None or [] when not given.
+_MINING_OPTIONS = ("mining_budget", "quiet_period", "mining_select", "mining_exclude")
+
+
+def _mining_options(p: argparse.ArgumentParser) -> None:
+    """The decision mining option flags of `add` and `update`; only those given change."""
+    p.add_argument(
+        "--mining-budget",
+        type=_mining_budget,
+        default=None,
+        metavar="USD|default",
+        help="USD the source's decision mining may spend in a UTC day, 0 to "
+        f"{MINING_BUDGET_MAX:,} (0 pauses it); default takes the deployment's",
+    )
+    p.add_argument(
+        "--quiet-period",
+        type=_quiet_period,
+        default=None,
+        metavar="SECONDS|default",
+        help="Seconds a chat, issue or email thread waits after its last message before it is "
+        f"mined, 0 to {QUIET_PERIOD_MAX:,}; default takes the deployment's",
+    )
+    p.add_argument(
+        "--mining-select",
+        action="append",
+        default=[],
+        metavar="FIELD=VALUE[,VALUE...]|all",
+        help="Mine only the documents of these containers, one flag per field: channels=ID "
+        "(a Slack channel's id, C024BE91L), projects=NAME (a Linear project's name or a "
+        "GitHub repository's owner/name) or labels=NAME; the flags given replace the stored "
+        "selection, and all mines every container",
+    )
+    p.add_argument(
+        "--mining-exclude",
+        action="append",
+        default=[],
+        metavar="FACET=VALUE[,VALUE...]|none",
+        help="Do not mine a document holding one of these values of a facet, one flag per "
+        "rule; the flags given replace the stored rules, and none excludes nothing",
+    )
+
+
+def _mining_budget(value: str) -> float | str:
+    """`--mining-budget`: USD from 0 to `MINING_BUDGET_MAX`, or `default`."""
+    if value == _DEFAULT:
+        return value
+    usd = _finite(value, 0)
+    if usd is None or usd > MINING_BUDGET_MAX:
+        raise argparse.ArgumentTypeError(
+            f"expected USD from 0 to {MINING_BUDGET_MAX:,}, for example 50, or default"
+        )
+    return usd
+
+
+def _quiet_period(value: str) -> int | str:
+    """`--quiet-period`: whole seconds from 0 to `QUIET_PERIOD_MAX`, or `default`."""
+    if value == _DEFAULT:
+        return value
+    if not value.isdigit() or int(value) > QUIET_PERIOD_MAX:
+        raise argparse.ArgumentTypeError(
+            f"expected seconds from 0 to {QUIET_PERIOD_MAX:,}, for example 3600, or default"
+        )
+    return int(value)
+
+
+def _named_values(values: list[str], flag: str, reset: str) -> dict[str, list[str]] | None:
+    """`flag`'s NAME=VALUE[,VALUE...] values by name, {} for `reset` given alone; None with
+    the reason printed for a value of another form, a name given twice, or `reset` beside
+    a value."""
+    if reset in values:
+        if len(values) > 1:
+            print(f"{flag} {reset} is given alone", file=sys.stderr)
+            return None
+        return {}
+    named: dict[str, list[str]] = {}
+    for value in values:
+        name, eq, listed = value.partition("=")
+        picked = [v.strip() for v in listed.split(",") if v.strip()]
+        if not eq or not name.strip() or not picked:
+            print(
+                f"{flag}: expected NAME=VALUE[,VALUE...] or {reset}, not {value!r}", file=sys.stderr
+            )
+            return None
+        if name.strip() in named:
+            print(f"{flag}: give {name.strip()} once, with all its values", file=sys.stderr)
+            return None
+        named[name.strip()] = list(dict.fromkeys(picked))
+    return named
+
+
+def _mining_body(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The `mining` a run sends for its mining option flags: each option given, and in
+    `reset` those given as `default`, `all` or `none`; {} for none given; None with the
+    reason printed."""
+    body: dict[str, Any] = {}
+    reset: list[str] = []
+    for dest, field in (("mining_budget", "daily_budget_usd"), ("quiet_period", "quiet_period_s")):
+        value = getattr(args, dest)
+        if value == _DEFAULT:
+            reset.append(field)
+        elif value is not None:
+            body[field] = value
+    if args.mining_select:
+        select = _named_values(args.mining_select, "--mining-select", _SELECT_ALL)
+        if select is None:
+            return None
+        if select:
+            body["select"] = select
+        else:
+            reset.append("select")
+    if args.mining_exclude:
+        exclude = _named_values(args.mining_exclude, "--mining-exclude", _EXCLUDE_NONE)
+        if exclude is None:
+            return None
+        if exclude:
+            body["exclude"] = [{"facet": f, "values": v} for f, v in exclude.items()]
+        else:
+            reset.append("exclude")
+    return {**body, "reset": reset} if reset else body
+
+
+def _switch_flags(mining: bool | None) -> list[str]:
+    """`--mining` or `--no-mining` for a switch, none for None."""
+    return [] if mining is None else ["--mining" if mining else "--no-mining"]
+
+
+def _mining_flags(args: argparse.Namespace) -> list[str]:
+    """The run's mining flags, for a command that runs it again, each value as parsed."""
+    flags = _switch_flags(args.mining)
+    for dest in ("mining_budget", "quiet_period"):
+        if (value := getattr(args, dest)) is not None:
+            flags += option(f"--{dest.replace('_', '-')}", str(value))
+    for dest in ("mining_select", "mining_exclude"):
+        flags += [
+            w for value in getattr(args, dest) for w in option(f"--{dest.replace('_', '-')}", value)
+        ]
+    return flags
+
+
+def _mining_default(out: Mapping[str, Any]) -> bool | None:
+    """The switch an add's or an assignment's answer reports it took by default (its
+    `applied` entry for `mine_decisions`); None when it took none."""
+    for taken in out.get("applied") or ():
+        if isinstance(taken, dict) and taken.get("field") == "mine_decisions":
+            return taken.get("served") is True
+    return None
+
+
+def _mining_default_line(
+    args: argparse.Namespace, sent: bool | None, out: Mapping[str, Any]
+) -> str:
+    """The line an add or the assignment that makes a source prints for the switch it
+    stored: the default its answer's `applied` reports, sent as it (the add after a Slack
+    notice) or not, with its origin and the update that changes it; else the one the run
+    `sent`; '' for neither (a source whose documents are never mined, or an older server's
+    answer)."""
+    on = _mining_default(out)
+    if on is None:
+        return "" if sent is None else f"Decision mining: {'on' if sent else 'off'} (set by you)"
+    origin = _one_line(str(out.get("mining_origin", "")))
+    command = _again(args, "update", ["--name", args.name, *_switch_flags(not on)], notified=False)
+    state, then = ("on", "off") if on else ("off", "on")
+    return f"Decision mining: {state} (default for {origin} sources; {command} turns it {then})"
 
 
 def _attesting(p: argparse.ArgumentParser) -> None:
@@ -1281,6 +1651,136 @@ def _pausing(p: argparse.ArgumentParser) -> None:
 
 
 _AUTHORITIES = ("primary", "authoritative", "corroborating", "unrated")
+
+
+def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
+    """The mail source options; on `update`, card options, given alone."""
+    if shape:
+        p.add_argument(
+            "--shape",
+            choices=("email_thread",),
+            default=None,
+            help="email_thread: a mail source, which reads the mailboxes --mailbox names, each "
+            "thread as one document",
+        )
+    p.add_argument(
+        "--mailbox",
+        action="append",
+        default=None,
+        metavar="MAILBOX",
+        help="A mailbox or list archive the mail source reads; repeatable. The mailboxes "
+        "given replace the stored list, and the attestation of one they drop is withdrawn",
+    )
+    p.add_argument(
+        "--attest-mailbox",
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("MAILBOX", "PURPOSE", "OWNER"),
+        help="A person admin's attestation of a mailbox the directory reports no type for: "
+        "its purpose and the team that owns it; repeatable, three values each. Adds or "
+        "replaces this mailbox's attestation; others stay",
+    )
+    p.add_argument(
+        "--withdraw-attestation",
+        action="append",
+        default=[],
+        metavar="MAILBOX",
+        help="Withdraw this mailbox's attestation; repeatable. Others stay",
+    )
+    p.add_argument(
+        "--acknowledge-wide-credential",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="A person admin's acknowledgement that the credential's reach cannot be checked "
+        "against the named mailboxes; never admits one that reaches more",
+    )
+
+
+def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The mail fields the run gives: each flag sent only when given."""
+    body: dict[str, Any] = {}
+    if getattr(args, "shape", None) is not None:
+        body["shape"] = args.shape
+    if args.mailbox is not None:
+        body["mailboxes"] = list(dict.fromkeys(args.mailbox))
+    acts = [{"address": a, "purpose": p, "owner": o} for a, p, o in args.attest_mailbox]
+    acts += [{"address": a, "withdraw": True} for a in args.withdraw_attestation]
+    if acts:
+        body["mailbox_attestations"] = acts
+    if args.acknowledge_wide_credential is not None:
+        body["mailbox_credential_ack"] = args.acknowledge_wide_credential
+    return body
+
+
+# The mail fields only a person admin sends: `PERSON_ONLY_FIELDS` of `loom call`.
+_PERSON_ACTS = ("mailbox_attestations", "mailbox_credential_ack")
+# What `loom call` says before it sends a person's act (the SDK's `loom._person_only`),
+# word for word: the server package does not depend on the SDK.
+_NO_TERMINAL = "{cmd}: a person must run this in their own terminal; agents: tell the user"
+_LIMIT_TEXT = (
+    "Loom tells a person from an agent by token kind only: sign-in, loom login and "
+    "--user-token tokens are people; Standard and My coding agent tokens are agents. An "
+    "agent that can run commands as you (a shell holding your loom login session) acts as "
+    "you, and review does not stop it. Give agents their own tokens."
+)
+_SINGLE_USER_TEXT = (
+    "On this single-user server, protection and Agent drafts hold against MCP calls only."
+)
+_PROMPT = "{cmd}: {reason}. Send it as you? [y/N] "
+_DECLINED = "nothing was changed"
+
+
+def _person_refusal(args: argparse.Namespace, cmd: str, body: Mapping[str, Any]) -> int | None:
+    """None when `body` may be sent: it takes no person admin's act, or the person at the
+    terminal agreed. A shell an agent runs can hold the person's `loom login` session, so
+    `cmd` asks first, as `loom call` does, and otherwise exits 2 without a terminal and 1
+    on a no, with nothing sent. A run with no token, as on a single-user server, says what
+    holds there."""
+    sent = [f for f in _PERSON_ACTS if f in body]
+    if not sent:
+        return None
+    reason = f"it sets {', '.join(sent)}"
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(_NO_TERMINAL.format(cmd=f"{cmd} ({reason})"), file=sys.stderr)
+        return 2
+    print(_LIMIT_TEXT, file=sys.stderr)
+    if not jwt_claims(connect(args)[0]):
+        print(_SINGLE_USER_TEXT, file=sys.stderr)
+    try:
+        agreed = input(_PROMPT.format(cmd=cmd, reason=reason)).strip().lower() in {"y", "yes"}
+    except EOFError:
+        agreed = False
+    if agreed:
+        return None
+    print(_DECLINED, file=sys.stderr)
+    return 1
+
+
+def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
+    """Each mailbox an answer names, with its line, and the refusal of a refused one."""
+    lines = []
+    for m in out.get("mailboxes") or []:
+        lines.append(f"mailbox {m.get('address')}: {m.get('text')}")
+        if m.get("scope_text"):
+            lines.append(f"  {m.get('scope_text')}")
+        if m.get("refusal"):
+            lines.append(f"  {m.get('refusal')}")
+    return lines
+
+
+def _mailbox_refusal(line: str, detail: Mapping[str, Any]) -> list[str]:
+    """A refused mailbox: the text of each the guard refused, after its address when the
+    text does not name it (a credential's refusal), else `line`."""
+    refused = detail.get("mailboxes")
+    if isinstance(refused, list) and refused:
+        return [_named(m) for m in refused if isinstance(m, dict)]
+    return [line]
+
+
+def _named(refused: Mapping[str, Any]) -> str:
+    address, text = str(refused.get("address") or ""), str(refused.get("text") or "")
+    return text if address in text else f"{address}: {text}"
 
 
 def _carding(p: argparse.ArgumentParser) -> None:
@@ -1593,6 +2093,100 @@ def _principal(args: argparse.Namespace) -> tuple[str, str] | None:
     return token, org
 
 
+# Printed after the refusal line of a server that does not serve the op: it answers 404
+# `UNKNOWN_OP`, or, as an older build does, its transport's own 404 or 405.
+UNSERVED_LINE: Final = "this server does not serve {op}; try again after the upgrade"
+
+
+def no_route(status: int, detail: object) -> bool:
+    """Whether a refusal says the server does not serve the op: a 404 `UNKNOWN_OP`, or the
+    transport's own 404 or 405 for a path it has no route for, whose detail is not a Loom
+    refusal's object with a code."""
+    if status not in (404, 405):
+        return False
+    return not isinstance(detail, dict) or detail.get("code") == "UNKNOWN_OP"
+
+
+def _ask(
+    args: argparse.Namespace,
+    op: str,
+    body: dict[str, Any],
+    *,
+    timeout: float | None = None,
+    refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
+    unserved: str = "",
+) -> dict[str, Any] | int:
+    """The answer of `op` called with `body`, or the exit code once `_refuse` printed
+    why there is none."""
+    sent = _send(args, op, body, timeout=timeout)
+    if isinstance(sent, int):
+        return sent
+    status, out, had_token = sent
+    if status == 200:
+        return out
+    return _refuse(args, op, status, out, had_token, refused=refused, unserved=unserved)
+
+
+def _send(
+    args: argparse.Namespace, op: str, body: dict[str, Any], *, timeout: float | None = None
+) -> tuple[int, dict[str, Any], bool] | int:
+    """`op` called with `body`: the HTTP status, 0 when no Loom answer came, the answer
+    and whether it was sent with a token; 2 for a run with no principal, once it is told
+    so. The token itself is not returned, since callers print the answer."""
+    principal = _principal(args)
+    if principal is None:
+        return 2
+    token, org = principal
+    request = {"org": org, "namespace": args.namespace, **body}
+    # Only a command with its own wait passes one; the rest keep `post_op`'s.
+    if timeout is None:
+        status, out = post_op(args.server_url, op, request, token)
+    else:
+        status, out = post_op(args.server_url, op, request, token, timeout)
+    return status, out, bool(token)
+
+
+def _refuse(
+    args: argparse.Namespace,
+    op: str,
+    status: int,
+    out: dict[str, Any],
+    had_token: bool,
+    *,
+    refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
+    unserved: str = "",
+) -> int:
+    """Print why `op` answered `status` and not 200, and return the exit code. `had_token`
+    says whether the call was sent with a token. A refusal prints one line, or what
+    `refused` makes of that line and the refusal's detail, and a 401 to a call sent
+    without a token is followed by `not_signed_in`. A refusal with
+    `SESSION_PROTECTION_REQUIRED` of a call that declared no session protection is
+    followed by `UNDECLARED_HINT`. A server that does not serve `op` prints `unserved`
+    and exits 2 when one is given, and otherwise adds `UNSERVED_LINE` after the refusal.
+    A `refused` that makes no line prints none: its command says what the refusal
+    means."""
+    if status == 0:
+        print(f"{op} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
+        return 1
+    detail = out.get("detail")
+    routeless = no_route(status, detail)
+    if unserved and routeless:
+        print(unserved, file=sys.stderr)
+        return 2
+    line = detail_line(status, _phrase(status), answered_detail(out))
+    refusal = detail if isinstance(detail, dict) else {}
+    lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
+    if hint := undeclared_hint(str(refusal.get("code") or "")):
+        lines.append(hint)
+    if status == 401 and not had_token:
+        lines.append(not_signed_in(args))
+    if routeless:
+        lines.append(UNSERVED_LINE.format(op=op))
+    if lines:
+        print("\n".join(lines), file=sys.stderr)
+    return 1
+
+
 def _call(
     args: argparse.Namespace,
     op: str,
@@ -1604,51 +2198,23 @@ def _call(
     notes: Callable[[dict[str, Any]], list[str]] | None = None,
     unserved: str = "",
     whole: bool = False,
+    reported: Sequence[str] = (),
+    sent: Sequence[str] = (),
 ) -> int:
     """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
     makes of it, or through `show` for a command that words it. After `show`, on stderr:
-    the fields the server did not apply and what the answer is missing (`print_notes`),
+    the fields the server did not apply, but for those of `reported`, which the command
+    reports itself (`refuse_unapplied`), and what the answer is missing (`print_notes`),
     unless `whole` says that `show` printed the answer itself as JSON, which holds both;
     then one line when the answer shown carries the server's mark of private source text
-    (the JSON holds the mark itself). A refusal prints one line, or what `refused` makes
-    of that line and the refusal's detail, and a 401 to a call sent without a token is
-    followed by `not_signed_in`. A `denied` or `unavailable` status of a call that
-    declared no session protection is followed by `UNDECLARED_HINT`, and so is its
-    refusal with `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not
-    serve `op` prints that sentence and exits 2. A `refused` that makes no line prints
-    none: its command says what the refusal means."""
-    principal = _principal(args)
-    if principal is None:
-        return 2
-    token, org = principal
-    request = {"org": org, "namespace": args.namespace, **body}
-    # Only a command with its own wait passes one; the rest keep `post_op`'s.
-    if timeout is None:
-        status, out = post_op(args.server_url, op, request, token)
-    else:
-        status, out = post_op(args.server_url, op, request, token, timeout)
-    if status == 0:
-        print(f"{op} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
-        return 1
-    if status != 200:
-        phrase = _phrase(status)
-        detail = out.get("detail")
-        if unserved and status in (404, 405) and not isinstance(detail, dict):
-            # The transport's own answer for a path it does not serve: a Loom refusal's
-            # detail is an object with a code.
-            print(unserved, file=sys.stderr)
-            return 2
-        line = detail_line(status, phrase, answered_detail(out))
-        refusal = detail if isinstance(detail, dict) else {}
-        code = str(refusal.get("code") or "")
-        lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
-        if code == "SESSION_PROTECTION_REQUIRED" and not declares():
-            lines.append(UNDECLARED_HINT)
-        if status == 401 and not token:
-            lines.append(not_signed_in(args))
-        if lines:
-            print("\n".join(lines), file=sys.stderr)
-        return 1
+    (the JSON holds the mark itself). A field of `sent` the server did not apply ends the
+    command with `NOT_APPLIED_LINE` and 1, and no note names it again. A `denied` or
+    `unavailable` status of a call that declared no session protection is followed by
+    `UNDECLARED_HINT`. Refusals are `_ask`'s; with `unserved`, a server that does not
+    serve `op` prints that sentence and exits 2."""
+    out = _ask(args, op, body, timeout=timeout, refused=refused, unserved=unserved)
+    if isinstance(out, int):
+        return out
     if show is None:
         print(json.dumps(out, indent=2, sort_keys=True))
         for line in notes(out) if notes is not None else []:
@@ -1656,9 +2222,11 @@ def _call(
     else:
         show(out)
         if not whole:
-            print_notes(out)
+            print_notes(out, reported=[*reported, *sent])
         if out.get("mirrored") is True:
             print("This answer holds text from a private source.", file=sys.stderr)
+    if (code := refuse_unapplied(out, sent)) is not None:
+        return code
     # A worker setup op and a live read answer a refusal as a 200 carrying its `status`.
     if has_status and out.get("status") != "ok":
         print(f"{op} → {out.get('status')}", file=sys.stderr)
@@ -2092,11 +2660,25 @@ def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
-def _age_words(seconds: int) -> str:
-    """An age in whole days, or in hours under a day."""
-    if seconds >= 86400:
-        return f"{seconds // 86400} d"
-    return f"{seconds // 3600} h" if seconds >= 3600 else "<1 h"
+_AGE_UNITS: Final = ((86_400, "day"), (3_600, "h"), (60, "min"), (1, "s"))
+
+
+def age_words(seconds: int) -> str:
+    """A duration as a person reads it, in its two largest units: `45 s`, `12 min`,
+    `3 h 5 min`, `2 days 4 h`; a second unit of 0 is left out (`3 h`)."""
+    left = max(0, seconds)
+    at = next((i for i, (size, _) in enumerate(_AGE_UNITS) if left >= size), len(_AGE_UNITS) - 1)
+    size, unit = _AGE_UNITS[at]
+    words = [_unit_count(left // size, unit)]
+    if at + 1 < len(_AGE_UNITS):
+        next_size, next_unit = _AGE_UNITS[at + 1]
+        if then := left % size // next_size:
+            words.append(_unit_count(then, next_unit))
+    return " ".join(words)
+
+
+def _unit_count(n: int, unit: str) -> str:
+    return f"{n} {unit}{'s' if unit == 'day' and n != 1 else ''}"
 
 
 def _rolling_lines(out: dict[str, Any]) -> list[str]:
@@ -2115,7 +2697,7 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
         name = _one_line(str(source.get("name") or ""))
         window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
         age, purged = sync.get("max_derived_age_s"), sync.get("purged_unrederived")
-        tail = f"; oldest copy {_age_words(age)}" if isinstance(age, int) and age > 0 else ""
+        tail = f"; oldest copy {age_words(age)}" if isinstance(age, int) and age > 0 else ""
         tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
         if options.get("rolling_rederive") is False:
             return [f"{window}: copies not re-derived{tail}"]
@@ -2144,14 +2726,19 @@ def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
 
 def _minute(raw: Any, zone: tzinfo | None = UTC) -> str:
     """An ISO time of an answer to the minute in `zone`, the local zone for None, as
-    `2026-12-13 15:05 UTC`: UTC when it names no offset, and as sent when it does not
-    read."""
+    `2026-12-13 15:05 UTC`."""
+    return _answer_time(raw, "%Y-%m-%d %H:%M %Z", zone)
+
+
+def _answer_time(raw: Any, form: str, zone: tzinfo | None = UTC) -> str:
+    """An ISO time of an answer in `zone`, the local zone for None, formatted by `form`:
+    UTC when it names no offset, and as sent when it does not read."""
     try:
         at = datetime.fromisoformat(str(raw))
     except ValueError:
         return _one_line(str(raw))
     at = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
-    return at.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+    return at.astimezone(zone).strftime(form)
 
 
 def _cancel_command(args: argparse.Namespace, name: str, change: dict[str, Any]) -> str:
@@ -2252,8 +2839,14 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    if args.unresolved:
+        return _cmd_list_unresolved(args)
+    from server.cli.knowledge_source_sync import contract_lines, health_lines
+
     if args.progress:
         return _call(args, "knowledge.source.list", {}, show=_print_progress)
+    if args.unread:
+        return _call(args, "knowledge.source.list", {}, show=_print_unread)
 
     def notes(out: dict[str, Any]) -> list[str]:
         return (
@@ -2269,6 +2862,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _rolling_lines(out)
             + _tags_pending_lines(out)
             + _governance_lines(args, out)
+            + contract_lines(out)
+            + health_lines(out)
             + _access_lines(out.get("sources") or [])
             + _link_lines(out)
             + _extractor_lines(out)
@@ -2276,6 +2871,107 @@ def _cmd_list(args: argparse.Namespace) -> int:
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
+
+
+_UNRESOLVED_ADMIN_ONLY = (
+    "only a namespace admin reads unresolved references: the server answered none for this caller"
+)
+_UNRESOLVED_TRUNCATED = "more groups than shown: the largest are listed"
+_UNRESOLVED_ALONE = "--unresolved goes without --progress or --unread"
+# The parts of a group's line, each with what it prints in place of an empty value: the
+# server serves scheme '' for a target address without one, and container '' for one
+# whose only `/` is its first character.
+_UNRESOLVED_GROUP_PARTS = (
+    ("relation", ""),
+    ("scheme", "(no scheme)"),
+    ("container", "(no container)"),
+)
+
+
+def _cmd_list_unresolved(args: argparse.Namespace) -> int:
+    """`list --unresolved`: each source's unresolved references in words on standard
+    output, or the answer as JSON with `--json`."""
+    if args.progress or args.unread:
+        print(_UNRESOLVED_ALONE, file=sys.stderr)
+        return 2
+    failed: list[int] = []
+
+    def show(out: dict[str, Any]) -> None:
+        failed.append(_show_unresolved(args, out))
+
+    # whole: `show` prints the notes itself, after the words and never beside the JSON.
+    code = _call(args, "knowledge.source.list", {"unresolved": True}, show=show, whole=True)
+    return max([code, *failed])
+
+
+def _show_unresolved(args: argparse.Namespace, out: dict[str, Any]) -> int:
+    """Print the report of `out` and return the exit code. An older server's answer, which
+    did not apply `unresolved` (`NOT_APPLIED_LINE`), and one that names it in `applied`,
+    the answer to a caller who is no namespace admin, print nothing on standard output and
+    exit 1: either would read as a namespace with nothing unresolved."""
+    if (code := refuse_unapplied(out, ("unresolved",))) is not None:
+        return code
+    applied = out.get("applied")
+    if isinstance(applied, list) and any(
+        isinstance(a, Mapping) and a.get("field") == "unresolved" for a in applied
+    ):
+        print(_UNRESOLVED_ADMIN_ONLY, file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0
+    sources = [s for s in out.get("sources") or [] if isinstance(s, Mapping)]
+    lines = [line for source in sources for line in _unresolved_lines(source)]
+    print("\n".join(lines) if lines else f"no sources in {_one_line(args.namespace)}")
+    print_notes(out)
+    return 0
+
+
+def _count(value: Any) -> int:
+    """A count of the report as served, or 0 for one that is not a non-negative int, so a
+    server string never reaches the terminal in a count's place."""
+    return value if type(value) is int and value >= 0 else 0
+
+
+def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
+    """One source's report: a head line, then a line per group in the answer's order with
+    its sample addresses beneath, as served. A source answered without a report, one whose
+    links are not checked, is `not reported`. While the first walk of the namespace's
+    links runs (`complete` false) the head says so, since links not checked yet are in no
+    count. An empty scheme or container prints in words. Every server string passes
+    `_one_line`, and every count `_count`."""
+    name = _one_line(str(source.get("name") or ""))
+    report = source.get("unresolved")
+    if not isinstance(report, Mapping):
+        return [f"{name}: not reported"]
+    checking = report.get("complete") is not True
+    links = _count(report.get("links"))
+    if links == 0:
+        return [f"{name}: no links checked yet" if checking else f"{name}: no checked links"]
+    noun = "link" if links == 1 else "links"
+    head = f"{name}: {_count(report.get('unresolved'))} unresolved of {links} {noun}"
+    if apart := _count(report.get("unresolvable")):
+        head += f"; {apart} to schemes declared unresolvable, counted apart"
+    if checking:
+        head += "; still checking, links not checked yet are in no count"
+    elif report.get("checked_at"):
+        head += f" (checked {_minute(report['checked_at'])})"
+    lines = [head]
+    for group in report.get("groups") or []:
+        if not isinstance(group, Mapping):
+            continue
+        where = " · ".join(
+            _one_line(str(group.get(key) or "")) or empty for key, empty in _UNRESOLVED_GROUP_PARTS
+        )
+        line = f"  {where}: {_count(group.get('unresolved'))} unresolved"
+        if apart := _count(group.get("unresolvable")):
+            line += f", {apart} declared unresolvable"
+        lines.append(line)
+        if isinstance(samples := group.get("samples"), list):
+            lines += [f"    {_one_line(s)}" for s in samples if isinstance(s, str)]
+    if report.get("truncated") is True:
+        lines.append(f"  {_UNRESOLVED_TRUNCATED}")
+    return lines
 
 
 # What `list --progress` prints for an answer whose sources carry no `progress`.
@@ -2320,6 +3016,11 @@ def _print_progress(out: dict[str, Any]) -> None:
                 ended or "—",
             )
         )
+    _print_table(rows)
+
+
+def _print_table(rows: Sequence[Sequence[str]]) -> None:
+    """`rows`, the first its header, as columns aligned to their widest cell."""
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     for row in rows:
         print(
@@ -2327,11 +3028,51 @@ def _print_progress(out: dict[str, Any]) -> None:
         )
 
 
+def _print_unread(out: dict[str, Any]) -> None:
+    """`list --unread`: one row a source, when its last complete full listing was recorded
+    and what it did not read (`unread_counts`); '—' for a source the answer gives no
+    summary of."""
+    rows = [("SOURCE", "LISTING", "NOT READ")]
+    for source in out.get("sources") or ():
+        if not isinstance(source, dict):
+            continue
+        found = source.get("unread")
+        unread: dict[str, Any] = found if isinstance(found, dict) else {}
+        rows.append(
+            (
+                _one_line(str(source.get("name") or "")),
+                _one_line(str(unread.get("at") or "—")),
+                unread_counts(unread) if unread else "—",
+            )
+        )
+    _print_table(rows)
+
+
+# What an admin below platform admin is told of a source whose every item is private.
+PRIVATE_ONLY = "platform admins only: every item of the source is private"
+
+
+def unread_counts(unread: dict[str, Any]) -> str:
+    """An `unread` summary's counts as `reason=n`, then `reason=unknown` for each reason
+    whose count could not be read; `none` when it counts nothing, and `PRIVATE_ONLY` for a
+    record only platform admins are shown (`private_only`)."""
+    if unread.get("private_only") is True:
+        return PRIVATE_ONLY
+    counts = unread.get("counts")
+    pairs = [
+        f"{_one_line(str(reason))}={n}"
+        for reason, n in (counts.items() if isinstance(counts, dict) else ())
+        if type(n) is int
+    ]
+    pairs += [f"{_one_line(str(r))}=unknown" for r in unread.get("uncounted") or ()]
+    return ", ".join(pairs) or "none"
+
+
 def _progress_words(progress: dict[str, Any]) -> str:
     """A source's `progress` in the words the dashboard shows without the rate: its items
     and documents done, of the upstream's estimate, and the pages a worker committed, "so
-    far" while its listing runs; only the documents the caller may read of a mirrored
-    source. '—' when it says nothing."""
+    far" while its listing runs. '—' when it says nothing, as for a source whose counts the
+    caller is not shown (`scope: admitted`), whose figures the list leaves null."""
 
     def number(key: str) -> int | None:
         value = progress.get(key)
@@ -2340,9 +3081,9 @@ def _progress_words(progress: dict[str, Any]) -> str:
     def noun(n: int, singular: str) -> str:
         return singular if n == 1 else f"{singular}s"
 
-    done, estimate = number("documents_done"), number("documents_total_estimate")
     if progress.get("scope") == "admitted":
-        return "—" if done is None else f"{done:,} {noun(done, 'document')} you can read"
+        return "—"
+    done, estimate = number("documents_done"), number("documents_total_estimate")
     parts = []
     items, total = number("items_done"), number("items_total")
     if items is not None and total is not None:
@@ -2379,6 +3120,12 @@ _LINKS_NOT_ADDED = "Turn recording links on once every replica runs this build."
 _RETENTION_NOT_ADDED = "Set the retention after the upgrade with:"
 _RULES_NOT_ADDED = (
     "Add the exclusion rules after the upgrade with the SDK CLI's `sources rules add`."
+)
+# What an add sent with `--access mirrored` prints when the server stored the source
+# without `access`: an update keeps who reads a source, so only a new add changes it.
+_ACCESS_NOT_ADDED = (
+    "Every reader of the namespace reads its copies. Remove it with its documents, then add "
+    "it again once every replica runs this build:"
 )
 # What an assignment sent with `--access mirrored` prints when the server stored it
 # without `access` (and the bound that goes with it): every reader of the namespace reads
@@ -2445,11 +3192,26 @@ def _retention_command(args: argparse.Namespace) -> str:
     return printed_command(words, sdk_words(args))
 
 
+def _remove_command(args: argparse.Namespace) -> str:
+    """The `remove` that takes a source an older server added for every reader of the
+    namespace away with its documents, in the run's namespace, org and server (`_again`),
+    so it can be added again per item once every replica runs this build."""
+    flags = ["--name", args.name, "--confirm", args.name, "--delete-documents"]
+    return _again(args, "remove", flags, notified=False)
+
+
 def _profile_command(args: argparse.Namespace) -> str:
     """The update that sets the profile an add sent, from the same file, in the run's
-    namespace, org and server (`_again`)."""
-    flags = ["--name", args.name, "--profile-file", args.profile_file, "--apply"]
+    namespace, org and server (`_again`); a profile read from standard input is printed as
+    `<file>`, as `_replayed_flags` prints it."""
+    flags = ["--name", args.name, "--profile-file", _replayed_path(args.profile_file), "--apply"]
     return _again(args, "update", flags, notified=False)
+
+
+def _replayed_path(path: str) -> str:
+    """A file flag's value in a printed command: `<file>` for `-`, standard input, which a
+    replayed command would wait on with nothing to read."""
+    return "<file>" if path == "-" else path
 
 
 def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -2514,6 +3276,23 @@ def _reads_people(body: Mapping[str, Any]) -> bool:
     return isinstance(config, dict) and str(config.get("scope") or "ids") != "ids"
 
 
+# The kind option that names who reads a kind's private containers' copies.
+_PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
+
+
+def _kept_for_members(body: Mapping[str, Any]) -> bool:
+    """Whether an add's own fields keep its copies for members, as the server reads them:
+    a chat or tracker source's private option with access members, or a recording
+    config's participants audience."""
+    kind = str(body["kind"]).strip().lower()
+    if kind == "recording":
+        config = body.get("config")
+        return isinstance(config, dict) and config.get("audience") == "participants"
+    key = _PRIVATE_OPTION.get(kind)
+    private = (body.get("kind_options") or {}).get(key) if key else None
+    return isinstance(private, dict) and private.get("access") == "members"
+
+
 def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
     """The body an add sends for the run's flags, or None with the reason printed."""
     fields = _add_items(args)
@@ -2529,8 +3308,13 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         "dry_run": args.dry_run,
         **fields,
     }
-    if args.no_mining:
-        body["mine_decisions"] = False
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
+    mining = _mining_body(args)
+    if mining is None:
+        return None
+    if mining:
+        body["mining"] = mining
     # Off is the default, so it is never sent.
     if args.recording_links:
         body["recording_links"] = True
@@ -2552,6 +3336,11 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         body["kind_options"] = options
     if private := _private_options(args):
         body["kind_options"] = {**body.get("kind_options", {}), **private}
+    # Sent only when it changes what is stored: namespace is the default, and options that
+    # keep the copies for members store the source mirrored on every build that takes
+    # them. An older server names a sent key in `ignored_args` of an add it stored as asked.
+    if args.access == "mirrored" and not _kept_for_members(body):
+        body["access"] = args.access
     budget = _flag_rate(args)
     if _rate_refused(args, budget or {}):
         return None
@@ -2562,6 +3351,8 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         if profile is None:
             return None
         body["profile"] = profile
+    if args.duplicate_reason is not None:
+        body["duplicate_reason"] = args.duplicate_reason
     return body | _tier_body(args)
 
 
@@ -2605,6 +3396,8 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     ignored, each with the command that sets it, and the update that sets a profile the
     server stored the source without. 1 for either, else the call's code."""
     after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
+    if "access" in body:
+        after["access"] = f"  {_remove_command(args)}"
     if args.profile_file is not None:
         after["profile"] = f"  {_profile_command(args)}"
     # A dry run stores nothing, so its line asks for the add again after the upgrade.
@@ -2612,6 +3405,13 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     code = check.exit_code(
         _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)
     )
+    # A dry run stores no switch, and its answer's `applied` shows the default it would take.
+    if (
+        code == 0
+        and check.stored
+        and (line := _mining_default_line(args, args.mining, check.answer))
+    ):
+        print(line, file=sys.stderr)
     if code == 0 and check.stored and "profile" in after and check.answer.get("profile") is None:
         # A server that runs profiles answers one with every add it stored with one.
         print(_PROFILE_NOT_STORED, after["profile"], sep="\n", file=sys.stderr)
@@ -2718,6 +3518,7 @@ _GIVE = {
 }
 # The line an add prints after the not-applied line for a field it has a remedy for.
 _REMEDY: Mapping[str, str] = {
+    "access": _ACCESS_NOT_ADDED,
     "recording_links": _LINKS_NOT_ADDED,
     "retention": _RETENTION_NOT_ADDED,
     "rules": _RULES_NOT_ADDED,
@@ -2788,7 +3589,12 @@ def _notice_dry_run(args: argparse.Namespace, body: dict[str, Any], *, confirm: 
             print(json.dumps(out, indent=2, sort_keys=True))
         notice = str(out.get("notice") or "")
         first = _GIVE[confirm] if asked else _TELL[confirm]
-        command = _again(args, "add", *_replayed_flags(args, out), confirm=confirm)
+        flags, answered = _replayed_flags(args, out)
+        if confirm == _MEMBERS and args.mining is None:
+            # The notice names decision mining by the default this answer took: the add
+            # sends that switch, so a replica that defaults otherwise stores the one named.
+            answered += _switch_flags(_mining_default(out))
+        command = _again(args, "add", flags, answered, confirm=confirm)
         lines = _notice_lines(notice, first, command)
         if asked and notice:
             lines[-1:] = ["Then add the source:", lines[-1]]
@@ -2816,26 +3622,27 @@ def _replayed_flags(
     answer's words. A config or profile read from standard input is printed as `<file>`:
     a replayed `-` would wait for input that is gone."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
+    if args.access == "mirrored":
+        flags += ["--access", args.access]
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]
     if args.config is not None:
-        flags += option("--config", "<file>" if args.config == "-" else args.config)
+        flags += option("--config", _replayed_path(args.config))
     flags += [*_option_flags(args), *_private_flags(args)]
     flags += _credential_flags(args)
     for kind in args.include or []:
         flags += option("--include", kind)
-    if args.no_mining:
-        flags.append("--no-mining")
+    flags += _mining_flags(args)
     if args.recording_links:
         flags.append("--recording-links")
     flags += _retention_flags(args) + ["--follow-store"] * bool(args.follow_store)
     for rule in args.rule_json:
         flags += option("--rule-json", rule)
     flags += _rate_flags(args) + _tier_flags(args)
+    if args.duplicate_reason is not None:
+        flags += option("--duplicate-reason", args.duplicate_reason)
     if args.profile_file is not None:
-        flags += option(
-            "--profile-file", "<file>" if args.profile_file == "-" else args.profile_file
-        )
+        flags += option("--profile-file", _replayed_path(args.profile_file))
     days = out.get("backfill_days")
     return flags, [] if days is None else option("--backfill-days", str(days))
 
@@ -2991,7 +3798,7 @@ class _AppliedCheck:
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
-        for line in [*self._unapplied_lines(), *_projection_lines(out)]:
+        for line in [*self._unapplied_lines(), *_warning_lines(out), *_projection_lines(out)]:
             print(line, file=sys.stderr)
 
     def _unapplied_lines(self) -> list[str]:
@@ -3007,6 +3814,25 @@ class _AppliedCheck:
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""
         return 1 if code == 0 and self.missed else code
+
+
+_DUPLICATE_HINT = (
+    'Give --duplicate-reason "<why>" with the add, or with update (a namespace admin), to '
+    "record why both registrations are kept."
+)
+
+
+def _warning_lines(out: Mapping[str, Any]) -> list[str]:
+    """An add's warnings, a `WARNING <code>:` line each, then `_DUPLICATE_HINT` after an
+    `already_registered` one; none from an answer without them, an older server's."""
+    warnings = [w for w in out.get("warnings") or () if isinstance(w, dict)]
+    lines = [
+        f"WARNING {_one_line(str(w.get('code') or ''))}: {_one_line(str(w.get('message') or ''))}"
+        for w in warnings
+    ]
+    if any(w.get("code") == "already_registered" for w in warnings):
+        lines.append(_DUPLICATE_HINT)
+    return lines
 
 
 # What an answer's `copies` word says of a source's stored copies: a worker source's
@@ -3102,17 +3928,33 @@ def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
 
 
 def _cmd_sync_now(args: argparse.Namespace) -> int:
-    body = {"name": args.name, "full": args.full}
+    from server.cli import knowledge_source_sync as sync
+
+    if why := sync.flag_conflict(args):
+        print(why, file=sys.stderr)
+        return 2
+    if args.qualify:
+        return sync.qualify(args)
+    body: dict[str, Any] = {"name": args.name, "full": args.full}
     if args.accept_absent:
         # Sent as a full request too: a server that does not read the field lists
         # every document all the same.
         body |= {"full": True, "accept_absent": True}
+    if args.retry:
+        body["retry"] = args.retry
+
+    def show(out: dict[str, Any]) -> None:
+        _show_sync_request(out, accepts=args.accept_absent)
+        if args.retry:
+            sync.show_retry(out, args.retry)
+
     return _call(
         args,
         "knowledge.source.sync_now",
         body,
-        show=lambda out: _show_sync_request(out, accepts=args.accept_absent),
+        show=None if args.json else show,
         refused=_control_refusal,
+        sent=["retry"] if args.retry else [],
     )
 
 
@@ -3183,6 +4025,18 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
             words += option(flag, str(given))
     if args.identity_stream is not None:
         words.append("--identity-stream" if args.identity_stream else "--no-identity-stream")
+    if args.shape is not None:
+        words += option("--shape", args.shape)
+    for address in args.mailbox or []:
+        words += option("--mailbox", address)
+    for address, purpose, owner in args.attest_mailbox:
+        words += ["--attest-mailbox", address, purpose, owner]
+    for address in args.withdraw_attestation:
+        words += option("--withdraw-attestation", address)
+    if args.acknowledge_wide_credential is not None:
+        ack = args.acknowledge_wide_credential
+        words.append("--acknowledge-wide-credential" if ack else "--no-acknowledge-wide-credential")
+    words += _switch_flags(args.mining)
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -3217,6 +4071,8 @@ def _show_assign_preview(out: dict[str, Any], args: argparse.Namespace) -> None:
     else:
         print("Later matches are not included: only the items named are read.")
     print(f"Items named: {out.get('item_count', 0)}.")
+    for line in _mailbox_lines(out):
+        print(line)
     if confirm := str(out.get("preview_sha256") or ""):
         print(f"preview_sha256: {confirm}")
         print(f"To confirm: {_assign_command(args, confirm)}")
@@ -3265,6 +4121,9 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         body["owner_webhook"] = args.owner_webhook
     if args.derived is not None:
         body["derived"] = args.derived == "true"
+    body.update(_mail_body(args))
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
@@ -3273,6 +4132,9 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     after = {"access": _ACCESS_NOT_STORED} if args.access == "mirrored" else {}
     check = _AppliedCheck(body, after, stored=not args.dry_run)
     if not args.dry_run:
+        # The preview writes nothing, so any admin sends it the person's fields.
+        if (refused := _person_refusal(args, "loom knowledge source assign", body)) is not None:
+            return refused
         reasons: list[str] = []
         code = _call(
             args,
@@ -3284,7 +4146,14 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         )
         if reasons == ["preview_required"]:
             return _widening_preview(args, body)
-        return 2 if reasons == ["preview_changed"] else check.exit_code(code)
+        if reasons == ["preview_changed"]:
+            return 2
+        # An older server names the switch in `ignored_args` and stores none.
+        made = code == 0 and check.answer.get("created") is True
+        stored = made and "mine_decisions" not in check.missed
+        if stored and (line := _mining_default_line(args, args.mining, check.answer)):
+            print(line, file=sys.stderr)
+        return check.exit_code(code)
 
     def show(out: dict[str, Any]) -> None:
         _show_assign_preview(out, args)
@@ -3313,7 +4182,7 @@ def _widening_refused(line: str, refusal: Mapping[str, Any], reasons: list[str])
         if reason == "preview_changed":
             reasons.append(reason)
             return [_PREVIEW_CHANGED]
-    return [line]
+    return _mailbox_refusal(line, refusal)
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:
@@ -3351,6 +4220,24 @@ def _show_removed(out: dict[str, Any]) -> None:
 
 # The dests of the declared rate's options of `update`, each None or [] when not given.
 _RATE_OPTIONS = ("declared_rps", "burst", "class_rps", "no_rate_budget")
+# The dests of the unfurl option's flags of `update`, each None or [] when not given, and
+# the limit flags with the field each sets.
+_UNFURL_OPTIONS = (
+    "unfurl_host",
+    "unfurl_per_item",
+    "unfurl_timeout_s",
+    "unfurl_max_chars",
+    "unfurl_key_pattern",
+    "no_unfurl_key_patterns",
+    "no_unfurl",
+)
+_UNFURL_LIMITS = (
+    ("unfurl_per_item", "per_item"),
+    ("unfurl_timeout_s", "timeout_s"),
+    ("unfurl_max_chars", "max_chars"),
+)
+# The limit flags' word for the deployment's limit: the update sends null.
+_SETTING = "setting"
 # The dests of every `update` flag that changes the source, each None or [] when not
 # given (`--no-mining` gives False): `--pause`, `--resume` and the card options
 # (`_CARD_OPTIONS`) are given without them, and the rate options beside `--pause` and
@@ -3369,6 +4256,7 @@ _UPDATE_CHANGES = (
     "confirm_channel",
     "notice_sha256",
     "mining",
+    *_MINING_OPTIONS,
     "members_notified",
     "private_repositories_attested",
     "kind_option",
@@ -3376,11 +4264,14 @@ _UPDATE_CHANGES = (
     "config",
     "participants_notified",
     "recheck_after_s",
+    "duplicate_reason",
     "tier",
     "tier_override_reason",
     *_RATE_OPTIONS,
+    *_UNFURL_OPTIONS,
 )
-# The dests of the card options of `update`, each None, [] or False when not given.
+# The dests of the card options of `update`, each None, [] or False when not given
+# (`--acknowledge-wide-credential` None alone: `_card_given`).
 _CARD_OPTIONS = (
     "description",
     "tag",
@@ -3394,6 +4285,10 @@ _CARD_OPTIONS = (
     "clear_examples",
     "archived_on",
     "preferred",
+    "mailbox",
+    "attest_mailbox",
+    "withdraw_attestation",
+    "acknowledge_wide_credential",
 )
 
 
@@ -3417,9 +4312,18 @@ def _pause(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.update", body, show=show, refused=_control_refusal)
 
 
+def _card_given(args: argparse.Namespace, dest: str) -> bool:
+    """Whether the run gives card option `dest`; `--description ''` and
+    `--no-acknowledge-wide-credential` count."""
+    value = getattr(args, dest)
+    if dest == "acknowledge_wide_credential":
+        return value is not None
+    return value not in (None, [], False)
+
+
 def _card_asked(args: argparse.Namespace) -> bool:
-    """Whether the run sets a card option; `--description ''` counts."""
-    return any(getattr(args, dest) not in (None, [], False) for dest in _CARD_OPTIONS)
+    """Whether the run sets a card option."""
+    return any(_card_given(args, dest) for dest in _CARD_OPTIONS)
 
 
 def _pairs(values: list[str], flag: str) -> list[tuple[str, str]] | None:
@@ -3505,7 +4409,7 @@ def _card_body(
         body["archived_on"] = args.archived_on
     if args.preferred is not None:
         body["preferred_sources"] = list(dict.fromkeys(p for p in args.preferred if p))
-    return body
+    return body | _mail_body(args)
 
 
 def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
@@ -3514,8 +4418,8 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
     which the not-applied line names."""
     card = out.get("card")
     if not isinstance(card, dict):
-        return []
-    lines = [
+        return _mailbox_lines(out)
+    lines = _mailbox_lines(out) + [
         f"advice: {f.get('field')}: {f.get('rule')}"
         if f.get("action") == "advise"
         else f"hidden: {f.get('field')}: {f.get('rule')} {f.get('detail')}"
@@ -3536,6 +4440,8 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
 def _card_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused card: the message, then each refusing finding."""
     found = detail.get("findings") or []
+    if not found:
+        return _mailbox_refusal(line, detail)
     return [line, *(f"{f.get('field')}: {f.get('rule')} {f.get('detail')}" for f in found)]
 
 
@@ -3551,6 +4457,8 @@ def _card_update(args: argparse.Namespace) -> int:
     if texts is None or tagged is None or examples is None:
         return 2
     body = _card_body(args, texts, tagged, examples)
+    if (refused := _person_refusal(args, "loom knowledge source update", body)) is not None:
+        return refused
     if args.add_tag or args.remove_tag:
         stored = _stored_card(args)
         if stored is None:
@@ -3623,13 +4531,91 @@ def _rate_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
-def _recheck_update(args: argparse.Namespace) -> int:
-    """`update --recheck-after-s`: the flag alone, as the server takes it."""
-    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+# Why an update sends no unfurl option when inspect answers one with no stored form: the
+# option is stored whole, so it would drop what the run does not name.
+_UNFURL_UNREAD = (
+    "knowledge.source.inspect answered no stored unfurl option for this source, so none is "
+    "sent: it shows one only to a namespace admin."
+)
+
+
+def _stored_unfurl(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The source's unfurl option as `knowledge.source.inspect` stores it (`unfurl.stored`),
+    {} when it stores none or none this server can read; None once it has printed why the
+    run cannot change it."""
+    if (out := _inspected(args)) is None:
+        return None
+    view = out.get("unfurl")
+    if not isinstance(view, dict) or view.get("readable") is False:
+        return {}
+    stored = view.get("stored")
+    if isinstance(stored, dict):
+        return stored
+    print(_UNFURL_UNREAD, file=sys.stderr)
+    return None
+
+
+def _merged_unfurl(args: argparse.Namespace, stored: Mapping[str, Any]) -> dict[str, Any]:
+    """`stored` with the run's unfurl flags in place of what they name: a list flag names
+    the whole list, a limit flag its limit (`setting` sends null)."""
+    option: dict[str, Any] = {
+        "hosts": list(stored.get("hosts") or []),
+        **{field: stored.get(field) for _, field in _UNFURL_LIMITS},
+        "key_patterns": list(stored.get("key_patterns") or []),
+    }
+    if args.unfurl_host:
+        option["hosts"] = list(args.unfurl_host)
+    for dest, field in _UNFURL_LIMITS:
+        if (value := getattr(args, dest)) is not None:
+            option[field] = None if value == _SETTING else value
+    if args.unfurl_key_pattern:
+        option["key_patterns"] = list(args.unfurl_key_pattern)
+    if args.no_unfurl_key_patterns:
+        option["key_patterns"] = []
+    return option
+
+
+def _unfurl_update(args: argparse.Namespace) -> int:
+    """`update`'s unfurl options, given alone. The server stores the option whole, so the
+    flags are merged onto the stored one, read first through `knowledge.source.inspect`:
+    an update changes only what it names, and `--no-unfurl` turns it off. A source with no
+    option takes one only with its hosts (`--unfurl-host`)."""
+    others = [d for d in _UPDATE_CHANGES if d not in _UNFURL_OPTIONS]
     if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
-        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        print("unfurl options go alone, with no other change", file=sys.stderr)
         return 2
-    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    if args.no_unfurl:
+        if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS if d != "no_unfurl"):
+            print("--no-unfurl goes without the other unfurl options", file=sys.stderr)
+            return 2
+        option: dict[str, Any] = {"hosts": []}
+    else:
+        if args.no_unfurl_key_patterns and args.unfurl_key_pattern:
+            print("--no-unfurl-key-patterns goes without --unfurl-key-pattern", file=sys.stderr)
+            return 2
+        if (stored := _stored_unfurl(args)) is None:
+            return 1
+        option = _merged_unfurl(args, stored)
+        if not option["hosts"]:
+            print(
+                "the source has no unfurl option to change: name its hosts with --unfurl-host",
+                file=sys.stderr,
+            )
+            return 2
+    body: dict[str, Any] = {"name": args.name, "unfurl": option}
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
+def _alone_update(args: argparse.Namespace, field: str) -> int:
+    """`update --<field>` (`--recheck-after-s`, `--duplicate-reason`): the flag alone, as
+    the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != field]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        flag = "--" + field.replace("_", "-")
+        print(f"{flag} is given alone, with no other change", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, field: getattr(args, field)}
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
@@ -3665,11 +4651,17 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if args.tier is not None or args.tier_override_reason is not None:
         return _tier_update(args)
     if args.recheck_after_s is not None:
-        return _recheck_update(args)
+        return _alone_update(args, "recheck_after_s")
+    if args.duplicate_reason is not None:
+        return _alone_update(args, "duplicate_reason")
+    if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS):
+        return _unfurl_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
         return _rate_update(args)
     if args.paused is not None:
         return _pause(args)
+    if any(getattr(args, d) not in (None, []) for d in _MINING_OPTIONS):
+        return _mining_update(args)
     # Each refusal stops the command, so only the first one is printed.
     added = _all_items(args)
     if added is None:
@@ -3735,6 +4727,27 @@ def _cmd_update(args: argparse.Namespace) -> int:
         args, "knowledge.source.update", body, show=show, refused=_update_refusal, whole=True
     )
     return check.exit_code(code)
+
+
+def _mining_update(args: argparse.Namespace) -> int:
+    """`update` with mining option flags: they go alone, beside `--mining` or `--no-mining`
+    only, which a source assigned to a worker takes with them; only the options given
+    change."""
+    others = [d for d in _UPDATE_CHANGES if d != "mining" and d not in _MINING_OPTIONS]
+    if any(getattr(args, d) not in (None, []) for d in others):
+        print(
+            "the mining option flags are given alone, beside --mining or --no-mining only",
+            file=sys.stderr,
+        )
+        return 2
+    mining = _mining_body(args)
+    if mining is None:
+        return 2
+    body: dict[str, Any] = {"name": args.name, "mining": mining}
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
 def _channel_label(channel: Mapping[str, Any]) -> str:
@@ -3803,9 +4816,7 @@ def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any])
     flags += _confirm_flags(args, args.confirm_channel, sha256_text(notice) if notice else "")
     if args.backfill_days is not None:
         flags += option("--backfill-days", str(args.backfill_days))
-    if args.mining is not None:
-        flags.append("--mining" if args.mining else "--no-mining")
-    flags += _option_flags(args)
+    flags += _switch_flags(args.mining) + _option_flags(args)
     return _notice_lines(notice, _TELL_MEMBERS, _again(args, "update", flags))
 
 
@@ -3815,10 +4826,8 @@ def _config_refusal(args: argparse.Namespace, detail: Mapping[str, Any]) -> list
     flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
     for kind in args.include or []:
         flags += option("--include", kind)
-    if args.mining is not None:
-        flags.append("--mining" if args.mining else "--no-mining")
-    flags += _option_flags(args)
-    flags += option("--config", "<file>" if args.config == "-" else args.config)
+    flags += _switch_flags(args.mining) + _option_flags(args)
+    flags += option("--config", _replayed_path(args.config))
     command = _again(args, "update", flags, confirm=_PARTICIPANTS)
     return _notice_lines(str(detail.get("notice") or ""), _TELL_PARTICIPANTS, command)
 
@@ -3846,7 +4855,7 @@ def _other_changes(args: argparse.Namespace) -> list[str]:
     """The update flags given that change a source's settings, card or pause: none goes
     with a profile change or a cancel or resume of its backfill."""
     other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]
-    other += [d for d in _CARD_OPTIONS if getattr(args, d) not in (None, [], False)]
+    other += [d for d in _CARD_OPTIONS if _card_given(args, d)]
     if args.paused is not None:
         other.append("pause" if args.paused else "resume")
     return other

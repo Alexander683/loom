@@ -657,6 +657,25 @@ def test_a_per_item_default_ranks_off_below_people_below_any(name: str, old: str
         assert _effects(found) == {"widening" if rank(new) > rank(old) else "restrictive"}
 
 
+@pytest.mark.parametrize("name", ["recall_per_item", "bulk_per_item"])
+@pytest.mark.parametrize(("old", "new"), list(itertools.product(("", *_PER_ITEM), repeat=2)))
+def test_a_collections_per_item_limit_ranks_and_its_default_records_both(
+    name: str, old: str, new: str
+) -> None:
+    """'' is the deployment's default, which another setting decides: a change to or from it
+    may narrow or widen, so it records both."""
+    rule = gf.GOVERNED_FIELDS[("loom.namespaces", name)]
+    assert (rule.filed_on, rule.redo, rule.default) == ("namespace", "collection.settings_set", "")
+    effects, _ = gf.effect_of(rule, old, new)
+    rank = _PER_ITEM.index
+    if old == new:
+        assert effects == set()
+    elif "" in (old, new):
+        assert effects == {"restrictive", "widening"}
+    else:
+        assert effects == {"widening" if rank(new) > rank(old) else "restrictive"}
+
+
 def test_an_override_with_no_default_records_both() -> None:
     found = classify("loom.runtime_overrides", None, _override("budget.op", "250"))
     assert set(found.restrictive) == set(found.widening) == {"value"}
@@ -807,6 +826,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
             inheritance.YES,
             inheritance.UNDECIDED,
         ),
+        ("loom.code_repos", "org_readable"): (0, 1),
         ("loom.namespace_invites", "state"): (
             invite.state,
             invite.accepted("user:cy").state,
@@ -1214,3 +1234,16 @@ def test_a_tier_change_records_both_and_an_override_widens_without_its_reason() 
     assert narrowed.restrictive == {"tier_override": {"set": False}}
     assert "a reason" not in json.dumps([widened.widening, narrowed.restrictive])
     assert not classify("loom.knowledge_sources", None, plain).widening
+
+
+@pytest.mark.parametrize(("off", "on"), [(0, 1), (False, True)])
+def test_a_bot_set_to_keep_contexts_apart_widens_and_cleared_restricts(off: Any, on: Any) -> None:
+    """Its writes are then attributed to fewer per-item reads, so more readers read them."""
+    row = {"org": "acme", "name": "helper", "isolates_contexts": off, "version": 1}
+    found = classify("loom.machine_identities", row, {**row, "isolates_contexts": on, "version": 2})
+    assert set(found.widening) == {"isolates_contexts"} and not found.restrictive
+    assert found.filed_on["widening"] == "org"
+    back = classify(
+        "loom.machine_identities", {**row, "isolates_contexts": on}, {**row, "version": 2}
+    )
+    assert set(back.restrictive) == {"isolates_contexts"} and not back.widening

@@ -18,16 +18,19 @@ from server.auth import machines
 from server.clients import linear
 from server.core import ch
 from server.knowledge.domain import kinds, recording_scope
+from server.knowledge.domain.access_list import LIST_ORIGIN_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.sources import (
     BACKFILL_GATED_ABOVE,
     GDRIVE_FORMATS,
     GDRIVE_FORMATS_MIGRATION,
     GDRIVE_MEDIA_KINDS,
+    GITHUB_BOARDS_MIGRATION,
     GITHUB_SOURCE_MIGRATION,
     KIND_OPTIONS_MIGRATION,
     LINEAR_APP_CREDENTIAL_MIGRATION,
     LINEAR_ISSUES_MIGRATION,
+    MIRRORED_ACCESS,
     NOTION_EXCLUSIONS,
     NOTION_WORKSPACE_MIGRATION,
     SLACK_BACKFILL_MIGRATION,
@@ -56,13 +59,20 @@ def gate_of(
     items: Sequence[Mapping[str, Any]],
     kind_options: Mapping[str, Any],
     config: Mapping[str, Any],
+    *,
+    access: str | None = None,
 ) -> int:
     """The highest migration the shapes a call would write need; 0 for none. `items` and
     `config` are the source's after the call (held ones included: a removal opens no
-    gate) and `kind_options` the option keys it sends."""
-    gates = [0]
+    gate), `kind_options` the option keys it sends and `access` the access an add sends,
+    of which MIRRORED_ACCESS waits: an older build stores the source for every reader of
+    the namespace."""
+    gates = [LIST_ORIGIN_MIGRATION if access == MIRRORED_ACCESS else 0]
     if kind == "github":
         gates.append(GITHUB_SOURCE_MIGRATION)
+        if any(i.get("boards") for i in items):
+            # `board_rules` waits through its option's own gate, below.
+            gates.append(GITHUB_BOARDS_MIGRATION)
     if kind == "linear" and any(
         i.get("type") in ("team", "workspace") or "include" in i for i in items
     ):

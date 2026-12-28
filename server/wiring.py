@@ -17,8 +17,9 @@ protection's refusal the request a person may be sent, the reader of the
 required regression suites a memory commit asks, the content tables and writer the
 governance journal's guard and governed writes read, the reader of the orgs past their
 deletion's Postgres batches the release leg levels the legal hold record with, the
-live sources' cards the knowledge catalogue lists, and the check a label's per-item
-entries are read through.
+live sources' cards the knowledge catalogue lists, the check a label's per-item
+entries are read through, and the recorder of the addresses a provisioning write
+names, which a mail source's guard reads.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 
 def wire() -> None:
+    from server.auth import namespace_labels
     from server.auth.directory import use_directory
     from server.auth.routes import use_private_notes
     from server.code.app.index import tier_health
@@ -51,6 +53,7 @@ def wire() -> None:
         graph_write_marks,
         private_notes,
         provenance,
+        publish_requests,
         suite_holds,
     )
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
@@ -78,6 +81,8 @@ def wire() -> None:
         pg_code_repos.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)
     _wire_knowledge()
+    # A holder of an open publication request reads its row while it still passes the test.
+    namespace_labels.install_request_check(publish_requests.still_holds)
     use_directory(IdentityDirectory())
     use_private_notes(private_notes.availability)
     use_observer(schedule)
@@ -146,13 +151,19 @@ def wire() -> None:
 
 
 def _wire_knowledge() -> None:
-    """The catalogue's live and composite cards, and the check a label's per-item entries
-    are read through."""
+    """The catalogue's live and composite cards, the check a label's per-item entries are
+    read through, and the provisioning store's recorder of the addresses it drops, which a
+    mail source's guard reads."""
+    from server.auth import scim
     from server.core import label_scope
     from server.knowledge.app import catalog, item_check
     from server.knowledge.app.composites import CompositeCards
+    from server.knowledge.store import person_addresses
     from server.live.app.cards import LiveCards
 
     catalog.register_provider(LiveCards())
     catalog.register_provider(CompositeCards())
     label_scope.install_item_check(item_check.check)
+    scim.use_address_recorder(
+        lambda org, found: person_addresses.record(org, found, person_addresses.PROVISIONING)
+    )

@@ -57,7 +57,12 @@ was shared or was deleted still has every copy removed. A channel-day whose ever
 message became a thread parent is retired, not removed. A rewrite that lost content
 queues a purge of the older versions within the hour. The turn's Slack calls use at
 most `SLACK_TURN_SHARE` of the pass's start window; one channel's failure ends only its
-legs, and the turn's state is written however it ends.
+legs and is that channel's alone (`source_containers`): it keeps the position and
+synced-through time it had before the leg that failed while the others advance, and the
+turn fails only when every readable channel failed. The turn's state is written however
+it ends. After the live legs, the archive import leg (`_archive_leg`) drives the source's
+oldest waiting import job within the pass's leg time instead, and asks Slack only for the
+members whose names a rule compares or a document shows (`users.info`).
 
 A source of private channels reads the private channels the app is in, with a token of
 the private scopes; a channel that turns public, is shared outside the organisation or
@@ -86,9 +91,8 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
-from server.auth.machines import fleet_at_cached
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, ifc, leases, org_quota
@@ -101,6 +105,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_text
+from server.core.instances import fleet_at_cached
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,
@@ -113,6 +118,7 @@ from server.knowledge.app import (
     source_profile,
     source_revocation,
     source_sync_mirror,
+    source_unread,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -121,6 +127,7 @@ from server.knowledge.domain import access_list, failures, screen, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
+from server.knowledge.domain.mining import served_mines
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.slack_archive import (
@@ -140,14 +147,15 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
+from server.knowledge.domain.source_unread import channel_reason
 from server.knowledge.domain.sources import (
+    CREDENTIAL_REVOKED,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     channel_items,
     follow_item,
     home,
     json_object,
-    mines,
     mirror_uri_suffix,
     private_slack,
     propose_item,
@@ -215,6 +223,8 @@ CHECKED_KEY = {
     OLDER: "slack_old_reply_edits_reflected_at",
 }
 _SKEW = timedelta(seconds=60)  # as `sync.capped`: Slack's own indexing delay
+# A channel's error code when neither its lookup nor a history read settled its status.
+_NOT_SHOWN = "channel_not_shown"
 # A turn's own figures in the sync state, which no op serves: the messages whose
 # attachments or blocks added a line to a render, each block type that rendered nothing,
 # with a count, and the copies it kept beyond Slack's history.
@@ -466,6 +476,13 @@ class _Turn:
     # Followed channels this turn's lookups found the app left (`_look_up_missing`): their
     # copies admit nobody at once, as a channel item's the app left.
     left: set[str] = field(default_factory=set)
+    # Channels recorded failing this turn (`_unreadable`), and the first one's error: the
+    # turn's own when every readable channel failed.
+    failing: set[str] = field(default_factory=set)
+    failed_with: str = ""
+    # The follow or propose item's resolution failed or did not read the app's whole
+    # listing: the turn did not learn every channel either item reads (`_note_channels`).
+    unresolved: bool = False
     removals: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     # Addresses this turn handed to removal or retired: never asked about again.
     gone: set[str] = field(default_factory=set)
@@ -568,7 +585,7 @@ def _kept(result: sync.TurnResult, src: KnowledgeSource, detail: dict[str, Any])
     (`slack_domain.settled_mining_notice`)."""
     entries = result.kind_state.get("slack_channels")
     if isinstance(entries, dict):
-        mining = mines(src)
+        mining = served_mines(src)
         confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
         stored = {}
         for cid, entry in entries.items():
@@ -671,8 +688,22 @@ async def _turn(
             src.name,
             len(t.beyond),
         )
-    result.complete = not _stop_now(t) and _request_served(t)
+    _end_legs(t)
     return result, t
+
+
+def _end_legs(t: _Turn) -> None:
+    """How the turn's legs end it: failed, with the first channel's error, when every
+    readable channel failed. A turn not stopped short settles the request it served,
+    though a channel failed: the others were read. The failed channel still holds the
+    stamp and retirements. A turn in which every readable channel failed serves nothing."""
+    result = t.result
+    readable = [c for c in t.items if t.entries[c]["status"] == "ok"]
+    every_failed = bool(readable) and t.failing.issuperset(readable)
+    if every_failed:
+        result.fail("failed", t.failed_with)
+    result.unserved = every_failed or _stop_now(t) or not _request_served(t)
+    result.complete = not result.unserved and sync.TurnMark.CONTAINER_FAILED not in result.marks
 
 
 async def _refused(
@@ -692,7 +723,7 @@ async def _refused(
     result.kind_state.update(keys)
     status = source_revocation.status_of(keys, now)
     result.fail(status, sync.client_error(e))
-    if status != source_revocation.STATUS:
+    if status != CREDENTIAL_REVOKED:
         return
     days = settings.knowledge_source_revoked_purge_days
     await source_revocation.purge_if_due(
@@ -900,6 +931,7 @@ async def _read_channels(t: _Turn) -> None:
 
     t.excluded = {e.source_uri for e in await source_exclusions.held(t.src)}
     await _probe_channels(t, await _resolve_follow(t))
+    _note_unread_channels(t)
     # Postgres first: a copy it no longer names is in ClickHouse by the read below.
     t.owed = await _owed_stopped(t)
     with sequential_reads():  # a replica behind the last turn would hide a copy
@@ -914,6 +946,15 @@ async def _read_channels(t: _Turn) -> None:
     t.by_channel = _by_channel(t.stored)
     if not t.held.empty():
         t.deferred = await document_removals.deferred_uris(t.src.org, t.ns, source_name=t.src.name)
+
+
+def _note_unread_channels(t: _Turn) -> None:
+    """Each channel the turn holds an entry of and does not read, with its reason
+    (`channel_reason`), for its listing's unread record."""
+    for cid, entry in t.entries.items():
+        if reason := channel_reason(entry):
+            address = slack_domain.channel_prefix(t.auth.team_id, cid)
+            source_unread.note(reason, address, item_key=f"channel:{cid}")
 
 
 def _limited(result: sync.TurnResult) -> None:
@@ -999,10 +1040,16 @@ def _stop_now(t: _Turn) -> bool:
 
 
 def _request_served(t: _Turn) -> bool:
-    """A full request is served once every readable channel's walk started after it."""
+    """A full request is served once every readable channel's walk started after it. A
+    channel that failed this turn is left out, as a plain request leaves it, so one that
+    keeps failing holds no request: its walk then waits for its own schedule."""
     if t.full_asked is None:
         return True
-    ok = [e for cid, e in t.entries.items() if cid in t.items and e["status"] == "ok"]
+    ok = [
+        e
+        for cid, e in t.entries.items()
+        if cid in t.items and e["status"] == "ok" and cid not in t.failing
+    ]
     asked = t.full_asked
     return all((at := parse_iso_aware(e["walked_at"])) is not None and at >= asked for e in ok)
 
@@ -1057,9 +1104,21 @@ def _channel_error(e: BaseException) -> bool:
 
 
 def _channel_failed(t: _Turn, cid: str, e: BaseException) -> None:
-    """One channel's Slack error: its legs end this turn, the others go on."""
-    t.result.fail("failed", sync.client_error(e))
+    """One channel's Slack error: its legs end this turn, the others go on; the channel is
+    recorded failing and keeps the position and synced-through time it had before the leg
+    that failed, so a recent leg that reached the present earlier in the turn stands."""
+    error = sync.client_error(e)
+    # Its code alone, as a Linear project's: the client's error after the method's name.
+    _unreadable(t, cid, error.rpartition(": ")[2], error)
+
+
+def _unreadable(t: _Turn, cid: str, code: str, error: str) -> None:
+    """A channel this turn cannot read: recorded failing with the fixed `code`, its `error`
+    the turn's when it is the first."""
+    t.result.container(cid, name=t.name(cid), health="failing", error=code)
     t.unreadable.add(cid)
+    t.failing.add(cid)
+    t.failed_with = t.failed_with or error
 
 
 def _raise_unless_channel(e: slack.VendorError) -> None:
@@ -1116,8 +1175,9 @@ async def _probe_channels(t: _Turn, known: dict[str, slack.ChannelInfo] | None) 
             _channel_failed(t, channel, e)
             continue
         if status is None:
-            result.fail("failed", f"#{entry['name'] or channel}: Slack no longer shows it")
-            t.unreadable.add(channel)
+            # Slack's answers did not settle it: the channel waits a turn, failing.
+            name = entry["name"] or channel
+            _unreadable(t, channel, _NOT_SHOWN, f"#{name}: Slack no longer shows it")
             continue
         entry = t.entries[channel] = slack_domain.checked_entry(entry, status, name, stopped_at)
         if status == "not_in_channel":
@@ -1234,7 +1294,9 @@ def _holds_listing(t: _Turn, cid: str) -> bool:
 
 async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
     """One channel's access list (`_member_lists`), into `t.acls` and its entry; its
-    list state (`slack_domain.ACL_STATES`)."""
+    list state (`slack_domain.ACL_STATES`). A channel whose members are unread or past
+    knowledge_source_acl_max_entries is recorded failing with that state (`_unreadable`),
+    as a channel whose read failed is."""
     members = await _channel_members(t, cid)
     if members is None:
         acl, state = access_list.UNREAD, "unread"
@@ -1259,9 +1321,8 @@ async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
         state,
     )
     if state != "ok":
-        # No history is read under a list that admits nobody, and the turn says why.
-        t.unreadable.add(cid)
-        t.result.fail("failed", f"{state}: #{cid}")
+        # No history is read under a list that admits nobody, and the channel says why.
+        _unreadable(t, cid, state, f"{state}: #{cid}")
     return state
 
 
@@ -1435,7 +1496,9 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     (`_look_up_missing`), so one gone private or deleted starts its privacy removal on a
     turn whose resolution fails too. One channel holds one entry: the follow item never
     takes a channel an offer holds, and the propose item never offers one another
-    holder holds."""
+    holder holds. Each listed channel the follow item's patterns refuse is noted for the
+    listing's unread record; a follow listing that failed or was cut leaves some unknown,
+    so it notes `excluded` uncounted."""
     item, offer = follow_item(t.src.items), propose_item(t.src.items)
     if item is None and offer is None:
         return None
@@ -1448,8 +1511,10 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         raise
     except slack.VendorError as e:
         log.warning("slack source %s/%s: follow listing failed: %s", *where, type(e).__name__)
+        t.unresolved = True
         if item is not None:
             t.result.kind_state["follow_read"] = "failed"
+            source_unread.note_uncounted("excluded")
         if offer is not None and _listing_due(t):
             t.result.kind_state["propose_read"] = "failed"
         return None
@@ -1457,6 +1522,8 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         log.warning(
             "slack source %s/%s: follow listing past %d pages", *where, FOLLOW_CHANNEL_PAGES
         )
+        if item is not None:
+            source_unread.note_uncounted("excluded")
     looked_up = await _look_up_missing(t, listed)
     claimed = await _claimed_by_older(t) if complete else None  # it logs its own failure
     digest = await _notice_sha256(t) if claimed is not None else ""
@@ -1471,6 +1538,15 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     offered = {cid: e for cid, e in t.entries.items() if e["origin"] == slack_follow.PROPOSE}
     if item is not None:
         follow = slack_follow.FollowItem.of(item)
+        explicit = frozenset(t.items) | slack_follow.holding(offered)
+        for c in listing:
+            if c.channel_id not in explicit and not slack_follow.matches(c.name, follow):
+                source_unread.note(
+                    "excluded",
+                    slack_domain.channel_prefix(t.auth.team_id, c.channel_id),
+                    item_key=f"channel:{c.channel_id}",
+                    rule_id="follow_exclude",
+                )
         held = {
             cid: e
             for cid, e in t.entries.items()
@@ -1485,7 +1561,7 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
             listing if digest else None,
             held,
             follow=follow,
-            explicit=frozenset(t.items) | slack_follow.holding(offered),
+            explicit=explicit,
             claimed=claimed or frozenset(),
             cap=max(cap - offer_reads, min(cap, reads)),
             notice_sha256=digest,
@@ -1498,6 +1574,7 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
             del t.entries[cid]
         t.entries.update((cid, dict(e)) for cid, e in res.entries.items())
         reading = res.reading if res.read else slack_follow.still_read(held, listing, follow)
+        t.unresolved = t.unresolved or not res.read
         _read_from_entries(t, reading)
         _record_resolution(t, res, follow, digest)
     if offer is not None:
@@ -1571,6 +1648,7 @@ async def _propose(
         t, prop.reading if prop.read else slack_follow.still_read(offered, listing, rules)
     )
     if not prop.read:
+        t.unresolved = True
         return
     if public is not None:
         state["propose_listed_at"] = slack_domain.iso_second(t.now)
@@ -1970,7 +2048,8 @@ async def _recent_legs(t: _Turn) -> None:
 async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
     """List today and the two UTC days before (from the day of `since` less two days):
     `done`, `bound` or `stop`. Days a cut left unlisted go to the walk; `since` moves
-    whatever was found."""
+    whatever was found, unless the channel failed: it keeps its position, so its next
+    turn lists from the same place."""
     entry = t.entries[cid]
     start = utc_now()
     relist = timedelta(seconds=slack_domain.RELIST_S)
@@ -1978,12 +2057,32 @@ async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
     lo = max(_walk_floor(t, cid), _day_start_at(anchor - relist))
     nxt = _day_start_at(start - _SKEW - relist)
     got = await _list_range(t, cid, lo, latest="", phase=phase, defer_from=nxt)
+    if got.why == "channel":
+        return "bound"
     if not got.done and lo < nxt:
         _hand_to_walk(t, cid, top=nxt)
+        if anchor < nxt:
+            # The days handed down hold messages newer than `since`: the walk owes them.
+            entry["walk_owed"] = entry["walk_owed"] or entry["since"]
     entry["since"] = slack_domain.ts_of(start - _SKEW)
+    if got.done:
+        _settle_walk_owed(entry)
+    # The channel read without its error; its time moves only with a leg that reached the
+    # present, since a cut one moved `since` all the same, and not while the walk owes
+    # newer messages a cut leg handed it.
+    synced = slack_domain.iso_second(start - _SKEW) if got.done and not entry["walk_owed"] else None
+    t.result.container(cid, name=t.name(cid), health="ok", synced_through=synced)
     if got.done:
         return "done"
     return "stop" if got.why == "stop" else "bound"
+
+
+def _settle_walk_owed(entry: dict[str, Any]) -> None:
+    """Clear `walk_owed`, the `since` a cut leg 1 handed the walk newer days from, once the
+    pending walk went below it or ended: those days are listed."""
+    owed, before = entry["walk_owed"], entry["before"]
+    if not (owed and before and slack_domain.ts_key(before) > slack_domain.ts_key(owed)):
+        entry["walk_owed"] = ""
 
 
 def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:
@@ -4112,16 +4211,8 @@ def _bounded(queue: dict[str, list[Any]], now: datetime) -> dict[str, list[Any]]
 
 # ---- the archive import leg -------------------------------------------------------------
 
-# The channel statuses an archive import skips a channel for, under their own words.
-_STATUS_SKIPS: dict[str, SkipReason] = {
-    "channel_private": "channel_private",
-    "channel_external": "channel_external",
-    "channel_not_found": "channel_not_found",
-    "archived": "archived",
-    "not_in_channel": "not_in_channel",
-    "channel_public": "channel_public",
-    "not_a_channel": "not_a_channel",
-}
+# The channel statuses an archive import skips a channel for, each its own skip reason.
+_STATUS_SKIPS: frozenset[str] = frozenset(slack_domain.CHANNEL_STATUSES) - {"ok"}
 
 
 async def _archive_leg(t: _Turn) -> None:
@@ -4180,7 +4271,9 @@ class _ArchiveSide:
         if channel_id not in t.items or entry is None:
             return "not_read_live"
         status = str(entry["status"])
-        return None if status == "ok" else _STATUS_SKIPS.get(status, "state_unreadable")
+        if status == "ok":
+            return None
+        return cast(SkipReason, status) if status in _STATUS_SKIPS else "state_unreadable"
 
     def live_status(self, channel_id: str) -> str:
         """`not_held` for a channel the source holds no entry for (or one it keeps only to
@@ -4574,13 +4667,11 @@ class _ArchiveSide:
         """The copy at `uri` retired at `revision`, restorable as any retired copy is:
         False when a live write moved it past that revision, a hold keeps it, or it is no
         longer the source's. The undo's decision is on the job, so no removal record is
-        written."""
+        written. The leg is the turn's last and runs one job, so no later read of the
+        turn's copies needs the retired one taken out."""
         t = self.t
-        t.gone.add(uri)
         if not await sync.retire(t.src, uri, decided=None, expected_revision=revision):
             return False
-        if self.copies is not None:  # read by `held` before any removal
-            self.copies.pop(uri, None)
         t.result.removed += 1
         return True
 
@@ -4636,6 +4727,33 @@ def _record_follow(t: _Turn) -> None:
         if t.bot_threads.exclude
         else ""
     )
+    _note_channels(t)
+
+
+def _note_channels(t: _Turn) -> None:
+    """The channels as the source's containers (`source_sync.TurnResult.container`), beyond
+    the ones its legs read or failed on: the channel of each waiting thread or day, from
+    its file id, one whose failure the turn's end has yet to charge (`waited`) included,
+    and each channel whose status stops its reading, `stopped`, unless its lookup failed
+    this turn: that one stays `failing`. A readable channel the legs did not reach keeps
+    its stored entry. The source's channels are its channel items and the ones
+    its follow and propose items read, as the last resolution left them when this turn's
+    failed or did not read the app's whole listing (`unresolved`); a turn stopped short
+    did not learn them all, so it drops no entry."""
+    result = t.result
+    result.listed_in = {
+        fid: cid
+        for fid in (*result.waits, *result.waited)
+        if (cid := fid.split("/", 1)[0]) in t.items
+    }
+    current = set(t.items)
+    if t.unresolved:
+        current.update(cid for cid, e in t.entries.items() if e["follow"] == "reading")
+    for cid in current - t.failing:
+        if (status := t.entries[cid]["status"]) != "ok":
+            result.container(cid, name=t.name(cid), health="stopped", error=status)
+    if not t.stopped:
+        result.container_ids = frozenset(current)
 
 
 __all__ = [

@@ -319,6 +319,18 @@ describe("SourcesList", () => {
     expect(within(menu).getByRole("menuitem", { name: "Push notifications" })).toBeInTheDocument();
   });
 
+  it("offers Push notifications on a chat source, which takes Standard Webhooks", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, kind: "slack", items: [{ type: "channel", id: "C0123456" }] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(within(menu).getByRole("menuitem", { name: "Push notifications" })).toBeInTheDocument();
+  });
+
   it("opens a held source's legal holds from its row menu, its badge taking no tab stop", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
@@ -1377,6 +1389,44 @@ describe("SourcesList", () => {
     expect(within(handbook).queryByTestId("access-counts")).toBeNull();
     const other = screen.getByRole("button", { name: "viewer-notes" }).closest("li")!;
     expect(within(other).queryByTestId("access-counts")).toBeNull();
+  });
+
+  // Fails when an assigned source read from a manifest of bucket objects does not show its
+  // objects by type and how many failed, with each reason in words, or shows a line at 0.
+  it("shows an assigned source's objects by type and the objects that failed", async () => {
+    const turn = { ...ASSIGNED_NOTES.sync, documents_seen: 20, changed: 10, unconverted: 5 };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...ASSIGNED_NOTES,
+          sync: {
+            ...turn,
+            unconverted_reasons: { object_missing: 1, object_mismatch: 2, object_refused: 1, object_outside: 1 },
+            objects_audio: 3,
+            objects_video: 0,
+            objects_document: 12,
+            pending_transcription: 4,
+          },
+        },
+        { ...ASSIGNED_HANDBOOK, sync: { ...turn, unconverted_reasons: { too_large: 5 }, objects_audio: 0 } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const notes = (await screen.findByRole("button", { name: "notes" })).closest("li")!;
+    expect(within(notes).getByText("Objects: 3 audio, 12 documents")).toBeInTheDocument();
+    expect(within(notes).getByText("Failed objects: 5")).toBeInTheDocument();
+    const counts = within(notes).getByText(
+      "20 documents listed · 10 written · 5 not converted · 4 waiting for transcription",
+    );
+    await userEvent.hover(counts);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("object refused by its bucket: 1");
+    expect(tip).toHaveTextContent("object outside the profile's buckets: 1");
+    const handbook = screen.getByRole("button", { name: "handbook" }).closest("li")!;
+    expect(handbook).not.toHaveTextContent("Objects:");
+    expect(handbook).not.toHaveTextContent("Failed objects");
+    expect(handbook).not.toHaveTextContent("waiting for transcription");
   });
 
   it("says an assigned source's copies were removed because nobody checked its connection", async () => {
@@ -3667,6 +3717,39 @@ describe("a slack source's row", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Actions for eng-slack" }));
     const menu = await screen.findByRole("menu", { name: "Actions for eng-slack" });
     expect(within(menu).queryByRole("menuitem", { name: "Read a channel again…" })).toBeNull();
+  });
+
+  // Fails when a source that falls behind on one channel does not name it, when a Linear
+  // project reads as a bare id or a repository other than by its owner and name, or when a
+  // source none of whose containers lags, or one a server a release behind lists, gets the
+  // line.
+  it("names the channel, project or repository behind longest, and nothing when none is", async () => {
+    const lagging = (s: KnowledgeSource, name: string): KnowledgeSource => ({
+      ...s,
+      sync: { ...s.sync, containers_total: 2, lagging_container: name },
+    });
+    const LINEAR: KnowledgeSource = {
+      ...LISTED.sources[0]!,
+      name: "tracker",
+      kind: "linear",
+      config: { project_ids: ["0b6d7a52"] },
+    };
+    const GITHUB: KnowledgeSource = { ...LISTED.sources[0]!, name: "issues", kind: "github", config: {} };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [lagging(SLACK, "design"), lagging(LINEAR, "0b6d7a52"), lagging(GITHUB, "acme/api")],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const line = within(await row()).getByText("Behind: design");
+    expect(line).toHaveClass("text-warn");
+    const tracker = (await screen.findByRole("button", { name: "tracker" })).closest("li") as HTMLElement;
+    expect(within(tracker).getByText("Behind: project 0b6d7a52")).toBeInTheDocument();
+    const issues = (await screen.findByRole("button", { name: "issues" })).closest("li") as HTMLElement;
+    expect(within(issues).getByText("Behind: acme/api")).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [lagging(SLACK, "")] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect((await row()).textContent).not.toMatch(/Behind:/);
   });
 });
 

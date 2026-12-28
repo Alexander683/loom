@@ -1144,6 +1144,15 @@ describe("ErasuresPanel", () => {
       expect(await screen.findByText("22 documents, 312 turns, 9 decisions, 3 derived records")).toBeInTheDocument();
     });
 
+    it("counts the kept decisions a speaker erasure removed the person from", async () => {
+      const row = { ...SPEAKER_ROW, decisions_person_removed: 2 };
+      vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [row] });
+      render(<ErasuresPanel />);
+      expect(
+        await screen.findByText("22 documents, 312 turns, 9 decisions, 2 decisions kept with this person removed"),
+      ).toBeInTheDocument();
+    });
+
     it("finds the speaker erasures of one email for an admin", async () => {
       signIn(["writer"], "admin");
       render(<ErasuresPanel />);
@@ -1185,6 +1194,7 @@ describe("ErasuresPanel", () => {
         titles_rewritten: 3,
         titles_kept: 1,
         decisions_purged: 9,
+        decisions_person_removed: 1,
         decisions_outside_scope: 2,
         found_after_preview: 1,
         name_only_not_erased: 2,
@@ -1193,7 +1203,7 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).getByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
       expect(
         within(dialog).getByText(
-          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted",
+          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted · 1 decision kept with this person removed",
         ),
       ).toBeInTheDocument();
       expect(within(dialog).getByText("Deleted documents purged")).toBeInTheDocument();
@@ -1266,6 +1276,53 @@ describe("ErasuresPanel", () => {
       expect(
         within(dialog).getByText("A derived record is judged against the person's words in its sources."),
       ).toBeInTheDocument();
+    });
+
+    it("names the first held derived documents and counts the rest", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 0, memory: 0, shadow: 0 },
+        held_derived: [{ namespace: "wiki", source_uri: "wiki://acme/notes" }],
+        held_derived_total: 1201,
+      });
+      expect(within(dialog).getByText("wiki/wiki://acme/notes, and 1,200 more")).toBeInTheDocument();
+    });
+
+    // Fails when a platform admin's receipt hides the rows behind its mirrors, or a receipt
+    // whose lines carry no figure (anyone else's), or a line that counts none, shows them.
+    it("details the derived rows behind mirrors only when a receipt line carries them", async () => {
+      const status = {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 0, memory: 0, shadow: 0 },
+      };
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...status,
+        mirror_lines: [
+          { code: "acl-0123456789abcdef0123abcd", choice: "include", count: 0, derived: 2 },
+          { code: "acl-fedcba9876543210fedcba98", choice: "leave", count: null, derived: 1 },
+          { code: "acl-fedcba9876543210fedcabcd", choice: "leave", count: null, derived: 0 },
+        ],
+      });
+      expect(within(dialog).getByText("Derived rows behind mirrors")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText("acl-0123456789abcdef0123abcd: 2 · acl-fedcba9876543210fedcba98: 1"),
+      ).toBeInTheDocument();
+    });
+
+    it("shows no derived rows behind mirrors on a receipt without the figure", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 0, memory: 0, shadow: 0 },
+        mirror_lines: null,
+      });
+      expect(within(dialog).getByText("Derived records erased")).toBeInTheDocument();
+      expect(within(dialog).queryByText("Derived rows behind mirrors")).toBeNull();
     });
 
     it("details a speaker erasure's namespaces reached and who erases what it left outside", async () => {

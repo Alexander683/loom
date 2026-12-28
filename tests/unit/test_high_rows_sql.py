@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.memory import store as memory_repo
 from server.memory.store.reads import CONTAINS_PREDICATE
@@ -146,8 +145,7 @@ def _validate_check(name: str, params: dict[str, Any]) -> str:
     bound in `params`."""
     from server.identity.app import namespace_validate as nv
 
-    _severity, _hint, sql = nv._CHECKS[name]
-    return label_scope.fill(sql, LabelScope(targets=("n",)), params)
+    return nv._filled(nv._CHECKS[name][2], LabelScope(targets=("n",)), params)
 
 
 def _memory(*rows: str) -> _LocalCH:
@@ -335,11 +333,13 @@ async def test_namespace_validate_still_resolves_links_to_a_high_row() -> None:
         "SET enable_quantized_codec = 1",  # the embeddings table's codec
         ddl("memory_embeddings"),
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
-        "memory_key, memory_type, value, status, sensitivity, version, superseded_by, created_at) "
+        "memory_key, memory_type, value, status, sensitivity, version, superseded_by, created_at, "
+        "updated_at) "
         f"VALUES ('o', 'n', 'a', '-', '-', '{_A}', 'old', 'semantic', 'v1', 'superseded', '', 1, "
-        f"'{_B}', now() - 3600), ('o', 'n', 'a', '-', '-', '{_B}', 'new', 'semantic', 'v2', "
-        "'active', 'high', 1, '', now() - 3600), ('o', 'n', 'a', '-', '-', "
-        f"'{_C}', 'orphan', 'semantic', 'v3', 'superseded', '', 1, '{_D}', now() - 3600)",
+        f"'{_B}', now() - 3600, now() - 3600), ('o', 'n', 'a', '-', '-', '{_B}', 'new', "
+        "'semantic', 'v2', 'active', 'high', 1, '', now() - 3600, now() - 3600), "
+        f"('o', 'n', 'a', '-', '-', '{_C}', 'orphan', 'semantic', 'v3', 'superseded', '', 1, "
+        f"'{_D}', now() - 3600, now() - 3600)",
     )
     params = {"org": "o", "ns": "n", "keys": [], "lim": 10, "grace": 60}
     dangling = _validate_check("superseded_dangling", params)

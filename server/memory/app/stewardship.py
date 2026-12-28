@@ -76,7 +76,11 @@ from server.memory.app.verify import current_content_sha256, handle_memory_verif
 from server.memory.domain import stewardship as rules
 from server.memory.domain import trust
 from server.memory.store import stewardship as store
-from server.memory.store.reads import label_heads_by_identity_keys, live_revisions
+from server.memory.store.reads import (
+    label_heads_by_identity_keys,
+    live_revisions,
+    revision_scope,
+)
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from server.operations.base import Role
@@ -150,7 +154,9 @@ async def _memory_heads(
     two reads is judged as the head read finds it."""
     if not targets:
         return {}, set()
-    async with pg_validation.published_reads(org, [namespace]):
+    # every name `live_revisions` reads a head under, a shadow of the caller's own rows too
+    names = label_scope.read_names(await revision_scope(org, namespace), table="loom.memory")
+    async with pg_validation.published_reads(org, names):
         if held is not None:
             await _read_labels(org, namespace, targets, held)
         heads, hidden = await _heads_once(org, namespace, targets, held)
@@ -231,7 +237,7 @@ async def _label_rows(
     org: str, namespace: str, targets: Sequence[HeadKey]
 ) -> dict[IdentityKey, dict[str, Any]]:
     """Each memory target's newest row under the namespace and under its derived shadow, a
-    deleted one included, with its version and label columns alone and no value
+    deleted one included, with its version, label columns and writer alone and no value
     (`label_heads_by_identity_keys`, the authority's heads under Postgres): one statement
     for the targets."""
     names = naming.key_names(namespace)
@@ -262,10 +268,9 @@ async def _note_memories(
 ) -> None:
     """Note each memory target's rows that the caller's label scope admits, of those its
     head is judged by (`_judged`), for the request's audit rows that name its key
-    (`audit_label.note_admitted`), from its label rows (`held`, `_label_rows`):
-    `live_revisions` reads no label column, and a target it serves no row for, which reads
-    `missing`, is judged by a tombstone or, under Postgres, a shadow head that carries a
-    label too. A target the scope hides has no such row."""
+    (`audit_label.note_admitted`), from its label rows (`held`, `_label_rows`).
+    This includes a deleted key's tombstone. The head read notes the exact version
+    it served as well, in case publication overtook this snapshot."""
     judged = [row for t in targets for row in _judged(held, org, namespace, t)]
     await audit_label.note_admitted(org, namespace, *judged)
 
@@ -283,6 +288,8 @@ async def _heads_once(
         memory_ids=[],
         identities=[(agent, "-", "-", key) for agent, key in targets],
         hash_max_bytes=rules.REVIEWED_VALUE_MAX_BYTES,
+        include_expired=False,
+        noted=held is not None,
     )
     by_target = {(str(r["agent"]), str(r["memory_key"])): r for r in rows}
     unread = [t for t in targets if t not in by_target]
@@ -302,38 +309,34 @@ async def _unserved(
     """Of `unread`, the targets `live_revisions` served no row for, those whose head is
     unsettled and those the caller's label scope hides; any other is absent. Both are
     told from the key's newest row under the namespace and under its derived shadow, a
-    deleted one included, with its version and label columns alone and no value
+    deleted one included, with its version, label columns and writer alone and no value
     (`label_heads_by_identity_keys`, the authority's heads under Postgres), each judged
-    by the label scope `live_revisions` reads under (`label_scope.admits`). A key is
+    by the label scope `live_revisions` reads under (`revision_scope`, on loom.memory, so
+    the caller's own row of a set read on its writer's rows alone is admitted). A key is
     hidden when it has a live row and the scope admits none, or, with no live row, when
     the scope does not admit its newest deleted one: a tombstone carries the label of
     the row it replaced, so a memory deleted or renamed stays hidden from a caller who
-    could not read it. Under the Postgres authority a key whose admitted live head is
-    under the namespace's own name is unsettled: a write that commits after the wait for
-    ClickHouse began, or one whose delivery is parked, leaves ClickHouse an older
-    version of the key or none, and `live_revisions` drops a row that is not the
-    authority's head. An admitted head of the shadow is not: `live_revisions` judges
-    each row against the authority's head under the namespace's own name, so it serves
-    no shadow row there, and the head would never settle. `held` is the label rows the
-    call already read (`_label_rows`); else they are read here, for `unread` alone."""
+    could not read it. Under Postgres a committed head can still be waiting for
+    publication under either name of the key. An expired head is no longer reviewable.
+    If the caller can read a current head,
+    read again before asking the caller to retry. The call may already have read the
+    label rows into `held`. Otherwise read them here for `unread` alone."""
     if not unread:
         return [], set()
     if held is None:
         held = await _label_rows(org, namespace, unread)
     if not held:
         return [], set()
-    scope = await label_scope.scope(org, [namespace])
+    scope = await revision_scope(org, namespace)
     trailing: list[HeadKey] = []
     hidden: set[HeadKey] = set()
     for target in unread:
         judged = _judged(held, org, namespace, target)
-        if judged and not any(label_scope.admits(r, scope) for r in judged):
+        admitted = [r for r in judged if label_scope.admits(r, scope, table="loom.memory")]
+        if judged and not admitted:
             hidden.add(target)
         elif pg.enabled() and any(
-            r["tombstoned_at"] is None
-            and r["namespace"] == namespace
-            and label_scope.admits(r, scope)
-            for r in judged
+            r["tombstoned_at"] is None and not r["expired"] for r in admitted
         ):
             trailing.append(target)
     return trailing, hidden
@@ -1050,7 +1053,7 @@ async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> i
         org=input.org, namespace=input.namespace, agent=agent, user_id="-", session_id="-"
     )
     row = await memory_repo.get_by_key(
-        identity, key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        identity, key, fresh=True, strong=True, scope=WHOLE_NAMESPACE, include_expired=False
     )
     if row is None:
         raise ValidationError(_UNAVAILABLE.format(key=key))

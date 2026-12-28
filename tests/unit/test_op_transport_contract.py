@@ -26,6 +26,7 @@ granted, and the member-write rule admits nobody. The one stored source is
 the worker assignment's, assigned the digest its body sends, so MCP's
 person-field check serves that body. The limiter is off (one
 namespace takes a call per op per test, and a bucket is not under test here).
+SQL is switched on, so MCP serves `insights.query` as on a deployment that runs it.
 The handlers are stubs.
 """
 
@@ -97,12 +98,22 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.suggest_change": {"memory_key": "k", "value": "v"},
     # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
     "memory.change_request_decide": {"fingerprint": "a" * 64},
+    # A compaction names its slice by exactly one of a prefix, a text or a tail length.
+    "working_memory.compact": {"replace_prefix_chars": 1},
+    # A publication request names its target; only a dry run leaves it out.
+    "memory.publish_request": {"target": "t"},
     "run.grade": {"run_id": "r", "grade": "pass"},
+    # A declassify selects by items, by run or by filter, one of the three, and names the
+    # namespaces it drops unless its filter takes the lapsed removals.
+    "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
     "run.revision_runs": {"key": "k"},
     # A version is decimal text, and the two name different versions.
     "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
+    # An answer's run id is `assistant-` and 32 lower-case hex characters.
+    "assistant.feedback.submit": {"run_id": "assistant-" + "0" * 32},
+    "assistant.feedback.close": {"run_id": "assistant-" + "0" * 32},
     # A search names something to search by: words, a phrase, a time window or a thread.
     "conversation.search": {"query": "q"},
     # A get names a thread or a search hit's ref: one of the two.
@@ -474,6 +485,7 @@ def _patched_app(
         lambda op_name, *a: ratelimit.CallerCharge(None, None, op_name, "", None),
     )
     monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NAMESPACE)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)

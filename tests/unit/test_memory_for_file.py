@@ -51,7 +51,9 @@ class _CH:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         self.sql = sql
         self.params = params or {}
-        return self.rows
+        # A read of one namespace answers that namespace's rows, as `_select` names it.
+        ns = self.params.get("ls_t0")
+        return [r | {"namespace": ns} for r in self.rows] if ns else self.rows
 
 
 def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
@@ -258,7 +260,7 @@ def test_the_own_and_taken_up_reads_judge_each_keys_newest_version() -> None:
     taken_up = run(setup, mff._taken_up_sql(scope, scope), params)
 
     assert {r["memory_key"] for r in own} == {"mine"}
-    assert {(r["row_namespace"], r["memory_key"]) for r in taken_up} == {
+    assert {(r["namespace"], r["memory_key"]) for r in taken_up} == {
         ("n", "mine"),
         ("n", "theirs"),
         ("n", "rewritten"),
@@ -1067,9 +1069,8 @@ class _CuttingCH(_CH):
     """Applies the select's per-row read limit as ClickHouse would, on the stored bytes."""
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
-        await super().query_all(sql, params)
         out = []
-        for r in self.rows:
+        for r in await super().query_all(sql, params):
             whole = mff._is_whole(r)
             limit = self.params["whole_bytes"] if whole else mff._VALUE_BYTES
             stored = r["value"].encode()
@@ -1341,9 +1342,9 @@ def test_an_own_superseded_row_is_left_out_with_the_row_that_supersedes_it() -> 
 
 
 def _chain() -> list[dict[str, Any]]:
-    """a <- b <- c linked by the conflict check, newest last, in the query's order:
-    `a` (pinned) first, so the chain has to be reordered newest first."""
-    a = _row("a", json.dumps("Keep 32."), namespace="me", pinned=1)
+    """a <- b <- c linked by the conflict check, newest last, in the query's order: `a`
+    first, so the chain has to be reordered newest first."""
+    a = _row("a", json.dumps("Keep 32."), namespace="me")
     b = _row("b", json.dumps("Keep 48."), namespace="me")
     c = _row("c", json.dumps("c" * 300), namespace="me")
     for day, row in enumerate([a, b, c], start=20):
@@ -1386,6 +1387,17 @@ def test_two_linked_definitions_are_two_terms() -> None:
     x["conflict_with"], y["conflict_with"] = ["id-2"], ["id-1"]
     rows = mff._supersede_order([x, y])
     assert [r["memory_key"] for r in rows] == ["definition/arr", "definition/mrr"]
+    assert not any(r.get("supersedes_key") for r in rows)
+
+
+def test_a_pinned_rule_is_not_placed_under_a_newer_row_nobody_pinned() -> None:
+    """A new key close to a pinned rule is stored and flagged conflicted with it after its
+    answer; the pin keeps the rule standing, so the new row is not placed above it."""
+    rule = _row("rules/team", json.dumps("Keep 32."), namespace="me", memory_id="id-1", pinned=1)
+    new = _row("rules/bot", json.dumps("Keep 64."), namespace="me", memory_id="id-2")
+    new["updated_at"] = datetime(2026, 9, 21, 12, 0)
+    rows = _conflicting(new, rule)
+    assert [r["memory_key"] for r in rows] == ["rules/team", "rules/bot"]
     assert not any(r.get("supersedes_key") for r in rows)
 
 
@@ -1728,7 +1740,7 @@ async def test_the_block_and_the_hit_name_moved_code_only_from_current_readable_
     from server.memory.store import code_links as store_links
     from tests.unit.ch_fake import RecordingCH
 
-    row = _row("rules/moved", json.dumps("Keep 32."), matched_files=[])
+    row = _row("rules/moved", json.dumps("Keep 32."), namespace="code-a", matched_files=[])
     RecordingCH().on("FROM loom.memory FINAL", [row]).install(
         monkeypatch, "server.memory.app.for_file"
     )
@@ -2455,10 +2467,10 @@ async def test_undecided_rows_and_another_repositorys_are_not_served(
         async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
             statements.append((sql, params))
             return [
-                _idea("idea"),
-                _idea("pinned_idea", pinned=True),
-                _row("there", '"x"', tags=[there]),
-                _row("here", '"x"', tags=[there, here]),
+                _idea("idea", namespace="ns"),
+                _idea("pinned_idea", namespace="ns", pinned=True),
+                _row("there", '"x"', namespace="ns", tags=[there]),
+                _row("here", '"x"', namespace="ns", tags=[there, here]),
             ]
 
     async def _no_links(*_a: Any, **_k: Any) -> dict[str, Any]:

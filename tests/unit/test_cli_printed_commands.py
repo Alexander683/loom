@@ -86,6 +86,7 @@ _OTHER_PROGRAM = "the words of another program's command"
 _PROG = "a parser's `prog`: the words its usage line opens with"
 _NO_OPTIONS = {
     "_client.<module>": _SENTENCE,
+    "authority_switch.check_erasures_ended": _SENTENCE,
     "code_backfill._record_manual_pass": _LABEL,
     "code_run._repo_cfg": _SENTENCE,
     "compliance_chain.main": _PROG,
@@ -97,6 +98,7 @@ _NO_OPTIONS = {
     "install._cmd_remove": _SENTENCE,
     "install._install_claude_code_mcp": _SENTENCE,
     "install._install_one": _SENTENCE,
+    "install.main": _PROG,
     "install_hooks.<module>": _FILE,
     "install_hooks._load": _SENTENCE,
     "install_hooks._opencode_plugin": _FILE,
@@ -104,6 +106,8 @@ _NO_OPTIONS = {
     "instance_export._owed_refusal": _SENTENCE,
     "knowledge._record": _LABEL,
     "knowledge_source.<module>": _HELP,
+    "knowledge_source._card_update": _SENTENCE,
+    "knowledge_source._cmd_assign": _SENTENCE,
     "knowledge_source._register_exclude": _HELP,
     "login.<module>": _HELP,
     "restore._signed": _SENTENCE,
