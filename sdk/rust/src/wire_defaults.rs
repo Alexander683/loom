@@ -7273,6 +7273,9 @@ fn default_connection_entry_account_email() -> Option<String> {
 fn default_connection_entry_scopes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_connection_entry_covered() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_content_screen_output_spans() -> Vec<ScreenSpan> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -12684,6 +12687,15 @@ fn default_knowledge_source_add_output_applied() -> Vec<Applied> {
 fn default_knowledge_source_add_output_mining_origin() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_warning_registrations() -> Vec<KnowledgeSourceRegistration> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_warning_hidden() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_add_output_warnings() -> Vec<KnowledgeSourceWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -13496,6 +13508,24 @@ fn default_knowledge_source_inspect_output_documents() -> Vec<KnowledgeSourceDoc
 }
 fn default_knowledge_source_inspect_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_covered() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_overlap_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_overlap_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_overlap_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_overlaps() -> Option<Vec<KnowledgeSourceOverlap>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_duplicate_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_permission_evidence() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -19204,6 +19234,12 @@ fn default_memory_import_output_skipped_protected() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_import_output_labels_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_output_chunked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_output_clipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_import_curated_output_audience() -> Option<String> {
