@@ -303,8 +303,6 @@ _CONTRAST = "My TicketLog shows two entries, but the screen displays one. "
         "Can you point me to the part of AccountData that loads the balance?",
         "My client sends the update over HTTP, but the balance is stale in my TicketLog test. "
         "Can you point me to the part of AccountData that loads the balance?",
-        "Two entries in a collection of TicketLog events differ only in price. "
-        "Which file contains the AccountData comparison that treats them as equal?",
     ],
 )
 def test_a_two_name_catalog_hit_can_describe_one_requested_class(query: str) -> None:
@@ -436,6 +434,15 @@ def test_a_constructor_can_share_the_only_class_name(kind: str) -> None:
     for row in rows:
         row["path"] = row["path"].replace(".py", ".java")
         cls, method = row["declarations"]
+        cls["end_line"] = row["loc"] = 6
+        row["declarations"].append(
+            {
+                **method,
+                "start_line": 4,
+                "end_line": 5,
+                "qualified_name": cls["qualified_name"] + "." + method["name"],
+            }
+        )
         method["name"] = cls["name"]
         method["qualified_name"] = cls["qualified_name"] + "." + cls["name"]
     if kind == "conflict":
@@ -459,6 +466,12 @@ def test_a_constructor_can_share_the_only_class_name(kind: str) -> None:
         "Can you show me where AccountData imports occur?",
         "Which file contains the AccountData check that the log writer performs?",
         "Which file contains the AccountData check that the log performs?",
+        "Where does AccountData as an import appear?",
+        "Where does AccountData as a parameter appear?",
+        "Where does AccountData fail the type check?",
+        "Where does AccountData trigger the exception?",
+        "Which file contains the AccountData check that returns the receipt?",
+        "Which file contains the AccountData validation that rejects invalid receipts?",
         "Can you show me where AccountData is imported?",
         "Can you show me where AccountData was called?",
     ],
@@ -480,3 +493,57 @@ def test_a_reference_in_the_other_file_is_not_an_operation_by_the_class(question
     assert local
     for obj in (catalog, local):
         assert obj.shortlist(_CONTRAST + question, expected_commit=_PIN) == (_ONE, _TWO)
+
+
+@pytest.mark.parametrize("method", ["__eq__", "load_balance", "other", "outside", "duplicate"])
+def test_a_comparison_needs_the_class_equality_method(method: str) -> None:
+    src = {
+        **_DATA,
+        _TWO: """class AccountData:
+    def __eq__(self, other):
+        return self.id == other.id
+""",
+    }
+    if method == "load_balance":
+        src = dict(_DATA)
+    rows, _ = _evidence(src)
+    owner, member = rows[1]["declarations"]
+    if method == "other":
+        member["qualified_name"] = "src.west::Other::__eq__"
+    elif method == "outside":
+        owner["end_line"] = member["start_line"]
+    elif method == "duplicate":
+        rows[1]["declarations"].append(member.copy())
+    query = (
+        "Two entries in a collection of TicketLog events differ only in price. "
+        "Which file contains the AccountData comparison that treats them as equal?"
+    )
+    catalog = _catalog(rows)
+    local = catalog.with_sources(src, expected_commit=_PIN)
+    assert local
+    read = Mock(side_effect=AssertionError)
+    deferred = catalog.defer_sources(read, expected_commit=_PIN)
+    assert deferred
+    for target in (catalog, local, deferred):
+        assert target.shortlist(query, expected_commit=_PIN) == (
+            (_TWO,) if method == "__eq__" else (_ONE, _TWO)
+        )
+        assert not target.shortlist(query, expected_commit="e" * 40)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["equals", "loadBalance"])
+def test_an_equality_method_can_use_java_member_names(method: str) -> None:
+    rows, _ = _evidence(_DATA)
+    for row in rows:
+        row["path"] = row["path"].replace(".py", ".java")
+    cls, member = rows[1]["declarations"]
+    member.update(name=method, qualified_name=cls["qualified_name"] + "." + method)
+    query = (
+        "Two entries in a collection of TicketLog events differ only in price. "
+        "Which file contains the AccountData comparison that can treat them as equal?"
+    )
+    paths = _catalog(rows).shortlist(query, expected_commit=_PIN)
+    assert paths == (
+        ("src/west.java",) if method == "equals" else ("src/east.java", "src/west.java")
+    )

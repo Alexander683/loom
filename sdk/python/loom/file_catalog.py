@@ -30,7 +30,7 @@ from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
 from loom.file_ownership import needs_copy
 from loom.file_reported_owner import request as reported_owner
-from loom.file_scoped_pairs import _MORE_ACTIONS, restricted_location
+from loom.file_scoped_pairs import _MORE_ACTIONS, indexed_method, restricted_location
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -136,7 +136,21 @@ def _class_observation(text: str, name: str) -> bool:
     )
 
 
-def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
+def _equality_method(catalog: FileCatalog, name: str) -> bool:
+    """A type being checked can also be an argument at a different use site."""
+    owner = next((d for d in catalog._matches(name) if d.kind == "class"), None)
+    if not owner:
+        return False
+    if owner.path.endswith(".py"):
+        method = "__eq__"
+    elif owner.path.endswith(".java"):
+        method = "equals"
+    else:
+        return False
+    return indexed_method(owner, method, catalog._owners.get(method, ())) is not None
+
+
+def _one_class(catalog: FileCatalog, parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     """The first name can describe an observation about the second class."""
     if len(parts) != 2 or parts[0].asked or not parts[1].asked:
         return False
@@ -192,7 +206,9 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
             rf"(?i:which file contains (?:the )?){re.escape(names[1])} ([a-z]+(?: [a-z]+)*)",
             text,
         )
-        if not match:
+        # "The Widget check" could be a type test anywhere. Narrow a
+        # comparison only when the requested type owns the equality method.
+        if not match or not _equality_method(catalog, names[1]):
             return False
         action = match[1]
     # A transfer of data can specify when the operation runs. Other
@@ -203,15 +219,19 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         "",
         action,
     )
-    # Require a determiner after the verb. Without it, "instantiation
-    # occurs" can describe use of the class in a different file.
+    # An event can have the class as its subject even when the code
+    # acts on it. Accept direct operations on a separate, named object.
     shape = (
-        r"[a-z]+ (?:the|an?|these|those|that|this|its) [a-z]+(?: [a-z]+)?"
+        (
+            r"(?:read|write|load|store|save|send|return|emit|add|append|remove|"
+            r"drop|strip|collapse|expand|normalize|convert|encode|decode|filter|"
+            r"replace|merge|split|trim|parse|validate|format|copy|cache|update)s? "
+            r"(?:the|an?|these|those|that|this|its) [a-z]+(?: [a-z]+)?"
+        )
         if role
         else (
-            r"(?:comparison|check|calculation|conversion|validation) that "
-            r"(?:can )?(?:accepts?|rejects?|flags?|treats?|marks?|reports?|compares?|"
-            r"counts?|combines?|returns?|maps?|converts?) [a-z]+(?: [a-z]+){0,2}"
+            r"comparison that (?:can )?(?:treats?|considers?|marks?|counts?) "
+            r"(?:them|these|those) (?:as )?(?:equal|unequal|equivalent)"
         )
     )
     return (
@@ -519,8 +539,8 @@ class FileCatalog:
             if (
                 paths
                 and len(named) == 2
-                and _one_class(parts, anchors)
                 and all(self._class_owner(name) for name in anchors)
+                and _one_class(self, parts, anchors)
             ):
                 return _locations(original, paths[1:])
             return paths
