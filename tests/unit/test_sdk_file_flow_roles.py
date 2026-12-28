@@ -536,7 +536,7 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
         "setattr(self, 'headers', {})",
         "super().__setattr__('headers', {})",
         "super().__getattribute__('headers').clear()",
-        "super(Sender, self).__delattr__('headers')",
+        "super(Parcel, self).__delattr__('headers')",
         "setattr(self, name, {})",
         "object.__setattr__(self, 'headers', {})",
         "self.__setattr__('headers', {})",
@@ -559,7 +559,7 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
         "self.version = self.headers['version']",
         "setattr(self, 'other', {})",
         "super().__setattr__('other', {})",
-        "super(Sender, self).__setattr__('other', {})",
+        "super(Parcel, self).__setattr__('other', {})",
         "object.__setattr__(self, 'other', {})",
         "self.__setattr__('other', {})",
         "self.__dict__['other'] = {}",
@@ -783,6 +783,8 @@ def test_an_integer_weight_can_precede_the_input() -> None:
     [
         "setattr({owner}, '{field}', {{}})",
         "getattr({owner}, '{field}').clear()",
+        "getattr(cast(Dispatcher, {owner}), '{field}').clear()",
+        "setattr(cast(Dispatcher, {owner}), '{field}', {{}})",
         "{owner}.__getattribute__('{field}').clear()",
         "object.__setattr__({owner}, '{field}', {{}})",
         "{owner}.__setattr__('{field}', {{}})",
@@ -793,18 +795,16 @@ def test_an_integer_weight_can_precede_the_input() -> None:
 def test_a_registry_must_come_from_the_original_field(owner: str, update: str) -> None:
     for name, want in [("callbacks", ()), ("other", _ORDER)]:
         write = update.format(owner=owner, field=name)
-        dest = (
-            _HOOK[_DEST]
-            .replace("self, callbacks, parcel", "self, order, parcel")
-            .replace(
-                "parcel = run_checks",
-                f"{write}\n        callbacks = {owner}.callbacks\n        parcel = run_checks",
-            )
+        dest = "from typing import cast\n" + _HOOK[_DEST].replace(
+            "self, callbacks, parcel", "self, order, parcel"
+        ).replace(
+            "parcel = run_checks",
+            f"{write}\n        callbacks = {owner}.callbacks\n        parcel = run_checks",
         )
         _check({**_HOOK, _DEST: dest}, _REPLACE, want, links=_LINK)
 
 
-@pytest.mark.parametrize("parent", ["super()", "super(Sender, self)"])
+@pytest.mark.parametrize("parent", ["super()", "super(Dispatcher, self)"])
 def test_an_inherited_setter_can_replace_the_registry(parent: str) -> None:
     for name, want in [("callbacks", ()), ("other", _ORDER)]:
         dest = (
@@ -815,4 +815,19 @@ def test_an_inherited_setter_can_replace_the_registry(parent: str) -> None:
                 f"{parent}.__setattr__('{name}', {{}})\n        callbacks = self.callbacks\n        parcel = run_checks",
             )
         )
+        _check({**_HOOK, _DEST: dest}, _REPLACE, want, links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "expr", ["typing.cast(Dispatcher, self)", "cast(Dispatcher, self)", "(self or fallback)"]
+)
+@pytest.mark.parametrize("before", [True, False])
+def test_inline_owners_can_expose_the_captured_registry(expr: str, before: bool) -> None:
+    for field, want in [("callbacks", ()), ("other", _ORDER)]:
+        access = f"{expr}.{field}.clear()"
+        steps = ["callbacks = self.callbacks", "parcel = run_checks"]
+        steps.insert(0 if before else 1, access)
+        dest = "import typing\nfrom typing import cast\n" + _HOOK[_DEST].replace(
+            "self, callbacks, parcel", "self, parcel"
+        ).replace("parcel = run_checks", "\n        ".join(steps))
         _check({**_HOOK, _DEST: dest}, _REPLACE, want, links=_LINK)

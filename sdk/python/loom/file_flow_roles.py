@@ -449,57 +449,53 @@ def _instance_field(owner: str, key: ast.expr) -> tuple[str, str]:
     return owner, ""
 
 
+def _instance_owner(value: ast.expr, receivers: set[ast.AST]) -> str:
+    """Casts preserve the same instance. A bound super call acts on its owner."""
+    while isinstance(value, ast.Call):
+        match value:
+            case ast.Call(ast.Name("cast") | ast.Attribute(_, "cast"), [_, target], _):
+                value = target
+            case ast.Call(ast.Name("super"), [], []):
+                return "self"
+            case ast.Call(ast.Name("super"), [_, target], []):
+                value = target
+            case _:
+                return ""
+    if isinstance(value, ast.Name):
+        receivers.add(value)
+    return _name(value)
+
+
 def _instance_access(node: ast.AST, receivers: set[ast.AST]) -> tuple[str, str] | None:
     """A field can be replaced or exposed through reflection and instance dictionaries."""
     match node:
         case ast.Call(
             ast.Attribute(
-                ast.Call(ast.Name("super"), args, []),
-                "__setattr__" | "__delattr__" | "__getattribute__",
-            ),
-            [key, *_],
-            _,
-        ):
-            if not args:
-                return _instance_field("self", key)
-            if len(args) == 2 and isinstance(args[1], ast.Name):
-                receivers.add(args[1])
-                return _instance_field(args[1].id, key)
-        case ast.Call(
-            ast.Attribute(
-                ast.Name(name), "__setattr__" | "__delattr__" | "__getattribute__" as action
+                owner, "__setattr__" | "__delattr__" | "__getattribute__" as action
             ) as setter,
             [key, *tail],
             _,
         ) if len(tail) == (1 if action == "__setattr__" else 0):
             receivers.add(setter)
-            return _instance_field(name, key)
+            return _instance_field(_instance_owner(owner, receivers), key)
         case ast.Call(
             ast.Name("setattr" | "delattr" | "getattr")
             | ast.Attribute(_, "__setattr__" | "__delattr__" | "__getattribute__"),
-            [ast.Name(name) as owner, key, *_],
+            [owner, key, *_],
             _,
         ):
-            receivers.add(owner)
-            return _instance_field(name, key)
+            return _instance_field(_instance_owner(owner, receivers), key)
         case ast.Subscript(
-            (
-                ast.Attribute(ast.Name(name), "__dict__")
-                | ast.Call(ast.Name("vars"), [ast.Name(name)], [])
-            ) as fields,
+            (ast.Attribute(owner, "__dict__") | ast.Call(ast.Name("vars"), [owner], [])) as fields,
             key,
             ast.Store() | ast.Del(),
         ):
             receivers.add(fields)
-            return _instance_field(name, key)
-        case ast.Call(ast.Name("vars"), [ast.Name(name) as owner], []):
-            receivers.add(owner)
-            if node not in receivers:
-                return name, ""
-        case ast.Attribute(
-            ast.Name(name), "__dict__" | "__setattr__" | "__delattr__" | "__getattribute__"
+            return _instance_field(_instance_owner(owner, receivers), key)
+        case ast.Call(ast.Name("vars"), [owner], []) | ast.Attribute(
+            owner, "__dict__" | "__setattr__" | "__delattr__" | "__getattribute__"
         ) if node not in receivers:
-            return name, ""
+            return _instance_owner(owner, receivers), ""
     return None
 
 
@@ -974,10 +970,13 @@ def _replace(
                     return None
                 seen.add(changed)
             if isinstance(node, ast.Attribute):
-                attribute = (_name(node.value), node.attr)
-                if origin == attribute:
-                    return None
-                seen.add(attribute)
+                # The receiver may itself be a cast or another expression
+                # that returns the owner without binding a local variable.
+                for name in _aliases(node.value):
+                    if (name, node.attr) == origin:
+                        return None
+                    seen.add((name, node.attr))
+
     return None
 
 
