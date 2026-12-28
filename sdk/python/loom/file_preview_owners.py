@@ -16,10 +16,10 @@ from loom.file_selection import (
     _locations,
     _ordered_anchors,
     _python_body,
+    _python_method_owner,
     _python_names,
     _python_stub,
 )
-from loom.pointers import implementation_path
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
@@ -140,14 +140,7 @@ def method_roles(query: str, preview: Mapping[str, Any]) -> tuple[ClassRole, Cla
     roles = class_roles(query)
     if not roles:
         return None
-    owners = {
-        parts[-2]
-        for row in preview["results"]
-        if row["path"].endswith(".py")
-        and implementation_path(row["path"])
-        and len(parts := row["symbol"].rsplit("::", 2)) == 3
-        and not (row.get("kind") in ("class", "class_skeleton") and _python_names(row))
-    }
+    owners = {_python_method_owner(row) for row in preview["results"]}
     return roles if all(role.name in owners for role in roles) else None
 
 
@@ -165,7 +158,7 @@ def requested_members(
         return None
     rows = {r["path"]: r for r in preview["results"] if r["path"] in files}
     a, b = (_match(catalog, rows, role, terms) for role in roles)
-    if not a or not b or a.method.path == b.method.path:
+    if not a or not b:
         return None
     if not _locations(query, (a.method.path, b.method.path)):
         return None

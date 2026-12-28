@@ -739,6 +739,17 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return (owner, leaf) if re.match(pattern, source.lstrip()) else None
 
 
+def _python_method_owner(row: Mapping[str, Any]) -> str:
+    """Read a checked symbol even when the preview omits its long signature."""
+    if not row["path"].endswith(".py") or not implementation_path(row["path"]):
+        return ""
+    symbol: str = row["symbol"]
+    parts = symbol.rsplit("::", 2)
+    if len(parts) != 3 or (row.get("kind") in ("class", "class_skeleton") and _python_names(row)):
+        return ""
+    return parts[1]
+
+
 def _python_body(lines: list[str]) -> list[ast.stmt] | None:
     """Check the function's own statements after an optional docstring."""
     try:
@@ -1104,10 +1115,17 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
     if len(choices) == 1 and len(files) > 1 and (roles := class_roles(query)):
         # A matching filename cannot hide another requested owner.
         for row in preview["results"]:
-            if row["path"] in files and row["path"] != choices[0] and (names := _python_names(row)):
-                owner = names[1] if row["kind"].startswith("class") else names[0]
-                if any(role.name == owner for role in roles):
-                    return ()
+            if (
+                row["path"] not in files
+                or row["path"] == choices[0]
+                or not row["path"].endswith(".py")
+            ):
+                continue
+            owner = _python_method_owner(row)
+            if not owner and row.get("kind") in ("class", "class_skeleton"):
+                owner = row["symbol"].rsplit("::", 1)[-1]
+            if any(role.name == owner for role in roles):
+                return ()
     return choices
 
 

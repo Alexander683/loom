@@ -698,4 +698,6 @@ async def test_scoped_catalog_cannot_hide_another_owner_with_a_long_signature(de
     agent.transport.post = AsyncMock(return_value=preview)
     result = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
     assert not result.shortlist
+    bare = await CodeClient(agent).file_selection(query, namespace="code-a")
+    assert not bare.shortlist
     reader.assert_not_called()
