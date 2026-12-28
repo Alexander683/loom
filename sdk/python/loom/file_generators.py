@@ -57,8 +57,12 @@ class Request(NamedTuple):
     def candidate(self, link: Link) -> bool:
         return _eligible(link) and any(_role(w) == self.role for w in link.target.name.split("_"))
 
-    def paths(self, sites: tuple[Site, ...]) -> tuple[str, ...]:
+    def paths(self, sites: tuple[Site, ...]) -> tuple[str, ...] | None:
         role = _digest(self.role)
+        if not any(
+            s.role == role and s.items == self.items and s.field == self.field for s in sites
+        ):
+            return None
         # Partial overlap can signal an alternative. Only a single site that
         # explains the whole context can support a suggestion.
         candidates = [
@@ -249,7 +253,7 @@ def _caller(fn: ast.FunctionDef, helper: str) -> tuple[str, str] | None:
         else:
             return None
         if any(
-            isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom, ast.NamedExpr))
+            isinstance(n, (ast.Yield, ast.YieldFrom, ast.NamedExpr))
             or (isinstance(n, ast.Name) and n.id == helper)
             for n in ast.walk(stmt)
         ):
@@ -257,19 +261,53 @@ def _caller(fn: ast.FunctionDef, helper: str) -> tuple[str, str] | None:
     return (data, flag) if supplied else None
 
 
-def _context(cls: str, fn: ast.FunctionDef, helper: str, terms: _Terms) -> _Words:
+def _reads_stream(fn: ast.FunctionDef) -> bool:
+    """Check only direct yields in the producer, never unrelated nested functions."""
+    pending = list(fn.body)
+    while pending:
+        stmt = pending.pop()
+        match stmt:
+            case ast.Expr(
+                ast.YieldFrom(
+                    ast.Call(ast.Attribute(ast.Attribute(ast.Name("self"), _), "read" | "stream"))
+                )
+            ):
+                return True
+            case ast.If():
+                pending.extend(stmt.body)
+                pending.extend(stmt.orelse)
+            case ast.Try():
+                pending.extend(stmt.body)
+    return False
+
+
+def _download(fn: ast.FunctionDef, data: str) -> bool:
+    """Follow the forwarded input to a local producer through a possible choice."""
+    assigned: dict[str, ast.expr] = {}
+    producers: dict[str, ast.FunctionDef] = {}
+    writes = _bindings(fn, namespace_only=True)
+    for stmt in _body(fn)[:-2]:
+        match stmt:
+            case ast.FunctionDef() if writes[stmt.name] == 1:
+                producers[stmt.name] = stmt
+            case ast.Assign([ast.Name(name)], expr):
+                if name != data and writes[name] == 1:
+                    assigned[name] = expr
+                if name != data:
+                    continue
+                choices = (expr.body, expr.orelse) if isinstance(expr, ast.IfExp) else (expr,)
+                for choice in choices:
+                    call = assigned.get(choice.id) if isinstance(choice, ast.Name) else choice
+                    match call:
+                        case ast.Call(ast.Name(producer), [], []) if producer in producers:
+                            if _reads_stream(producers[producer]):
+                                return True
+    return False
+
+
+def _context(cls: str, fn: ast.FunctionDef, helper: str, data: str, terms: _Terms) -> _Words:
     words = frozenset(terms(f"{cls} {fn.name} {helper}"))
-    # A response read as a stream can be described as a download. A
-    # stream alone says nothing about the content or transfer direction.
-    if set(terms("response stream")) <= words and any(
-        isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr in {"read", "stream"}
-        and isinstance(call.func.value, ast.Attribute)
-        and isinstance(call.func.value.value, ast.Name)
-        and call.func.value.value.id == "self"
-        for call in ast.walk(fn)
-    ):
+    if set(terms("response stream")) <= words and _download(fn, data):
         return words | frozenset(terms("download"))
     return words
 
@@ -358,7 +396,7 @@ def sites(
                 _digest(guard.field),
                 _digest(data),
                 frozenset(terms(flag)),
-                _context(cls, fn, b.name, terms),
+                _context(cls, fn, b.name, data, terms),
                 frozenset((guard.observed, _digest(data))),
             )
         )

@@ -227,3 +227,34 @@ def test_a_streamed_download_needs_a_read_on_a_response() -> None:
     for name, expected in (("read", (_HELPER,)), ("send", ())):
         src = response.replace("self.reader", f"self.reader.{name}()")
         _check({**_FILES, _SOURCE: src}, query, expected, links=_LINK)
+
+
+@pytest.mark.parametrize("body", ["return chunks", "yield from chunks"])
+def test_an_unlinked_subject_is_independent_of_other_calls(body: str) -> None:
+    files = {
+        "lib/packing.py": f"def packer(chunks, format, pack_frames=True):\n    if format is None:\n        {body}\n    return pack(chunks) if pack_frames else chunks\n",
+        "lib/other.py": "from .helpers import pack_receipts\nclass Other:\n    def submit(self): return pack_receipts()\n",
+        "lib/helpers.py": "def pack_receipts(): return []\n",
+    }
+    for report in ("", "We enabled frame packing. "):
+        query = report + "Where does the packer return chunks unchanged when the format is None?"
+        _check(files, query, ("lib/packing.py",), links=())
+        _check(files, query, ("lib/packing.py",), links=((1, 1, 2, 0),))
+
+
+@pytest.mark.parametrize(
+    "noise",
+    [
+        "debug = self.stats.read()",
+        "def unused():\n            yield from self.cache.read()",
+        "def unused():\n            return self.cache.read()",
+    ],
+)
+def test_the_stream_read_must_feed_the_forwarded_argument(noise: str) -> None:
+    source = (
+        _FILES[_SOURCE]
+        .replace("Archive", "Response")
+        .replace("self.reader", "self.reader.send()")
+        .replace("records = blocks()", noise + "\n        records = blocks()")
+    )
+    _check({**_FILES, _SOURCE: source}, _QUERY.replace("archive", "download"), (), links=_LINK)
