@@ -4378,13 +4378,13 @@ outside it.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
-bot's form, in any case, under any spelling the directory ties to the user that names no
-other account (an entry declared under an address too), in both stores; a run's read of a
-person entry names that person among its `subjects`, so the same erasure reaches it. A
-run's item reads go with their mirror's namespace erasure, the user erasure of a person
-they were read as or for, their session's erasure, and the person erasure of their
-namespace or mirror when they name its person by an address or chat member id that is no
-Loom account and name no Loom user (`speaker.receipts` for the item rows of
+bot's form, in any case, under any spelling the directory ties to the user that their
+account alone holds (an entry declared under an address too), in both stores; a run's
+read of a person entry names that person among its `subjects`, so the same erasure
+reaches it. A run's item reads go with their mirror's namespace erasure, the user erasure
+of a person they were read as or for, their session's erasure, and the person erasure of
+their namespace or mirror when they name its person by an address or chat member id that
+is no Loom account and name no Loom user (`speaker.receipts` for the item rows of
 `loom.run_reads` in ClickHouse, `speaker.pg_reads` for `run_read_items` in Postgres); a
 privacy removal's whole purge of a document deletes the item reads of its address, by
 `item_bloom` in ClickHouse and by `run_read_items`' namespace index in Postgres
@@ -4392,9 +4392,9 @@ privacy removal's whole purge of a document deletes the item reads of its addres
 
 Publication requests go with their shadow's namespace erasure (`label_state.delete`, which
 deletes the shadow's requests before its label sets), and with the user erasure of a person
-they name as their person or as a holder, under any spelling the directory ties to the user,
-in both stores; the residue census counts both. A request holds no row content: it names a
-version by its id, label set and content hash.
+they name as their person or as a holder, under any spelling the directory ties to the user
+that their account alone holds, in both stores; the residue census counts both. A request
+holds no row content: it names a version by its id, label set and content hash.
 
 ## Rolling upgrades
 

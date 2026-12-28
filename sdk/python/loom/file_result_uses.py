@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_flow_roles, file_keyed_records, file_stream_sizes
+from loom import file_call_defaults, file_flow_roles, file_keyed_records, file_stream_sizes
 from loom.file_intent import paired_locations, simple_report
 from loom.file_lookups import _body
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _ordered_anchors
@@ -550,6 +550,7 @@ class ResultIndex:
         self._terms = terms
         # Several callers can share one helper or module.
         self._bindings = cache(_bindings)
+        self._defaults = cache(file_call_defaults.policy)
         self._returns = cache(_returning)
         self._generator = cache(_generator)
         self._formats = cache(_formats)
@@ -567,6 +568,37 @@ class ResultIndex:
         parent = f"{owner.name}::" if owner else ""
         if row.qualified == row.path[:-3].replace("/", ".") + "::" + parent + node.name:
             self._functions[row] = node, owner, tree
+
+    def default(self, link: Link) -> file_call_defaults.Default | None:
+        # The use must be a direct assignment in the indexed caller. A
+        # separate local function in another block need not invalidate it.
+        src = self._functions.get(link.caller)
+        dst = self._functions.get(link.target)
+        if not src or not dst or dst[1] or not (policy := self._defaults(dst[0])):
+            return None
+        fn, cls, _ = src
+        if (
+            link.target.path[:-3] + "/__init__.py" in self._sources
+            or any(getattr(decl, "type_params", ()) for decl in (cls, fn, dst[0]))
+            or self._generator(dst[0])
+            or self._catalog._owners[link.caller.name].count(link.caller) != 1
+            or not self._bound(link, src, dst)
+        ):
+            return None
+        if not policy.parameter:
+            names = self._bindings(dst[2])
+            if (
+                names["os"] != 1
+                or names["bool"]
+                or self._scope(dst[2]).redirected.intersection(("os", "bool"))
+                or not any(
+                    isinstance(step, ast.Import)
+                    and any(a.name == "os" and not a.asname for a in step.names)
+                    for step in dst[2].body
+                )
+            ):
+                return None
+        return file_call_defaults.consumption(link, fn, policy, self._bindings(fn))
 
     def _measures(
         self,
@@ -693,9 +725,15 @@ class ResultIndex:
             not use
             or self._generator(fn)
             or self._generator(target[0])
-            or not (module or _direct_import(tree, link, self._sources))
+            or not self._bound(link, caller, target, module)
         ):
             return None
+        return use
+
+    def _bound(self, link: Link, caller: _Function, target: _Function, module: str = "") -> bool:
+        fn, cls, tree = caller
+        if not (module or _direct_import(tree, link, self._sources)):
+            return False
         for scope, name in (
             (tree, module or link.target.name),
             (target[2], link.target.name),
@@ -703,7 +741,7 @@ class ResultIndex:
         ):
             writes = self._bindings(scope)
             if writes["*"] or writes[name] != 1 or name in self._scope(scope).redirected:
-                return None
+                return False
         if cls and self._bindings(cls)[fn.name] != 1:
-            return None
-        return use
+            return False
+        return True
