@@ -141,7 +141,8 @@ their own labels; a removal the row has taken since is not added, since the vers
 close copies stays served without it. A head a build before Postgres migration
 `188_record_published_label.sql` wrote stores none, and its close takes the columns of its
 writer's row as it is at the close, which a write and a retirement read with the head
-(`pg_records._WRITER_LABEL`). A restamp's head stores the columns of the version it
+(`pg_records._WRITER_LABEL`), until the record relabel below stores on it those of the
+projection's row of its version. A restamp's head stores the columns of the version it
 rewrites, which its row carries, and a head the first boot copies those of the ClickHouse
 row it copies. A head `loom reconcile` sends again takes those of its writer's row, which
 it then stores: it is sent above the projection's newest version of the record when the
@@ -190,11 +191,18 @@ id) order, the order of the `records_id` key, and sends again at its own version
 head whose projection holds that version active with other label columns than its
 writer's row or than the head stores, as `loom reconcile` does
 (`records_boot.relabel_page`; `records_copy.republish` reads each again under its key's
-record lock and sends it only when no write replaced it). After each page the pass
-records its cursor in the walk's row of `loom.mode_step_passes` (`records_relabelled`). A
-pass starts no page with less than a minute left, a restarted pass goes on from the
-cursor, and a page read twice sends only a head whose row still differs. The heads of an
-org that takes no work (suspended, deleting or deleted, or with no row in a cell's
+record lock and sends it only when no write replaced it). A head that stores no label and
+whose projection holds its version active with its writer's row's columns stores those
+columns, which its version was published with, and is not sent: one statement for each
+namespace of a page, under the keys' record locks, stores them on each such head still at
+the version read and storing none (`records_copy.store_published`). One the projection
+holds at another version, as while its job is pending, keeps none, since no row shows the
+columns its own version was published with, and its close takes its writer's row's at the
+close. After each page the pass records its cursor in the walk's row of
+`loom.mode_step_passes` (`record_heads_labelled`). A pass starts no page with less than a
+minute left, a restarted pass goes on from the cursor, and a page read twice sends only a
+head whose row still differs and stores only on a head that still stores none. The heads
+of an org that takes no work (suspended, deleting or deleted, or with no row in a cell's
 required registry) are skipped too, and the cursor keeps both kinds of org. Once the walk
 has read the last head, it walks each org it kept alone, from that org's first head, once
 the org takes work and holds no such job, and drops one once it is deleting or deleted or
@@ -230,7 +238,19 @@ write at a key stores the removals of its writer's memory row there on the recor
 field rows, so a read that leaves the row out leaves the record out too. A decision's
 write and the requirement, hypothesis and experiment ops pass those of the row they wrote;
 `memory.record.write`, which writes no row, reads them from the row, deleted or not
-(`records._writer_removals`).
+(`records._writer_removals`). A removal the row takes after its record was written leaves
+the stored record as it was, so while the record is its key's active record,
+`memory.record.query`, at present and at a past time, and `memory.record.history` judge it
+by that row too, as the Postgres reads judge a head: they serve no version of a record
+whose writer's row, its newest version at the key, deleted or not, the request's label
+scope leaves out (`record_query.hidden_records`). The check reads the writer and key of
+each active record asked, then those rows' label columns, two reads for the whole page,
+and only for a request whose scope leaves out rows of the namespace. It covers whichever
+write gives the row the removal without that write touching the record: republishing the
+record from each such write would have every memory write path find and rewrite the key's
+active record. A record a later write superseded is judged by the label it was written
+with, as a closed version is under Postgres, and the other reads of the records (the
+search's records leg, the counts, the decision reads) judge a record by its own label.
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -871,6 +891,11 @@ The other labelled tables follow the same placement:
   head carries an entry the request does not hold, and a record history or a record query
   at a past time serves nothing of a record whose head is left out that way
   (`hidden_heads`). A write reads every head (`live_writer_head`).
+- A ClickHouse record that is its key's active record is judged by its writer's memory row
+  at the key beside its own label: a record query, at present and at a past time, and a
+  record history serve nothing of one whose writer's newest `loom.memory` row there,
+  deleted or not, carries an entry the request does not hold
+  (`record_query.hidden_records`, [columns](#every-rewrite-carries-them)).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -2778,6 +2803,54 @@ admit.
   reader but the answerer read before. The question stays answered and served to its
   asker, and the census counts the answers it has not blanked yet.
 
+## Decisions and user corrections
+
+A decision a writer records and a user correction are stored in the namespace itself,
+never in its derived shadow, with no item set or line, so neither carries an item.
+
+`decision.record`, `decision.outcome` and a `decision.review` that writes the caller's
+text (a correction, a note kept on its record, a reject's reason) refuse text per-item
+reads attribute, 422 `derived_from_mirror`, and write nothing
+(`labels.refuse_drawn_from_items`). A decision, its outcome and its corrected fields are
+served to every reader of its namespace, `memory.for_file` and `decision.precedents` among
+them, and `decision.pr_block` renders them into pull requests; a review record's note and
+reason are served to the namespace's writers. A decision's record is kept only beside its
+row in the namespace itself ([mined decisions](#mined-decisions)), where no item's list is
+checked, so it can be neither kept nor labelled. The reads that attribute the text are
+those that settle a line: the item entries of its run and of its token run
+(`labels._write_evidence`). While they are not all recorded the call is held 503
+`derivation_pending`, as a memory write is. As a line, it answers 503 `rollout_incomplete`
+for a bot, or in a namespace that labels people's writes, after a mirror read made before
+every live replica records item entries, and 422 `label_too_wide` (cause `reads`) for a
+run record too large to read. Each refusal comes after the call's own checks: a decision
+that is not there still answers 404, and a review the caller may not make answers that
+refusal. A review that writes none of the caller's text (a confirm or
+withdraw with no note, a decline, a repeat) is not refused. The refusal counts as a
+refused write (`loom.write.derived_from_mirror`). Its message points at `memory.set`,
+whose write is kept or labelled for those items, and at a run that read none once the
+writer's reads have left `labels_token_run_window_s`; the dashboard says the same in its
+own words. The decisions Loom records itself take their own paths: `question.answer`
+records one only for an answer that carries no item, and keeps one that does on its
+question's line, and a mined decision is labelled from its document.
+
+A user correction (`loom.memory_user_corrections`, [user
+corrections](../features/memory/user-corrections.md)) is recorded by the session capture,
+which stores what it extracts with no computed label (`memory.set_from_messages` in the
+[derivation census](#derivation-census)), and carries no item either. An offer is a
+person's own correction of their own sessions: what to do instead, in their words, what
+was wrong, restated from those sessions' turns, and the sessions it was given in.
+`memory.user_corrections.list` serves it to its author alone, from sessions they took
+part in, so `false` does not hold it back: it is served at every `include_per_item`
+value. It stays served after its author leaves the list of an item those sessions read,
+though what was wrong is restated from their turns and can carry the item's text. The
+capture records no item it drew on, so neither an offer nor the rows the capture stores
+for every reader of the namespace can be held to an item's current list. Of the two, the
+offer reaches the fewest readers: two lines, shown to the author alone, who read those
+sessions while the list admitted them, until they accept or decline it. A memory an
+offer or an event names is named by key and hash alone. An event holds the same fields
+and the turn's excerpt and is served to its author and the namespace's admins, as wide
+as the capture it came from.
+
 ## One current version per key
 
 A memory key, a record key and a memory id are each one logical row across a target and
@@ -3030,11 +3103,13 @@ function under `server/` that calls `pair_of` without either.
   served, or, for a write filed under its person, the version under the `user_id` the
   request named. A kept document or block answers it null.
 
-`memory.update_by_id`, `memory.update`, `memory.amend`, `memory.record.write` and
-`decision.record` store content without a computed label yet (the
-[derivation census](#derivation-census) lists them), so they compute no per-item outcome:
-each revises its row in place under that row's label, so a revision of a kept row stays
-kept and a revision of a shared row stays shared.
+`memory.update_by_id`, `memory.update`, `memory.amend` and `memory.record.write` store
+content without a computed label yet (the [derivation census](#derivation-census) lists
+them), so they compute no per-item outcome: each revises its row in place under that
+row's label, so a revision of a kept row stays kept and a revision of a shared row stays
+shared. `decision.record`, `decision.outcome` and `decision.review` compute none either,
+and refuse the caller's text per-item reads attribute ([decisions and user
+corrections](#decisions-and-user-corrections)).
 
 A person shares a kept row with `memory.update_by_id` and `per_item_outcome: labelled`
 (`server.memory.app.share`); `per_item_outcome` there takes `auto`, the default, which
@@ -3192,15 +3267,16 @@ under the Postgres authority, where a close and a restamp keep the label of the 
 they copy, and a close of a head that stores none takes its writer's row's at the close
 ([every rewrite carries them](#every-rewrite-carries-them)); under the ClickHouse
 authority that row's removals, on every record a write stores at a key), and the
-declassification rewrites the row alone: under the Postgres authority it rewrites
+declassification rewrites the row alone. The record stays hidden in `memory.record.query`
+and `memory.record.history`, never served sooner than its row: each version there is
+judged by the label it carries. Under the Postgres authority the declassification rewrites
 `memory_current`, so a read of the record's head, which judges the head by that row,
-serves the record, while `memory.record.query` and `memory.record.history` leave its
-published versions out. A later write publishes a new version the row's label serves
-while the earlier versions stay out (a head that stores none closes with the row's label,
-so that close is served too), and a `loom reconcile` over its key, or the record relabel
-while its walk has not passed the head, sends its head again with the row's label. The
-record stays hidden, never served sooner than its row. The other labelled tables keep the
-label columns of the head they are built from, so no selection finds a labelled row there
+serves the record. A later write publishes a new version the row's label serves, while
+the earlier versions stay out (a head that stores none closes with the row's label, so
+that close is served too), and a `loom reconcile` over its key, or the record relabel
+while its walk has not passed the head, sends its head again with the row's label, which
+serves that version. The other labelled tables keep the label columns of the head they
+are built from, so no selection finds a labelled row there
 (`server/memory/store/declassify.py`,
 `NOT_REWRITTEN`). A row whose label carries [per-item entries](#per-item-entries) is
 never selected: a narrowed label holds entries alone, so it would serve the row to

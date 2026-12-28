@@ -7389,6 +7389,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:mine_decisions"
     );
     assert_eq!(
+        encoded["mining"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:mining"
+    );
+    assert_eq!(
         encoded["discover_org_wide"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.inspect:discover_org_wide"
@@ -7863,6 +7868,16 @@ fn knowledge_source_add() {
         encoded["tier_check"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.add:tier_check"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.add:applied"
+    );
+    assert_eq!(
+        encoded["mining_origin"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.add:mining_origin"
     );
 }
 #[test]
@@ -8353,6 +8368,16 @@ fn knowledge_source_worker_assign() {
         encoded["contract"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_assign:contract"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker_assign:applied"
+    );
+    assert_eq!(
+        encoded["mining_origin"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign:mining_origin"
     );
 }
 #[test]
@@ -13910,6 +13935,11 @@ fn namespace_get() {
         "namespace.get:decision_categories"
     );
     assert_eq!(
+        encoded["mine_uploads"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:mine_uploads"
+    );
+    assert_eq!(
         encoded["assistant_default_namespaces"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:assistant_default_namespaces"
@@ -15651,6 +15681,11 @@ fn collection_settings_set() {
         encoded["decision_categories"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "collection.settings_set:decision_categories"
+    );
+    assert_eq!(
+        encoded["mine_uploads"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "collection.settings_set:mine_uploads"
     );
     assert_eq!(
         encoded["attribution_preview"],

@@ -239,8 +239,8 @@ class LabelView(BaseModel):
     can_share: bool = Field(
         default=False,
         description="This row is kept for you and you may share it with the readers of its "
-        "target whom its items' lists admit (`memory.update_by_id` with `per_item_outcome: "
-        "labelled`).",
+        "target whom its items' lists admit: `memory.update_by_id` with "
+        "`per_item_outcome: labelled` shares it.",
     )
 
 
