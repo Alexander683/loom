@@ -83,7 +83,13 @@ from loom.file_ordering import OrderSite, observed_tie, order_operands, order_re
 from loom.file_overloads import overload_request
 from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs_copy
 from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
-from loom.file_preview_owners import Members, method_roles, requested_members
+from loom.file_preview_owners import (
+    Members,
+    Observations,
+    method_roles,
+    observed_methods,
+    requested_members,
+)
 from loom.file_query_values import query_request, query_sites
 from loom.file_reported_owner import request as reported_owner
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
@@ -1553,7 +1559,7 @@ def _pair_request(
 
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | Members | None:
+) -> _Pair | Behavior | Members | Observations | None:
     if org != catalog.org or namespace != catalog.namespace:
         return None
     files = _checked_files(namespace, preview)
@@ -1563,8 +1569,9 @@ def _preview_request(
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
         if members and (members.paths() or _available(catalog) is not None):
             return members
-        return None
-    if len(files) < 2:
+    if observed := observed_methods(catalog, query, files, preview, _terms):
+        return observed if _available(catalog) is not None else None
+    if roles or len(files) < 2:
         return None
     return _pair_request(catalog, query, files, preview) or behavior_request(
         catalog, query, files, preview, _terms
@@ -2074,7 +2081,11 @@ class SourceCatalog:
             and round(ranked[0].score, 8) > round(ranked[1].score, 8)
         )
 
-    def _confirm_request(self, query: str, request: _Pair | Behavior | Members) -> tuple[str, ...]:
+    def _confirm_request(
+        self, query: str, request: _Pair | Behavior | Members | Observations
+    ) -> tuple[str, ...]:
+        if isinstance(request, Observations):
+            return request.paths(self._branches.direct)
         if isinstance(request, Members):
             return request.paths(self._branches.scoped, self._leads)
         if isinstance(request, Behavior):

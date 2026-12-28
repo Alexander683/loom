@@ -707,3 +707,120 @@ async def test_scoped_catalog_cannot_hide_another_owner_with_a_long_signature(de
     bare = await CodeClient(agent).file_selection(query, namespace="code-a")
     assert not bare.shortlist
     reader.assert_not_called()
+
+
+_REPORT = "I gave Mailbox a short tuple and noticed the region had no limit. "
+_DECISION = "Where does Ticket decide what to use for the missing region value?"
+_MIXED = "I submitted an envelope and got a list of names in debug mode. "
+_TWO_ACTIONS = (
+    "Where does Ticket decide to enable the special error, "
+    "and where does Account add those names to its message?"
+)
+_OBSERVED = {
+    _ONE: """class Ticket:
+    def __init__(self, stamp):
+        if self.debug:
+            self.enable_envelope_error()
+        if isinstance(stamp, tuple):
+            self.region = stamp[2] if len(stamp) > 2 else None
+""",
+    _TWO: """class Account:
+    def __init__(self, envelope):
+        if envelope:
+            names = envelope.names
+            self.lines.append(names)
+""",
+    "src/other.py": _FILES["src/other.py"],
+}
+
+
+@pytest.mark.parametrize("defer", [False, True])
+@pytest.mark.parametrize(
+    ("query", "wanted"), [(_REPORT + _DECISION, (_ONE,)), (_MIXED + _TWO_ACTIONS, (_TWO, _ONE))]
+)
+async def test_the_condition_and_its_action_can_identify_a_constructor(
+    query: str, wanted: tuple[str, ...], defer: bool
+) -> None:
+    rows, preview = _evidence(_OBSERVED)
+    reader = Mock(return_value=_OBSERVED)
+    catalog = _catalog(rows)
+    local = (
+        catalog.defer_sources(reader, expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(_OBSERVED, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    post = agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
+    assert result.shortlist == wanted
+    assert result.preview is preview
+    post.assert_awaited_once()
+    assert reader.call_count == int(defer)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPORT + _DECISION.replace("region", "parcel"),
+        _REPORT + _DECISION.replace("use", "remove"),
+        _REPORT + _DECISION.replace("region", "region in west"),
+        _REPORT + _DECISION.replace("region", "region in tests"),
+        _REPORT + _DECISION.replace("region", "region in another module"),
+        _REPORT + _DECISION.replace("Ticket", "Other"),
+        _REPORT.replace("Mailbox", "mailbox") + _DECISION,
+        _REPORT.replace("tuple", "string") + _DECISION,
+        _REPORT.replace("I gave", "I need") + _DECISION,
+        _REPORT.replace("I gave", "I require") + _DECISION,
+        _REPORT.replace("I gave", "I also want") + _DECISION,
+        _REPORT.replace("I gave", "I asked for") + _DECISION,
+        _REPORT.replace("I gave", "I tested")
+        + _DECISION.replace("Where", "In branch release, where"),
+        _REPORT.replace("region", "subnet") + _DECISION,
+        _MIXED + _TWO_ACTIONS.replace("error", "option"),
+        _MIXED + _TWO_ACTIONS.replace("names", "totals"),
+        _MIXED + _TWO_ACTIONS.replace("add", "remove"),
+        _MIXED.replace("got", "list") + _TWO_ACTIONS,
+        _MIXED.replace("debug", "production") + _TWO_ACTIONS,
+        _MIXED + _TWO_ACTIONS.replace("and where", "but not where"),
+    ],
+)
+def test_a_report_cannot_supply_a_missing_operation_or_hide_an_extra_request(query: str) -> None:
+    rows, preview = _evidence(_OBSERVED)
+    local = _catalog(rows).with_sources(_OBSERVED, expected_commit=_PIN)
+    assert local
+    assert local._check_preview(query, "org", "code-a", preview) == ()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    ["owner", "span", "commit", "rank", "method", "context", "implementation", "condition"],
+)
+async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) -> None:
+    sources = _OBSERVED.copy()
+    if changed == "context":
+        sources[_TWO] = sources[_TWO].replace("if envelope:", "if self.ready:")
+    if changed == "implementation":
+        sources[_TWO] = sources[_TWO].replace(
+            "self.lines.append(names)", "self.save(names)  # append"
+        )
+    if changed == "condition":
+        sources[_TWO] = sources[_TWO].replace("if envelope:", "if True:  # envelope")
+    rows, preview = _evidence(sources)
+    hit = preview["results"][1]
+    if changed == "owner":
+        rows[1]["declarations"][0]["end_line"] -= 1
+    if changed == "method":
+        hit["symbol"] = "src.west::Request::__init__"
+    if changed == "span":
+        hit["end_line"] += 1
+    if changed == "commit":
+        preview["as_of"]["commit"] = "c" * 40
+    if changed == "rank":
+        hit["via"] = "lexical"
+    reader = Mock(return_value=sources)
+    local = _catalog(rows).defer_sources(reader, expected_commit=_PIN)
+    assert local
+    assert not await local._check_preview(_MIXED + _TWO_ACTIONS, "org", "code-a", preview)
+    if changed not in ("context", "implementation", "condition"):
+        reader.assert_not_called()
