@@ -25717,7 +25717,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pending_evidence.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1031. **A bot's own read for an audience reads its working namespace through its label**
+1033. **A bot's own read for an audience reads its working namespace through its label**
       (no migration; no wire field added or removed; no stored form). Under an audience
       that narrows a read sent with a bot's own token, or one of its agents', N's gate
       admits the bot's working namespace by the bot's own check and leaves it to the label
