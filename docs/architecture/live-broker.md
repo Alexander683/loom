@@ -480,7 +480,9 @@ a leg reads `skipped: audience` and a `live.query` call answers it naming no sou
 coverage leg tells the asker that the audience withheld live evidence; in one the caller
 cannot read, one whose default label names a namespace the caller does not read included,
 both read `not_found`, as an operation that does not exist does. The caller reads the
-namespace, so the skip tells it nothing it could not read.
+namespace, so the skip tells it nothing it could not read. A caller-alone read that fails
+answers as a namespace the caller cannot read, `not_found`: the audience gate refused the
+namespace, so the call reads nothing there either way.
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 
