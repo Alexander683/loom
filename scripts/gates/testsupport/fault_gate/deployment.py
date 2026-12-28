@@ -73,21 +73,19 @@ _LOGS = (
     "SELECT table, is_readonly OR inserts_in_queue + part_mutations_in_queue > 0,"
     " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
 )
-# The same tables for a wait under load: whether each is read-only, its log's position and
-# newest entry, the replica's clock, and the entries of its queue other than merges, each
+# What a wait under load reads of a replica, in this order (`CatchUp`): whether each table
+# has no Keeper session or could not read its log, whose columns then read 0, with its log's
+# position and newest entry; the replica's clock; and each queued entry other than a merge,
 # with when it was logged.
-_WAITING = """
-SELECT table, is_readonly, log_pointer, log_max_index, toUnixTimestamp(now()), q.entries
-FROM system.replicas AS r
-LEFT JOIN (
-    SELECT table, groupArray((toUnixTimestamp(create_time), type, left(last_exception, 200)))
-        AS entries
-    FROM system.replication_queue
-    WHERE database = 'loom' AND type != 'MERGE_PARTS'
-    GROUP BY table
-) AS q USING (table)
-WHERE r.database = 'loom'
-"""
+_POSITIONS = (
+    "SELECT table, is_readonly OR is_session_expired OR zookeeper_exception != '',"
+    " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
+)
+_CLOCK = "SELECT toUnixTimestamp(now())"
+_QUEUED = (
+    "SELECT table, toUnixTimestamp(create_time), type, left(last_exception, 200)"
+    " FROM system.replication_queue WHERE database = 'loom' AND type != 'MERGE_PARTS'"
+)
 # The tables whose rows for an org are work the Postgres authority still owes ClickHouse
 # once the writers stop.
 _OWED = (
@@ -126,24 +124,31 @@ def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
 class CatchUp:
     """Whether a replica holds what its tables' logs held when the wait began. Under load
     some table always has an entry a moment old, so `behind` never reads empty: here each
-    table is held to its log's newest entry at the first reading in which it serves, and to
-    the queue entries logged by then. Later entries are the workload's own."""
+    table is held to its log's newest entry at the first reading that shows it, and to the
+    queue entries logged by then. Later entries are the workload's own."""
 
     def __init__(self) -> None:
         self._marks: dict[str, tuple[int, int]] = {}  # table -> (newest entry, clock)
 
-    def left(self, rows: Sequence[tuple[Any, ...]], passed: Mapping[str, int]) -> list[str]:
-        """The tables still short of their mark, each with what it waits for, from the
-        replica's `_WAITING` rows and the other replica's log pointers, which tell an empty
-        log from one entry (`behind`)."""
+    def left(
+        self, query: Callable[[str], Sequence[tuple[Any, ...]]], passed: Mapping[str, int]
+    ) -> list[str]:
+        """The tables still short of their mark, each with what it waits for. `passed` is the
+        other replica's log pointers, which tell an empty log from one entry (`behind`)."""
+        # An entry the log held at the first statement was logged by the clock, and is in the
+        # queue by the last one unless it is done or the pointer is still short of it.
+        positions = query(_POSITIONS)
+        [(now,)] = query(_CLOCK)
+        queued: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
+        for table, *entry in query(_QUEUED):
+            queued[table].append(tuple(entry))
         out = []
-        for table, readonly, pointer, newest, now, entries in rows:
-            if readonly:
-                # Without a Keeper session the log's columns read 0: no mark yet.
-                out.append(f"{table} (read-only)")
+        for table, unread, pointer, newest in positions:
+            if unread:
+                out.append(f"{table} (its log cannot be read)")
                 continue
             mark, by = self._marks.setdefault(table, (newest, now))
-            old = [e for e in entries if e[0] <= by]
+            old = [e for e in queued[table] if e[0] <= by]
             uncopied = (mark > 0 or passed.get(table, 0) > 0) and pointer <= mark
             if old or uncopied:
                 kinds = Counter(kind for _, kind, _ in old)
@@ -667,7 +672,7 @@ class ReplicatedDeployment(Deployment):
             except Exception:  # noqa: BLE001 — its pointers are context; its own wait judges it
                 passed = {}
             try:
-                left = waiting.left(self.ch_query(replica, _WAITING), passed)
+                left = waiting.left(functools.partial(self.ch_query, replica), passed)
             except Exception as e:  # noqa: BLE001 — a replica not answering has not caught up
                 left = [f"it does not answer: {type(e).__name__}: {str(e)[:200]}"]
             return not left
