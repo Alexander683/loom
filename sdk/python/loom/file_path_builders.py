@@ -158,12 +158,9 @@ def _roots(helper: ast.FunctionDef, arg: str) -> bool:
             return False
         for node in ast.walk(step):
             match node:
-                case ast.If(ast.Compare(lhs, [test], [rhs]), _, other_branch) if any(
-                    isinstance(x, ast.Constant) and x.value is None for x in (lhs, rhs)
-                ) and (isinstance(test, (ast.Is, ast.Eq)) or other_branch):
-                    # A return in the missing-value branch cannot establish a root.
-                    return False
-                case ast.Assign(_, ast.Constant(None)):
+                case ast.Constant(None):
+                    # Before the final fallback we need a path, including
+                    # after destructuring or testing membership in a tuple.
                     return False
                 case (
                     ast.If(ast.Attribute() | ast.Compare() | ast.Call() | ast.Name()) | ast.Assign()

@@ -183,7 +183,7 @@ def test_a_report_can_compare_two_installations() -> None:
 
 
 @pytest.mark.parametrize("path", [_CALLER, _TARGET])
-def test_a_filename_does_not_repair_stale_method_bounds(path: str) -> None:
+def test_stale_declaration_bounds_cannot_confirm_a_path(path: str) -> None:
     catalog = _catalog(_FILES, _LINKS)
     changed = {**_FILES, path: "\n" + _FILES[path].removesuffix("\n")}
     local = catalog.with_sources(changed, expected_commit=_REV)
@@ -228,3 +228,21 @@ def test_a_name_known_to_be_missing_does_not_show_a_present_root(test: str) -> N
 """
     question = "Which method assembles the default cache path from the root and the queue's label?"
     _check({**_FILES, _TARGET: source}, question, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    ("assignment", "guard"),
+    [
+        ("root, local = None, region.location", "region.mounted"),
+        ("root, local = region.root, region.location", "root in (None,)"),
+        ("root, local = region.root, region.location", "root in [None]"),
+    ],
+)
+def test_a_tuple_can_hide_a_missing_root(assignment: str, guard: str) -> None:
+    src = f"""def roots(region):
+    {assignment}
+    if {guard}:
+        return root, local
+    return None, local
+"""
+    _check({**_FILES, _TARGET: src}, _QUERY, (), links=_LINKS)

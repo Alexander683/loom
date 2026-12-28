@@ -343,11 +343,11 @@ applies only to that question. To load the checkout before the first
 question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
-above. Named declarations take precedence. For Python questions about
-building a default path from a root and a field, the client checks the
-operands even when a filename matches. Otherwise, if the catalog abstains,
-the source index can suggest files for a question of up to 256 ASCII
-characters. It compares whole files, 48-term passages and declarations.
+above. Named declarations take precedence. In a Python-only catalog,
+a question about a default path built from a root and a field still
+requires checking the operands when a filename matches. Otherwise, if
+the catalog abstains, the source index can suggest files for a question
+of up to 256 ASCII characters. It compares whole files, 48-term passages\nand declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
@@ -448,9 +448,7 @@ the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
 
-With `include_links=True`, “Where does the queue build its default cache
-directory using the root and its label?” can identify the Python caller
-alone. The client checks that the helper returns an optional root and a
+In a Python-only catalog with `include_links=True`, “Where does the queue\nbuild its default cache directory using the root and its label?” can\nidentify the caller alone. The client checks that the helper returns an optional root and a
 fallback directory. The caller must join the root with the queue label
 when the root is present and use the fallback when it is `None`.
 
