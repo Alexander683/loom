@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import sentences, simple_report
+from loom.file_intent import cached_filter, sentences, simple_report
 from loom.file_lookups import _body, _function, _params
 from loom.file_selection import _ordered_anchors, _separate_request
 from loom.file_validators import _bindings
@@ -16,14 +16,6 @@ if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
 
 _Terms = Callable[[str], Iterator[bytes]]
-_STORE = re.compile(
-    r"where (?:is|are) (?:the )?(?:(?:full|complete|entire|original|unfiltered) )?"
-    r"([a-z]+(?: [a-z]+){0,2}) (?:cached|stored|saved|kept|retained)(?: for (?:later )?reuse)?"
-)
-_FILTER = re.compile(
-    r"(?:an? |the )?([a-z]+) filter (?:runs|is applied|"
-    r"(?:narrows|limits|restricts|reduces) (?:the )?(?:results?|output|list|collection))"
-)
 _COLLECTIONS = {"list", "collection", "results", "data", "items"}
 
 
@@ -58,16 +50,23 @@ def _subject(report: str, terms: _Terms, facet: bytes) -> tuple[bytes, ...]:
     if len(hits) != 1:
         return ()
     i = hits[0]
-    # In "tags of music entries" the collection follows the facet.
-    # In "music entries by tag" it precedes it. The other side may
-    # describe a different collection.
+    # The collection follows "tags of" and precedes "by tag".
     after = words[i + 1 : i + 2] == ["of"]
     before = i > 0 and words[i - 1] == "by"
     if before == after:
         return ()
     if before:
-        return tuple(terms(" ".join(words[: i - 1])))[-2:]
-    return tuple(terms(" ".join(words[i + 2 :])))[:2]
+        if i < 4 or not re.fullmatch(
+            r"(?:displays?|lists?|shows?|groups?|reads?|views?|fetch(?:es)?|access(?:es)?)",
+            words[i - 4],
+        ):
+            return ()
+        start, end = i - 3, i + 1
+    else:
+        start, end = i + 2, i + 4
+    if end < len(words) and words[end] not in {"during", "in", "on", "while", "for"}:
+        return ()
+    return tuple(terms(" ".join(words[start : start + 2])))
 
 
 def request(query: str, terms: _Terms) -> Request | None:
@@ -77,17 +76,15 @@ def request(query: str, terms: _Terms) -> Request | None:
     parts = sentences(query)
     if not 1 <= len(parts) <= 2 or _ordered_anchors(query) or _separate_request(query):
         return None
-    first, _, second = parts[-1].action.lower().partition(" before ")
-    store = _STORE.fullmatch(first)
-    by = _FILTER.fullmatch(second) or re.fullmatch(r"filtering by ([a-z]+)", second)
-    if not store or not by or len(facet := tuple(terms(by[1]))) != 1:
+    action = cached_filter(parts[-1].action)
+    if not action or len(facet := tuple(terms(action[1]))) != 1:
         return None
     if len(parts) == 1:
-        subject = tuple(terms(store[1]))
+        subject = tuple(terms(action[0]))
     else:
         report = parts[0]
         if (
-            store[1] not in _COLLECTIONS
+            action[0] not in _COLLECTIONS
             or report.asked
             or not re.fullmatch("[A-Za-z ]+", report.text)
             or report.has("and", "or", "not", "never", "no", "only", "also", "then")
@@ -209,7 +206,7 @@ def sites(
     found = []
     budget = 512 * 1024
     for path, source in sources.items():
-        if not all(word in source for word in ("_filter", "None", "return", " in ")):
+        if not all(word in source for word in ("_filter", "None", "return")):
             continue
         budget -= len(source)
         if budget < 0:

@@ -15,6 +15,7 @@ from loom.file_annotations import names_annotation
 from loom.file_intent import (
     _COMMAND,
     _SEPARATOR,
+    cached_filter,
     class_roles,
     class_subject,
     command_text,
@@ -410,6 +411,10 @@ def _competing_declaration(
         # The relative pronoun in "the function that" refers to the
         # requested function. Only its arguments can refer to the report.
         operation = _OPERATION.fullmatch(action)
+        # Shared nouns do not prove that the complete collection
+        # was cached before the filter ran.
+        if not _mentions_stem(action, stem) and cached_filter(action):
+            return True
         if (
             len(steps) == 2
             and not _mentions_stem(action, stem)

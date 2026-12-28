@@ -200,3 +200,34 @@ def test_a_counted_subject_can_describe_a_read(report):
 
 def test_a_counted_subject_cannot_hide_a_request():
     _check(_FILES, "Two users inspect tablets read tags of music entries. " + _ASK)
+
+
+async def test_declarations_naming_only_the_list_and_tag_are_not_evidence_of_either_action():
+    sources = {
+        **_FILES,
+        "src/playlist.py": "def list_playlist_tags():\n    return get_music_entries()",
+    }
+    _check(sources, expected=(_OWNER,))
+    assert not await _select(_preview(tuple(sources), sources=sources), _QUERY, sources)
+
+
+def test_the_membership_test_in_another_cache_can_span_lines():
+    other = _SOURCE.replace("read_music_entries", "load_music_entries")
+    other = other.replace(
+        'source.pop("music") if "music" in source else []', 'store.get("music", [])'
+    )
+    other = other[: other.index("    if not with_tags")] + "    return tracks"
+    other = other.replace("in tag_filter,", "in\n            tag_filter,")
+    _check({**_FILES, "src/other.py": other})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Our playlist groups tags of music entry comments.",
+        "Our playlist groups tags of music entries details during playback.",
+        "Our playlist groups tags of music entries by tag.",
+    ],
+)
+def test_the_head_of_the_collection_cannot_be_ignored(text):
+    _check(_FILES, text + " " + _ASK)
