@@ -961,8 +961,8 @@ _OPERATORS_503 = ("ORG_REGISTRY_UNAVAILABLE", "TENANCY_REFUSED")
 
 
 async def _placed(send: Callable[[], Awaitable[Answer]]) -> Answer:
-    """The answer to a request that places an org, sent again while a placement rate refuses
-    it: the cell's 429 or the router's 503. A 503 only an operator clears is final."""
+    """The answer to a request that places an org, sent up to 60 times while it is a 429 or
+    a 503: a placement rate answers either. The codes of `_OPERATORS_503` are final."""
     for _ in range(60):
         a = await send()
         if a.status not in (429, 503) or a.code in _OPERATORS_503:
@@ -974,12 +974,13 @@ async def _placed(send: Callable[[], Awaitable[Answer]]) -> Answer:
 async def create_orgs(wl: Workload, url: str, admin: str) -> None:
     """The run's admin org, placed by its first request, then its workload orgs:
     rungs.org_names names them per run, since an org left from an earlier run holds
-    sentinels the oracle would misread. org.create refuses a workload name another request
-    took; an admin org the cell already holds is used as it is. A refusal for the
-    placement rate waits, the router's 503 included. A cell whose org registry is required
-    places no org without a row, so its answer to the admin org stops the run. Each
-    workload org then records the conversations of every namespace its writers write into,
-    as locally."""
+    sentinels the oracle would misread. org.create answers a name already created by
+    the same request with its row, so a run needs a run id no earlier run used; it refuses a
+    name another kind of request took. An admin org the cell already holds is used as it
+    is. A refusal for the placement rate waits, the router's 503 included. A cell whose org
+    registry is required places no org without a row, so its answer to the admin org stops
+    the run. Each workload org then records the conversations of every namespace its writers
+    write into, as locally."""
     a = await _placed(lambda: wl.client.place(url, admin))
     if a.status != 200:
         raise GateError(f"the first request of {admin} answered {a}")
