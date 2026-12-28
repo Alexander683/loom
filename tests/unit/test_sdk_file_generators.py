@@ -435,3 +435,37 @@ def test_a_checked_condition_has_one_value_at_the_call(
     text = "\n        ".join(["active = self.ready is not None", *steps])
     src = src.replace("records = blocks()", text)
     _check({**_FILES, _SOURCE: src}, query, (_HELPER,) if possible else (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "validation,selected",
+    [
+        ("disabled", False),
+        ("not disabled", True),
+        ("not not disabled", False),
+        ("not active", False),
+        ("active", True),
+        ("not restored", False),
+        ("restored", True),
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_guard_and_its_negated_alias_restrict_the_same_input(
+    validation: str, selected: bool, stream: bool
+) -> None:
+    query = _QUERY
+    init = (
+        "active = self.ready is not None\n        disabled = not active\n"
+        f"        restored = not disabled\n        if {validation}: raise ValueError\n        "
+    )
+    src = _FILES[_SOURCE]
+    data = "records = blocks() if not active else None"
+    if stream:
+        query = query.replace("archive", "download")
+        data = "records = blocks()"
+        src = src.replace("Archive", "Response").replace(
+            "yield from self.reader",
+            "if not active:\n                yield from self.reader.read()\n            else:\n                yield from self.cache",
+        )
+    src = src.replace("records = blocks()", init + data)
+    _check({**_FILES, _SOURCE: src}, query, (_HELPER,) if selected else (), links=_LINK)

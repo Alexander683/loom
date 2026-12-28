@@ -296,17 +296,18 @@ def _allows(check: ast.If, flag: str, missing: str, choices: dict[str, ast.expr]
             return False
         # Keep the surviving truth value of a local, without treating a
         # second attribute lookup as a read of that same local.
-        test = check.test
+        test: ast.expr | None = check.test
         value = False
-        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-            test = test.operand
-            value = True
-        while isinstance(test, ast.Name) and test.id != flag:
-            alias = choices.get(test.id)
-            choices[test.id] = ast.Constant(value)
-            if not isinstance(alias, ast.Name):
-                break
-            test = alias
+        while test:
+            match test:
+                case ast.UnaryOp(ast.Not(), operand):
+                    test = operand
+                    value = not value
+                case ast.Name(name) if name != flag:
+                    test = choices.get(name)
+                    choices[name] = ast.Constant(value)
+                case _:
+                    break
         if not check.orelse:
             return True
         if len(check.orelse) != 1 or not isinstance(check.orelse[0], ast.If):
@@ -330,9 +331,13 @@ def _arms(
     """Which sides of a choice can supply the input when the caller flag is set?"""
     test = _alias(test, assigned)
     positive = True
-    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        positive = False
+    for _ in range(8):
+        if not isinstance(test, ast.UnaryOp) or not isinstance(test.op, ast.Not):
+            break
+        positive = not positive
         test = _alias(test.operand, assigned)
+    else:
+        return ()
     match test:
         case ast.Name(name) if name == flag:
             return (positive,)
