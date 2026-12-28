@@ -308,6 +308,8 @@ def test_the_observation_must_identify_the_matching_fallback() -> None:
     "guard",
     [
         "if True:\n            return",
+        "if self.done:\n            return\n        elif True:\n            return",
+        "if self.done:\n            if True:\n                return\n        else:\n            return",
         "if ready:\n            if done:\n                return\n            else:\n                raise LookupError\n            pass\n        else:\n            return",
         "if 1 == 1:\n            raise ValueError",
         "if ready:\n            return\n        else:\n            raise LookupError",
@@ -328,7 +330,10 @@ def test_the_operation_cannot_follow_an_unconditional_exit(guard: str) -> None:
     )
 
 
-@pytest.mark.parametrize("end", ["return", "return None"])
+@pytest.mark.parametrize(
+    "end",
+    ["return", "return None", "if True:\n            return", "if False:\n            return"],
+)
 def test_a_normal_return_preserves_the_fields_already_stored(end: str) -> None:
     assert _select(_pair(_CASE_ASK, _FALLBACK_ASK), _CASE + f"        {end}\n", _FALLBACK) == _PAIR
 

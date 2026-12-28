@@ -195,8 +195,8 @@ def _constant_guard(step: ast.If) -> bool:
     return not any(isinstance(n, ast.Name) for n in ast.walk(step.test))
 
 
-def _exits(body: list[ast.stmt]) -> set[ast.stmt]:
-    """Propagate exits from both arms, including nested conditionals and elif."""
+def _barriers(body: list[ast.stmt]) -> set[ast.stmt]:
+    """Stop at a literal guard or an exit on every arm, including nested elif."""
     exits: set[ast.stmt] = set()
     branches = []
     pending = body.copy()
@@ -205,8 +205,12 @@ def _exits(body: list[ast.stmt]) -> set[ast.stmt]:
         if isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
             exits.add(step)
         elif isinstance(step, (ast.If, ast.For)):
-            if isinstance(step, ast.If) and step.orelse:
-                branches.append(step)
+            if isinstance(step, ast.If):
+                if _constant_guard(step):
+                    exits.add(step)
+                    continue
+                if step.orelse:
+                    branches.append(step)
             pending.extend(step.body)
             pending.extend(step.orelse)
     for branch in reversed(branches):
@@ -228,7 +232,7 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
     )
     fields: dict[str, set[str]] = {}
     body = _body(fn)
-    exits = _exits(body)
+    exits = _barriers(body)
     for branch in body:
         step = branch
         match step:
@@ -246,7 +250,7 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
             case ast.If():
                 while isinstance(step, ast.If):
                     if _constant_guard(step):
-                        return
+                        break
                     if chars := _prefix(step, receivers, writes):
                         yield _key("prefix", chars)
                     if len(step.orelse) != 1:
@@ -395,7 +399,7 @@ def _selections(fn: ast.FunctionDef, *, builtin_next: bool) -> Iterator[bytes]:
         yield choice
     if not builtin_next or _bindings(fn, namespace_only=True)["next"]:
         return
-    exits = _exits(fn.body)
+    exits = _barriers(fn.body)
     pending = [fn.body]
     while pending:
         suite = pending.pop()
