@@ -41,17 +41,16 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.budget import IVF_IN_FLIGHT
 from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import (
     BUILD,
-    CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
     IVF,
     METHOD,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
-    VERIFYING,
     IndexSpec,
 )
 from server.erasure.app import label_reach
@@ -1776,15 +1775,15 @@ async def _clustered_of(
     yet, and the build trains again (a build where the user wrote nothing keeps its
     progress); and those that serve a generation, whose every cluster the erasure moves,
     since a centroid may hold the vector of a row of the user's the copy's retention TTL
-    took. A derived shadow is either by its target's rows of the scope `derived`, and
-    the erasure drops its clusters (`vector_ivf_maintenance.drop_shadow_clusters`)."""
+    took. A derived shadow is building when its target's `build/documents/derived` row is
+    clustering or verifying, and serving when its target's `generation/documents/derived`
+    row names a generation; the erasure drops its clusters
+    (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     states, rows = state
-    building = {
-        s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
-    } | {
+    building = {s.namespace for s in states if s.method == IVF and s.build in IVF_IN_FLIGHT} | {
         shadow_of(str(r["namespace"]))
         for r in rows
-        if r["slot"] == methods.SHADOW_BUILD_SLOT and r["value"] in (CLUSTERING, VERIFYING)
+        if r["slot"] == methods.SHADOW_BUILD_SLOT and r["value"] in IVF_IN_FLIGHT
     }
     serving = {
         str(r["namespace"])
@@ -1838,17 +1837,24 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
 
 async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
     """Wait until no batch or training of the copy back-fill of a build of the previous
-    release, which may still serve beside this one, and no statement of the fill or
-    re-stamp of a derived shadow's copy (`shadow_copy`), in these namespaces, or in any of
-    the org for None, can still write: a batch or statement that read a chunk row before
-    `chunks.supersede` ended would write its copy row back after the delete, and a
-    training that sampled it would write centroids the erasure did not see. The back-fill
-    records each one's start on the namespace's `copy/documents` row first, and a shadow's
-    fill on its target's row of it."""
+    release, which may still serve beside this one, no statement of the fill or re-stamp
+    of a derived shadow's copy (`shadow_copy`), and no batch or centroid write of a
+    shadow's `ivf` build (`shadow_clusters`), in these namespaces, or in any of the org
+    for None, can still write: a batch or statement that read a chunk row before
+    `chunks.supersede` ended, or a copy row before this step's delete, would write its
+    copy row back after the delete, and a training that sampled it would write centroids
+    the erasure did not see. The back-fill records each one's start on the namespace's
+    `copy/documents` row first, a shadow's fill on its target's row of it, and a shadow's
+    build on its target's `build/documents/derived` row: a build's pass stopped under the
+    clusters lease may leave a statement in flight past the lease's release."""
     targets = None if namespaces is None else sorted(shadow_targets(namespaces).values())
-    copy_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
-    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
-    if (wait_s := max(copy_s, shadow_s)) > 0:
+    waits = (
+        (memory_steps.COPY_FILL, namespaces),
+        (memory_steps.SHADOW_COPY_FILL, targets),
+        (memory_steps.SHADOW_BUILD_FILL, targets),
+    )
+    wait_s = max([await memory_steps.fill_wait_seconds(w, org, of) for w, of in waits])
+    if wait_s > 0:
         await sleep(wait_s)
 
 
