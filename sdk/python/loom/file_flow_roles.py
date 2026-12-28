@@ -281,7 +281,8 @@ def _media(steps: list[ast.stmt], param: str) -> frozenset[bytes]:
                 case ast.UnaryOp(
                     ast.Not(), ast.Call(ast.Attribute(ast.Name(src), "startswith"), [arg], [])
                 ) if src == param:
-                    return frozenset({_digest(_literal(arg))})
+                    if prefix := _literal(arg):
+                        return frozenset({_digest(prefix)})
     return frozenset()
 
 
@@ -375,6 +376,8 @@ def _strips(
         case [ast.Return(ast.Call(ast.Attribute(receiver, "strip"), [chars], []))]:
             if (
                 not separator
+                and not media
+                and key in param.split("_")
                 and (_name(receiver) == param or _trimmed(receiver, param))
                 and _literal(chars) in ('"', "'")
             ):

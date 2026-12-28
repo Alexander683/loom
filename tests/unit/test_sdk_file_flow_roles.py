@@ -624,3 +624,29 @@ def test_assigning_a_field_does_not_rebind_the_same_named_input(rebound: bool) -
     target = "header = 'other'\n        self.header =" if rebound else "self.header ="
     dest = _TEXT[_DEST].replace("self.content =", target)
     _check({**_TEXT, _DEST: dest}, _QUOTES, () if rebound else _ORDER, links=_LINK)
+
+
+@pytest.mark.parametrize("guarded", [True, False])
+def test_stripping_an_entire_header_cannot_extract_a_quoted_field(guarded: bool) -> None:
+    guard = '    if not header.startswith("text/plain"):\n        return None\n'
+    helper = (
+        "def read_shipping_label(header):\n"
+        + (guard if guarded else "")
+        + """    return header.strip('"')
+"""
+    )
+    question = _QUOTES.replace("shipping header", "text/plain header") if guarded else _QUOTES
+    _check({**_TEXT, _SRC: helper}, question, (), links=_LINK)
+
+
+def test_an_already_isolated_value_can_be_unquoted_directly() -> None:
+    helper = """def read_shipping_label(label):
+    return label.strip('"')
+"""
+    dest = _TEXT[_DEST].replace("header", "label")
+    _check(
+        {_SRC: helper, _DEST: dest},
+        _QUOTES.replace(" in the shipping header", ""),
+        _ORDER,
+        links=_LINK,
+    )
