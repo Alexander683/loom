@@ -1037,16 +1037,17 @@ and on its next use. On the 48,000-collection tenant (5,000 users, 200 groups of
 
 | Change   | Re-read                                        | Rows read | p50   |
 | -------- | ---------------------------------------------- | --------- | ----- |
-| a grant  | one subject's grant map, per subject that asks | 84,000    | 12 ms |
+| a grant  | one subject's grant map, per subject that asks | 181,000   | 41 ms |
 | a group  | the org's groups                               | 200       | 2 ms  |
 | the tree | the org's tree                                 | 48,000    | 8 ms  |
 
 Under ClickHouse-only a grant map read scans the org's grants: `loom.namespace_grants` is
 ordered by namespace, not by subject, and a skip index on the subject prunes nothing at
-this granule size. Under the Postgres authority it reads the subject's rows alone, on the
-head's `(lower(subject), org)` index. There a group change re-reads, per principal that
-asks, the groups listing that principal, on the member rows' `(org, member)` index, in
-place of the org's groups, and the tree comes from its head.
+this granule size. A person's read first reads their spellings from the registry and the
+aliases, the rest of its rows. Under the Postgres authority it reads the subject's rows
+alone, on the head's `(lower(subject), org)` index. There a group change re-reads, per
+principal that asks, the groups listing that principal, on the member rows' `(org, member)`
+index, in place of the org's groups, and the tree comes from its head.
 
 ## Erasure
 

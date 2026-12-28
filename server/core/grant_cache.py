@@ -61,7 +61,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import readiness
+from server.core import ch_params, readiness
 from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
@@ -849,11 +849,10 @@ async def _read(org: str, subject: str) -> GrantMap:
     namespaces' ranks, and every spelling read, for `invalidate`. Its `held` leaves out each
     held address that spells another subject (`account_address_refusal`). Under Postgres it
     reads the registry's, the links', the aliases' and the grants' heads
-    (`_read_in_postgres`). A subject `has_aliases` rules out (a service account, an agent, a
-    group, `everyone`) and the public principal have no ties: under ClickHouse-only it sends
-    `_RANKS` alone. A row under a tied `public` ranks 0 for anyone but the public principal:
-    that row is its grant, which opens a collection to every caller (`sharing`), never this
-    subject's."""
+    (`_read_in_postgres`). A subject of one spelling (`has_aliases` is false) and the public
+    principal have no ties, so under ClickHouse-only they send `_RANKS` alone. A row under
+    a tied `public` ranks 0 for anyone but the public principal: that row is its grant,
+    which opens a collection to every caller (`sharing`), never this subject's."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
@@ -870,15 +869,9 @@ async def _read(org: str, subject: str) -> GrantMap:
             assert tied is not None  # a SELECT with no FROM answers one row
             held = [str(s) for s in tied["held"]]
             capping = [str(s) for s in tied["capping"]]
+        sql, spelled = _ranks(held, capping)
         row = await client.query_one(
-            _RANKS,
-            params={
-                "org": org,
-                "sub": subject,
-                "public": PUBLIC,
-                "held": held,
-                "capping": capping,
-            },
+            sql, params={"org": org, "sub": subject, "public": PUBLIC, **spelled}
         )
     row = row or {}
     grants = row.get("grants") or []
@@ -1019,13 +1012,10 @@ FROM tied AS t, LATERAL (
 ) AS g"""
 
 
-# The grant map's read under ClickHouse-only, in two statements. The first, for a subject
-# that may be a person, reads the spellings that tie to it (`ties`), from the registry
-# beside `loom.sso_links`, with the persons of its held accounts (`ties.3`) and the verified
-# aliases that tie them (`aliased`, by the rule `GrantMap` states). The second folds the
-# rows of those spellings per namespace. ClickHouse resolves a `WITH` alias's scalar
-# subqueries again at each use, so the fold takes the spellings as parameters rather than
-# as the aliases `held` and `capping`.
+# A person's spellings (`ties`, from the registry beside `loom.sso_links`), the persons of
+# their held accounts (`ties.3`) and the verified aliases that tie them (`aliased`, by the
+# rule `GrantMap` states). ClickHouse resolves a `WITH` alias's scalar subqueries again at
+# each use, so `_RANKS` takes the spellings as parameters, not as these aliases.
 _SPELLINGS = (
     """
             WITH (
@@ -1093,14 +1083,22 @@ _RANKS = """
                        minIf(expires_at, admits) AS ends
                 FROM (
                     SELECT namespace, role, field_classes, expires_at,
-                           {live} AND has({held:Array(String)}, lower(subject))
+                           {live} AND {held_in}
                                AND (lower(subject) != {public:String}
                                     OR {sub:String} = {public:String}) AS admits
                     FROM loom.namespace_grants FINAL
-                    WHERE org = {org:String}
-                      AND (has({held:Array(String)}, lower(subject))
-                           OR has({capping:Array(String)}, lower(subject)))
+                    WHERE org = {org:String} AND ({held_in} OR {capping_in})
                 )
                 GROUP BY namespace
             )
 """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL)
+
+
+def _ranks(held: list[str], capping: list[str]) -> tuple[str, dict[str, list[str]]]:
+    """`_RANKS` over the spellings, and its parameters. Each list is bound in as many
+    parameters as it needs (`ch_params.one_of`): a person's aliases can pass one form
+    field."""
+    held_in, held_params = ch_params.one_of("lower(subject)", held, "held")
+    capping_in, capping_params = ch_params.one_of("lower(subject)", capping, "capping")
+    sql = _RANKS.replace("{held_in}", held_in).replace("{capping_in}", capping_in)
+    return sql, {**held_params, **capping_params}

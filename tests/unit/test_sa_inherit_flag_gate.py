@@ -18,6 +18,7 @@ import pytest
 from server.auth.authz import check_authorized
 from server.auth.context import resolve_my_namespaces, set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import grant_cache
 from server.operations.base import Role
 
 ORG, TEAM, SA, CREATOR = "o", "team", "sa:agent-box-1", "alice"
@@ -80,7 +81,7 @@ class _CH:
                     "kind": "",
                 }
             ]
-        if "SELECT held, capping" in sql:  # a person's spellings: none tie to the subject
+        if sql == grant_cache._SPELLINGS:  # a person's spellings: none tie to the subject
             return [{"held": [params["sub"]], "capping": []}]
         if "groupArray((namespace, rank, classes))" in sql:  # the grant map (`grant_cache`)
             grants = [(TEAM, 1, [])] if params.get("sub") == CREATOR else []

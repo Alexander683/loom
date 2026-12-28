@@ -66,7 +66,7 @@ class _CH:
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        if "SELECT held, capping" in sql:  # the spellings the cap's grant read takes
+        if sql == grant_cache._SPELLINGS:  # the spellings the cap's grant read takes
             return {"held": [(params or {})["sub"]], "capping": self.capping}
         if "groupArray((namespace, rank, classes))" in sql:  # the cap's grant read
             self.grant_reads += 1
@@ -93,6 +93,20 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     monkeypatch.setattr(rev, "_revoked_before", {})
     yield client
     ctx.set_current_auth(None)
+
+
+@pytest.fixture
+def sent(ch: _CH, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    """The statements the fake answers through `query_one`, with their parameters."""
+    seen: list[tuple[str, dict[str, Any]]] = []
+    read = ch.query_one
+
+    async def _recording(sql: str, params: dict[str, Any] | None = None) -> dict | None:
+        seen.append((sql, params or {}))
+        return await read(sql, params)
+
+    monkeypatch.setattr(ch, "query_one", _recording)
+    return seen
 
 
 def _flat(*namespaces: str, role: Role = Role.WRITER) -> AuthInfo:
@@ -188,50 +202,65 @@ def test_another_process_sees_a_grant_change_within_the_ttl(
 
 
 def test_the_grant_read_folds_every_spelling_of_the_subject(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch
+    ch: _CH, sent: list[tuple[str, dict[str, Any]]]
 ) -> None:
-    seen: list[tuple[str, dict[str, Any]]] = []
-    read = ch.query_one
-
-    async def _recording(sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        seen.append((sql, params or {}))
-        return await read(sql, params)
-
-    monkeypatch.setattr(ch, "query_one", _recording)
     ch.capping = ["alice"]
     asyncio.run(grant_cache.grant_map(ORG, "Alice@X.io"))
-    (sql, params), (ranks, ranks_params) = seen
-    assert "loom.namespaces" in sql, "every spelling of the registry"
-    assert sql.count("LIMIT") == 1 and "LIMIT {aliases:UInt32}" in sql, (
+    (spellings_sql, params), (ranks_sql, ranks_params) = sent
+    assert "loom.namespaces" in spellings_sql, "every spelling of the registry"
+    assert spellings_sql.count("LIMIT") == 1 and "LIMIT {aliases:UInt32}" in spellings_sql, (
         "every account spelling, none cut off; only the verified aliases read is bounded"
     )
-    assert "released_aliases" in sql, (
+    assert "released_aliases" in spellings_sql, (
         "released accounts tie too (tests/integration/test_grant_cache_spellings.py)"
     )
     assert params["sub"] == "alice@x.io"
-    assert "loom.namespace_grants" in ranks
-    assert "person_aliases" not in ranks and "loom.namespaces FINAL" not in ranks
+    assert "loom.namespace_grants" in ranks_sql
+    assert "person_aliases" not in ranks_sql and "loom.namespaces FINAL" not in ranks_sql
     assert (ranks_params["held"], ranks_params["capping"]) == (["alice@x.io"], ["alice"]), (
         "the rows of every spelling the first statement read"
     )
 
 
+def test_spellings_past_one_form_field_are_bound_in_parts(
+    ch: _CH, sent: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """A person's spellings can pass what one form field carries (hundreds of aliases of up
+    to 320 bytes): the fold binds them in as many parameters as they need."""
+    ch.capping = [f"{'a' * 300}{i}@x.io" for i in range(400)]
+    found = asyncio.run(grant_cache.grant_map(ORG, "alice"))
+    _, (ranks_sql, ranks_params) = sent
+    assert "{capping_1:Array(String)}" in ranks_sql
+    assert [*ranks_params["capping"], *ranks_params["capping_1"]] == ch.capping
+    assert found.spellings == {"alice", *ch.capping}
+
+
+def test_an_empty_spellings_answer_refuses_the_grant_read(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The spellings statement always answers one row; none is a read that failed, so the
+    subject's own rows are never read without the spellings that cap them."""
+    sent: list[str] = []
+    read = ch.query_one
+
+    async def _no_ties(sql: str, params: dict[str, Any] | None = None) -> dict | None:
+        sent.append(sql)
+        return None if sql == grant_cache._SPELLINGS else await read(sql, params)
+
+    monkeypatch.setattr(ch, "query_one", _no_ties)
+    with pytest.raises(BackendUnavailableError):
+        asyncio.run(grant_cache.grant_map(ORG, "alice"))
+    assert sent == [grant_cache._SPELLINGS], "no grant rows are read"
+
+
 @pytest.mark.parametrize("subject", ["sa:ci", "agent:a", "user:u", "group:g", "everyone", "public"])
 def test_a_subject_of_one_spelling_reads_its_grants_alone(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch, subject: str
+    sent: list[tuple[str, dict[str, Any]]], subject: str
 ) -> None:
     """A service account, a grant principal and the public principal have no spellings to
     read: the grant read is the rows statement alone, under the subject itself."""
-    seen: list[tuple[str, dict[str, Any]]] = []
-    read = ch.query_one
-
-    async def _recording(sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        seen.append((sql, params or {}))
-        return await read(sql, params)
-
-    monkeypatch.setattr(ch, "query_one", _recording)
     found = asyncio.run(grant_cache.grant_map(ORG, subject))
-    ((sql, params),) = seen
+    ((sql, params),) = sent
     assert "groupArray((namespace, rank, classes))" in sql
     assert (params["held"], params["capping"]) == ([subject], [])
     assert (found.held, found.spellings) == ((subject,), frozenset({subject}))
@@ -416,7 +445,7 @@ def test_a_stale_exact_grant_read_does_not_loosen_the_cap(
     read = ch.query_one
 
     async def _stale(sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        if "groupArray((namespace, rank, classes))" in sql or "SELECT held, capping" in sql:
+        if "groupArray((namespace, rank, classes))" in sql or sql == grant_cache._SPELLINGS:
             return await read(sql, params)
         return {"role": "writer"}  # a replica that has not seen the revoke
 

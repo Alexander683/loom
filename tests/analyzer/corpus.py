@@ -153,7 +153,9 @@ class _Row(dict[str, Any]):
 
 class RecordingCH:
     """Async stub for `server.core.ch.CHClient`: records every statement, returns
-    what `rows(sql, params)` says (default: nothing)."""
+    what `rows(sql, params)` says (default: nothing). The grant read's spellings statement
+    selects no table, so it always answers one row: here the subject alone, whatever
+    `rows` says."""
 
     def __init__(self, rows: Callable[[str, dict[str, Any]], list[dict[str, Any]]] | None = None):
         self.calls: list[tuple[str, str, dict[str, Any], ExternalData | None]] = []
@@ -161,12 +163,13 @@ class RecordingCH:
         self.inserts: list[tuple[str, int]] = []
 
     def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        rows = self._rows(sql, params) if self._rows is not None else []
-        if not rows and "SELECT held, capping" in sql:
-            # The grant read's spellings select no table, so they answer one row: here the
-            # subject alone.
-            rows = [{"held": [params["sub"]], "capping": []}]
-        return [r if isinstance(r, _Row) else _Row(r) for r in rows]
+        from server.core.grant_cache import _SPELLINGS
+
+        if sql == _SPELLINGS:
+            return [_Row(held=[params["sub"]], capping=[])]
+        if self._rows is None:
+            return []
+        return [r if isinstance(r, _Row) else _Row(r) for r in self._rows(sql, params)]
 
     async def query_all(
         self,

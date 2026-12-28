@@ -11,7 +11,7 @@ import pytest
 
 from server.auth.context import current_auth_var
 from server.auth.reader_identity import ReaderIdentity
-from server.core import request_work
+from server.core import grant_cache, request_work
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_access as app
@@ -25,7 +25,7 @@ from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
 
 _SID = "11111111-1111-4111-8111-111111111111"
 # The spellings of the reader, a person with a viewer grant on the shared space.
-_READER = frozenset({"reader", "reader@example.com"})
+_READER = ("reader", "reader@example.com")
 _MIRROR = "acl-" + "a" * 24
 _URI = "https://docs.example/file#" + _SID
 
@@ -87,8 +87,8 @@ class _World(_AuthorityWorld):
         return await super().query_all(query, params, **kw)
 
     async def query_one(self, query: str, params: dict[str, Any], **kw: Any):
-        if "SELECT held, capping" in query and params["sub"] in _READER:  # its spellings
-            return {"held": sorted(_READER), "capping": []}
+        if query == grant_cache._SPELLINGS and params["sub"] in _READER:  # its spellings
+            return {"held": list(_READER), "capping": []}
         if "AS grants" in query and params["sub"] in _READER:
             assert params["org"] == "team"
             return {"grants": [("shared-space", grant_rank("viewer"), [])]}

@@ -374,7 +374,7 @@ class _SettingsRecorder:
         self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
     ) -> dict[str, Any]:
         self._record(sql, settings)
-        if "SELECT held, capping" in sql:
+        if sql == grant_cache._SPELLINGS:
             return {"held": [params["sub"]], "capping": []}
         return _Counts()
 
@@ -4175,7 +4175,7 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
     assert not ch.decision_reads_var.get()
 
 
-@pytest.mark.claim_cap  # the grant cache reads through its own statement here
+@pytest.mark.claim_cap  # the grant cache reads through its own statements here
 @pytest.mark.page_documents  # a copy's row read is a decision statement too
 @pytest.mark.review_gate  # exercise the namespace rule read instead of the all-off fixture
 @pytest.mark.parametrize(

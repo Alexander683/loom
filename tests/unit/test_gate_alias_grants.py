@@ -1,6 +1,6 @@
 """The namespace gate admits a person by a grant stored under an address they proved as a
 verified alias, one stored before the proof included (`grant_cache.GrantMap`): on
-clickhouse-local against the real tables, in the grant map's one statement and in the gate's
+clickhouse-local against the real tables, in the grant map's statements and in the gate's
 uncached read of one namespace (`authz.grant_role_for`). The Postgres statement's arguments
 and answer are checked by shape in test_grant_map_one_statement.py, and its SQL runs in
 tests/integration/test_grant_cache_spellings.py.
@@ -245,9 +245,9 @@ def rank_of(found: grant_cache.GrantMap, namespace: str) -> Role | None:
 
 @pytest.mark.asyncio
 async def test_an_unreadable_alias_store_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the aliases unreadable (no such table), the one statement fails: the grant map
-    refuses (503), and the uncached read answers no grant, the handle's own row included,
-    never a map without the aliases' check."""
+    """With the aliases unreadable (no such table), the spellings statement fails: the grant
+    map refuses (503), and the uncached read answers no grant, the handle's own row
+    included, never a map without the aliases' check."""
     from server.auth import fail_closed
 
     client = _CH(*(s for s in SETUP if "person_aliases" not in s))

@@ -164,7 +164,7 @@ class _World:
 
     async def query_one(self, query: str, params: dict[str, Any], **_kw: Any):
         assert params["org"] == "team"
-        if "SELECT held, capping" in query:  # the person's spellings
+        if query == grant_cache._SPELLINGS:  # the person's spellings
             assert params["sub"] in ("person", "person@example.com")
             return {"held": ["person", "person@example.com"], "capping": []}
         if "AS grants" in query:

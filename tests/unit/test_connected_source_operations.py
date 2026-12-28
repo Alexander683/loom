@@ -18,7 +18,7 @@ from server.auth import delegation, machines
 from server.auth.context import current_auth
 from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
-from server.core import request_work
+from server.core import grant_cache, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
@@ -142,7 +142,7 @@ class _World(_AuthorityWorld):
         ]
 
     async def query_one(self, query: str, params: dict[str, Any], **kw: Any):
-        if "SELECT held, capping" in query:  # the person's spellings
+        if query == grant_cache._SPELLINGS:  # the person's spellings
             subject = self.row_owner(params["sub"])
             return {"held": [subject, subject + "@example.com"], "capping": []}
         if "AS grants" in query:
