@@ -36,6 +36,7 @@ import secrets
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,7 @@ from server.cli.cell import new_credential
 from server.core.election_fence import ELECTION
 from tests.integration._fault_proxy import FaultProxy
 from tests.integration._replicated_database import BOOT_S, CREATE_DATABASE
+from tests.integration._tls_pair import tls_pair
 
 T = TypeVar("T")
 ROOT = Path(__file__).resolve().parents[4]
@@ -114,9 +116,13 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def answers(port: int, path: str = "/ping") -> bool:
+def answers(port: int, path: str = "/ping", ca: Path | None = None) -> bool:
+    """Whether the listener at `port` answers `path`: over HTTPS trusting `ca`, when given."""
+    scheme = "https" if ca else "http"
+    verify = ssl.create_default_context(cafile=str(ca)) if ca else True
     try:
-        return httpx.get(f"http://127.0.0.1:{port}{path}", timeout=2.0).is_success
+        url = f"{scheme}://127.0.0.1:{port}{path}"
+        return httpx.get(url, timeout=2.0, verify=verify).is_success
     except httpx.HTTPError:
         return False
 
@@ -730,6 +736,9 @@ class PostgresDeployment(ReplicatedDeployment):
         self.pg_ip = ""
         self.router_port = free_port()
         self.router_host = f"127.0.0.1:{self.router_port}"
+        # `loom cell attach` reads the cell's host over HTTPS only.
+        self.tls = Path(tempfile.mkdtemp(prefix=f"loom-fault-{run_id}-tls-"))
+        self.router_cert, self.router_key = tls_pair(self.tls, "router")
         self.router: Proc | None = None
         self.router_pg: FaultProxy | None = None
         self.cell_token = self.cell_sha = ""
@@ -742,10 +751,12 @@ class PostgresDeployment(ReplicatedDeployment):
         return {
             **super().base_env(),
             "LOOM_CELL": CELL,
-            "LOOM_CELL_ROUTER_URL": f"http://{self.router_host}",
+            "LOOM_CELL_ROUTER_URL": f"https://{self.router_host}",
             # The address the cell hands out: its fingerprint must name the host the cell is
             # prepared at (`--host`), the router's.
-            "LOOM_PUBLIC_BASE_URL": f"http://{self.router_host}",
+            "LOOM_PUBLIC_BASE_URL": f"https://{self.router_host}",
+            # The one certificate every process trusts: nothing else here is HTTPS.
+            "SSL_CERT_FILE": str(self.router_cert),
         }
 
     def pg_dsn(self, port: int | None = None, db: str = "loom") -> str:
@@ -954,10 +965,11 @@ class PostgresDeployment(ReplicatedDeployment):
         )
         argv = [sys.executable, "-m", "uvicorn", "server.router.app:build_app", "--factory"]
         argv += ["--host", "127.0.0.1", "--port", str(self.router_port), "--log-level", "warning"]
+        argv += ["--ssl-certfile", str(self.router_cert), "--ssl-keyfile", str(self.router_key)]
         self.router = Proc("router", argv, env, self.logs)
         self.router.start()
         self.extras.append(self.router)
-        wait_for(lambda: answers(self.router_port, "/livez"), 120, "the router")
+        wait_for(lambda: answers(self.router_port, "/livez", self.router_cert), 120, "the router")
 
     def operator_env(self) -> dict[str, str]:
         return self.cli_env(LOOM_ROUTER_OPERATOR_TOKEN=self.operator_token)
@@ -1013,6 +1025,7 @@ class PostgresDeployment(ReplicatedDeployment):
             subprocess.run(["docker", "rm", "-f", "-v", c], capture_output=True)
         for net in (self.sql_net, self.pg_net):
             subprocess.run(["docker", "network", "rm", net], capture_output=True)
+        shutil.rmtree(self.tls, ignore_errors=True)
 
 
 class LiteDeployment(Deployment):
