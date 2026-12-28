@@ -394,3 +394,26 @@ def test_a_destructuring_default_or_computed_key_does_not_write_the_function(
     statement: str,
 ) -> None:
     assert _check(_REPORT, prefix=statement + "\n") == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "registry.get(collectHandlers)!.version = 1;",
+        "const record = registry.get(collectHandlers)!; record.version = 1;",
+        "new RecordBox(collectHandlers).version = 1;",
+    ],
+)
+def test_writing_a_record_does_not_write_a_call_argument(statement: str) -> None:
+    prefix = "const registry = new Map([[collectHandlers, {version: 0}]]);\n"
+    assert _check(_REPORT, prefix=prefix + statement + "\n") == (_PATH,)
+    nested = statement.replace("collectHandlers", "collectHandlers = replace")
+    assert not _check(_REPORT, prefix=prefix + nested + "\n")
+
+
+def test_returning_the_filtered_keys_does_not_require_a_binding() -> None:
+    source = _SOURCE.replace("return active", "return Object.keys(active)")
+    assert _check(_REPORT, source) == (_PATH,)
+    assert not _check(_REPORT, source.replace("keys(active)", "keys(handlers)"))
+    assert not _check(_REPORT, source.replace("keys(active)", "keys(active, handlers)"))
+    assert not _check(_REPORT, source.replace("keys(active)", "keys(active).reverse()"))

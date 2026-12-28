@@ -141,6 +141,10 @@ def _uses(roots: list[Node]) -> Iterator[tuple[Node, bool]]:
     pending = [(root, False) for root in roots]
     while pending:
         node, writing = pending.pop()
+        # Updating a property on the returned object reads the callee and
+        # arguments. Assignments inside the arguments have their own targets.
+        if node.type in ("call_expression", "new_expression"):
+            writing = False
         yield node, writing
         target = None
         if node.type in (
@@ -230,15 +234,21 @@ def _copy(guard: Node, source: str, result: str, key: str) -> bool:
     )
 
 
-def _enumerates(step: Node, obj: str) -> bool:
-    name, value = _binding(step)
-    if not name.isidentifier() or len(name) > 128 or value != f"Object.keys({obj})":
-        return False
-    call = step.named_children[0].child_by_field_name("value")
+def _keys_call(call: Node | None, obj: str) -> bool:
     return bool(
         call
         and call.type == "call_expression"
+        and _compact(call) == f"Object.keys({obj})"
         and [_text(n) for n in _items(call.child_by_field_name("arguments"))] == [obj]
+    )
+
+
+def _enumerates(step: Node, obj: str) -> bool:
+    name, _ = _binding(step)
+    return (
+        name.isidentifier()
+        and len(name) <= 128
+        and _keys_call(step.named_children[0].child_by_field_name("value"), obj)
     )
 
 
@@ -317,7 +327,8 @@ def _falls_through(steps: list[Node], captured: set[str]) -> bool:
 def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
     """Require the result, its keys, or a returned function iterating those keys."""
     if tail[0].type == "return_statement":
-        return [_text(s) for s in _items(tail[0])] == [result]
+        args = _items(tail[0])
+        return len(args) == 1 and (_text(args[0]) == result or _keys_call(args[0], result))
     if len(tail) < 2 or not _enumerates(tail[0], result) or tail[-1].type != "return_statement":
         return False
     filtered, _ = _binding(tail[0])
