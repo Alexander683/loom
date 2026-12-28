@@ -264,3 +264,21 @@ def test_a_property_on_an_unrelated_class_does_not_replace_the_target():
     sources = dict(_SOURCE)
     sources[_FILES[1]] += "\nclass Other:\n    pass\nclass Override:\n    Other.products = None\n"
     _check(sources, _QUERY, _FILES, links=_CALL)
+
+
+@pytest.mark.parametrize("path", _FILES)
+@pytest.mark.parametrize("step", ["re.split = None", "del re.split"])
+def test_replacing_the_parser_dependency_in_either_module_invalidates_the_flow(path, step):
+    sources = dict(_SOURCE)
+    sources[path] += (
+        f"\nimport re\nclass Override:\n    {step}\n"
+        if path == _FILES[1]
+        else f"\nclass Override:\n    {step}\n"
+    )
+    _check(sources, _QUERY, (), links=_CALL)
+
+
+def test_a_module_attribute_does_not_replace_a_property_on_a_different_class():
+    sources = dict(_SOURCE)
+    sources[_FILES[1]] += "\nclass Other:\n    pass\nOther.products = None\n"
+    _check(sources, _QUERY, _FILES, links=_CALL)

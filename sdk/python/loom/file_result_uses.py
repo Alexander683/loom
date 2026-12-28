@@ -592,7 +592,6 @@ class ResultIndex:
             )
             if (
                 not use
-                or self._bindings(tree)[fn.name]
                 or (cls.name, fn.name) in self._replacements(tree)
                 or any(self._bindings(s)["property"] for s in (tree, cls))
                 or not self._scope(tree).redirected.isdisjoint(("property", fn.name))
@@ -605,7 +604,7 @@ class ResultIndex:
             if (
                 writes["ValueError"]
                 or writes["re"] > 1
-                or writes["split"]
+                or any(("re", "split") in self._replacements(scope) for scope in (tree, target[2]))
                 or ({"re", "ValueError"} & self._scope(target[2]).redirected)
             ):
                 return None
