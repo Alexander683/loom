@@ -130,6 +130,11 @@ async def handle_namespace_join(
     subject = held[0][0] if held else caller
     async with grant_change(input.org, input.namespace, subject):
         out, filed = await _join(input, subject, [row for _, row in held[1:]])
+    if out.status == "active":
+        # After the claim: a grant that landed since the join's read stamps the source.
+        from server.knowledge.app import collection_wide_ack  # it reads the source registry
+
+        await collection_wide_ack.stamp_widened(input.org, input.namespace, [subject])
     if filed is not None:
         # After the claim, which a slow mail server must not hold.
         await tell_admins(
@@ -329,8 +334,10 @@ async def _join(
             "ask an admin for a grant",
             join_policy=policy,
         )
-    # A restricted namespace grants nothing by itself, whatever its rule says.
-    gated = decision == "pending" or restricted
+    # A restricted namespace grants nothing by itself, whatever its rule says; nor does a
+    # join that would add a reader to a source read by every reader of the namespace past
+    # its acknowledgement, which an admin decides through the renewal it needs.
+    gated = decision == "pending" or restricted or await _widens_acknowledged(input, subject)
     now = datetime.now(UTC).replace(tzinfo=None)
 
     # An inheriting service account with no grant of its own holds its creator's role here,
@@ -450,6 +457,20 @@ async def _join(
         ),
         joined_at=now,
     ), None
+
+
+async def _widens_acknowledged(input: NamespaceJoinInput, subject: str) -> bool:
+    """Whether a grant to the joiner would widen an acknowledged source past its count
+    (`collection_wide_ack.stale_for_grant`), once every live process keeps
+    acknowledgements. Read inside the join's claim; it takes no lease."""
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
+
+    if not await collection_wide_ack.keeping():
+        return False
+    stale = await collection_wide_ack.stale_for_grant(
+        input.org, input.namespace, [subject], input.role
+    )
+    return bool(stale)
 
 
 async def _standing(

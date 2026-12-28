@@ -3917,6 +3917,68 @@ read the copy, and a write from another run or session once `labels_token_run_wi
 has passed since the read. The read audit records who read which item: each copy served
 leaves a [read receipt](../architecture/read-receipts.md) that names its reader.
 
+### Acknowledging a collection-wide source
+
+A source whose upstream restricts items per person, such as a shared drive or a page
+store, can still be read by every reader of its collection. A person adds it that way
+only after confirming what it exposes and how many people read it, and a grant that adds
+readers later renews that confirmation.
+
+A dry run of `knowledge.source.add` (the dashboard's **Check**) answers `paths`, the Who
+reads offers the add takes as `access`, each with `needs_ack`: `namespace` (the column's
+"Collection-wide"), `mirrored` ("Per item") where the kind keeps each item's permission
+list, and `observed` ("Observed") where the kind offers it. An offer whose write waits on
+a migration (`mirrored`, `observed`) is left out until every live process runs it. When
+an offer needs the acknowledgement, or with no offers the source itself does, the answer
+also carries `exposure` (the roots the source exposes, at most 20 named with their item
+counts, the count of the rest, and whether the read was complete), `reader_count` (the
+people the collection's live grants admit, groups expanded and a grant to `everyone`
+counted as every person granted in the org) and `ack_hash`. The hash binds both and no
+path, so one Check serves a later pick of any offer. A connected or crawl add answers no
+`paths`, since its account sets its access.
+
+A person's add that stores such a source collection-wide sends `collection_wide_ack`, the
+dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_required`, and
+with another hash 409 `preview_changed`, which a new dry run answers. A source assigned
+to a worker (`knowledge.source.worker_assign`), and a push or table source, declares its
+upstream's rights in `upstream_rights`: `per_item`, which then needs the acknowledgement
+too, or `none`. A person's assignment without a declaration is refused 422
+`upstream_rights_missing`. An agent's, a service account's or a bot's add or assignment
+is stored with the acknowledgement due (`applied` names `collection_wide_ack` with
+`acknowledgement_due`, or `upstream_rights` with `declaration_due`). Until every live
+process runs the build that keeps acknowledgements, an add or assignment without a valid
+hash or declaration is stored due too, and refused for nobody.
+
+`access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
+and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12
+readers · acknowledged" with the date. The source card's Access section shows the same
+row and, to an admin, **Renew**: a dry run of `knowledge.source.update` answers the
+source's `exposure`, `reader_count` and `ack_hash` now, and an update that sends
+`collection_wide_ack` stores the acknowledgement at that count. Only a person over HTTP
+acknowledges (403 `person_only` otherwise). An update takes no `access`, so it never
+widens a source.
+
+A grant that would raise a source's readers past the count its acknowledgement names
+renews it in the same call. `grants.create`, `grants.invite` and `grants.approve` take
+`dry_run`, which writes nothing and answers `renewal`: each source with its stored and
+new count (at most 200, `renewals_truncated` past them) and `preview_sha256`. The call
+sent with that hash, by a person, renews each source and grants, and answers `renewed`.
+Without it, or from an agent, a service account or a bot, the call is refused 409
+`acknowledgement_stale` naming the sources, and with a hash that no longer matches 409
+`preview_changed`. A grant that adds no person (an agent, a service account, `public`)
+renews nothing, and neither does a grant on a collection a `public` grant opens. A join
+that would widen such a source becomes a request for an admin to approve. Writes that
+grant outside these calls (adopting a namespace, a snapshot restore, a repository's
+maintainers, an instance import) stamp each widened source's acknowledgement as due.
+
+In the CLI, `loom knowledge source add --dry-run` and `assign --dry-run` print the offers
+and the hash, and `--collection-wide-ack <hash>` sends it. `assign --upstream-rights`
+declares the upstream (`per_item` or `none`). On a stored source,
+`loom knowledge source update --namespace <ns> --name <source> --dry-run` prints the hash
+and `--collection-wide-ack <hash>` renews it. In the dashboard, Add a source shows Who reads after **Check**, with the acknowledgement for a pick that
+needs it, and a member add, a grant or an approval that needs a renewal asks for it in
+its own confirm (**Renew and add**, **Renew and grant**, **Renew and approve**).
+
 ### A shared source read per item
 
 A source added with a shared credential is read by every reader of the namespace unless

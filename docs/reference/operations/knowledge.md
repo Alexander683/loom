@@ -1895,6 +1895,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `tier` | `Literal['production', 'staging', 'development'] \| None` | `None` | The source's environment tier: production, staging or development. |
 | `tier_override_reason` | `str \| None` | `None` | Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used only when the tiers differ. |
 | `duplicate_reason` | `str \| None` | `None` | Why the source is kept beside another registration of the same upstream (a second permission path, a segment of its readers), at most 200 characters, shown by inspect. |
+| `collection_wide_ack` | `str \| None` | `None` | The ack_hash a dry run answered, which acknowledges what the source exposes to every reader of its collection and the readers it counted: a person's act over HTTP. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1924,6 +1925,11 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `transcription_unread` | `bool` | On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget, the source's retention controls or its exclusion rules that could not be read), so… |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked, inherited, match or override. |
 | `warnings` | `list[KnowledgeSourceWarning]` | What the add stored the source despite, a dry run's included: already_registered when an active registration of the same upstream tenant exists in the org. [] for none. |
+| `paths` | `list[KnowledgeSourcePathOffer] \| None` | A dry run's Who reads offers, each an `access` value the add takes, offered once every live process stores it; null for a source whose credential mode or options set who reads it, and on an add that stores. |
+| `exposure` | `KnowledgeSourceExposure \| None` | A dry run's summary of what the source exposes, when an offer, or the source as the add would store it, needs the acknowledgement; null otherwise. |
+| `reader_count` | `int \| None` | With `exposure`: the people the collection's grants, and its ancestors', admit, each group counted through its members. |
+| `ack_hash` | `str` | With `exposure`: send it as collection_wide_ack to add the source collection-wide, whichever path the dry run was sent with; '' otherwise. |
+| `applied` | `list[Applied]` | `collection_wide_ack` with reason acknowledgement_due when the source was stored due an acknowledgement: added by a bot, a service token or over MCP, or before every live process keeps acknowledgements. |
 
 ## `knowledge.source.check`
 
@@ -2603,7 +2609,9 @@ Add items to a registered document source or remove them, change a gdrive source
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null leaves it as stored. |
 | `profile` | `SourceProfile \| None` | `None` | Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the container rule bare references resolve in, trusted origins, facet rules that read… |
 | `reads_as` | `dict[str, list[str]] \| None` | `None` | Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name (user:&lt;email> or group:&lt;name>), so a bot that declares a label reads, on its… |
-| `dry_run` | `bool` | `False` | With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping; with group_evidence: answer what the change admits and its preview_sha256; with profile: preview the change over up to 200 stored items. |
+| `dry_run` | `bool` | `False` | With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping; with group_evidence: answer what the change admits and its preview_sha256; with profile: preview the change over up to 200 stored items; alone, on a… |
+| `collection_wide_ack` | `str \| None` | `None` | Namespace admins only, sent with no other change: The ack_hash a dry run answered, which acknowledges what the source exposes to every reader of its collection and the readers it counted: a person's act over HTTP. |
+| `upstream_rights` | `Literal['per_item', 'none'] \| None` | `None` | Namespace admins only, sent with no other change but collection_wide_ack, on a source assigned to a worker: of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader… |
 | `group_evidence` | `KnowledgeSourceGroupEvidence \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin, and on a source assigned to a worker the subject that assigned it; sent with no other change but dry_run and preview_sha256: where the source's… |
 | `preview_sha256` | `str` | `''` | With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. |
 | `recheck_after_s` | `int \| None` | `None` | Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read past which it is rechecked live before it is served, and withheld when the source… |
@@ -2621,6 +2629,9 @@ Add items to a registered document source or remove them, change a gdrive source
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `crawl_proof` | `KnowledgeSourceCrawlProof \| None` | Crawl only: checked scope and keyed-subject proof; None for another credential mode. |
+| `exposure` | `KnowledgeSourceExposure \| None` | A dry run sent alone on a source that needs an acknowledgement: what the source exposes, the people its collection's grants admit now, and the hash to send as collection_wide_ack; null, null and '' otherwise. |
+| `reader_count` | `int \| None` |  |
+| `ack_hash` | `str` |  |
 | `name` | `str` | The source updated. |
 | `items` | `list[dict[str, Any]]` | The source's items as now stored; a Slack source's channel items as its channels are shown. |
 | `include` | `list[str]` | The file kinds a gdrive source reads; [] for another kind. |
@@ -2968,6 +2979,8 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `mailboxes` | `list[str] \| None` | `None` | The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. |
 | `mailbox_attestations` | `list[KnowledgeSourceMailboxAttestation] \| None` | `None` | A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. |
 | `mailbox_credential_ack` | `bool \| None` | `None` | A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes are then read and shown as `credential_scope_verified: false`. |
+| `collection_wide_ack` | `str \| None` | `None` | Of a source read by every reader of the namespace that needs one: The ack_hash a dry run answered, which acknowledges what the source exposes to every reader of its collection and the readers it counted: a person's act over HTTP. |
+| `upstream_rights` | `Literal['per_item', 'none'] \| None` | `None` | Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (`per_item`, which then needs collection_wide_ack) or not (`none`). |
 | `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
@@ -2984,6 +2997,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `changed` | `bool` | Whether this call wrote the source's registry row or its card, false when the assignment was already as sent; a contract change shows in `contract`. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now; left out otherwise. |
 | `switch` | `Literal['', 'narrow', 'widen']` | How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. |
+| `applied` | `list[Applied]` | `collection_wide_ack` with reason acknowledgement_due, or `upstream_rights` with reason declaration_due, when the source was stored due one: assigned by a bot, a service token or over MCP, or before every live process keeps them. |
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. |
 
 ## `knowledge.source.worker_assign_preview`
@@ -3018,6 +3032,8 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `mailboxes` | `list[str] \| None` | `None` | The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. |
 | `mailbox_attestations` | `list[KnowledgeSourceMailboxAttestation] \| None` | `None` | A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. |
 | `mailbox_credential_ack` | `bool \| None` | `None` | A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes are then read and shown as `credential_scope_verified: false`. |
+| `collection_wide_ack` | `str \| None` | `None` | Of a source read by every reader of the namespace that needs one: The ack_hash a dry run answered, which acknowledges what the source exposes to every reader of its collection and the readers it counted: a person's act over HTTP. |
+| `upstream_rights` | `Literal['per_item', 'none'] \| None` | `None` | Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (`per_item`, which then needs collection_wide_ack) or not (`none`). |
 | `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
@@ -3043,6 +3059,10 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `readers` | `int` | With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. |
 | `preview_sha256` | `str` | With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. |
+| `paths` | `list[KnowledgeSourcePathOffer]` | The Who reads offers, each an `access` value the assignment takes, offered once every live process stores it. |
+| `exposure` | `KnowledgeSourceExposure \| None` | What the source exposes, when an offer, or the source as the assignment would store it, needs the acknowledgement; null otherwise. |
+| `reader_count` | `int \| None` | With `exposure`: the people the namespace's grants admit. |
+| `ack_hash` | `str` | With `exposure`: send it as collection_wide_ack with the assignment; '' otherwise. |
 | `spec` | `WorkerSpecSummary \| None` | What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. |
 
 ## `knowledge.source.worker_capabilities`

@@ -57,7 +57,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
-    base |= {"duplicate_reason": None}
+    base |= {"duplicate_reason": None, "collection_wide_ack": None, "upstream_rights": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
     base |= {"acknowledge_wide_credential": None}
@@ -293,6 +293,8 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         withdraw_attestation=[],
         acknowledge_wide_credential=None,
         preview_sha256="",
+        collection_wide_ack=None,
+        upstream_rights=None,
         dry_run=False,
     )
     assert cli._cmd_assign(args) == 0
@@ -806,6 +808,66 @@ def test_dry_run_calls_the_preview_operation(
     assert assignment.pop("op") == "knowledge.source.worker_assign"
     assert preview == assignment
     assert preview["items"] == [{"id": "page-1"}, {"id": "page-2"}] and "dry_run" not in preview
+
+
+_WHO_READS = {
+    "paths": [
+        {"access": "namespace", "needs_ack": True, "word": ""},
+        {"access": "mirrored", "needs_ack": False, "word": ""},
+    ],
+    "exposure": {"roots": [{"id": "f1", "title": "Team", "kind": "container"}], "counted": 0},
+    "reader_count": 12,
+    "ack_hash": "cd" * 32,
+}
+
+
+def test_an_assign_dry_run_prints_the_offers_and_the_hash(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the preview's Who reads offers or its ack_hash go unprinted, or the
+    hash and the declaration are not sent with the assignment."""
+    sent = answer_every_call(monkeypatch, 200, {**PREVIEWED, **_WHO_READS})
+    assert run_source([*ASSIGN, "--upstream-rights", "per_item", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "Who reads, as --access takes it: namespace (needs --collection-wide-ack), mirrored" in out
+    )
+    assert f"--collection-wide-ack {'cd' * 32}" in out and "12 reader(s)" in out
+    assert (
+        run_source([*ASSIGN, "--upstream-rights", "per_item", "--collection-wide-ack", "cd" * 32])
+        == 0
+    )
+    assert sent[-1]["collection_wide_ack"] == "cd" * 32
+    assert sent[-1]["upstream_rights"] == "per_item"
+
+
+def test_an_add_dry_run_prints_the_offers_and_takes_the_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    sent = answer_every_call(monkeypatch, 200, {"name": "decks", **_WHO_READS})
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key)]
+    assert run_source([*add, "--dry-run"]) == 0
+    err = capsys.readouterr().err
+    assert "namespace (needs --collection-wide-ack), mirrored" in err
+    assert f"--collection-wide-ack {'cd' * 32}" in err
+    assert run_source([*add, "--collection-wide-ack", "cd" * 32]) == 0
+    assert sent[-1]["collection_wide_ack"] == "cd" * 32 and "access" not in sent[-1]
+
+
+def test_an_update_dry_run_alone_asks_for_the_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = answer_every_call(monkeypatch, 200, {"name": "handbook", **_WHO_READS})
+    assert run_source([*UPDATE, "--dry-run"]) == 0
+    assert sent[-1] == {"op": "knowledge.source.update", "name": "handbook", "dry_run": True} | {
+        k: v for k, v in sent[-1].items() if k in ("org", "namespace")
+    }
+    assert f"--collection-wide-ack {'cd' * 32}" in capsys.readouterr().err
+    assert run_source([*UPDATE, "--collection-wide-ack", "cd" * 32]) == 0
+    assert sent[-1]["collection_wide_ack"] == "cd" * 32 and "dry_run" not in sent[-1]
 
 
 @pytest.mark.parametrize(
@@ -3389,6 +3451,8 @@ def test_every_update_flag_that_changes_the_source_is_refused_beside_pause() -> 
     dests = {a.dest for a in update._actions}
     own = {"namespace", "org", "server_url", "token", "profile", "name", "paused", "help"}
     own |= {"profile_file", "dry_run", "apply", "json", "derivation"}
+    # Given alone, with a lone --dry-run: `_ack_update` refuses --pause beside them.
+    own |= {"collection_wide_ack", "upstream_rights"}
     assert dests - own == {*cli._UPDATE_CHANGES, *cli._CARD_OPTIONS}
 
 
@@ -4115,7 +4179,7 @@ def test_a_profile_answer_prints_as_json_with_json(
 @pytest.mark.parametrize(
     ("flags", "line"),
     [
-        (["--dry-run"], "--dry-run goes with --profile-file"),
+        (["--dry-run", "--pause"], "a lone --dry-run go with no other change"),
         (["--apply"], "--apply goes with --profile-file"),
         (["--pause", "--json"], "--json goes with --profile-file"),
         (["--profile-file", "{p}", "--link", LINK], "run it without --link"),

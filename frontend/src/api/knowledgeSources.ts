@@ -31,6 +31,7 @@ import type {
   PendingChange,
   RuleOut,
   RulePreview,
+  SourceExposure,
   SourceForm,
   StoreCheck,
   SyncProbe,
@@ -59,6 +60,12 @@ export interface KnowledgeSourceParsedLink {
 }
 
 export interface KnowledgeSourceUpdateChanges {
+  /** Sent alone: answer the acknowledgement the source takes now (`exposure`,
+   *  `reader_count`, `ack_hash`) and change nothing. */
+  dry_run?: boolean;
+  /** Sent alone: the `ack_hash` of the caller's own dry run, which renews the source's
+   *  acknowledgement at the reader count its collection has now. */
+  collection_wide_ack?: string;
   add_items?: Record<string, unknown>[];
   add_links?: string[];
   remove_items?: Record<string, unknown>[];
@@ -164,6 +171,11 @@ export type SecretPolicy = "" | "redact" | "hold" | "refuse";
 
 export interface KnowledgeSourceUpdateResult {
   name: string;
+  /** A dry run sent alone: what the source exposes, its readers and the hash that renews
+   *  its acknowledgement. */
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
   items: Record<string, unknown>[];
   include: string[];
   config: Record<string, unknown>;
@@ -432,8 +444,19 @@ export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts =
 }
 
 /** `dryRun` probes the credential and stores nothing. */
-export async function addKnowledgeSource(id: Ns, form: SourceForm, dryRun: boolean): Promise<KnowledgeSourceAddResult> {
-  return post<KnowledgeSourceAddResult>("/v1/knowledge.source.add", sourceAddBody(id.org, id.namespace, form, dryRun));
+/** `collectionWideAck`: the check's `ack_hash`, sent with an add whose Who reads pick needs
+ *  the acknowledgement; a check never sends one. */
+export async function addKnowledgeSource(
+  id: Ns,
+  form: SourceForm,
+  dryRun: boolean,
+  collectionWideAck?: string,
+): Promise<KnowledgeSourceAddResult> {
+  const body = sourceAddBody(id.org, id.namespace, form, dryRun);
+  return post<KnowledgeSourceAddResult>(
+    "/v1/knowledge.source.add",
+    collectionWideAck ? { ...body, collection_wide_ack: collectionWideAck } : body,
+  );
 }
 
 /** Closing the Check dialog aborts the probe through `opts.signal`. */

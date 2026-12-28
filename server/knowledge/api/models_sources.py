@@ -4,6 +4,7 @@ output carries a credential."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
@@ -45,6 +46,10 @@ from server.knowledge.api.models_contract import (
     LagBoundsField,
     ModesField,
     TermsField,
+)
+from server.knowledge.api.models_exposure import (
+    KnowledgeSourceExposure,
+    KnowledgeSourcePathOffer,
 )
 from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
@@ -2471,6 +2476,11 @@ class KnowledgeSourceAccessRule(BaseModel):
     # and withheld when the source gives no answer; 0 when off. None for a source that
     # takes none, which is offered no age.
     recheck_after_s: int | None = None
+    # Of a `collection_wide` source a person acknowledged: when (UTC), and how many people
+    # its collection's grants, and its ancestors', admitted then; None otherwise, and
+    # from a build that does not state them.
+    acknowledged_at: datetime | None = None
+    reader_count: int | None = None
 
 
 class KnowledgeSourceWorker(BaseModel):
@@ -3386,6 +3396,20 @@ _DUPLICATE_REASON = (
 )
 
 
+_ACK_HASH = (
+    "The ack_hash a dry run answered, which acknowledges what the source exposes to every "
+    "reader of its collection and the readers it counted: a person's act over HTTP. A "
+    "source that needs one is refused without it (422 acknowledgement_required) once every "
+    "live process keeps acknowledgements, and with another hash (409 preview_changed)."
+)
+_UPSTREAM_RIGHTS = (
+    "Of a worker, push or table source read by every reader of the namespace: whether its "
+    "upstream restricts items per reader (`per_item`, which then needs collection_wide_ack) "
+    "or not (`none`). A person's assignment without one is refused (422 "
+    "upstream_rights_missing) once every live process keeps declarations."
+)
+
+
 class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     """Register a document source on a namespace, read with a shared credential, the
     caller's connected account, or a delegated Workspace crawl. It names a kind and what
@@ -3586,7 +3610,15 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         max_length=DUPLICATE_REASON_CHARS,
         description=_DUPLICATE_REASON + ". Shared credential only; default none.",
     )
-    dry_run: bool = Field(False, description="Probe and write nothing.")
+    collection_wide_ack: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", description=_ACK_HASH + " Shared credential only."
+    )
+    dry_run: bool = Field(
+        False,
+        description="Probe and write nothing. The answer offers the Who reads paths "
+        "(`paths`) and, where one needs the acknowledgement, the exposure, the reader count "
+        "and the ack_hash to send as collection_wide_ack.",
+    )
 
 
 # The code of the warning an add answers when an active registration of its source's
@@ -3709,6 +3741,33 @@ class KnowledgeSourceAddOutput(AudienceEcho):
         description="What the add stored the source despite, a dry run's included: "
         "already_registered when an active registration of the same upstream tenant "
         "exists in the org. [] for none.",
+    )
+    paths: list[KnowledgeSourcePathOffer] | None = Field(
+        default=None,
+        description="A dry run's Who reads offers, each an `access` value the add takes, "
+        "offered once every live process stores it; null for a source whose credential "
+        "mode or options set who reads it, and on an add that stores.",
+    )
+    exposure: KnowledgeSourceExposure | None = Field(
+        default=None,
+        description="A dry run's summary of what the source exposes, when an offer, or "
+        "the source as the add would store it, needs the acknowledgement; null otherwise.",
+    )
+    reader_count: int | None = Field(
+        default=None,
+        description="With `exposure`: the people the collection's grants, and its "
+        "ancestors', admit, each group counted through its members.",
+    )
+    ack_hash: str = Field(
+        default="",
+        description="With `exposure`: send it as collection_wide_ack to add the source "
+        "collection-wide, whichever path the dry run was sent with; '' otherwise.",
+    )
+    applied: list[Applied] = Field(
+        default_factory=list,
+        description="`collection_wide_ack` with reason acknowledgement_due when the source "
+        "was stored due an acknowledgement: added by a bot, a service token or over MCP, or "
+        "before every live process keeps acknowledgements.",
     )
 
 
@@ -4098,8 +4157,25 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         False,
         description="With reads_as: answer reads_as_preview and the preview_sha256 that "
         "confirms the mapping; with group_evidence: answer what the change admits and its "
-        "preview_sha256; with profile: preview the change over up to 200 stored items. "
-        "Each writes nothing.",
+        "preview_sha256; with profile: preview the change over up to 200 stored items; "
+        "alone, on a source read by every reader of its collection that needs an "
+        "acknowledgement: answer its exposure, reader count and the ack_hash that renews "
+        "it as collection_wide_ack. Each writes nothing.",
+    )
+    collection_wide_ack: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        description="Namespace admins only, sent with no other change: "
+        + _ACK_HASH
+        + " It acknowledges or renews the source as it stands, at the reader count its "
+        "collection has now.",
+    )
+    upstream_rights: Literal["per_item", "none"] | None = Field(
+        default=None,
+        description="Namespace admins only, sent with no other change but "
+        "collection_wide_ack, on a source assigned to a worker: "
+        + _UPSTREAM_RIGHTS[0].lower()
+        + _UPSTREAM_RIGHTS[1:],
     )
     group_evidence: KnowledgeSourceGroupEvidence | None = Field(
         None,
@@ -4212,6 +4288,12 @@ class ReadsAsLabel(BaseModel):
 class KnowledgeSourceUpdateOutput(AudienceEcho):
     # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
     crawl_proof: KnowledgeSourceCrawlProof | None = None
+    # A dry run sent alone on a source that needs an acknowledgement: what the source
+    # exposes, the people its collection's grants admit now, and the hash to send as
+    # collection_wide_ack; null, null and '' otherwise.
+    exposure: KnowledgeSourceExposure | None = None
+    reader_count: int | None = None
+    ack_hash: str = ""
     # The source updated.
     name: str
     # The source's items as now stored; a Slack source's channel items as its channels are
@@ -5350,6 +5432,17 @@ class WorkerAssignFields(BaseModel):
         None, max_length=MAILBOXES_MAX, description=_ATTESTATIONS, fail_fast=True
     )
     mailbox_credential_ack: bool | None = Field(None, description=_CREDENTIAL_ACK)
+    collection_wide_ack: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        description="Of a source read by every reader of the namespace that needs one: "
+        + _ACK_HASH
+        + " An assignment from a bot, a service token or over MCP stores the source due "
+        "instead. Ignored by the preview.",
+    )
+    upstream_rights: Literal["per_item", "none"] | None = Field(
+        default=None, description=_UPSTREAM_RIGHTS + " Left out, a held source keeps its own."
+    )
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
@@ -5429,6 +5522,13 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
         "(namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The "
         "copies at the previous home are being retired, and the next turn, once they are "
         "gone, sends every document again.",
+    )
+    applied: list[Applied] = Field(
+        default_factory=list,
+        description="`collection_wide_ack` with reason acknowledgement_due, or "
+        "`upstream_rights` with reason declaration_due, when the source was stored due one: "
+        "assigned by a bot, a service token or over MCP, or before every live process keeps "
+        "them.",
     )
     contract: ContractView | None = Field(
         default=None,
@@ -5510,6 +5610,24 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
         "the switch; '' otherwise. It covers the source, its version, the access it takes "
         "and the live grants made on the namespace itself (those `readers` counts), never "
         "the counts.",
+    )
+    paths: list[KnowledgeSourcePathOffer] = Field(
+        default_factory=list,
+        description="The Who reads offers, each an `access` value the assignment takes, "
+        "offered once every live process stores it.",
+    )
+    exposure: KnowledgeSourceExposure | None = Field(
+        default=None,
+        description="What the source exposes, when an offer, or the source as the "
+        "assignment would store it, needs the acknowledgement; null otherwise.",
+    )
+    reader_count: int | None = Field(
+        default=None, description="With `exposure`: the people the namespace's grants admit."
+    )
+    ack_hash: str = Field(
+        default="",
+        description="With `exposure`: send it as collection_wide_ack with the assignment; "
+        "'' otherwise.",
     )
     spec: WorkerSpecSummary | None = Field(
         None,

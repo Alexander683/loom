@@ -548,9 +548,9 @@ every live replica reads public grants, the call answers 503 `OVERLOADED` with
 
 The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
 grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
-what stays withheld, counted over what the caller reads. A grant to any other subject has
-no dry run: sent with `dry_run` or `preview_sha256`, it is refused with 422
-`reason: "nothing_to_preview"` and grants nothing.
+what stays withheld, counted over what the caller reads. A grant to any other subject
+takes the pair only to renew a collection-wide source's acknowledgement
+([renewing an acknowledgement](#renewing-an-acknowledgement)).
 
 | Field                    | Holds                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -621,6 +621,35 @@ loom call grants.create org=acme namespace=col-handbook subject=public role=view
 `grants.revoke` of `public` stays callable everywhere, since it only narrows; its dry run
 lists what the revoke withholds, as for `everyone`. The design is in
 [sharing](../architecture/sharing.md#public-grants).
+
+### Renewing an acknowledgement
+
+A source read by every reader of its collection, whose upstream restricts items per
+person, keeps a person's acknowledgement of how many people read it
+([acknowledging a collection-wide source](knowledge.md#acknowledging-a-collection-wide-source)).
+A grant that would add readers past that count renews it in the same call, so the count
+never grows without a person accepting it. `grants.create`, `grants.invite` and
+`grants.approve` take the same two calls a public grant takes:
+
+- sent with `dry_run: true`, the call writes nothing and answers `renewal`: `renewals`,
+  each source (`namespace`, `name`) with its stored `reader_count` and the
+  `reader_count_after` the grant leaves, at most 200 (`renewals_truncated` past them),
+  and the `preview_sha256` that confirms them. A grant that widens nothing answers an
+  empty list;
+- sent with that `preview_sha256` by a person over HTTP, it stores each source's
+  acknowledgement at its new count and grants, and answers `renewed`;
+- sent without it, or by an agent, a service account or a bot, while it would widen a
+  source, it is refused with 409 `reason: "acknowledgement_stale"`, naming the sources in
+  `sources`, and grants nothing; with a hash the counts no longer match, 409
+  `reason: "preview_changed"`, and a new dry run answers the new counts.
+
+A grant to an agent, a service account or `public` adds no person and renews nothing, and
+neither does a grant on a collection a `public` grant opens. A `namespace.join` that would
+widen such a source waits for an admin's approval, which renews it. The dashboard asks in
+the grant's own confirm (**Renew and add**, **Renew and grant**, **Renew and approve**),
+listing each source with both counts. Until every live replica runs the build that keeps
+acknowledgements, no grant is checked and the dashboard sends no `dry_run`, which an
+older replica would run as the grant itself.
 
 ## Share across namespaces
 

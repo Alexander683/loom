@@ -1842,6 +1842,26 @@ nothing, does not wait ([rolling upgrades](../architecture/rolling-upgrades.md),
 source with its documents while this release serves: an older build cannot read its
 `access`.
 
+## Collection-wide acknowledgements
+
+Migration 500 marks the first release that keeps a person's acknowledgement of a source
+read by every reader of its collection ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
+live replica runs it, an add or assignment that needs one and carries no valid hash is
+stored with the acknowledgement due and `applied` naming it, no grant is checked or
+stamped, and no join turns into a request; from then on a person's add needs the hash its
+dry run answered, and a grant that adds readers past a source's count is renewed in its
+own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+`ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
+only after this release refused the grant ([rolling
+upgrades](../architecture/rolling-upgrades.md), rule 1006). No step is needed. Sources
+added before the upgrade keep no acknowledgement and are not refused: an admin
+acknowledges one with **Renew** on its card, or
+`loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
+`--collection-wide-ack` with the printed hash. A rollback leaves the acknowledgements in
+each source's options until an older build rewrites the source, which drops them from a
+source holding its own credential; its admin renews it after the next upgrade.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is

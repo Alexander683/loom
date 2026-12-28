@@ -63,6 +63,7 @@ from server.core.principals import (
 )
 from server.core.shielded import finish_cleanup
 from server.identity.api.models_grants import (
+    GrantRenewalPreview,
     GrantsAcceptInviteInput,
     GrantsAcceptInviteOutput,
     GrantsCancelInviteInput,
@@ -211,6 +212,9 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     ceiling = code_role_ceiling_violation(kind, input.role)
     if ceiling:
         raise ValidationError(ceiling, code="ROLE_CEILING")
+    if input.dry_run:
+        # An invitation grants nothing until it is accepted, which stamps what it widens.
+        return GrantsInviteOutput(outcome="invited", role=input.role, renewal=GrantRenewalPreview())
     return await _invite(input, person.lower(), maker, kind)
 
 
@@ -219,7 +223,29 @@ async def _granted(
 ) -> GrantsInviteOutput:
     """Grant `subject`, and email `notify`, an address of someone in the org, where the
     role is, as the server sends mail and the mail limits allow; a request with no token
-    has no inviter to count them against, and emails nobody."""
+    has no inviter to count them against, and emails nobody. A grant that adds readers to
+    a source read by every reader of its collection renews its acknowledgement first
+    (`collection_wide_ack.renew_for_grant`); a dry run grants and emails nothing."""
+    from server.auth.aliases import canonical_subject
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
+
+    renewal = await collection_wide_ack.renew_for_grant(
+        input.org,
+        input.namespace,
+        subject,
+        input.role,
+        op="grants.invite",
+        dry_run=input.dry_run,
+        preview_sha256=input.preview_sha256,
+    )
+    if input.dry_run:
+        return GrantsInviteOutput(
+            outcome="granted",
+            role=input.role,
+            subject=await canonical_subject(input.org, subject),
+            expires_at=input.expires_at,
+            **renewal.answer(),
+        )
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
     granted = await store_grant(
@@ -240,6 +266,7 @@ async def _granted(
         subject=granted.subject,
         expires_at=granted.expires_at,
         emailed=emailed,
+        **renewal.answer(),
     )
 
 

@@ -1328,6 +1328,8 @@ def _access_rule(
         permission_lag_bound_s=bound,
         capped=capped,
         recheck_after_s=src.recheck_after_s if domain.takes_recheck(src) else None,
+        acknowledged_at=parse_iso_aware(rule.acknowledged_at),
+        reader_count=rule.reader_count,
     )
 
 
@@ -3503,13 +3505,74 @@ async def _add_shared(
             controls[0] if controls else controls_domain.defaults(kind, source_id),
             RuleSet(tuple(rules), kind=kind),
         )
-        out.transcription, out.transcription_unread = await _transcription(
-            src, input.credential, found, governance
-        )
-        return out
+        # A source whose options keep its copies for their members takes no Who reads pick.
+        return await _dry_run_answer(out, src, input.credential, found, governance, not members)
+    src = await _acknowledged_add(src, input, out)
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
-    catalog_admin.start_index(src)
+    await _after_add(src)
     return out
+
+
+async def _dry_run_answer(
+    out: KnowledgeSourceAddOutput,
+    src: KnowledgeSource,
+    credential: str,
+    found: source_probes.Probe,
+    governance: tuple[controls_domain.Controls, RuleSet],
+    offered: bool,
+) -> KnowledgeSourceAddOutput:
+    """A shared add's dry run answer `out`, with what transcribing its media would take
+    and its Who reads answer (`_who_reads`, with offers when `offered`)."""
+    out.transcription, out.transcription_unread = await _transcription(
+        src, credential, found, governance
+    )
+    await _who_reads(out, src, credential, offered=offered)
+    return out
+
+
+async def _acknowledged_add(
+    src: KnowledgeSource, input: KnowledgeSourceAddInput, out: KnowledgeSourceAddOutput
+) -> KnowledgeSource:
+    """`src` as the add stores it: with the acknowledgement `collection_wide_ack` sent, or
+    stamped due (`collection_wide_ack.register`), which the answer names in `applied`."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
+    registered = await collection_wide_ack.register(
+        src,
+        sent=input.collection_wide_ack,
+        needs=collection_wide_ack.needs(src),
+        credential=input.credential,
+    )
+    out.applied = registered.applied
+    return registered.src
+
+
+async def _after_add(src: KnowledgeSource) -> None:
+    """Once the add landed: a source stored with an acknowledgement reads its readers
+    again, so a grant between the dry run and the write stamps it due; then its index
+    starts."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
+    await collection_wide_ack.recheck(src)
+    catalog_admin.start_index(src)
+
+
+async def _who_reads(
+    out: KnowledgeSourceAddOutput, src: KnowledgeSource, credential: str, *, offered: bool
+) -> None:
+    """A dry run's Who reads answer: the offers (`paths`), when the source takes one, and,
+    when an offer needs the acknowledgement (with no offers, when the source as the add
+    would store it does), what it exposes, its readers and the hash that acknowledges
+    both. The hash depends on no path, so a later pick of any offer sends it."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
+    offers = await collection_wide_ack.add_paths(src) if offered else None
+    if offers is not None:
+        out.paths = collection_wide_ack.wire_paths(offers)
+    if any(o.needs_ack for o in offers) if offers is not None else collection_wide_ack.needs(src):
+        answer = await collection_wide_ack.preview(src, credential=credential, adding=True)
+        out.exposure = collection_wide_ack.wire_exposure(answer.exposure)
+        out.reader_count, out.ack_hash = answer.readers.count, answer.ack_hash
 
 
 def _added_access(*, observed_add: bool, per_item: bool) -> str:
@@ -4521,17 +4584,20 @@ def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    # A dry run previews a `reads_as` mapping, a group evidence change or a profile
-    # (`_set_profile`): no other change runs as one.
+    if (acknowledged := await _set_acknowledgement(src, input)) is not None:
+        return acknowledged
+    # A dry run previews a `reads_as` mapping, a group evidence change, a profile
+    # (`_set_profile`) or the acknowledgement: no other change runs as one.
     if (
         input.reads_as is None
         and input.group_evidence is None
         and (input.dry_run or input.preview_sha256)
     ):
         raise BadConfigError(
-            "dry_run previews a reads_as mapping, a group_evidence change or a profile, and "
-            "preview_sha256 confirms a reads_as mapping or a group_evidence change: send "
-            "them with reads_as, group_evidence or profile",
+            "dry_run previews a reads_as mapping, a group_evidence change, a profile or, "
+            "sent alone, the acknowledgement of a source read collection-wide that takes "
+            "one, and preview_sha256 confirms a reads_as mapping or a group_evidence change: "
+            "send them with reads_as, group_evidence or profile",
             reason="nothing_to_preview",
         )
     # First: the secret policy, of a source of any kind, set in a call of its own.
@@ -4644,6 +4710,47 @@ async def _update(
         boards_added=boards_added,
         boards_removed=boards_removed,
     )
+
+
+# The fields an acknowledgement or its dry run is sent with.
+_ACK_CALL = ("collection_wide_ack", "upstream_rights", "dry_run", "audience")
+
+
+async def _set_acknowledgement(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput | None:
+    """The source card's Renew, for a namespace administrator: a dry run sent alone, or
+    with `upstream_rights`, answers the acknowledgement the source takes now (None, so
+    the call is refused as having nothing to preview, when it needs none and holds none);
+    `collection_wide_ack` with its hash, or `upstream_rights` alone, stores it. None when
+    the call sends neither."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
+    acking = input.collection_wide_ack is not None or input.upstream_rights is not None
+    if not acking and not (
+        input.dry_run and domain.changed_fields(input) <= {"dry_run", "audience"}
+    ):
+        return None
+    domain.changed_alone(input, _ACK_CALL, reason="collection_wide_ack_alone")
+    await require_source_admin(input.org, input.namespace)
+    if input.dry_run:
+        if input.collection_wide_ack is not None:
+            raise BadConfigError(
+                "dry_run answers the ack_hash: send it without collection_wide_ack",
+                reason="collection_wide_ack_alone",
+            )
+        answer = await collection_wide_ack.update_answer(src, rights=input.upstream_rights)
+        if answer is None:
+            return None
+        return KnowledgeSourceUpdateOutput(
+            name=src.name, **answer, **await card_update_registration(src)
+        )
+    await collection_wide_ack.acknowledge(
+        src, sent=input.collection_wide_ack, rights=input.upstream_rights
+    )
+    with sequential_reads():
+        fresh = await _source_or_404(src.org, src.namespace, src.name)
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
 async def _set_alone(

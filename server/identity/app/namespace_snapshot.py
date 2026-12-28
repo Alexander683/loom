@@ -395,6 +395,12 @@ async def handle_namespace_restore(
         # soft-deleted one, which is reactivated with every other column
         # carried forward. Reuses the probe above.
         await _write_target_row(input, target_existing, caller, now)
+    # Outside the claim, before the grants and once more after them: a source read by
+    # every reader of the target that the restored grants widen is stamped due.
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
+
+    restored = [caller, *(g.subject for g in grants)]
+    await collection_wide_ack.stamp_widened(input.org, input.target_namespace, restored)
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
     # Outside the claim on the target: the read grows with the payload and with what the
@@ -433,6 +439,7 @@ async def handle_namespace_restore(
             ],
             ch=ch,
         )
+    await collection_wide_ack.stamp_widened(input.org, input.target_namespace, restored)
     counts = {
         "memories": payload.memory_count,
         "types": payload.type_count,

@@ -37,6 +37,8 @@ from server.core.errors import (
 )
 from server.core.principals import personal_name
 from server.core.secrets_at_rest import unseal
+from server.identity.app import collection_readers
+from server.identity.app.collection_readers import Readers
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
@@ -237,6 +239,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return ""  # the faked upstream reports no tenant
 
     monkeypatch.setattr(source_covering, "tenant_id", _no_tenant)
+
+    async def _no_readers(org: str, namespace: str, *, adding: Any = ()) -> Readers:
+        return Readers(frozenset(), False)  # a dry run's Who reads counts no grants here
+
+    monkeypatch.setattr(collection_readers, "readers", _no_readers)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -997,6 +1004,9 @@ def test_every_source_answer_states_its_access_rule(
             "permission_lag_bound_s": None,  # only a mirrored source has a bound
             "capped": False,
             "recheck_after_s": None,  # only a source read per item takes one
+            # only a source a person acknowledged states when, and the readers counted
+            "acknowledged_at": None,
+            "reader_count": None,
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")

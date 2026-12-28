@@ -101,6 +101,8 @@ from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUS
 from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
+    ACK_DUE_AT,
+    COLLECTION_WIDE_ACK,
     DISCOVER_ORG_WIDE,
     DOCUMENT_MAPS,
     DUPLICATE_REASON,
@@ -119,6 +121,7 @@ from server.knowledge.domain.sources import (
     SYNC_STATE_COPY,
     SYNC_WORKER_ACTOR,
     TENANT_KEY,
+    UPSTREAM_RIGHTS,
     KnowledgeSource,
     MappedSource,
     WorkerSourceHistory,
@@ -129,6 +132,7 @@ from server.knowledge.domain.sources import (
     is_worker_source,
     items_from_config,
     json_object,
+    object_option,
     options_in,
     org_identity_option,
     paused_option,
@@ -488,6 +492,10 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         recheck_after_s=recheck_after(native),
         tenant_key=text_option(native, TENANT_KEY),
         duplicate_reason=text_option(native, DUPLICATE_REASON),
+        # Every mode keeps them in the same column, a worker row in its history bytes.
+        collection_wide_ack=object_option(stored, COLLECTION_WIDE_ACK),
+        upstream_rights=object_option(stored, UPSTREAM_RIGHTS),
+        ack_due_at=text_option(stored, ACK_DUE_AT),
         # A native row's alone: a worker row keeps its pause in its registration bytes.
         paused=paused_option(native),
         # Only a source assigned to a worker runs identity turns, so only its row sets them.
@@ -1291,6 +1299,9 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             **({RECHECK_AFTER_S: src.recheck_after_s} if src.recheck_after_s else {}),
             **({TENANT_KEY: src.tenant_key} if src.tenant_key else {}),
             **({DUPLICATE_REASON: src.duplicate_reason} if src.duplicate_reason else {}),
+            **({COLLECTION_WIDE_ACK: src.collection_wide_ack} if src.collection_wide_ack else {}),
+            **({UPSTREAM_RIGHTS: src.upstream_rights} if src.upstream_rights else {}),
+            **({ACK_DUE_AT: src.ack_due_at} if src.ack_due_at else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True

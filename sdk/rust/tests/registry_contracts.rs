@@ -7804,6 +7804,31 @@ fn knowledge_source_add() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.add:warnings"
     );
+    assert_eq!(
+        encoded["paths"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:paths"
+    );
+    assert_eq!(
+        encoded["exposure"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:exposure"
+    );
+    assert_eq!(
+        encoded["reader_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:reader_count"
+    );
+    assert_eq!(
+        encoded["ack_hash"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.add:ack_hash"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.add:applied"
+    );
 }
 #[test]
 fn knowledge_source_update() {
@@ -7825,6 +7850,21 @@ fn knowledge_source_update() {
         encoded["crawl_proof"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:crawl_proof"
+    );
+    assert_eq!(
+        encoded["exposure"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:exposure"
+    );
+    assert_eq!(
+        encoded["reader_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:reader_count"
+    );
+    assert_eq!(
+        encoded["ack_hash"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.update:ack_hash"
     );
     assert_eq!(
         encoded["items"],
@@ -8290,6 +8330,11 @@ fn knowledge_source_worker_assign() {
         "knowledge.source.worker_assign:switch"
     );
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker_assign:applied"
+    );
+    assert_eq!(
         encoded["contract"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_assign:contract"
@@ -8352,6 +8397,26 @@ fn knowledge_source_worker_assign_preview() {
         encoded["preview_sha256"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker_assign_preview:preview_sha256"
+    );
+    assert_eq!(
+        encoded["paths"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker_assign_preview:paths"
+    );
+    assert_eq!(
+        encoded["exposure"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign_preview:exposure"
+    );
+    assert_eq!(
+        encoded["reader_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign_preview:reader_count"
+    );
+    assert_eq!(
+        encoded["ack_hash"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign_preview:ack_hash"
     );
     assert_eq!(
         encoded["spec"],
@@ -15184,6 +15249,21 @@ fn grants_create() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["renewal"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:renewal"
+    );
+    assert_eq!(
+        encoded["renewed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.create:renewed"
+    );
+    assert_eq!(
+        encoded["renewed_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.create:renewed_truncated"
+    );
+    assert_eq!(
         encoded["granted"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "grants.create:granted"
@@ -15312,6 +15392,21 @@ fn grants_approve() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["renewal"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.approve:renewal"
+    );
+    assert_eq!(
+        encoded["renewed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.approve:renewed"
+    );
+    assert_eq!(
+        encoded["renewed_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.approve:renewed_truncated"
+    );
+    assert_eq!(
         encoded["role"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "grants.approve:role"
@@ -15359,6 +15454,21 @@ fn grants_invite() {
         serde_json::from_str("{\"outcome\":\"granted\",\"role\":\"viewer\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["renewal"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.invite:renewal"
+    );
+    assert_eq!(
+        encoded["renewed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.invite:renewed"
+    );
+    assert_eq!(
+        encoded["renewed_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.invite:renewed_truncated"
+    );
     assert_eq!(
         encoded["subject"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
