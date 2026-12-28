@@ -291,3 +291,44 @@ def test_a_download_must_be_possible_with_the_flag_enabled(
         (_HELPER,) if selected else (),
         links=_LINK,
     )
+
+
+@pytest.mark.parametrize(
+    "before,selected",
+    [
+        ("if pack_frames: raise ValueError", False),
+        ("if not pack_frames: raise ValueError", True),
+        ("if self.format is None: raise ValueError", False),
+        ("if self.format is not None: raise ValueError", True),
+        ("if True: raise ValueError", False),
+        ("if self.disabled: raise ValueError\n        elif pack_frames: raise ValueError", False),
+        ("if self.disabled: raise ValueError\n        else: raise ValueError", False),
+        ("if self.disabled: raise ValueError\n        elif self.other: raise ValueError", True),
+    ],
+)
+def test_an_input_check_must_allow_the_forwarding_case(before: str, selected: bool) -> None:
+    code = _FILES[_SOURCE].replace("records = blocks()", before + "\n        records = blocks()")
+    _check({**_FILES, _SOURCE: code}, _QUERY, (_HELPER,) if selected else (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "value,selected",
+    [
+        ("None if pack_frames else blocks()", False),
+        ("blocks() if pack_frames else None", True),
+        ("self.format", False),
+        ("self.format if self.format is None else blocks()", False),
+        ("blocks() if self.format is None else None", True),
+        ("cache if not pack_frames else None", False),
+        ("pack_frames", False),
+        ("None if True else blocks()", False),
+    ],
+)
+@pytest.mark.parametrize("alias", [False, True])
+def test_a_plain_question_follows_the_same_enabled_choice(
+    value: str, selected: bool, alias: bool
+) -> None:
+    code = ("feed = " + value + "\n        records = feed") if alias else "records = " + value
+    src = _FILES[_SOURCE].replace("records = blocks()", code)
+    for q in (_QUERY, "Where does the packer pass records through when the format is unset?"):
+        _check({**_FILES, _SOURCE: src}, q, (_HELPER,) if selected else (), links=_LINK)

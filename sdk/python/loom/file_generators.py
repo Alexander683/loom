@@ -199,7 +199,7 @@ def _guard(fn: ast.FunctionDef) -> _Guard | None:
     return _Guard(field, verb, observed)
 
 
-def _caller(fn: ast.FunctionDef, helper: str) -> tuple[str, str] | None:
+def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, bool] | None:
     """A nested generator may supply the input. Only the outer method can return it."""
     match _body(fn):
         case [
@@ -233,23 +233,45 @@ def _caller(fn: ast.FunctionDef, helper: str) -> tuple[str, str] | None:
     ):
         return None
     supplied = data in args
+    download = False
+    assigned: dict[str, ast.expr] = {}
+    producers: dict[str, ast.FunctionDef] = {}
     for stmt in setup:
         if isinstance(stmt, ast.FunctionDef):
             if stmt.decorator_list or stmt.args.defaults or stmt.args.kw_defaults:
                 return None
+            if writes[stmt.name] == 1:
+                producers[stmt.name] = stmt
             continue
         if isinstance(stmt, ast.Assign):
             if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
                 return None
-            if stmt.targets[0].id == data:
-                supplied = isinstance(stmt.value, (ast.Name, ast.Attribute, ast.Call, ast.IfExp))
+            name = stmt.targets[0].id
+            if name == data:
+                for source in _inputs(stmt.value, assigned, flag, missing):
+                    if isinstance(source, ast.Name) and source.id not in args[1:]:
+                        continue
+                    supplied = True
+                    match source:
+                        case ast.Call(ast.Name(producer), [], []) if producer in producers:
+                            download |= _reads_stream(producers[producer], flag, missing)
+            elif writes[name] == 1:
+                assigned[name] = stmt.value
         elif isinstance(stmt, ast.If):
-            # Argument checks can raise before an input is selected.
-            if any(
-                isinstance(n, ast.stmt) and not isinstance(n, (ast.If, ast.Raise))
-                for n in ast.walk(stmt)
-            ):
-                return None
+            # Each validation guard must allow the enabled, unset case through.
+            check = stmt
+            while True:
+                if (
+                    len(check.body) != 1
+                    or not isinstance(check.body[0], ast.Raise)
+                    or False not in _arms(check.test, flag, missing)
+                ):
+                    return None
+                if not check.orelse:
+                    break
+                if len(check.orelse) != 1 or not isinstance(check.orelse[0], ast.If):
+                    return None
+                check = check.orelse[0]
         else:
             return None
         if any(
@@ -258,24 +280,37 @@ def _caller(fn: ast.FunctionDef, helper: str) -> tuple[str, str] | None:
             for n in ast.walk(stmt)
         ):
             return None
-    return (data, flag) if supplied else None
+    return (data, flag, download) if supplied else None
 
 
-def _arms(test: ast.expr, flag: str) -> tuple[bool, ...]:
+def _arms(test: ast.expr, flag: str, missing: str) -> tuple[bool, ...]:
     """Which sides of a choice can supply the input when the caller flag is set?"""
     match test:
         case ast.Name(name) if name == flag:
             return (True,)
         case ast.UnaryOp(ast.Not(), ast.Name(name)) if name == flag:
             return (False,)
+        case ast.Compare(ast.Attribute(ast.Name("self"), field), [op], [ast.Constant(None)]) if (
+            field == missing and isinstance(op, (ast.Is, ast.IsNot))
+        ):
+            return (isinstance(op, ast.Is),)
         case ast.Constant(value):
             return (bool(value),)
-    if any(isinstance(n, ast.Name) and n.id == flag for n in ast.walk(test)):
+    if any(
+        (isinstance(n, ast.Name) and n.id == flag)
+        or (
+            isinstance(n, ast.Attribute)
+            and n.attr == missing
+            and isinstance(n.value, ast.Name)
+            and n.value.id == "self"
+        )
+        for n in ast.walk(test)
+    ) or not any(isinstance(n, ast.Name) for n in ast.walk(test)):
         return ()
     return (True, False)
 
 
-def _reads_stream(fn: ast.FunctionDef, flag: str) -> bool:
+def _reads_stream(fn: ast.FunctionDef, flag: str, missing: str) -> bool:
     """Only count a yield from the producer on a path consistent with the call."""
     bound = _bindings(fn, namespace_only=True)
     if bound[flag] or bound["self"] or fn.args.args or fn.args.posonlyargs or fn.args.kwonlyargs:
@@ -294,7 +329,7 @@ def _reads_stream(fn: ast.FunctionDef, flag: str) -> bool:
                     return True
                 case ast.If():
                     pending.extend(
-                        stmt.body if arm else stmt.orelse for arm in _arms(stmt.test, flag)
+                        stmt.body if arm else stmt.orelse for arm in _arms(stmt.test, flag, missing)
                     )
                     break
                 case ast.Try():
@@ -305,39 +340,33 @@ def _reads_stream(fn: ast.FunctionDef, flag: str) -> bool:
     return False
 
 
-def _download(fn: ast.FunctionDef, data: str, flag: str) -> bool:
-    """Follow the forwarded input to a local producer through a possible choice."""
-    assigned: dict[str, ast.expr] = {}
-    producers: dict[str, ast.FunctionDef] = {}
-    writes = _bindings(fn, namespace_only=True)
-    for stmt in _body(fn)[:-2]:
-        match stmt:
-            case ast.FunctionDef() if writes[stmt.name] == 1:
-                producers[stmt.name] = stmt
-            case ast.Assign([ast.Name(name)], expr):
-                if name != data and writes[name] == 1:
-                    assigned[name] = expr
-                if name != data:
-                    continue
-                choices = (
-                    tuple(expr.body if arm else expr.orelse for arm in _arms(expr.test, flag))
-                    if isinstance(expr, ast.IfExp)
-                    else (expr,)
-                )
-                for choice in choices:
-                    call = assigned.get(choice.id) if isinstance(choice, ast.Name) else choice
-                    match call:
-                        case ast.Call(ast.Name(producer), [], []) if producer in producers:
-                            if _reads_stream(producers[producer], flag):
-                                return True
-    return False
+def _inputs(
+    value: ast.expr, assigned: Mapping[str, ast.expr], flag: str, missing: str
+) -> Iterator[ast.expr]:
+    """Trace enabled input arms once for both the plain and download questions."""
+    pending = [value]
+    seen: set[ast.expr] = set()
+    while pending:
+        expr = pending.pop()
+        if expr in seen:
+            continue
+        seen.add(expr)
+        match expr:
+            case ast.IfExp(test, yes, no):
+                pending.extend(yes if arm else no for arm in _arms(test, flag, missing))
+            case ast.Name(name) if name in assigned:
+                pending.append(assigned[name])
+            case ast.Name(name) if name == flag:
+                continue
+            case ast.Attribute(ast.Name("self"), field) if field == missing:
+                continue
+            case ast.Name() | ast.Attribute() | ast.Call():
+                yield expr
 
 
-def _context(
-    cls: str, fn: ast.FunctionDef, helper: str, data: str, flag: str, terms: _Terms
-) -> _Words:
+def _context(cls: str, fn: ast.FunctionDef, helper: str, download: bool, terms: _Terms) -> _Words:
     words = frozenset(terms(f"{cls} {fn.name} {helper}"))
-    if set(terms("response stream")) <= words and _download(fn, data, flag):
+    if download and set(terms("response stream")) <= words:
         return words | frozenset(terms("download"))
     return words
 
@@ -412,11 +441,11 @@ def sites(
             not fn
             or (fn.lineno, fn.end_lineno) != (a.start, a.end)
             or any(getattr(n, "type_params", ()) for n in (owner, fn, helper))
-            or not (call := _caller(fn, b.name))
+            or not (call := _caller(fn, b.name, guard.field))
             or not _direct_import(origin, link, sources)
         ):
             continue
-        data, flag = call
+        data, flag, download = call
         if guard.operation not in flag.split("_"):
             continue
         found.append(
@@ -426,7 +455,7 @@ def sites(
                 _digest(guard.field),
                 _digest(data),
                 frozenset(terms(flag)),
-                _context(cls, fn, b.name, data, flag, terms),
+                _context(cls, fn, b.name, download, terms),
                 frozenset((guard.observed, _digest(data))),
             )
         )
