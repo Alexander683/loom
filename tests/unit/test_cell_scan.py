@@ -222,6 +222,10 @@ async def test_a_refused_cluster_read_names_the_grant_it_needs() -> None:
     ch = _granted(FakeCH().on("clusterAllReplicas", denied))
     with pytest.raises(Refused, match="user attach.*cannot read.*READ ON REMOTE"):
         await cell_catalog.host_names(ch, TWO)
+    # Any other failure of the read is no missing grant.
+    lost = _DatabaseError("Code: 279. DB::Exception: All connection tries failed")
+    with pytest.raises(_DatabaseError, match="279"):
+        await cell_catalog.host_names(_granted(FakeCH().on("clusterAllReplicas", lost)), TWO)
 
 
 @pytest.mark.parametrize(

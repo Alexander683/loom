@@ -283,7 +283,7 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
     with exactly one name, the names together the listing. The topology's own refusals (two
     servers under one host name, several shards) come first, then what attach's own user
     lacks by its own `SHOW GRANTS FINAL` (this read needs READ ON REMOTE), before any read
-    through `clusterAllReplicas`."""
+    through `clusterAllReplicas`, then that read when ClickHouse denies it."""
     if refusals := topology.refusals():
         raise Refused(refusals)
     with query_tag(TAG):
@@ -299,8 +299,8 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
         except Exception as e:  # only a refused read is judged here; the rest pass on
             if error_code(e) != _ACCESS_DENIED:
                 raise
-            # `SHOW GRANTS` prints a grant of a source's write half alone as it prints a
-            # read, so only this read tells them apart.
+            # The user's `SHOW GRANTS` passed: it lists a role that is not a default role,
+            # and it prints a source's write half alone as it prints a read.
             raise Refused([_unreadable(await _own_user(ch), e)]) from e
     where = f"cluster {topology.cluster}"
     refusals = []
@@ -384,7 +384,8 @@ def _unreadable(own: str, denied: Exception) -> Refusal:
     return Refusal(
         f"user {own}",
         f"attach's own user cannot read what the checks read ({error_line(denied)}); a grant "
-        "held only through a role that is not a default role does not reach its sessions",
+        "held only through a role that is not a default role does not reach its sessions, and "
+        "SHOW GRANTS prints WRITE ON REMOTE alone as REMOTE",
     )
 
 
