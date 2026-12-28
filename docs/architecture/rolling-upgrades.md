@@ -23834,19 +23834,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      such build either: N-1 reads a `held` row as a build that holds partitions, and with
      no model in it would begin it at once as stale, past `vector_index_builds_in_flight`.
      N names `table` and `part_budget` in the vector search status, which N-1 does not
-     answer.
-     Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
-     `brute_force` every namespace whose status names another table than
-     `chunk_vectors`, which a move off a graph names while that graph serves, and every
-     namespace whose build is held for the part budget (its `build` row `held` with the
-     reason `vector_index_parts`), wait until each state reads `off`, which drops a
-     placed index's partitions in every graph table, before any N-1 process starts, and
-     keep each on `brute_force` until every process runs N again. N-1 would search a
-     placed namespace's index in `loom.chunk_vectors`, and N, after it, in the table its
-     slot names; N-1 erases a namespace's partitions in `loom.chunk_vectors` alone; and
-     N-1 would begin every held build at once, on tables already at the part budget.
-     `vector_index_tables_per_class` at `1` releases no held build: the build still
-     counts the parts of the one table offered, which held it already
+     answer. Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
+     `brute_force` every namespace whose status names a table other than `chunk_vectors`,
+     which a move off a graph names while that graph serves, and every namespace whose
+     build is held for the part budget (its `build` row `held` with the reason
+     `vector_index_parts`), wait until each state reads `off`, which drops a placed
+     index's partitions in every graph table, before any N-1 process starts, and keep each
+     on `brute_force` until every process runs N again. N-1 would search a placed
+     namespace's index in `loom.chunk_vectors`, and N, after it, in the table its slot
+     names; N-1 erases a namespace's partitions in `loom.chunk_vectors` alone; and N-1
+     would begin every held build at once, on tables already at the part budget.
+     `vector_index_tables_per_class` at `1` releases no held build: the build still counts
+     the parts of the one table offered, which held it already
      ([rollback](../operations/upgrades.md#rollback)).
      `tests/unit/test_vector_index_placement.py` checks the gate, that below it no build
      is held and no slot is written, and that `IndexSpec.tables_migration` names the
@@ -24341,10 +24340,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      one the version was published with, and sends nothing; one the projection holds at
      another version, as while its job is pending, stays NULL. The walk reads each head
      once, so a head N-1 inserts behind its cursor or after it passed stays NULL until N
-     writes its key again. A NULL head an N-1 walk reads and does not send is read again by
-     N's walk, which keeps a row of its own (rule 984). N-1 closes a head N wrote with its
-     writer's row's label, so while N-1 serves, a close it publishes after that row lost a
-     removal reaches the readers the removal left out, as before N.
+     writes its key again. An N-1 that walks the heads may read a NULL head and not send
+     it; N's walk, which keeps a row of its own, reads that head again (rule 984). N-1
+     closes a head N wrote with its writer's row's label, so while N-1 serves, a close it
+     publishes after that row lost a removal reaches the readers the removal left out, as
+     before N.
      N-1's `loom reconcile` sends a head again without storing the label it sends, which
      leaves the head's label apart from the projection's version, as nothing else N-1
      does; N's `loom reconcile` sends such a head again at its version and stores the
