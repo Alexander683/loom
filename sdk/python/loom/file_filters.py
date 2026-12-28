@@ -141,25 +141,45 @@ def filter_owners(root: Node) -> frozenset[str]:
             item = item.child_by_field_name("declaration") or item
         if item.type == "function_declaration":
             owners[_child(item, "name")] += 1
-    # An initializer or an enclosing block can replace the enumerator just
-    # as a top-level assignment can. Check the bounded module once.
-    pending = [root]
+    # Carry the write context into patterns and parentheses. A module
+    # initializer or loop can replace the function or the enumerator.
+    pending = [(root, False)]
     while pending:
-        node = pending.pop()
+        node, writing = pending.pop()
+        if node.type in (
+            "identifier",
+            "shorthand_property_identifier_pattern",
+            "property_identifier",
+            "shorthand_property_identifier",
+        ):
+            name = _text(node)
+            if name in ("eval", "globalThis") or "\\" in name:
+                return frozenset()
+            if name == "Object":
+                # An alias can replace Object.keys without writing through
+                # the original name. Require a direct member read.
+                parent = node.parent
+                if (
+                    writing
+                    or not parent
+                    or parent.type != "member_expression"
+                    or parent.child_by_field_name("object") != node
+                ):
+                    return frozenset()
+            if writing:
+                owners.pop(name, None)
         target = None
-        if node.type in ("assignment_expression", "augmented_assignment_expression"):
+        if node.type in (
+            "assignment_expression",
+            "augmented_assignment_expression",
+            "for_in_statement",
+        ):
             target = node.child_by_field_name("left")
         elif node.type == "update_expression" or (
             node.type == "unary_expression" and _child(node, "operator") == "delete"
         ):
             target = node.child_by_field_name("argument")
-        if target:
-            text = _text(target)
-            if "Object" in text and re.search(r"\bObject\b", text):
-                return frozenset()
-            if text in owners:
-                del owners[text]
-        pending.extend(node.named_children)
+        pending.extend((child, writing or child == target) for child in node.named_children)
     if _shadowed(root, {"Object"}):
         return frozenset()
     return frozenset(name for name, count in owners.items() if count == 1)

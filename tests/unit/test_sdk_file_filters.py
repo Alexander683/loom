@@ -89,6 +89,7 @@ def test_loop_may_warn_about_an_undefined_entry_before_filtering() -> None:
     assert _check(_REVERSED, source) == (_PATH,)
     assert not _check(_REVERSED, source.replace('=== "undefined"', '=== "object"'))
     assert not _check(_REVERSED, source.replace("warn(key)", "active[key] = handlers[key]"))
+    assert not _check(_REVERSED, source.replace("warn(key)", "eval('active[key] = handlers[key]')"))
 
 
 @pytest.mark.parametrize(
@@ -211,6 +212,13 @@ def test_two_filters_in_a_file_share_the_module_check(monkeypatch: pytest.Monkey
         "if (test) Object['keys'] = () => []",
         "delete Object.keys",
         "collectHandlers = other",
+        "[collectHandlers] = [other]",
+        "({x: collectHandlers} = other)",
+        "(collectHandlers) = other",
+        "for (collectHandlers of [other]) {}",
+        "const builtin = Object\nbuiltin.keys = () => []",
+        "Object.defineProperty(Object, 'keys', {value: () => []})",
+        "globalThis.Object.keys = () => []",
     ],
 )
 def test_a_module_write_can_replace_the_function_or_the_enumerator(statement: str) -> None:
