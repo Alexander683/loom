@@ -232,57 +232,86 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
         or any(map(private, (helper, *writes)))
     ):
         return None
-    supplied = data in args
-    download = False
+    available = set(args)
     assigned: dict[str, ast.expr] = {}
     producers: dict[str, ast.FunctionDef] = {}
+    guards: list[ast.If] = []
     for stmt in setup:
         if isinstance(stmt, ast.FunctionDef):
             if stmt.decorator_list or stmt.args.defaults or stmt.args.kw_defaults:
                 return None
             if writes[stmt.name] == 1:
                 producers[stmt.name] = stmt
+                available.add(stmt.name)
             continue
-        if isinstance(stmt, ast.Assign):
-            if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
-                return None
-            name = stmt.targets[0].id
-            if name == data:
-                for source in _inputs(stmt.value, assigned, flag, missing):
-                    if isinstance(source, ast.Name) and source.id not in args[1:]:
-                        continue
-                    supplied = True
-                    match source:
-                        case ast.Call(ast.Name(producer), [], []) if producer in producers:
-                            download |= _reads_stream(producers[producer], flag, missing, assigned)
-            elif writes[name] == 1:
-                assigned[name] = stmt.value
-            else:
-                return None
-        elif isinstance(stmt, ast.If):
-            # Each validation guard must allow the enabled, unset case through.
-            check = stmt
-            while True:
-                if (
-                    len(check.body) != 1
-                    or not isinstance(check.body[0], ast.Raise)
-                    or False not in _arms(check.test, flag, missing, assigned)
-                ):
-                    return None
-                if not check.orelse:
-                    break
-                if len(check.orelse) != 1 or not isinstance(check.orelse[0], ast.If):
-                    return None
-                check = check.orelse[0]
-        else:
-            return None
         if any(
             isinstance(n, (ast.Yield, ast.YieldFrom, ast.NamedExpr))
-            or (isinstance(n, ast.Name) and n.id == helper)
+            or (
+                isinstance(n, ast.Name)
+                and (
+                    n.id == helper
+                    or (isinstance(n.ctx, ast.Load) and writes[n.id] and n.id not in available)
+                )
+            )
             for n in ast.walk(stmt)
         ):
             return None
-    return (data, flag, download) if supplied else None
+        match stmt:
+            case ast.Assign([ast.Name(name)], value) if name == data or writes[name] == 1:
+                available.add(name)
+                assigned[name] = value
+            case ast.If():
+                guards.append(stmt)
+            case _:
+                return None
+    # A generator reads its closure on iteration. A captured condition
+    # can be assigned after the generator is created.
+    choices = assigned.copy()
+    if not all(_allows(g, flag, missing, choices) for g in guards):
+        return None
+    if data in args:
+        return data, flag, False
+    if data not in assigned:
+        return None
+    supplied = False
+    for source in _inputs(assigned[data], assigned, flag, missing, choices):
+        if isinstance(source, ast.Name) and source.id not in args[1:]:
+            continue
+        supplied = True
+        match source:
+            case ast.Call(ast.Name(producer), [], []) if producer in producers:
+                if _reads_stream(producers[producer], flag, missing, choices):
+                    return data, flag, True
+    return (data, flag, False) if supplied else None
+
+
+def _allows(check: ast.If, flag: str, missing: str, choices: dict[str, ast.expr]) -> bool:
+    """The input must survive every validation guard on the way to the call."""
+    while True:
+        if (
+            len(check.body) != 1
+            or not isinstance(check.body[0], ast.Raise)
+            or False not in _arms(check.test, flag, missing, choices)
+        ):
+            return False
+        # Keep the surviving truth value of a local, without treating a
+        # second attribute lookup as a read of that same local.
+        test = check.test
+        value = False
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            test = test.operand
+            value = True
+        while isinstance(test, ast.Name) and test.id != flag:
+            alias = choices.get(test.id)
+            choices[test.id] = ast.Constant(value)
+            if not isinstance(alias, ast.Name):
+                break
+            test = alias
+        if not check.orelse:
+            return True
+        if len(check.orelse) != 1 or not isinstance(check.orelse[0], ast.If):
+            return False
+        check = check.orelse[0]
 
 
 def _alias(node: ast.expr, assigned: Mapping[str, ast.expr]) -> ast.expr:
@@ -366,7 +395,11 @@ def _reads_stream(
 
 
 def _inputs(
-    value: ast.expr, assigned: Mapping[str, ast.expr], flag: str, missing: str
+    value: ast.expr,
+    assigned: Mapping[str, ast.expr],
+    flag: str,
+    missing: str,
+    choices: Mapping[str, ast.expr],
 ) -> Iterator[ast.expr]:
     """Trace enabled input arms once for both the plain and download questions."""
     pending = [value]
@@ -378,7 +411,7 @@ def _inputs(
         seen.add(expr)
         match expr:
             case ast.IfExp(test, yes, no):
-                pending.extend(yes if arm else no for arm in _arms(test, flag, missing, assigned))
+                pending.extend(yes if arm else no for arm in _arms(test, flag, missing, choices))
             case ast.Name(name) if name in assigned:
                 pending.append(assigned[name])
             case ast.Name(name) if name == flag:

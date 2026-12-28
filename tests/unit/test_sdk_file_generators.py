@@ -385,3 +385,53 @@ def test_download_must_follow_a_captured_choice(
     if nested:
         src = src.replace("def blocks():", "def blocks():\n            active = False")
         _check({**_FILES, _SOURCE: src}, _QUERY.replace("archive", "download"), (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "expression,possible",
+    [
+        ("pack_frames", True),
+        ("not pack_frames", False),
+        ("self.format is not None", False),
+        ("False", False),
+        ("self.format is None", True),
+    ],
+)
+def test_a_generator_reads_its_condition_on_iteration(expression: str, possible: bool) -> None:
+    src = (
+        _FILES[_SOURCE]
+        .replace("Archive", "Response")
+        .replace(
+            "yield from self.reader",
+            "if active:\n                yield from self.reader.read()\n            else:\n                yield from self.cache",
+        )
+        .replace("records = blocks()", f"records = blocks()\n        active = {expression}")
+    )
+    q = _QUERY.replace("archive", "download")
+    _check({**_FILES, _SOURCE: src}, q, (_HELPER,) if possible else (), links=_LINK)
+    # The outer method evaluates its own condition immediately.
+    early = src.replace("records = blocks()", "records = blocks() if active else self.cache")
+    _check({**_FILES, _SOURCE: early}, q, (), links=_LINK)
+
+
+@pytest.mark.parametrize("guard, possible", [("active", False), ("not active", True)])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("later", [False, True])
+def test_a_checked_condition_has_one_value_at_the_call(
+    guard: str, possible: bool, nested: bool, later: bool
+) -> None:
+    check = f"if {guard}: raise ValueError"
+    query = _QUERY
+    src = _FILES[_SOURCE]
+    data = "records = blocks() if active else None"
+    if nested:
+        src = src.replace("Archive", "Response").replace(
+            "yield from self.reader",
+            "if active:\n                yield from self.reader.read()\n            else:\n                yield from self.cache",
+        )
+        query = _QUERY.replace("archive", "download")
+        data = "records = blocks()"
+    steps = [data, check] if later else [check, data]
+    text = "\n        ".join(["active = self.ready is not None", *steps])
+    src = src.replace("records = blocks()", text)
+    _check({**_FILES, _SOURCE: src}, query, (_HELPER,) if possible else (), links=_LINK)
