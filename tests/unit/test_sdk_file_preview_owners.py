@@ -141,6 +141,7 @@ async def test_members_need_no_new_requests_or_checkout(query: str, defer: bool)
         "Where does Ticket store the receipt? The method in Account loads the balance.",
         "Which field in Ticket stores the receipt and which field in Account loads the balance?",
         _ASK.replace("store the receipt", "process the invoice"),
+        _ASK.replace("store the receipt", "store the receipt AND get the file"),
         _ASK.replace("where does Account", "which caller of Account will"),
         _ASK.replace("load", "never load"),
         _ASK.replace("load", "avoid calling"),
@@ -585,5 +586,52 @@ async def test_named_files_do_not_override_a_visible_stub(defer: bool) -> None:
     agent = Mock(org="org")
     agent.transport.post = AsyncMock(return_value=preview)
     result = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
+    assert not result.shortlist
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize("defer", [False, True])
+async def test_a_class_with_the_same_name_as_its_module_is_not_a_method(defer: bool) -> None:
+    paths = ("src/TicketLog.py", "src/AccountData.py")
+    data = {
+        paths[0]: _FILES[_ONE].replace("Ticket", "TicketLog"),
+        paths[1]: _FILES[_TWO].replace("Account", "AccountData"),
+    }
+    query = _ASK.replace("Ticket", "TicketLog").replace("Account", "AccountData")
+    rows, preview = _evidence(data)
+    for row in preview["results"]:
+        symbol = row["symbol"].rsplit("::", 1)[0]
+        cls = symbol.rsplit("::", 1)[1]
+        row.update(kind="class", symbol=symbol, start_line=1, body=f"1\tclass {cls}:\n")
+    catalog = _catalog(rows)
+    reader = Mock(side_effect=AssertionError)
+    local = (
+        catalog.defer_sources(reader, expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(data, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    client = CodeClient(agent)
+    result = await client.file_selection(query, namespace="code-a", sources=local)
+    plain = await client.file_selection(query, namespace="code-a")
+    assert set(result.shortlist) == set(plain.shortlist) == set(paths)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "method", ["get_stored_receipt", "can_store_receipt", "has_stored_receipt"]
+)
+async def test_a_leading_predicate_or_getter_cannot_disappear(method: str) -> None:
+    data = dict(_FILES)
+    data[_ONE] = f"class Ticket:\n    def {method}(self):\n        return self.receipt\n"
+    rows, preview = _evidence(data)
+    reader = Mock(side_effect=AssertionError)
+    local = _catalog(rows).defer_sources(reader, expected_commit=_PIN)
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(_ASK, namespace="code-a", sources=local)
     assert not result.shortlist
     reader.assert_not_called()

@@ -1308,8 +1308,8 @@ def _preview_request(
     files = _checked_files(namespace, preview)
     if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
         return None
-    if roles := method_roles(query, files):
-        members = requested_members(catalog, query, roles, files, preview, _terms)
+    if roles := method_roles(query, preview):
+        members = requested_members(catalog, query, roles, files, preview, _subject_terms)
         if members and (members.paths() or _available(catalog) is not None):
             return members
         return None
@@ -1336,10 +1336,7 @@ def check_classes(
         return False
     if len(paths) == 1:
         return catalog._missing_class(query, paths)
-    return (
-        method_roles(source_command(query, catalog._owners), _checked_files(namespace, preview))
-        is not None
-    )
+    return method_roles(source_command(query, catalog._owners), preview) is not None
 
 
 class _SourceRead(NamedTuple):

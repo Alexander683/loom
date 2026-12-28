@@ -248,7 +248,7 @@ def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
         ):
             return None
         hit = _CLASS_ACTION.fullmatch(clause)
-        if not hit or _REQUEST.search(hit[2]) or " and " in hit[2]:
+        if not hit or _REQUEST.search(hit[2]) or " and " in hit[2].lower():
             return None
         roles.append(ClassRole(hit[1], hit[2]))
     return (roles[0], roles[1]) if roles[0].name != roles[1].name else None

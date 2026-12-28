@@ -17,6 +17,7 @@ from loom.file_selection import (
     _python_names,
     _python_stub,
 )
+from loom.pointers import implementation_path
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
@@ -36,7 +37,6 @@ _OTHER = re.compile(
 class _Member(NamedTuple):
     method: _Declaration
     action: str
-    words: frozenset[bytes]
     details: frozenset[bytes]
     direct: bool
     exact: bool
@@ -52,7 +52,7 @@ class _Member(NamedTuple):
             # An explicit action needs all its objects. For a description,
             # require independent evidence in the method name and body.
             if self.direct:
-                if not self.words <= site.identifiers:
+                if not self.details <= site.identifiers:
                     return False
             elif self.details.isdisjoint(site.identifiers):
                 return False
@@ -104,7 +104,10 @@ def _match(
     stub = _python_stub(lines, complete=complete)
     if stub or (complete and stub is None):
         return None
-    ordered, label = tuple(terms(action)), tuple(terms(method.name))
+    # Use the full action vocabulary. Dropping "get" from get_stored_receipt
+    # would turn a read into an exact match for "store the receipt".
+    ordered = tuple(terms(re.sub(r"\b(?:an?|the) ", "", action)))
+    label = tuple(terms(method.name))
     words = frozenset(ordered)
     if len(words) < 2 or words.isdisjoint(label):
         return None
@@ -119,18 +122,20 @@ def _match(
         # Only methods with a branch enter the local syntax index.
         if complete and not any(re.search(r"\bif\b", line) for line in lines):
             return None
-    return _Member(method, action, words, details, direct, exact)
+    return _Member(method, action, details, direct, exact)
 
 
-def method_roles(query: str, files: Mapping[str, str]) -> tuple[ClassRole, ClassRole] | None:
+def method_roles(query: str, preview: Mapping[str, Any]) -> tuple[ClassRole, ClassRole] | None:
     """A file-level match cannot override a conflict in a requested method."""
     roles = class_roles(query)
     if not roles:
         return None
     owners = {
         parts[-2]
-        for path, symbol in files.items()
-        if path.endswith(".py") and len(parts := symbol.rsplit(".", 2)) == 3
+        for row in preview["results"]
+        if row["path"].endswith(".py")
+        and implementation_path(row["path"])
+        and len(parts := row["symbol"].rsplit("::", 2)) == 3
     }
     return roles if all(role.name in owners for role in roles) else None
 
