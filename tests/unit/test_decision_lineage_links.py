@@ -828,13 +828,13 @@ async def test_a_scope_link_not_sent_refuses_the_run_and_holds_back_the_candidat
     assert sends.sets == []
 
 
-def _asks(monkeypatch: pytest.MonkeyPatch, fails: bool = False) -> list[dict[str, Any]]:
-    """The asks each run sends (`placing.ask_compare`), or an ask that fails."""
+def _asks(monkeypatch: pytest.MonkeyPatch, fails: Exception | None = None) -> list[dict[str, Any]]:
+    """The asks each run sends (`placing.ask_compare`), or what an ask that fails raises."""
     sent: list[dict[str, Any]] = []
 
     async def ask_compare(org: str, namespace: str, asks: Any) -> None:
-        if fails:
-            raise ConnectionError("store down")
+        if fails is not None:
+            raise fails
         assert namespace == "team"
         sent.append(dict(asks))
 
@@ -872,22 +872,31 @@ async def test_a_run_asks_for_the_decisions_its_standing_candidates_could_not_be
     assert report.refused == []
 
 
-async def test_an_ask_not_sent_refuses_the_run_and_holds_back_the_candidates_link_and_set(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("waits", [False, True], ids=["store down", "label unread"])
+async def test_an_ask_not_sent_holds_back_the_candidates_link_and_set_for_the_next_mining(
+    monkeypatch: pytest.MonkeyPatch, waits: bool
 ) -> None:
     """Fails when an ask that was not sent is dropped silently, or the candidate's scope
-    link or set is sent anyway: the run must count as a failed try and leave the
-    candidate with no set holding this document's link, so the next mining compares it
-    again and asks again."""
+    link or set is sent anyway: the candidate must be left with no set holding this
+    document's link, so the next mining compares it again and asks again. A failed ask
+    counts as a failed try of the run; one whose label cannot be derived yet (503) is the
+    run's label wait, as a candidate's is, never a try that gives the document up."""
+    from server.core.errors import DerivationPendingError
+
     sends = _Sends(monkeypatch)
-    _asks(monkeypatch, fails=True)
+    _asks(monkeypatch, DerivationPendingError("unread") if waits else ConnectionError("down"))
     state = _scoped_state()
     state.asks = {"k-own": [SimpleNamespace(namespace="payments", memory_key="k-b")]}
     report = _report(("k-own", "written"), ("k-revised", "revised"))
 
     await de._assert_links("acme", de.Target("docs", "docs", "team"), state, report)
 
-    assert report.refused == ["k-own: failed: its asks to compare again were not sent"]
+    if waits:
+        assert report.refused == [] and report.label_wait == "derivation_pending"
+        assert report.label_wait_own
+    else:
+        assert report.refused == ["k-own: failed: its asks to compare again were not sent"]
+        assert report.label_wait == ""
     assert sends.links == [] and sends.sets == [("team", "k-revised")]
 
 

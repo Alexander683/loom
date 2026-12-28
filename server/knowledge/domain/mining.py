@@ -71,7 +71,7 @@ MINE_UPLOADS_MIGRATION: Final = 491
 # The migration that adds `loom.decision_mining.compare_keys`: a mining asks another link
 # scope's documents to compare its decisions again only once every live process runs it,
 # since an older one writes the row without the column and settles a row mined at its
-# revision unmined (schemas/migrations/498_decision_mining_compare_keys.sql).
+# revision without mining it (schemas/migrations/498_decision_mining_compare_keys.sql).
 COMPARE_ASKS_MIGRATION: Final = 498
 # The kind and the name of a namespace's uploads as the source they are mined as. No
 # registered source holds the name: a source's name is lower-case letters, digits, `-`

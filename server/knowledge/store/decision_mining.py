@@ -62,7 +62,7 @@ class MiningRow:
     version: int = 0
     # Keys of decisions mined from the document that a mining of another link scope asked
     # to compare with the link scopes again (`ask_compare`): the row is mined again at its
-    # revision, and they are cleared once it is mined.
+    # revision, and a key is cleared once a mining compares its decision.
     compare_keys: tuple[str, ...] = ()
 
     @property

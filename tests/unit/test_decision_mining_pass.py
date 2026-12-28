@@ -781,21 +781,48 @@ def test_a_document_asked_to_compare_again_is_mined_again_at_its_revision(
     assert world.uris_mined() == ["u1", "u1"]
 
 
+@pytest.mark.parametrize("again", ["decision:b", "decision:a"], ids=["new key", "same key"])
 def test_an_ask_made_while_its_document_is_mined_waits_for_the_next_mining(
-    world: _World,
+    world: _World, again: str
 ) -> None:
     """Fails when the outcome of a run drops an ask that reached its row while it ran:
     the run compared only the keys it was chosen with, and the newer one would never be
-    compared."""
+    compared; nor would a key the run was comparing, asked again by a decision written
+    after the run compared it."""
     _known(world)
     world.write("u1")
     world.run()
     _asked(world, "u1", "decision:a")
-    world.answer = lambda uri: _asked(world, uri, "decision:b")
+    world.answer = lambda uri: _asked(world, uri, again)
+    world.run()
+    keys = tuple(sorted({"decision:a", again}))
+    row = world.table.of("u1")
+    assert (row.state, row.compare_keys) == ("pending", keys)
+    world.answer = None
+    world.run()
+    assert world.compared[-1] == ("u1", keys)
+    assert world.table.of("u1").compare_keys == ()
+
+
+def test_a_decision_its_mining_did_not_compare_stays_asked_for_the_next_mining(
+    world: _World,
+) -> None:
+    """Fails when a run that did not compare a decision it was asked to (the model did not
+    state it again) clears its key, so the restatement the other scope wrote is never
+    linked to it; or when that key alone mines the document again at the same revision,
+    which would repeat the run at every pass."""
+    _known(world)
+    world.write("u1")
+    world.run()
+    _asked(world, "u1", "decision:a", "decision:b")
+    world.answer = lambda uri: ExtractReport(uri, False, asked_left=["decision:b"])
     world.run()
     row = world.table.of("u1")
-    assert (row.state, row.compare_keys) == ("pending", ("decision:b",))
+    assert (row.state, row.compare_keys) == ("mined", ("decision:b",))
     world.answer = None
+    world.run()
+    assert world.uris_mined() == ["u1", "u1"]
+    world.write("u1", revision="r2")
     world.run()
     assert world.compared[-1] == ("u1", ("decision:b",))
     assert world.table.of("u1").compare_keys == ()

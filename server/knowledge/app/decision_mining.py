@@ -48,9 +48,10 @@ up at once. A document with a failed try comes first at the next pass, waiting s
 not, and its source first among its org's, so one that ran out of read time after a late
 start gets the most of that pass. A document whose decisions a mining of another link
 scope asked to compare again (`compare_keys`, `decision_lineage_write.ask_compare`) is
-mined again at its revision, comparing them as decisions that run no link from it yet,
-and the keys are cleared once it is mined. Nothing runs before every live process runs
-`DECISION_MINING_MIGRATION`.
+mined again at its revision, comparing them as decisions that run no link from it yet.
+Once it is mined, a key stays only for a decision the run left on the document without
+comparing it (`ExtractReport.asked_left`), for the document's next mining. Nothing runs
+before every live process runs `DECISION_MINING_MIGRATION`.
 
 Options and budget. A source's mining options skip what they leave out
 (`mining.not_mined_for`: a container not selected, a facet value excluded); a turn that
@@ -1269,7 +1270,7 @@ async def _record(
                 mined_revision=revision,
                 mined_at=utc_now(),
                 spent_usd=spent,
-                compare_keys=(),
+                compare_keys=tuple(report.asked_left),
             ),
         )
     return None
@@ -1589,27 +1590,24 @@ async def _leave(org: str, rows: Sequence[MiningRow], state: str, why: str) -> N
 async def _settle(org: str, chosen: MiningRow, after: MiningRow) -> None:
     """Write `after`, the outcome of the row as it was chosen (`chosen`). Where another
     write reached the row since, only a document mined is recorded: a document removed
-    meanwhile keeps no row, one the scan made pending again at a newer revision stays
-    pending, recording what was mined, and one still at the mined revision is mined, so
-    it is not mined again, unless a decision was asked to be compared again meanwhile
-    (`store.ask_compare`): the row stays pending with those keys. Any other outcome is
-    left to the newer write."""
+    meanwhile keeps no row; one the scan made pending again at a newer revision stays
+    pending, recording what was mined; and one still at the mined revision is mined, so
+    it is not mined again, unless it holds decisions asked to be compared again
+    (`store.ask_compare`): it then stays pending. Either keeps every key the newer write
+    left, since an ask made meanwhile may name again a decision the run compared before
+    the decision that asks was written. Any other outcome is left to the newer write."""
     current = (await _rows(org, [chosen.key])).get(chosen.key)
     if current is None:
         return
     if current.version != chosen.version:
         if after.state != "mined":
             return
-        asked = tuple(k for k in current.compare_keys if k not in chosen.compare_keys)
         if current.revision != after.revision:
             after = dataclasses.replace(
-                current,
-                mined_revision=after.mined_revision,
-                mined_at=after.mined_at,
-                compare_keys=asked,
+                current, mined_revision=after.mined_revision, mined_at=after.mined_at
             )
-        elif asked:
-            after = dataclasses.replace(after, state="pending", compare_keys=asked)
+        elif current.compare_keys:
+            after = dataclasses.replace(after, state="pending", compare_keys=current.compare_keys)
     await store.write(org, [dataclasses.replace(after, version=_version(current))])
 
 
@@ -1617,8 +1615,9 @@ async def ask_compare(org: str, namespace: str, asks: Sequence[tuple[str, str, s
     """Ask the next mining of each document of `asks` (document namespace, address,
     decision key) by a source of `namespace` to compare the decision with the link scopes
     again, as one that runs no link from the document yet (`MiningRow.compare_keys`): a
-    document mined at its revision is mined again there, within its source's budget. A
-    document no source of `namespace` mines, or one skipped or given up, is not."""
+    document mined at its revision is mined again there, within its source's budget, at
+    the cost of a whole mining of it. A document no source of `namespace` mines, or one
+    skipped or given up, is not."""
     await store.ask_compare(org, namespace, asks, _version(None))
 
 

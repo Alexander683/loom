@@ -1277,9 +1277,9 @@ class _LinkRun:
     was said, or an error the read raises; None: every edge's key, said at `SAID`); the
     link scopes (None: unread); each comparison asked, as (key, outcome compared, said
     time), answered from `answers` in turn (a deferral's reason, or a match), then with
-    no match, the decisions of `unseen` handed back for asks where asks are taken; and
-    each scope link, set and ask sent, with the keys asked to compare again (`also`)
-    each read of the unlinked decisions was given."""
+    no match, with the decisions of `unseen` as those it could not be shown; and each
+    scope link, set and ask sent, with the keys asked to compare again (`also`) each read
+    of the unlinked decisions was given."""
 
     def __init__(self, mp: pytest.MonkeyPatch) -> None:
         from server.memory.app import decision_lineage_links as lineage_links
@@ -1311,9 +1311,8 @@ class _LinkRun:
             ctx: Any, key: str, inp: Any, quotes: Any, scopes: Any, reads: Any, **kw: Any
         ):
             run.compared.append((key, inp.outcome, kw.get("said_at")))
-            if (asks := kw.get("asks")) is not None:
-                asks += run.unseen
-            return run.answers.pop(0) if run.answers else None
+            answer = run.answers.pop(0) if run.answers else None
+            return placing.ScopeCompared(answer, tuple(run.unseen))
 
         async def ask_compare(org: str, ns: str, asks: Any) -> None:
             run.asked.append(dict(asks))
@@ -1394,8 +1393,29 @@ async def test_a_decision_another_scope_asked_for_is_compared_again_and_asks_not
     assert report.records[0].action == "unchanged" and report.refused == []
     assert links.also == [{_key(c)} if asked else set()]
     assert links.compared == [(_key(c), c["outcome"], SAID)]
-    assert links.asked == ([] if asked else [{_key(c): [unseen]}])
-    assert links.sets == [_key(c)]
+    assert links.asked == ([] if asked else [{_key(c): (unseen,)}])
+    assert links.sets == [_key(c)] and report.asked_left == []
+
+
+@pytest.mark.asyncio
+async def test_an_asked_decision_the_run_does_not_compare_stays_asked(monkeypatch) -> None:
+    """Fails when a decision another scope asked to compare again is reported answered
+    though the run never compared it, as the model did not state it again and the retire
+    step kept it: the worker would clear its key, and the restatement the other scope
+    wrote would never be linked to it. A decision the run compared, or one gone from the
+    document, is not left asked."""
+    kept, gone = _candidate(), _candidate(scenario="how the merge reads its runs")
+    world = _World(monkeypatch, [_candidate(scenario="spilling the final DISTINCT")])
+    for c in (kept, gone):
+        world.record(_key(c), _same_fields(c), files=[HEADER])
+    world.gone_keys = {_key(gone)}
+    links = _LinkRun(monkeypatch)
+
+    report = await _run(compare_again=[_key(kept), _key(gone), "decision:elsewhere"])
+
+    assert _key(kept) not in {k for k, _o, _s in links.compared}
+    assert report.retired == [_key(gone)] and report.refused == []
+    assert report.asked_left == [_key(kept)]
 
 
 @pytest.mark.asyncio
@@ -1629,8 +1649,12 @@ def _links_kept(monkeypatch, scope_match: Callable[..., Awaitable[Any]]) -> list
     monkeypatch.setattr(
         placing, "compares_scopes", lambda ctx: compares(replace(ctx, widened=True))
     )
+
+    async def compared(*args: Any, **kw: Any) -> placing.ScopeCompared:
+        return placing.ScopeCompared(await scope_match(*args, **kw))
+
     monkeypatch.setattr(placing, "link_scopes", link_scopes)
-    monkeypatch.setattr(placing, "scope_match", scope_match)
+    monkeypatch.setattr(placing, "scope_match", compared)
     return sent
 
 

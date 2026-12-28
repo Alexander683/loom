@@ -1984,19 +1984,32 @@ leaves standing whose comparison left such a namespace out, the extractor asks f
 two closest decisions found there (`decision_lineage_write.ask_compare`) whose namespace
 may be shown the written decision: the label derived from its row there names no
 namespace. It adds each one's key to the mining row of the document that is its one
-source (`loom.decision_mining.compare_keys`), and a mined row turns pending. A decision
-with several sources is not asked for: one of its documents compares it again without
-taking a removal, so it would be shown nothing new. The document's next mining, within
-its source's budget, compares the decision again as one that runs no `decided_in` from
-it, as its active version stands, and takes the removals the comparison passes on; the
-one of the two said later owns the link. A decision compared at an ask asks nothing in
-turn, so two scopes never ask each other again and again. An ask not sent is a refused
-write of the run: the candidate sends neither its scope link nor its set, and the next
-mining compares it and asks again. A document no source mines (one `loom decisions
-extract` ran on), or whose row was skipped or given up, takes no ask, and a row given up
-after an ask keeps its keys until its document is mined at a new revision. Before every
-live build keeps the asks, none is sent ([rolling upgrades](rolling-upgrades.md), rule
-999).
+source (`loom.decision_mining.compare_keys`), and a mined row turns pending. The
+document's next mining, within its source's budget, compares the decision again as one
+that runs no `decided_in` from it, as its active version stands, and takes the removals
+the comparison passes on; the one of the two said later owns the link. A decision that
+mining leaves as it is takes no removal, so it would be shown nothing new and is not
+asked for: one with several sources, and one a person or a process stands behind
+(pinned, attested, edited, with a recorded outcome, or restored): such a decision, mined
+first, stays unlinked to a restatement written later on the other side.
+
+An ask costs a whole mining of the asked document at its revision, billed to its
+source's budget: the extraction and support calls of each window, and the placement and
+comparison calls of each decision it states. The ask has no similarity floor, as the
+comparison has none: the model judges whether two decisions are one. So each decision a
+run writes whose comparison left such a namespace out may cost up to two minings there.
+A key is cleared once a mining compares its decision. One the mining leaves on the
+document without comparing it (the model did not state it again, or the run flagged it,
+proposed a change to it or left it to a person) stays for the document's next mining,
+at a new revision or another ask, as a mark of a decision whose set was never sent
+does. A decision compared at an ask asks nothing in turn, so two scopes never
+ask each other again and again. An ask not sent is a refused write of the run, and a
+label it cannot derive or keep yet a label wait: either way the candidate sends neither
+its scope link nor its set, and the next mining compares it and asks again. A document
+no source mines (one `loom decisions extract` ran on), or whose row was skipped or given
+up, takes no ask, and a row given up after an ask keeps its keys until its document is
+mined at a new revision. Before every live build keeps the asks, none is sent
+([rolling upgrades](rolling-upgrades.md), rule 999).
 
 **Who reads them.** A links read (`knowledge.get` with `links`) serves a decision end
 only where the reader reads the decision: in a namespace of the reader's own whose rows

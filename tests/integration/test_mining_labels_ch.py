@@ -29,8 +29,8 @@ carry, so every document that states it again writes it anew; a decision written
 placement call with its document's label alone, which a reader the read decision's removal
 leaves out is then served; a history version, a current version or a proposal served
 without the decision's removal; a link scope's decision that carries a removal compared or
-linked; no link scope's decision ever compared once its namespace passes on a removal; and
-a candidate, or a decision, that took a link scope's removal from one comparison compared
+linked; no link scope's decision ever compared once its namespace passes on a removal; a
+candidate, or a decision, that took a link scope's removal from one comparison compared
 with that scope no more; and a restatement that cannot be shown the decision it restates
 never linked to it, as the side that may be shown both had mined first.
 

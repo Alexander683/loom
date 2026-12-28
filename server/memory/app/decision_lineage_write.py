@@ -124,7 +124,7 @@ LINEAGE_CANDIDATES: Final = 5
 # not a setting: the link scopes one candidate's search reads at once
 SCOPES_AT_ONCE: Final = 4
 # not a setting: the decisions of other link scopes one written decision asks their own
-# mining to compare with it (`ask_compare`), each a document's mining again
+# mining to compare with it (`ask_compare`), each costing a mining of its document
 COMPARE_ASKS: Final = 2
 
 PlacedKind = Literal["restated", "version", "history", "proposal", "deferred"]
@@ -251,6 +251,17 @@ class LabelWait:
     `reason` is the one its 503 names (`derivation_pending`, `rollout_incomplete`)."""
 
     reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeCompared:
+    """What `scope_match` found for a candidate: the decision of another scope it states
+    again or changes, a label wait, or why the comparison could not be made (`match`; None
+    for no decision to link), and the decisions found in the scopes it could not be shown,
+    as not every reader of its namespace reads them, most similar first (`unseen`)."""
+
+    match: ScopeMatch | LabelWait | str | None = None
+    unseen: tuple[MemoryRow, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -638,8 +649,7 @@ async def scope_match(
     *,
     said_at: datetime | None = None,
     fixed_removals: Collection[str] | None = None,
-    asks: list[MemoryRow] | None = None,
-) -> ScopeMatch | LabelWait | str | None:
+) -> ScopeCompared:
     """The decision of another link scope of `scopes` (`link_scopes`) that the decision
     `memory_key` states again or changes, as one placement call judges the extractor's
     decisions there closest by meaning to `inp`, its current version, and which of the two
@@ -653,66 +663,64 @@ async def scope_match(
     for one it writes), which never takes another, so it is shown only the namespaces
     whose removals it carries already. A `LabelWait` when that label cannot be derived or
     kept yet: nothing is shown, and the caller sends no set of the candidate, so its next
-    mining compares it again. None when there is none, before the versions gate, for a
-    source that places nothing, for a candidate whose label carries a removal no namespace
-    of `scopes` holds (one they hold does not count: comparing with them passes it on
-    again) and when no decision found is of such a namespace; with no scope, no search
-    and no call. A comparison that could not be made answers why, as `_classify` does, so
-    a mining of the same revision makes it: '' for a lost call, which `classify` reports,
-    else that a scope could not be searched or the reply could not be read. Nothing is
-    written in another scope, and no text of the candidate is kept there: the link is the
-    caller's to send once the candidate is written. `asks`, when given, takes the closest
-    decisions found in the namespaces whose decisions the candidate cannot be shown (their
-    join names a namespace or is refused), `COMPARE_ASKS` at most: a mining of their own
-    namespace may be shown the candidate, and `ask_compare` asks it to compare them again
-    once the candidate is written."""
+    mining compares it again. No match when there is none, before the versions gate, for
+    a source that places nothing, for a candidate whose label carries a removal no
+    namespace of `scopes` holds (one they hold does not count: comparing with them passes
+    it on again) and when no decision found is of such a namespace; with no scope, no
+    search and no call. A comparison that could not be made answers why, as `_classify`
+    does, so a mining of the same revision makes it: '' for a lost call, which `classify`
+    reports, else that a scope could not be searched or the reply could not be read.
+    Nothing is written in another scope, and no text of the candidate is kept there: the
+    link is the caller's to send once the candidate is written. With the answer come the
+    decisions found in the namespaces whose decisions the candidate cannot be shown
+    (their join names a namespace or is refused): a mining of their own namespace may be
+    shown the candidate, and `ask_compare` asks it to compare them again once the
+    candidate is written."""
     classify = ctx.classify
     if classify is None or not compares_scopes(ctx) or not scopes:
-        return None
+        return ScopeCompared()
     if _foreign(reads.removals, scopes):
-        return None
+        return ScopeCompared()
     found = await _search_scopes(ctx.org, ctx.scope.store, inp, scopes)
     if found is None:
-        return _UNSEARCHED
+        return ScopeCompared(_UNSEARCHED)
     if not found:
-        return None
+        return ScopeCompared()
     shown = await _scope_shown(ctx, reads, found, fixed_removals)
     if isinstance(shown, _Unshown):
-        return LabelWait(shown.wait)
-    if asks is not None:
-        asks += [f.row for f in found if f.namespace in shown.unseen][:COMPARE_ASKS]
+        return ScopeCompared(LabelWait(shown.wait))
+    unseen = tuple(f.row for f in found if f.namespace in shown.unseen)
     if not shown.hits:
-        return None
+        return ScopeCompared(None, unseen)
     reads.read([f.row for f in shown.hits], shown.label)
     verdict = await _classify(ctx, classify, inp, quotes, shown.hits)
     if not isinstance(verdict, tuple):
-        return verdict
+        return ScopeCompared(verdict, unseen)
     kind, hit = verdict
     relation: ScopeRelation = "restates" if kind == "same" else "revises"
     said = as_aware_utc(said_at or said_time(quotes, ctx.item_time) or utc_now())
     namespace = ctx.scope.store
     if hit.said_at is not None and hit.said_at > said:
-        return ScopeMatch(
-            hit.namespace, hit.key, ScopeLink(relation, decision_address(namespace, memory_key))
-        )
-    return ScopeMatch(
-        namespace, memory_key, ScopeLink(relation, decision_address(hit.namespace, hit.key))
-    )
+        link = ScopeLink(relation, decision_address(namespace, memory_key))
+        return ScopeCompared(ScopeMatch(hit.namespace, hit.key, link), unseen)
+    link = ScopeLink(relation, decision_address(hit.namespace, hit.key))
+    return ScopeCompared(ScopeMatch(namespace, memory_key, link), unseen)
 
 
 async def ask_compare(org: str, namespace: str, asks: Mapping[str, Sequence[MemoryRow]]) -> None:
     """Ask the mining of other link scopes to compare their decisions with the extractor's
     decisions of `namespace` written now (key -> the decisions of other scopes its
-    comparison could not be shown, `scope_match`'s `asks`), so the comparison runs from
-    the side that may be shown both and the later-said decision owns the link, whichever
-    was mined first. An ask goes only where the written decision's row, read once, would
-    be shown to that mining (the label derived from it there names no namespace,
-    `_shown_to`), and only to a document that is the other decision's one source (its live
-    edge names no version): a decision with several sources takes no removal from a
-    comparison made again, so it would be shown nothing new. Each such document's next
-    mining compares the decision again (`decision_mining.ask_compare`). None is sent before
-    every live process keeps the asks (`mining.COMPARE_ASKS_MIGRATION`). Raises what a
-    read or the write raises."""
+    comparison could not be shown, most similar first, `ScopeCompared.unseen`), so the
+    comparison runs from the side that may be shown both and the later-said decision owns
+    the link, whichever was mined first. An ask costs a whole mining of the other
+    decision's document at its revision, billed to its source's budget. So an ask goes
+    only where the written decision's row, read once, would be shown to that mining
+    (`_shown_to`), for the `COMPARE_ASKS` closest of those decisions at most, and only to
+    the document that mining may revise the decision from (`_asked_documents`). Each such
+    document's next mining compares the decision again (`decision_mining.ask_compare`).
+    None is sent before every live process keeps the asks
+    (`mining.COMPARE_ASKS_MIGRATION`). Raises what a read or the write raises, the 503 of
+    a label that cannot be derived or kept yet included."""
     from server.core import instances
     from server.knowledge.app import decision_mining
     from server.knowledge.domain.mining import COMPARE_ASKS_MIGRATION
@@ -722,36 +730,64 @@ async def ask_compare(org: str, namespace: str, asks: Mapping[str, Sequence[Memo
     idents = {k: (org, namespace, *EXTRACTOR_WRITER, k) for k in asks}
     with decision_reads(), own_write_reads():
         written = await memory_rows_by_identity_keys(list(idents.values()), sequential=True)
-    wanted: dict[MemoryKey, str] = {}
+    wanted: dict[MemoryKey, MemoryRow] = {}
     for key, others in sorted(asks.items()):
         if (row := written.get(idents[key])) is None:
             continue
         seen = {ns: await _shown_to(org, ns, row) for ns in sorted({o.namespace for o in others})}
-        wanted |= {
-            decision_lineage.memory_key_of(o): str(o.memory_id) for o in others if seen[o.namespace]
-        }
-    if not wanted:
-        return
-    with decision_reads():
-        edges = await decision_sources.edges_of_decisions(org, list(wanted))
-    docs: dict[str, set[tuple[str, str, str]]] = {}
-    for decision, memory_id in wanted.items():
-        for e in own_edges(memory_id, edges.get(decision, [])):
-            if e.state == "live" and not e.record_ids:
-                docs.setdefault(decision[0], set()).add(
-                    (e.doc_namespace, e.source_uri, decision[4])
-                )
+        shown = [o for o in others if seen[o.namespace]][:COMPARE_ASKS]
+        wanted |= {decision_lineage.memory_key_of(o): o for o in shown}
+    docs = await _asked_documents(org, wanted)
     for other, asked in sorted(docs.items()):
         await decision_mining.ask_compare(org, other, sorted(asked))
 
 
+async def _asked_documents(
+    org: str, wanted: Mapping[MemoryKey, MemoryRow]
+) -> dict[str, set[tuple[str, str, str]]]:
+    """namespace -> (document namespace, address, key) of the document whose mining may
+    revise each decision of `wanted`, so that it takes the removals a comparison passes
+    on: its one source (its live edge names no version), with no person or process
+    standing behind it (`decision_lineage.frozen_by`: pinned, attested, edited, with an
+    outcome or restored). A decision with several sources, a frozen one and one whose
+    author was not read are left as they are by that mining, so a comparison made again
+    would be shown nothing new: none is asked for."""
+    if not wanted:
+        return {}
+    by_namespace: dict[str, list[MemoryRow]] = {}
+    for (namespace, *_writer, _key), row in wanted.items():
+        by_namespace.setdefault(namespace, []).append(row)
+    with decision_reads():
+        edges = await decision_sources.edges_of_decisions(org, list(wanted))
+        authors = {
+            ns: await decision_sources.content_authors(
+                org, ns, [(r.memory_key, row_content_sha256(r)) for r in rows]
+            )
+            for ns, rows in sorted(by_namespace.items())
+        }
+    docs: dict[str, set[tuple[str, str, str]]] = {}
+    for decision, row in wanted.items():
+        namespace, *_writer, key = decision
+        if (author := authors[namespace].get(key)) is None:
+            continue
+        for e in own_edges(str(row.memory_id), edges.get(decision, [])):
+            if e.state != "live" or e.record_ids:
+                continue
+            if not decision_lineage.frozen_by(row, e, content_author=author):
+                docs.setdefault(namespace, set()).add((e.doc_namespace, e.source_uri, key))
+    return docs
+
+
 async def _shown_to(org: str, namespace: str, row: MemoryRow) -> bool:
     """Whether a candidate mined into `namespace` may be shown the decision `row`: the
-    label derived from it there names no namespace, and can be derived and kept now
-    (`decision_label`)."""
+    label derived from it there names no namespace and is not refused (`decision_label`).
+    Raises the 503 of a label that cannot be derived or kept yet: a wait, for which the
+    run holds the candidate's link back, so its next mining asks again."""
     try:
         label = await decision_label(org, namespace, [row])
-    except LoomServerError:
+    except LoomServerError as e:
+        if e.status_code == 503:
+            raise
         return False
     return label is None or not label.stored_apart
 
@@ -1325,6 +1361,7 @@ __all__ = [
     "LabelWait",
     "PlaceContext",
     "Placed",
+    "ScopeCompared",
     "ScopeMatch",
     "ask_compare",
     "compares_scopes",

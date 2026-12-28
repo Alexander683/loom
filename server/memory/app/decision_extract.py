@@ -393,6 +393,12 @@ class ExtractReport:
     # the mining worker books it to the source apart from the extraction's.
     lineage_usd: float = 0.0
     lineage_calls: int = 0
+    # Keys of the decisions another link scope asked to compare again
+    # (`ExtractSource.compare_again`) that the run left standing on the document without
+    # comparing them: the model did not state one again, or the run flagged it, proposed
+    # a change to it or left it to a person. The mining worker keeps them for the
+    # document's next mining (`_asked_left`).
+    asked_left: list[str] = field(default_factory=list)
 
     def reads_stopped(self) -> bool:
         return self.held is not None or self.out_of_time
@@ -999,7 +1005,19 @@ async def extract_source(
         await _retire(report, own, state, written, t.row_tag, may_write, units)
     if not dry_run:
         await _assert_links(org, t, state, report)
+        report.asked_left = _asked_left(source, state, report)
     return report
+
+
+def _asked_left(source: ExtractSource, state: _Kept, report: ExtractReport) -> list[str]:
+    """The keys of `source.compare_again` whose decision the run leaves on this document
+    without comparing it with the link scopes (`state.compared`): one of its own rows
+    that the retire step kept, the model having stated it no more, or one the run
+    flagged, proposed a change to or left to a person. A decision gone from the document
+    is not, nor is one a person marked wrong."""
+    gone = {*report.retired, *report.retired_sources}
+    gone.update(line.split(" -> ", 1)[0] for line in report.replaced)
+    return sorted((source.compare_again & state.own_keys) - state.compared - gone)
 
 
 async def _link_state(
@@ -1168,18 +1186,22 @@ async def _asked(
     org: str, t: Target, asks: Mapping[str, Sequence[MemoryRow]], report: ExtractReport
 ) -> set[str]:
     """Send the run's asks to compare decisions of other link scopes with its own again
-    (`placing.ask_compare`); answers the keys whose asks were not sent, each a refused
-    write of the run, so their sets are held back and a mining of the same revision
-    compares them and asks again."""
+    (`placing.ask_compare`); answers the keys whose asks were not sent, so their sets are
+    held back and a mining of the same revision compares them and asks again: a label
+    that cannot be derived or kept yet (503) is the run's label wait, as a candidate's
+    is, and any other failure a refused write of the run."""
     if not asks:
         return set()
     try:
         await placing.ask_compare(org, t.rows_namespace, asks)
-    except Exception as e:  # noqa: BLE001 — an ask not sent is a refused write, retried with the document
-        log.warning("decisions extract: asks to compare again not sent: %s", e)
-        report.refused += [
-            f"{key}: failed: its asks to compare again were not sent" for key in asks
-        ]
+    except Exception as e:  # noqa: BLE001 — an ask not sent holds its candidates back, retried with the document
+        if isinstance(e, LoomServerError) and e.status_code == 503:
+            _waits(report, str(e.extra.get("reason") or _code(e)))
+        else:
+            log.warning("decisions extract: asks to compare again not sent: %s", e)
+            report.refused += [
+                f"{key}: failed: its asks to compare again were not sent" for key in asks
+            ]
         return set(asks)
     return set()
 
@@ -1535,13 +1557,7 @@ def _note_left(report: ExtractReport, rec: RecordReport, section: str, quote: st
     the mining worker mines the document again for: a label it waits for, a transient
     refusal, or a decision its remaining sources are stating again."""
     if rec.label_wait:
-        # A wait, as for the document's own label, which the mining worker counts no try
-        # for until it has waited out its passes. A wait for the fleet mark stays the
-        # run's whatever a later candidate waits for: the worker mines such a row again
-        # only once the mark holds, with no model call before.
-        if report.label_wait != _FLEET_WAIT:
-            report.label_wait = rec.label_wait
-        report.label_wait_own = True
+        _waits(report, rec.label_wait)
     if rec.retry:
         # A transient refusal: the mining worker mines the document again for it.
         reason = f"{rec.memory_key}: deferred: {rec.retry}"
@@ -1550,6 +1566,17 @@ def _note_left(report: ExtractReport, rec: RecordReport, section: str, quote: st
         # A wait, never a failed try: the mining worker mines the document again until the
         # re-derivation ended and a run places the candidate.
         report.rederive_wait = True
+
+
+def _waits(report: ExtractReport, reason: str) -> None:
+    """Note on the run's report that a candidate waits for a label (`reason`): a wait, as
+    for the document's own label, which the mining worker counts no try for until it has
+    waited out its passes. A wait for the fleet mark stays the run's whatever a later
+    candidate waits for: the worker mines such a row again only once the mark holds, with
+    no model call before."""
+    if report.label_wait != _FLEET_WAIT:
+        report.label_wait = reason
+    report.label_wait_own = True
 
 
 def _handled(rec: RecordReport, state: _Kept, written: set[str]) -> None:
@@ -2288,9 +2315,12 @@ class _Kept:
     # to a mining of the same revision: their sets are held back.
     undecided: set[str] = field(default_factory=set)
     # key -> the decisions of other link scopes its comparison could not be shown
-    # (`placing.scope_match`), whose own mining the run asks to compare them again once
-    # its writes are done (`placing.ask_compare`)
-    asks: dict[str, list[MemoryRow]] = field(default_factory=dict)
+    # (`placing.ScopeCompared.unseen`), whose own mining the run asks to compare them again
+    # once its writes are done (`placing.ask_compare`)
+    asks: dict[str, tuple[MemoryRow, ...]] = field(default_factory=dict)
+    # Keys of this document's decisions the run compared with the link scopes again
+    # (`_compare_again`): an ask another scope made for one is answered.
+    compared: set[str] = field(default_factory=set)
     # Whether the run sends lineage links (`decision_lineage_links.ready`), read once.
     links: bool = False
     # Keys of `edges` whose edge here runs no `decided_in` link yet, each with when the
@@ -3219,15 +3249,16 @@ async def _match_scope(
     """Keep under the key of `rec` the decision of another scope that the decision `inp`,
     said at `said_at` and labelled as `reads` says (`placing.scope_match`), states again or
     changes, for a run that places its candidates and has link scopes: the run joins the
-    two once it wrote `inp` (`_assert_links`). `fixed_removals`: the removals of a stored
-    row the run leaves as it is, None for one it writes. Why the comparison could not be
-    made, for a mining of the same revision to make it (the link scopes unread, or the
-    comparison's own deferral), else None. Unread link scopes defer only a candidate the
-    comparison would be made for (`placing.compares_scopes`) whose label carries no
-    removal: one that carries a removal is compared only where a link scope holds it. A
-    label the decisions found there cannot take yet is the candidate's label wait
-    (`rec.label_wait`), named in its note: the run sends no set of the key, so the next
-    mining compares it again."""
+    two once it wrote `inp` (`_assert_links`), and the decisions of the scopes it could not
+    be shown, which the run asks their own mining to compare again (`state.asks`).
+    `fixed_removals`: the removals of a stored row the run leaves as it is, None for one
+    it writes. Why the comparison could not be made, for a mining of the same revision to
+    make it (the link scopes unread, or the comparison's own deferral), else None. Unread
+    link scopes defer only a candidate the comparison would be made for
+    (`placing.compares_scopes`) whose label carries no removal: one that carries a removal
+    is compared only where a link scope holds it. A label the decisions found there
+    cannot take yet is the candidate's label wait (`rec.label_wait`), named in its note:
+    the run sends no set of the key, so the next mining compares it again."""
     if state.link_scopes == ():
         return None
     ctx = _place_context(org, t, source, section, texts, state, state.classify)
@@ -3237,10 +3268,7 @@ async def _match_scope(
         return None if reads.removals else _SCOPES_UNREAD
     key = rec.memory_key
     quotes = state.quotes.get(key, ())
-    # A decision compared again at another scope's ask asks nothing in turn: the scopes it
-    # cannot be shown asked their own when they were written, or saw it then.
-    asks: list[MemoryRow] | None = None if key in source.compare_again else []
-    match = await placing.scope_match(
+    compared = await placing.scope_match(
         ctx,
         key,
         inp,
@@ -3249,10 +3277,12 @@ async def _match_scope(
         reads,
         said_at=said_at,
         fixed_removals=fixed_removals,
-        asks=asks,
     )
-    if asks:
-        state.asks[key] = asks
+    # A decision compared again at another scope's ask asks nothing in turn: the scopes it
+    # cannot be shown asked their own when they were written, or saw it then.
+    if compared.unseen and key not in source.compare_again:
+        state.asks[key] = compared.unseen
+    match = compared.match
     if isinstance(match, placing.LabelWait):
         rec.label_wait = match.reason
         _add_note(
@@ -3325,7 +3355,8 @@ async def _compare_again(
     only the namespaces whose removals it carries; None for one the run then writes with
     the label of `reads`, which the comparison joins. One the run flags, defers or leaves
     to a person is not compared: its set is not sent either, so its mark stays for a run
-    that leaves it standing. A comparison that could not be made holds its set back
+    that leaves it standing, as another scope's ask does (`_asked_left`). A comparison
+    made is kept in `state.compared`; one that could not be made holds its set back
     (`state.undecided`) and leaves the document for a mining of the same revision
     (`rec.retry`). Answers `rec`."""
     key = rec.memory_key
@@ -3349,6 +3380,8 @@ async def _compare_again(
     if retry is not None:
         rec.retry = retry
         state.undecided.add(key)
+    elif not rec.label_wait:
+        state.compared.add(key)
     return rec
 
 
