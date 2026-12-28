@@ -14,7 +14,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     behind,
 )
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
-from scripts.gates.testsupport.fault_gate.oracle import Write
+from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.workload import Workload
 
 
@@ -32,7 +32,22 @@ def test_stop_times_count_each_fault_within_its_own_window() -> None:
     out = stop_times(marks, writes)
     assert out["F1"]["stop_s"] == 0.0 and out["F2"]["stop_s"] == 9.0
     out = stop_times(marks, [_write(1, 12.0, 503), _write(2, 41.0, 200)])
-    assert out["F1"] == {"stop_s": 0.0, "5xx": {"503": 1}}
+    assert out["F1"]["stop_s"] == 0.0 and out["F1"]["5xx"] == {"503": 1}
+
+
+def test_stop_times_count_what_a_fault_met() -> None:
+    """The writes open at some moment of the fault, one sent before it included, and the
+    erasures sent during it that a server took only once it had healed."""
+    marks = [("F5.lite", "open", 10.0), ("F5.lite", "heal", 20.0)]
+    writes = [_write(1, 9.8, 0), _write(2, 12.0, 200), _write(3, 9.0, 200), _write(4, 21.0, 200)]
+    erasures = [
+        Erasure(5, "user_id", "fg-a", "u", 12.0, fault="F5", accepted=12.5),
+        Erasure(6, "session", "fg-a", "s", 19.0, fault="F5", accepted=25.0),
+        Erasure(7, "user_id", "fg-a", "v", 30.0, accepted=30.5),
+    ]
+    met = stop_times(marks, writes, erasures)["F5.lite"]
+    assert (met["acknowledged"], met["unknown_outcome"]) == (1, 1)
+    assert met["erased_after_heal"] == ["session"]
 
 
 class _Replicas(ReplicatedDeployment):

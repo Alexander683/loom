@@ -200,6 +200,9 @@ class Erasure:
     # The saga's id once known, and its last census (erasure.status `census`).
     ref: str = ""
     census: dict[str, int] = field(default_factory=dict)
+    # The fault it was sent during, and when a server took the request.
+    fault: str = ""
+    accepted: float | None = None
 
     def namespaces(self) -> tuple[str, ...]:
         if self.scope_type == "namespace":

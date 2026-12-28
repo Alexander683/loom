@@ -156,6 +156,12 @@ class Phase:
     steps: tuple[Step, ...] = ()
 
 
+def _burst(at_s: float) -> Step:
+    # Writes in flight for the kill in the next step to cut: the writers' own rate leaves
+    # about none.
+    return Step("bulk_burst", at_s, args={"calls": 4, "entries": 10})
+
+
 def _erase(at_s: float, fault: str) -> Step:
     # Quiet user_id, namespace and session erasures sent while the fault holds (scopes of
     # their own, `during_scopes`), each with its own cut.
@@ -177,6 +183,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
             4,
             (
                 _erase(10, "F1a"),
+                _burst(15),
                 Step("kill_primary", 15, opens="F1a"),
                 Step("promote"),
                 Step("switch_pg"),
@@ -187,6 +194,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
             "F1b",
             6,
             (
+                _burst(15),
                 Step("kill_primary", 15, opens="F1b"),
                 Step("promote"),
                 Step("switch_pg"),
@@ -240,11 +248,13 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
             "F8",
             5,
             (
+                _burst(0),
                 Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
                 Step("switch_b_to_ch1"),
                 _erase(5, "F8a"),
                 Step("start_replica", 60, args={"replica": 2}),
                 Step("switch_b_back", after="replica_answers", closes="F8a"),
+                _burst(150),
                 Step("kill_both_replicas", 150, opens="F8b"),
                 Step("start_both_replicas", 180, closes="F8b"),
             ),
@@ -294,10 +304,12 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
             "F8",
             6,
             (
+                _burst(0),
                 Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
                 _erase(5, "F8a"),
                 Step("start_replica", 60, args={"replica": 2}),
                 Step("wait_caught_up", closes="F8a", args={"fault": "F8a"}),
+                _burst(150),
                 Step("kill_both_replicas", 150, opens="F8b"),
                 Step("start_both_replicas", 180),
                 Step("wait_caught_up", closes="F8b", args={"fault": "F8b"}),
@@ -629,7 +641,7 @@ class Op:
     key: str
 
 
-# Writes and reads by share, about 20 a second each over the four orgs.
+# Writes and reads by share, at workload.py's WRITES_PER_S and READS_PER_S over the four orgs.
 WRITE_OPS = (
     ("memory.set", 40),
     ("memory.update_by_id", 15),

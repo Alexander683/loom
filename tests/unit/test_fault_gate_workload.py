@@ -127,6 +127,7 @@ async def test_a_write_declares_outside_content_under_its_namespaces_token(
     op = Op(name, "fg-a", "ns-1", "u-1", "s-1", "k-1")
     await load.write(op)
     await load.client.close()
+    assert sent
     for body, kw in sent:
         assert kw["writes_in"] == "ns-1"
         assert all(e["labels"] == [] for e in body.get("entries", [body]))
@@ -158,6 +159,70 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
     assert asked.count("erasure.request") == sends
     assert e.state == "completed" and e.t_done is not None and e.t_send <= e.t_done
     assert [o["answer"] for o in load.ledger.other] == ["503 OVERLOADED"]
+    assert (e.accepted is None) == registered
+
+
+async def test_an_erasure_is_not_sent_again_until_the_list_says_it_is_absent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A refused list says nothing of the row: a second send could register a second saga."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked: list[str] = []
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        asked.append(op)
+        if asked.count("erasure.list") < 3 and len(asked) > 1 or len(asked) == 1:
+            return Answer(503, None, "OVERLOADED")
+        if op == "erasure.list":
+            return Answer(200, {"results": []})
+        return Answer(200, {"erasure_id": "e-1", "status": "completed"})
+
+    monkeypatch.setattr(load.client, "call", call)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert asked == ["erasure.request", *["erasure.list"] * 3, "erasure.request"]
+
+
+@pytest.mark.parametrize("refusals", [2, 1_000])
+async def test_the_preload_sends_a_call_a_busy_server_refused_again(
+    refusals: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A preload that stored nothing would leave nothing to lose, so it ends in a bound."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked = 0
+
+    async def send() -> Answer:
+        nonlocal asked
+        asked += 1
+        return Answer(503, None, "OVERLOADED") if asked <= refusals else Answer(200, {})
+
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        if refusals == 2:
+            assert (await load._taken(send)).status == 200 and asked == 3
+        else:
+            monkeypatch.setattr(workload, "RESEND_S", 0.0)
+            with pytest.raises(RuntimeError, match="refused for 0 s: 503 OVERLOADED"):
+                await load._taken(send)
+    await load.client.close()
+
+
+async def test_a_read_after_the_quiesce_waits_out_a_rate_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    answers = [Answer(429, None)] * 20 + [Answer(200, {})]
+
+    async def call() -> Answer:
+        return answers.pop(0)
+
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        assert (await load._retry(call)).status == 200
+        answers = [Answer(503, None)] * 7
+        with pytest.raises(RuntimeError, match="503"):
+            await load._retry(call)
+    await load.client.close()
+    assert len(answers) == 1
 
 
 @pytest.mark.parametrize(
