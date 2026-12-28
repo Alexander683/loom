@@ -233,6 +233,9 @@ def test_the_call_must_be_reachable_and_bind_the_parameters(
 @pytest.mark.parametrize(
     "report",
     [
+        "A manifest contains a quoted label-id in the shipping header.",
+        "A manifest contains a quoted label ID in the shipping header.",
+        "A manifest contains a quoted label code.",
         "A manifest contains a quoted label in legacy.",
         "A manifest contains a quoted label in the vendor package.",
         "A manifest contains a quoted label from another checkout.",
@@ -435,8 +438,8 @@ def test_check_that_the_input_can_reach_the_decoder(statement: str) -> None:
     _check({**_TEXT, _DEST: dest}, _QUOTES, (), links=_LINK)
 
 
-@pytest.mark.parametrize("expression", ["'='", "'label='", "'el='"])
-def test_the_delimiter_cannot_consume_the_prefix(expression: str) -> None:
+@pytest.mark.parametrize("expression", ["'='", "'label='", "'el='", "'\"'", "'=\"'"])
+def test_the_delimiter_cannot_consume_the_prefix_or_quote(expression: str) -> None:
     helper = _TEXT[_SRC].replace('split(";")', f"split({expression})")
     _check({**_TEXT, _SRC: helper}, _QUOTES, (), links=_LINK)
 

@@ -20,7 +20,8 @@ _QUOTES = re.compile(r"[Ww]here are (?:the )?(?:surrounding )?quotes (?:removed|
 _QUOTED_VALUE = re.compile(
     r"^(?:[Aa]n?|[Tt]he|[Oo]ur|[Mm]y) [A-Za-z]+(?: [a-z]+)? "
     r"(?:contains?|includes?|sets?|holds?|carries|sends?|provides?|uses?|has|supplies|receives?) "
-    r"(?:a |the )?quoted ([a-z]+)\b"
+    r"(?:a |the )?quoted ([a-z]+)"
+    r"(?: in (?:the |an? )?(?:[a-z]+ )?(?i:header|field|value|format|body|record|content-type))?"
 )
 _FORWARD = re.compile(
     r"[Ww]here does (?:the )?([a-z]+) constructor (?:pass|forward) "
@@ -100,20 +101,9 @@ def request(query: str, pair: LocationPair) -> Request | None:
         media = _MEDIA.search(report)
         if media:
             report = report[: media.start()] + "format" + report[media.end() :]
-        quoted = _QUOTED_VALUE.match(report)
-        # An input header can qualify the value. Do not drop a location
-        # such as "in legacy" along with a report about the data.
-        if (
-            quoted
-            and len(re.findall(r"\bquoted\b", report, re.I)) == 1
-            and simple_report(report)
-            and not re.search(
-                r"\bin\b(?! (?:the |a |an )?(?:[a-z]+ )?"
-                r"(?:header|field|value|format|body|record|content-type)$)",
-                report,
-                re.I,
-            )
-        ):
+        # End the field at a known header phrase or the end of the report.
+        # Taking the first word alone could mistake a compound field for it.
+        if (quoted := _QUOTED_VALUE.fullmatch(report)) and simple_report(report):
             return Request(
                 "forward",
                 frozenset({_digest(quoted[1])}),
@@ -302,7 +292,7 @@ def _trimmed(expr: ast.expr, name: str) -> bool:
     return False
 
 
-def _field(body: list[ast.stmt], item: str, key: str, *, builtin_len: bool) -> bool:
+def _field(body: list[ast.stmt], item: str, key: str, delimiter: str, *, builtin_len: bool) -> bool:
     """A field guard and the slice must refer to the same prefix on the same item."""
     match body:
         case [
@@ -326,6 +316,9 @@ def _field(body: list[ast.stmt], item: str, key: str, *, builtin_len: bool) -> b
         case _:
             return False
     if _literal(prefix) != key + "=" or _literal(chars) not in ('"', "'"):
+        return False
+    # Splitting must leave the field prefix and its opening quote intact.
+    if delimiter in key + "=" + _literal(chars):
         return False
     match receiver:
         case ast.Call(ast.Attribute(value, "lower"), [], []):
@@ -395,10 +388,9 @@ def _strips(
             )
         ] if name == param and item != param:
             if (
-                _literal(sep)
-                and _literal(sep) not in key + "="
-                and (not separator or separator == _literal(sep))
-                and _field(body, item, key, builtin_len=builtin_len)
+                (delimiter := _literal(sep))
+                and (not separator or separator == delimiter)
+                and _field(body, item, key, delimiter, builtin_len=builtin_len)
             ):
                 return media
     return None
