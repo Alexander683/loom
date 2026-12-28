@@ -14,13 +14,14 @@ from typing import Any
 from loom.file_annotations import names_annotation
 from loom.file_intent import (
     _COMMAND,
-    class_role,
     class_roles,
+    class_subject,
     command_text,
     inline_names,
     location_request,
     pair_text,
     sentences,
+    simple_report,
 )
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
@@ -620,19 +621,22 @@ def _context_only(query: str) -> bool:
         return False
     # The report can name the operations or mention other artifacts.
     # When there is an explicit request, use it to determine their role.
-    questions = [
-        part.action
-        for part in sentences(query)
-        if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
-    ]
-    # A report can name another class without asking for its file.
-    # Keep explicit operands in the request, including a second owner.
+    parts = sentences(query)
+    # A report can name another class without requesting its file. Never
+    # discard a command such as "open TicketLog" as background.
     if (
-        len(questions) == 1
-        and (role := class_role(questions[0]))
+        len(parts) == 2
+        and not parts[0].asked
+        and simple_report(parts[0].text)
+        and (role := class_subject(parts[1].action.replace("`", "")))
         and not _ordered_anchors(role.action)
     ):
         return True
+    questions = [
+        part.action
+        for part in parts
+        if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
+    ]
     for part in questions or [query]:
         prose = re.sub(r"\w+(?:(?:\.|::)\w+)+", "@", part)
         if _OTHER_INTENT.search(prose):

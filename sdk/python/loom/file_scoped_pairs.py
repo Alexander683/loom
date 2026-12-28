@@ -504,6 +504,11 @@ def _object(action: str, terms: _Terms) -> tuple[bytes, _Words] | None:
     return word, modifier
 
 
+def unscoped_report(text: str) -> bool:
+    """A location attached to the class in the report still restricts the answer."""
+    return simple_report(text) and not (_SCOPE.search(text) or _SEPARATE.search(text))
+
+
 def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
     """Find two named classes that can account for both questions in a report."""
     if "  " in query:
@@ -518,8 +523,7 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or _EXCLUSION.search(query)
         or OTHER_CLASS_TARGET.search(query)
         or _SEPARATE.search(query)
-        or not simple_report(pair.report)
-        or _SCOPE.search(pair.report)
+        or not unscoped_report(pair.report)
         or any(_MORE_ACTIONS.search(v.action) or _SCOPE.search(v.action) for v in roles)
         or set(_ordered_anchors(query)) - names
         or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))

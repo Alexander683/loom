@@ -264,22 +264,29 @@ class ClassRole(NamedTuple):
 
 
 _CLASS_JOIN = re.compile(r",? and (?=(?:where|how|which|what|the) )", re.I)
-_CLASS_ACTION = re.compile(
+_CLASS_SUBJECT = re.compile(
     r"(?i:(?:where|how) (?:does )?|(?:which|what|the) (?:part|method|function|code|branch) "
     r"(?:of|in|inside|within|on) (?:the )?(?:class )?)"
-    r"([A-Z][A-Za-z0-9_]*) (?:that |which )?([a-z][a-zA-Z -]*)"
+    r"([A-Z][A-Za-z0-9_]*) (?:that |which )?"
 )
 
 
-def class_role(step: str, *, shared_command: bool = False) -> ClassRole | None:
-    """Bind one action to its explicit class, leaving other operands intact."""
+def class_subject(step: str, *, shared_command: bool = False) -> ClassRole | None:
+    """A class can be the sole subject even when its action cannot confirm a match."""
     clause = _PAIR_OPEN.sub("", step, count=1)
     if clause.lower().startswith("the ") and not (_COMMAND.match(step) or shared_command):
         return None
-    hit = _CLASS_ACTION.fullmatch(clause)
-    if not hit or _REQUEST.search(hit[2]) or " and " in hit[2].lower():
+    if not (hit := _CLASS_SUBJECT.match(clause)):
         return None
-    return ClassRole(hit[1], hit[2])
+    action = clause[hit.end() :]
+    if not action or _REQUEST.search(action) or " and " in action.lower():
+        return None
+    return ClassRole(hit[1], action)
+
+
+def class_role(step: str, *, shared_command: bool = False) -> ClassRole | None:
+    role = class_subject(step, shared_command=shared_command)
+    return role if role and re.fullmatch("[a-z][a-zA-Z -]*", role.action) else None
 
 
 def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:

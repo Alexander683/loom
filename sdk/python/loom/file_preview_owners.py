@@ -7,8 +7,13 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom.file_intent import ClassRole, class_role, class_roles, sentences, simple_report
-from loom.file_scoped_pairs import OTHER_CLASS_TARGET, indexed_class, indexed_method
+from loom.file_intent import ClassRole, class_role, class_roles, sentences
+from loom.file_scoped_pairs import (
+    OTHER_CLASS_TARGET,
+    indexed_class,
+    indexed_method,
+    unscoped_report,
+)
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
@@ -134,7 +139,7 @@ def method_roles(query: str, preview: Mapping[str, Any]) -> tuple[ClassRole, ...
             len(parts) != 2
             or parts[0].asked
             or len(_ordered_anchors(query)) < 2
-            or not simple_report(parts[0].text)
+            or not unscoped_report(parts[0].text)
             or not (role := class_role(parts[1].action))
             or _ordered_anchors(role.action)
         ):

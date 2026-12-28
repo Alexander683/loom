@@ -65,6 +65,8 @@ async def test_one_explicit_action_can_match_a_single_verified_owner(
 @pytest.mark.parametrize(
     "query",
     [
+        "The AccountData class in the east module disagrees with TicketLog. " + _ACTION,
+        "The AccountData class under billing disagrees with TicketLog. " + _ACTION,
         _REPORT + "Where does Mailbox route the notification?",
         _REPORT + "Where does AccountData balance the load?",
         _REPORT + "Where does AccountData load the balance in the tests?",
@@ -129,8 +131,25 @@ def test_two_explicitly_requested_classes_keep_both_locations(query: str) -> Non
     assert set(shortlist(query, "code-a", preview)) == {_ONE, _TWO}
 
 
-def test_a_separate_request_for_the_first_class_preserves_both_paths() -> None:
+@pytest.mark.parametrize("lead", ["Show the", "Open", "Inspect the", "Review", "Read", "List"])
+def test_a_separate_request_for_the_first_class_preserves_both_paths(lead: str) -> None:
     rows, preview = _evidence(_DATA)
-    query = "Show the TicketLog. " + _ACTION
+    query = f"{lead} TicketLog. " + _ACTION
     assert _catalog(rows).shortlist(query, expected_commit=_PIN) == (_ONE, _TWO)
     assert set(shortlist(query, "code-a", preview)) == {_ONE, _TWO}
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which method in AccountData doesn't load the balance?",
+        "Where does AccountData load the balance under billing/v2?",
+        "Where does `AccountData` load the balance?",
+    ],
+)
+def test_a_complex_action_on_one_named_class_cannot_request_the_pair(question: str) -> None:
+    rows, preview = _evidence(_DATA)
+    query = _REPORT + question
+    assert not _catalog(rows).shortlist(query, expected_commit=_PIN)
+    assert not shortlist(query, "code-a", preview)
+    assert tool_files(query, "code-a", preview) == (None, ())
