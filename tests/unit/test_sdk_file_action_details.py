@@ -125,6 +125,11 @@ def test_an_excluded_target_or_scope_is_not_part_of_the_data(query: str) -> None
         "The definition of the price parser is required." + _ASK.split(".", 1)[1],
         "The source of the price object should be shown." + _ASK.split(".", 1)[1],
         "The price validator must be included." + _ASK.split(".", 1)[1],
+        _BOTH.replace("for comparison", "daily"),
+        _BOTH.replace("normalize units", "always normalize"),
+        _BOTH.replace("where does Product normalize", "which branch of Product normalizes"),
+        _ASK.replace("where does ChargeLog store", "which branch in ChargeLog stores"),
+        _ASK.replace("Which code in Invoice", "Which branch in Invoice"),
         _BOTH.replace("Two categories", "Two codebases"),
         _BOTH.replace("Two categories give me", "The two git changesets produce"),
         _BOTH.replace("Two categories", "Two warehouses"),
@@ -174,7 +179,7 @@ def test_the_action_can_be_the_direct_method_name() -> None:
     assert local.shortlist(_BOTH, expected_commit=_COMMIT) == _PAIR
 
 
-@pytest.mark.parametrize("operand", ["it", "x", "this"])
+@pytest.mark.parametrize("operand", ["it", "x", "this", "self", "cls"])
 def test_the_position_does_not_supply_a_missing_object(operand: str) -> None:
     files = {**_SOURCES, _PAIR[1]: _SECOND.replace("record", "store").replace("price", "tax")}
     c = _catalog(_listing(files))

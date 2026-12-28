@@ -11,6 +11,7 @@ from loom.file_scoped_pairs import (
     _MORE_ACTIONS,
     _SEPARATE,
     OTHER_CLASS_TARGET,
+    _details,
     directories_agree,
     indexed_class,
     indexed_method,
@@ -97,7 +98,7 @@ def _observed_object(text: str) -> str:
     )
     if class_request(text) or re.search(
         r"\b(?:and|or|then|but|also|too|both|questions?|answers?|requests?|callers?|callees?|"
-        r"references?|tasks?|scope|targets?|across|releases?|worktrees?|branches|commits|"
+        r"references?|tasks?|scope|targets?|across|releases?|worktrees?|commits|"
         r"revisions|versions|checkouts|forks|refs|tags|heads)\b",
         text,
         re.I,
@@ -119,6 +120,7 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
     if (
         " and " not in query
         or "  " in query
+        or re.search(r"\bbranch(?:es)?\b", query, re.I)
         or not (pair := paired_locations(query))
         or not pair.report
     ):
@@ -174,9 +176,10 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
             return None
         name = frozenset(terms(role.name))
         # A position can qualify an object. It cannot stand in for one.
-        if not all(tuple(terms(part)) for part in hit[2].split()):
+        detail = _details(action[: hit.end(2)], terms)
+        if not detail or not all(detail.words.intersection(terms(part)) for part in hit[2].split()):
             return None
-        operands = frozenset(terms(hit[2] + " " + (hit[3] or "")))
+        operands = detail.words.union(terms(hit[3] or ""))
         if not name or operands & name:
             return None
         details.append(Detail(owner.qualified, name, operands, frozenset(terms(hit[1]))))
