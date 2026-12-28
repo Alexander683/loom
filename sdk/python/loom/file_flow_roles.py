@@ -27,6 +27,21 @@ _FORWARD = re.compile(
     r"[Ww]here does (?:the )?([a-z]+) constructor (?:pass|forward) "
     r"(?:that|this|the) (?:value|result) (?:as an argument )?to (?:the )?([a-z]+)"
 )
+_PARAMETER = re.compile(
+    r"[Ww]here is (?:the )?([a-z]+) (?:parameter|field) (?:read|extracted|parsed) "
+    r"from (?:the )?([a-z]+) bytes"
+)
+_KEYWORD = re.compile(
+    r"[Ww]here does (?:the )?([a-z]+) (?:constructor|initialization) "
+    r"(?:feed|pass|forward) (?:the|that|this) (?:result|value) (?:directly )?"
+    r"(?:as|into) (?:an? |the )?(?:keyword|named) argument (?:for|to) "
+    r"(?:the )?([a-z]+) (encoding|decoding|encoder|decoder)"
+)
+_LOOKUP = re.compile(
+    r"(?:[Aa]n?|[Tt]he|[Mm]y|[Oo]ur) (?:[a-z]+ ){1,3}(?:(?:must|should|can) )?"
+    r"(?:reuses?|keeps?|preserves?|uses?) (?:a|the) ([a-z]+) "
+    r"(?:supplied|provided|specified|set) in ([A-Za-z]+(?:-[A-Za-z]+)+)"
+)
 _SUM = re.compile(
     r"[Ww]here are (?:the )?([a-z]+(?:, [a-z]+){0,4},? and [a-z]+) "
     r"(?:combined|summed|added) into an integer total"
@@ -62,6 +77,7 @@ class Use(NamedTuple):
     member: bytes = b""
     media: frozenset[bytes] = frozenset()
     qualifiers: frozenset[bytes] = frozenset()
+    lookups: frozenset[bytes] = frozenset()
 
 
 class Request(NamedTuple):
@@ -72,6 +88,7 @@ class Request(NamedTuple):
     member: bytes = b""
     media: bytes = b""
     qualifier: bytes = b""
+    lookup: bytes = b""
 
     def candidate(self, link: Link) -> bool:
         return (
@@ -90,6 +107,7 @@ class Request(NamedTuple):
             and self.action == use.action
             and self.member == use.member
             and (not self.media or self.media in use.media)
+            and (not self.lookup or self.lookup in use.lookups)
             and (not self.qualifier or self.qualifier in use.qualifiers)
         )
 
@@ -98,6 +116,25 @@ def request(query: str, pair: LocationPair) -> Request | None:
     report = pair.report
     if not report or _EXCLUSION.search(query) or _RESTRICTED.search(report):
         return None
+    if parameter := _PARAMETER.fullmatch(pair.first):
+        key = _LOOKUP.fullmatch(report)
+        target = _KEYWORD.fullmatch(pair.second)
+        if (
+            not key
+            or not target
+            or not simple_report(report)
+            or key[1] not in {parameter[1], "parameter", "field", "value", "delimiter"}
+            or any(_RESTRICTED.search(role) for role in (*parameter.groups(), *target.groups()))
+        ):
+            return None
+        action = "encoder" if target[3].startswith("encod") else "decoder"
+        return Request(
+            "forward",
+            frozenset({_digest(parameter[1])}),
+            _digest(target[1]),
+            _digest(action),
+            lookup=_digest(f"{parameter[2]}:{key[2].lower()}:{target[2]}"),
+        )
     if _QUOTES.fullmatch(pair.first) and (target := _FORWARD.fullmatch(pair.second)):
         # A media type can be part of the report. Require the helper to
         # check it, leaving any other slash for the location parser.
@@ -561,6 +598,7 @@ def _invalidated(
 
 class _Lookup(NamedTuple):
     name: str = ""
+    source: str = ""
     key: str = ""
 
 
@@ -594,14 +632,14 @@ def _assigned_calls(
                     cleared.get(location, step.lineno + 1) <= step.lineno
                     for location in (("", ""), (source, ""), (source, field))
                 )
-                lookup = _Lookup() if unavailable else _Lookup(dest, field)
+                lookup = _Lookup() if unavailable else _Lookup(dest, source, field)
             case _:
                 lookup = _Lookup()
 
 
 class Frame(NamedTuple):
     calls: dict[tuple[str, str], ast.Call | None]
-    forwarded: dict[ast.Call, tuple[str, str, str, _Lookup]]
+    forwarded: dict[ast.Call, tuple[ast.Call, str, str, _Lookup]]
     parameters: frozenset[str]
     attribute_writes: dict[str, int]
 
@@ -666,10 +704,10 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
                 key = target.attr, ""
                 cleared[key] = min(cleared.get(key, target.lineno), target.lineno)
         for call, missing, lookup in _assigned_calls(_body(fn), cleared):
-            if receiver := _name(call.func):
+            if _name(call.func):
                 for kw in call.keywords:
                     if kw.arg and isinstance(kw.value, ast.Call):
-                        forwarded[kw.value] = (receiver, kw.arg, missing, lookup)
+                        forwarded[kw.value] = (call, kw.arg, missing, lookup)
     return Frame(calls, forwarded, parameters, attribute_writes)
 
 
@@ -687,6 +725,46 @@ def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int], lookup: s
         ):
             return checked == value and bindings.get(value) == 1 and lookup == value
     return False
+
+
+def _lookup_terms(
+    lookup: _Lookup,
+    expr: ast.expr,
+    call: ast.Call,
+    owner: frozenset[bytes],
+    caller: Frame,
+    bindings: Mapping[str, int],
+) -> frozenset[bytes]:
+    """The named input and the destination must belong to the same nested call."""
+    if not lookup.source or not isinstance(expr, ast.IfExp):
+        return frozenset()
+    # The prior input check ties the encoding to the lookup. Exclude an
+    # expression that can change the input before its bytes reach the helper.
+    match expr.body:
+        case ast.Call(_, [], []):
+            pass
+        case ast.Call(_, [ast.Attribute(ast.Attribute(ast.Name("self"), src), "encoding")], []) if (
+            src == lookup.source
+        ):
+            pass
+        case _:
+            return frozenset()
+    receiver = _name(call.func)
+    _, separator, obj = receiver.partition("_")
+    if not separator or not obj.isalpha():
+        return frozenset()
+    # An encoder named for the enclosing type can take its body separately.
+    destinations = {obj}
+    if _digest(obj) in owner:
+        for kw in call.keywords:
+            if (
+                kw.arg in ("content", "body")
+                and _name(kw.value) == kw.arg
+                and _input(kw.value, caller, bindings, "")
+            ):
+                destinations.add("body")
+    source = lookup.source.removesuffix("s")
+    return frozenset(_digest(f"{source}:{lookup.key}:{d}") for d in destinations)
 
 
 def _forward(
@@ -709,7 +787,8 @@ def _forward(
     if call.keywords and call.keywords[0].arg != param:
         return None
     source = call.args[0] if call.args else call.keywords[0].value
-    receiver, field, missing, lookup = caller.forwarded[call]
+    parent, field, missing, lookup = caller.forwarded[call]
+    receiver = _name(parent.func)
     if not _input(source, caller, bindings, lookup.name):
         return None
     if (
@@ -751,6 +830,7 @@ def _forward(
         owner,
         _digest(verb.removesuffix("e") + "er"),
         media=media,
+        lookups=_lookup_terms(lookup, source, parent, owner, caller, bindings),
         qualifiers=frozenset(map(_digest, qualifiers)),
     )
 

@@ -840,3 +840,104 @@ def test_inline_owners_can_expose_the_captured_registry(
             "self, callbacks, parcel", "self, parcel, fallback=None"
         ).replace("parcel = run_checks", "\n        ".join(steps))
         _check({**_HOOK, _DEST: dest}, _REPLACE, want, links=_LINK)
+
+
+_PARAMETER = (
+    "Our shipment must reuse the label supplied in Parcel-Info. "
+    "Where is the label parameter extracted from the field bytes, "
+    "and where does parcel initialization feed the result directly into a keyword argument "
+    "for body encoding?"
+)
+_PARAMETERS = {
+    _SRC: """
+def read_label(raw):
+    if not raw or not raw.startswith(b"cargo"):
+        return None
+    for item in raw.split(b";"):
+        if item.startswith(b"label="):
+            return item[6:].strip(b'"')
+    return None
+""",
+    _DEST: """
+from .convert import read_label
+
+class Parcel:
+    def __init__(self, fields, content):
+        self.fields = dict(fields)
+        info = self.fields.get("parcel-info")
+        self.result = encode_parcel(
+            content=content, label=read_label(info.encode() if info else None)
+        )
+""",
+}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _PARAMETER,
+        _PARAMETER.replace(
+            "initialization feed the result directly into a keyword argument",
+            "constructor pass that value as a named argument",
+        ),
+        _PARAMETER.replace("body encoding", "parcel encoder").replace(
+            "label parameter extracted", "label field parsed"
+        ),
+    ],
+)
+def test_an_input_lookup_supplies_a_named_argument(query: str) -> None:
+    _check(_PARAMETERS, query, _ORDER, links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (_SRC, 'b"label="', 'b"other="'),
+        (_SRC, "item[6:]", "item[5:]"),
+        (_SRC, 'b";"', '";"'),
+        (_DEST, "parcel-info", "other-info"),
+        (_DEST, "parcel-info", "parcel-info-id"),
+        (_DEST, "self.fields.get", "self.notes.get"),
+        (_DEST, ".encode()", ""),
+        (_DEST, "info.encode()", "content.encode()"),
+        (_DEST, "if info else", "if content else"),
+        (_DEST, "content=content", "data=content"),
+        (_DEST, "content=content", "content=None"),
+        (_DEST, "info = self.fields", "content = None\n        info = self.fields"),
+        (_DEST, "label=read_label", "tag=read_label"),
+        (_DEST, "encode_parcel", "encode_note"),
+        (_DEST, "encode_parcel", "decode_parcel"),
+        (_DEST, "self.result =", "info = 'override'\n        self.result ="),
+        (_DEST, "self.result =", "return\n        self.result ="),
+        (_DEST, "info = self.fields", "self.fields.clear()\n        info = self.fields"),
+    ],
+)
+def test_lookups_need_the_named_source_bytes_and_destination(path: str, old: str, new: str) -> None:
+    assert old in _PARAMETERS[path]
+    files = {**_PARAMETERS, path: _PARAMETERS[path].replace(old, new)}
+    _check(files, _PARAMETER, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("reuse", "never reuse"),
+        ("the label supplied", "the address supplied"),
+        ("the label supplied", "the new label supplied"),
+        ("Parcel-Info", "Parcel-ID"),
+        ("field bytes", "order bytes"),
+        ("field bytes", "field bytes from another branch"),
+        ("keyword", "positional"),
+        ("label parameter", "part parameter"),
+        ("body encoding", "body decoding"),
+        ("parcel initialization", "order initialization"),
+        ("body encoding", "receipt encoding"),
+        ("body encoding", "body encoding and storage"),
+    ],
+)
+def test_a_second_operation_or_qualifier_cannot_be_dropped(old: str, new: str) -> None:
+    _check(_PARAMETERS, _PARAMETER.replace(old, new), (), links=_LINK)
+
+
+def test_a_keyword_handoff_requires_the_indexed_call() -> None:
+    _check(_PARAMETERS, _PARAMETER, (), links=())
