@@ -836,8 +836,9 @@ field the server does not return, as from a server a release behind, is read-onl
 **Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
 it unavailable with the role it needs), on the same four tabs: General and Governance hold
 the same archive, person grouping, opt-out, label and decision category fields as a
-namespace's, saved through `collection.settings_set`, Answers holds the same default
-answer set, and Vector search has nothing to set yet. A server without
+namespace's, saved through `collection.settings_set`, Governance also holds the
+collection's two per-item limits, Answers holds the same default answer set, and Vector
+search has nothing to set yet. A server without
 `collection.settings_set` is said: "This server does not serve collection settings yet."
 
 On both, Answers' **Default answer set** is the namespaces an answer there reads when its
@@ -889,7 +890,13 @@ write there from what their run read, as an agent's is, and refuses a personal a
 write that says nothing of where it came from
 ([labels](../architecture/labels.md#computing-a-writes-label)). To the owner who completes
 a namespace's registration without administering it, the row says "Only an admin of the
-namespace changes this." and is locked. When the server could not read the label settings,
+namespace changes this." and is locked. A collection's Governance tab adds **Per-item
+content in recall, for agents, bots, tokens and the CLI** and **Per-item content in bulk
+reads, for agents, bots, tokens and the CLI**, each **The deployment's default**, **Any
+caller**, **People's own calls only** or **Off**, saved by **Save changes**; each says
+what it binds and what neither binds
+([per-item limits](namespaces-and-sharing.md#per-item-limits-of-a-collection)). When the
+server could not read the label settings,
 the row shows neither value, is locked and says "Loom couldn't read this setting. Open the
 settings again to retry." A server a release behind that ignores a field
 answers "Not applied by this server: …", and what was typed stays. When the settings
@@ -3218,7 +3225,11 @@ with **Undo**, which has no clock: the rejects are held while it shows, and Undo
 nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
 close button, or pushed off by later notices), before the card is read again (the card
 says "Sending 1 reject…"), when the card closes, and as the page goes; a reject that fails
-gives its draft its buttons back and says why. Each ontology draft shows its drafted
+gives its draft its buttons back and says why. As the page goes, each namespace's held
+rejects are sent as one `namespace.apply_ontology`, which stores each draft rejected, keeps
+a name stored since the drafts were read as it is, and skips one it refuses; with no page
+to say so, a reject past the page's keepalive budget, or refused, comes back as a draft on
+the next read. Each ontology draft shows its drafted
 **Description** ("No description drafted" when empty). All of this is unavailable, with
 the reason, to a role below admin. **Draft from code**, a toggle drawn pressed while on,
 reads the card again with entity types drafted from the domain types in the namespace's

@@ -4273,6 +4273,13 @@
           "type": "number",
           "description": "Seconds between passes of the always-on sweep that deletes the KeeperMap keys (leases, claims, graph slots) a stopped process left behind."
         },
+        "kept_label_max_items": {
+          "default": 4096,
+          "maximum": 4096,
+          "minimum": 512,
+          "type": "integer",
+          "description": "Restricted items one kept row's label may carry: past it the write is refused (per_item_label_over_limit) and nothing is stored. Read at write time only, so a row stored under a higher value still reads."
+        },
         "knowledge_bm25_capped_blocks_max": {
           "default": 10000,
           "maximum": 1000000,
@@ -4298,6 +4305,16 @@
           "minimum": 1,
           "type": "integer",
           "description": "The boards a github source reads at most, 1 to 500, selected on its repository items; an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the room selection leaves are counted, not listed."
+        },
+        "knowledge_bulk_per_item_default": {
+          "default": "any",
+          "enum": [
+            "any",
+            "people",
+            "off"
+          ],
+          "type": "string",
+          "description": "As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is ''."
         },
         "knowledge_change_alias_commits_max": {
           "default": 50,
@@ -4813,7 +4830,7 @@
         "knowledge_mirrored_sources_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set."
+          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set. Mirrored sources serve while it is on and mirror readiness is green (`loom doctor`)."
         },
         "knowledge_mode_advice_cache_repeat_share": {
           "default": 0.3,
@@ -4865,6 +4882,13 @@
           "default": true,
           "type": "boolean",
           "description": "True: noise sections rank below the knowledge hits close to the query and stay out of context.pack and memory.stack. False: they are served like any section."
+        },
+        "knowledge_observed_presenters_max": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most people who present their own connected account to one observed source, presenting or waiting together; a join past it is refused (`limit_reached`), and the people already presenting keep presenting when it is lowered."
         },
         "knowledge_orphan_chunk_min_age_seconds": {
           "default": 3600,
@@ -4951,6 +4975,16 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
+        },
+        "knowledge_recall_per_item_default": {
+          "default": "any",
+          "enum": [
+            "any",
+            "people",
+            "off"
+          ],
+          "type": "string",
+          "description": "Per-item content recall and automatic reads serve agents, bots, tokens and CLI logins where a collection's recall_per_item is '': any caller, people (a person's own calls) or off (none)."
         },
         "knowledge_recording_account_max_users": {
           "default": 10000,
@@ -10645,6 +10679,20 @@
           "type": "integer",
           "description": "Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768."
         },
+        "vector_method_check_share": {
+          "default": 1.0,
+          "maximum": 2.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and `loom doctor --capacity --check` fails."
+        },
+        "vector_method_clear_share": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "Share of its method threshold, 0.1 to 1.0, below which a listed scope clears."
+        },
         "vector_method_default_code": {
           "default": "codes_first",
           "enum": [
@@ -10716,54 +10764,110 @@
           "type": "string",
           "description": "The default vector search method of tracker items: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is."
         },
+        "vector_method_not_helping_share": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or version-resolved (at least 100 reads) past which the graph is reported as not helping its searches; a scope that never built its graph is never reported."
+        },
+        "vector_method_report_share": {
+          "default": 0.8,
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report lists a vector scope and an incident opens; it stays listed until the clear share. Above the clear share and at most the check share, a live change included."
+        },
         "vector_method_threshold_code": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000."
         },
         "vector_method_threshold_conversations": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of conversations and session summaries, 10,000 to 50,000,000."
         },
         "vector_method_threshold_documents": {
           "default": 2200000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it; also the most rows of the coded copies one search reads whole."
+          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one scope past which a codes-first scan of it no longer meets the search latency bar. An `ivf` coded copy past it is clustered and an `ivf` read's probes are cut to it, and it is the most rows of the coded copies one search reads whole. The threshold report measures each scope against it and never changes a method."
         },
         "vector_method_threshold_entities": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of entities, 10,000 to 50,000,000."
+        },
+        "vector_method_threshold_exact_code": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of a code branch's vectors, at least 1,000."
+        },
+        "vector_method_threshold_exact_conversations": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of conversations, at least 1,000."
+        },
+        "vector_method_threshold_exact_documents": {
+          "default": 300000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of documents, at least 1,000: rows of one scope past which a full-precision scan no longer meets the search latency bar."
+        },
+        "vector_method_threshold_exact_entities": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of entities, at least 1,000."
+        },
+        "vector_method_threshold_exact_memory": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of a memory scope, at least 1,000."
+        },
+        "vector_method_threshold_exact_other": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of categories and query nodes, at least 1,000."
+        },
+        "vector_method_threshold_exact_tracker": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of tracker items, at least 1,000."
         },
         "vector_method_threshold_memory": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of a memory scope, 10,000 to 50,000,000."
         },
         "vector_method_threshold_other": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of categories and query nodes, 10,000 to 50,000,000."
         },
         "vector_method_threshold_tracker": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of tracker items, 10,000 to 50,000,000."
         },
         "vector_scan_concurrent_read_min_rows": {
           "default": 1024,
@@ -10894,6 +10998,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a workload's, and a delegating bot's for every person it reads as; past it /oauth/token answers 429 until older ones age out."
+        },
+        "write_label_max_items": {
+          "default": 64,
+          "maximum": 512,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Restricted items one write's label may carry and still be stored for its target's readers that every item's list admits: past it the write is kept in its person's own scope, or served to a writer with no person alone. Read at write time only."
         },
         "write_label_max_namespaces": {
           "default": 16,

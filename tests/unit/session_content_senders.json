@@ -125,6 +125,10 @@
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
     },
+    "integrations/claude-code-plugin/lib/loom-client.mjs:<dynamic>:e276b6bca4830e051a1b:1": {
+      "category": "delivery",
+      "reason": "Adds the per-item flag the client's read setting asks for to the operation and body supplied by separately scanned hook call sites; no other content."
+    },
     "integrations/claude-code-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
       "category": "scope",
       "reason": "Sends the repository, the PR number, the session's run id when it reported the PR, and the PR's changed paths as gh lists them, with whether the list is whole (paths, never file content); no prompt or transcript."
@@ -313,6 +317,10 @@
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
     },
+    "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:e276b6bca4830e051a1b:1": {
+      "category": "delivery",
+      "reason": "Adds the per-item flag the client's read setting asks for to the operation and body supplied by separately scanned hook call sites; no other content."
+    },
     "integrations/codex-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
       "category": "scope",
       "reason": "Sends the repository, the PR number, the session's run id when it reported the PR, and the PR's changed paths as gh lists them, with whether the list is whole (paths, never file content); no prompt or transcript."
@@ -393,17 +401,21 @@
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/agno.py:memory.get:10f158d7573b01b79d19:1": {
-      "category": "reference",
-      "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
+    "sdk/python/loom/integrations/agno.py:<dynamic>:fcb0d56054194cfe2754:1": {
+      "category": "delivery",
+      "reason": "Forwards the database's own reads as reads the client makes on its own: memory.list with the store prefix and memory.get by key, each scanned separately; no session text."
     },
-    "sdk/python/loom/integrations/agno.py:memory.get:288d54ab298f5fe2f760:1": {
+    "sdk/python/loom/integrations/agno.py:memory.get:eee305e2a8bd9bac300c:1": {
       "category": "reference",
-      "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
+      "reason": "Reads stored records by their identity or prefix as a read the client makes on its own; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/agno.py:memory.list:c7186ab0d61829bf0cf3:1": {
+    "sdk/python/loom/integrations/agno.py:memory.get:f9b2a2d0626c74e95827:1": {
       "category": "reference",
-      "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
+      "reason": "Reads stored records by their identity or prefix as a read the client makes on its own; automatic content writes remain classified."
+    },
+    "sdk/python/loom/integrations/agno.py:memory.list:3206d6ea54597e7822c3:1": {
+      "category": "reference",
+      "reason": "Reads stored records by their identity or prefix as a read the client makes on its own; automatic content writes remain classified."
     },
     "sdk/python/loom/integrations/claude_memory.py:knowledge.bulk_delete:81321ef24062c42f68cb:1": {
       "category": "explicit",
@@ -421,6 +433,14 @@
       "category": "explicit",
       "reason": "Implements the explicitly selected memory-file tool command and its caller-provided path or content."
     },
+    "sdk/python/loom/integrations/dspy.py:<dynamic>:0b7dc3300f4519361ab8:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
+    "sdk/python/loom/integrations/dspy.py:<dynamic>:22a006bd8e417aa06020:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
     "sdk/python/loom/integrations/google_adk.py:memory.delete_version:efc537b00995de01ad26:1": {
       "category": "reference",
       "reason": "Deletes the caller-selected exact stored key and version, without a transcript payload."
@@ -437,19 +457,35 @@
       "category": "explicit",
       "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
     },
-    "sdk/python/loom/integrations/haystack.py:knowledge.get:c4f93ae3d9062341e53f:1": {
-      "category": "explicit",
-      "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
-    },
-    "sdk/python/loom/integrations/haystack.py:knowledge.list:d1658eb5e9e5fe7cc4cc:1": {
-      "category": "explicit",
-      "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
-    },
     "sdk/python/loom/integrations/haystack.py:knowledge.upsert:b9cdc7dcb6de95a64056:1": {
       "category": "explicit",
       "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
     },
-    "sdk/python/loom/integrations/langgraph.py:memory.bulk_get:81c52c6a3951e38b2e84:1": {
+    "sdk/python/loom/integrations/haystack.py:<dynamic>:9f867d7c1946b0c48a75:1": {
+      "category": "delivery",
+      "reason": "Forwards the reads its callers name, each scanned separately: the document store's knowledge.list of its tag and knowledge.get of its own source URIs, and LoomRetriever.run's knowledge.search query and knowledge.get of a hit, with no other session text."
+    },
+    "sdk/python/loom/integrations/haystack.py:knowledge.get:0b4067a909f60744ab9c:1": {
+      "category": "explicit",
+      "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
+    },
+    "sdk/python/loom/integrations/haystack.py:knowledge.get:f8f9cb8ba26f65a5e32c:1": {
+      "category": "explicit",
+      "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
+    },
+    "sdk/python/loom/integrations/haystack.py:knowledge.list:5972a94196299f72338c:1": {
+      "category": "explicit",
+      "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
+    },
+    "sdk/python/loom/integrations/langchain.py:<dynamic>:0b7dc3300f4519361ab8:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
+    "sdk/python/loom/integrations/langchain.py:<dynamic>:6b04876fae5c8d96142c:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
+    "sdk/python/loom/integrations/langgraph.py:memory.bulk_get:f2f1059fd82703572b96:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
@@ -457,11 +493,11 @@
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/langgraph.py:memory.get:4bf9d8e3437682aa9ec3:1": {
+    "sdk/python/loom/integrations/langgraph.py:memory.get:27d95acbbbd14e6582ac:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/langgraph.py:memory.list:7a27f14c52b06a0f4cf5:1": {
+    "sdk/python/loom/integrations/langgraph.py:memory.list:38f9550f2a135bb94b93:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
@@ -477,11 +513,11 @@
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/openai_agents.py:memory.get:b699b93b8aa8d43cd9aa:1": {
+    "sdk/python/loom/integrations/openai_agents.py:memory.get:78e71b0260fce899b4a3:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/openai_agents.py:memory.list:b98fb22805514edacc52:1": {
+    "sdk/python/loom/integrations/openai_agents.py:memory.list:79bddf4e84e2b4be6707:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
@@ -533,6 +569,10 @@
       "category": "delivery",
       "reason": "Forwards the operation and body from separately scanned session capture producers without selecting additional content; this module pins transcript, carry-over, query and thread builders."
     },
+    "sdk/python/loom/session.py:<dynamic>:dce5dd0e345dc11d1b21:1": {
+      "category": "delivery",
+      "reason": "Forwards the reads resume and history name, context.pack of the session's scope and conversation.get of its thread with fixed limits, each as a read the client makes on its own; both calls are scanned separately."
+    },
     "sdk/python/loom/session.py:context.fetch:92d5871182fbe6421b70:1": {
       "category": "explicit",
       "reason": "Forwards the content, blob key or pattern supplied to the explicit session offload or fetch method."
@@ -541,9 +581,9 @@
       "category": "explicit",
       "reason": "Forwards the content, blob key or pattern supplied to the explicit session offload or fetch method."
     },
-    "sdk/python/loom/session.py:conversation.get:21fae2d860015a7cceb4:1": {
+    "sdk/python/loom/session.py:conversation.get:e0f307456907c0881fd9:1": {
       "category": "reference",
-      "reason": "Reads history using the thread identity and fixed limits, without sending transcript text."
+      "reason": "Reads history using the thread identity and fixed limits as a read the client makes on its own, without sending transcript text."
     },
     "sdk/typescript/src/integrations/claude-memory.ts:knowledge.bulk_delete:01ff45efaf6503464e25:1": {
       "category": "explicit",
@@ -576,6 +616,10 @@
     "sdk/typescript/src/integrations/langgraph.ts:memory.list:d8ca7fc54b7423525c21:1": {
       "category": "reference",
       "reason": "Lists memory keys and expiration times by the store namespace prefix and tags."
+    },
+    "sdk/typescript/src/integrations/mastra-memory.ts:<dynamic>:c08af57305a86c1e44e3:1": {
+      "category": "delivery",
+      "reason": "Forwards the storage's own reads as reads the client makes on its own: memory.list with the storage prefix and memory.get by key, each scanned separately; no session text."
     },
     "sdk/typescript/src/integrations/mastra-memory.ts:<dynamic>:e26e447e7b608a59dc2c:1": {
       "category": "delivery",
@@ -613,7 +657,7 @@
       "category": "scope",
       "reason": "Sends only identity scope and an empty operation catalogue request; retained SessionCapture contributors still guard discovery and append."
     },
-    "sdk/typescript/src/session.ts:<dynamic>:f81d27efc95e87cdbb46:1": {
+    "sdk/typescript/src/session.ts:<dynamic>:6900075eb1bf61d0c62e:1": {
       "category": "delivery",
       "reason": "Forwards the operation and body from separately scanned session capture producers without selecting additional content; this module pins transcript, carry-over, query and thread builders."
     },
@@ -625,9 +669,9 @@
       "category": "explicit",
       "reason": "Forwards the content, blob key or pattern supplied to the explicit session offload or fetch method."
     },
-    "sdk/typescript/src/session.ts:conversation.get:972c9a651a04c958355b:1": {
+    "sdk/typescript/src/session.ts:conversation.get:4f0475499f8aff4a0daf:1": {
       "category": "reference",
-      "reason": "Reads history using the thread identity and fixed limits, without sending transcript text."
+      "reason": "Reads history using the thread identity and fixed limits as a read the client makes on its own, without sending transcript text."
     }
   },
   "reviewed_source_sha256": {
@@ -637,7 +681,7 @@
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "997b97f9e36c8c9a4a108e648e5db2cb3b9d64569acd9e2f8c602a368c73a930",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "71b2f8421bf8108ccecb3b01d996052f43f0ccf020a1de160a73af3078305da7",
-    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "b5d90fec03612f2a6a212a34499ede2b37ffaededb9f9c53ffe54a2ac90249e3",
+    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "453d6bc57787ae90dd199ccb6871d518c685372e94a3c2c6c391a765863001f0",
     "integrations/claude-code-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/claude-code-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/claude-code-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
@@ -647,12 +691,12 @@
     "integrations/claude-code-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/claude-code-plugin/lib/command-flags.mjs": "70c9b4b303f71353475e2c55a3d28b6c65676e3298b1671e88c7599e6a9dc9cb",
     "integrations/claude-code-plugin/lib/first-session.mjs": "3d32c0c4ad0bc9d45e11d0c9b757390c8d3f83f5d59c8081238a1c711da11434",
-    "integrations/claude-code-plugin/lib/flush-job.mjs": "c6f218a860e961de737bbd064b5e2549aeb43849c48076643b73acbf162b4b64",
+    "integrations/claude-code-plugin/lib/flush-job.mjs": "b95ba13379f01a149657b265b779bf01bf5465a8dbd130b6d701705b650e3f8b",
     "integrations/claude-code-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/claude-code-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/claude-code-plugin/lib/loom-client.mjs": "a14efd1b22b86e4ba35042c433b57e9955bbea5e34d72ec8f2d44be64bccc41b",
+    "integrations/claude-code-plugin/lib/loom-client.mjs": "63dac9015419b31fee0b4f6d23a2c287736a3c4bdc1eb8ef916d17a8bd1be703",
     "integrations/claude-code-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
-    "integrations/claude-code-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
+    "integrations/claude-code-plugin/lib/pr-offer.mjs": "500067ed37ee95446bf6a76879639fcc07a28a05aa74297b03905997854e34d3",
     "integrations/claude-code-plugin/lib/prompt-focus.mjs": "d4627aea0202a251c072a606214657cd09b40cf91735437348019b35beb2526a",
     "integrations/claude-code-plugin/lib/prompt-pack.mjs": "a16a3bc783eb6f5467fae4b3364d0753ea21882be90da0e7e46582a1484cae55",
     "integrations/claude-code-plugin/lib/repo-row.mjs": "70d5c23c697a64650ed2a1625ff66ddb806eaa37410089963dc533175867ab87",
@@ -660,19 +704,19 @@
     "integrations/claude-code-plugin/lib/run-citation.mjs": "d7d004c7b482c09f1e8e27f34028600f484a1548a164114798b930392d36e0a3",
     "integrations/claude-code-plugin/lib/session-brief.mjs": "9c80fa343fcd31419a845f0d3a2921422f9bbabf896dcff6a2c34c9f9018e778",
     "integrations/claude-code-plugin/lib/session-start.mjs": "464ab53dd80e669e4d0be65adf7778bd868a7f93780d00a73ee29e047cc3e323",
-    "integrations/claude-code-plugin/lib/switch-actions.mjs": "6da27099eda79b873a575d80a5fb87ecdf4a4f48647adc1e7a967068fe3bbdbb",
+    "integrations/claude-code-plugin/lib/switch-actions.mjs": "e43d2c589a17b327f1b48167a2be12597c5f871edf7c48122de72a15198142f1",
     "integrations/claude-code-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",
     "integrations/claude-code-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs": "003cd08a2d97d0ed12bdeeaad0bc5039bcea4a694fe55677cfc5d495499c6206",
     "integrations/claude-code-plugin/lib/user-corrections.mjs": "b0953a8b45a0f376c52a78e3c0a3ba479b34f85cd9c1eae2c53835906d7090d8",
-    "integrations/claude-code-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
+    "integrations/claude-code-plugin/lib/workstream-start.mjs": "23011eec13c779b775b5a631e2cd195c9d5dc85c817fbd5b88d4c8296d4d6954",
     "integrations/codex-plugin/hooks/loom-capture.mjs": "142fe0401b6d09d3901a0a332638fc12d449eecfa43da8b21cc1f8ac4db83797",
     "integrations/codex-plugin/hooks/loom-code-note.mjs": "c300a1a207139956414e2fdd15e40918d94356010354ea45fa35b1f845fa3185",
     "integrations/codex-plugin/hooks/loom-file-context.mjs": "e3703bfc3eb9ecd9135b2d087a0c0254ee634510598d31a3cc891a46b615fe53",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "997b97f9e36c8c9a4a108e648e5db2cb3b9d64569acd9e2f8c602a368c73a930",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "71b2f8421bf8108ccecb3b01d996052f43f0ccf020a1de160a73af3078305da7",
-    "integrations/codex-plugin/hooks/loom-session-start.mjs": "b5d90fec03612f2a6a212a34499ede2b37ffaededb9f9c53ffe54a2ac90249e3",
+    "integrations/codex-plugin/hooks/loom-session-start.mjs": "453d6bc57787ae90dd199ccb6871d518c685372e94a3c2c6c391a765863001f0",
     "integrations/codex-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/codex-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/codex-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
@@ -682,12 +726,12 @@
     "integrations/codex-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/codex-plugin/lib/command-flags.mjs": "70c9b4b303f71353475e2c55a3d28b6c65676e3298b1671e88c7599e6a9dc9cb",
     "integrations/codex-plugin/lib/first-session.mjs": "3d32c0c4ad0bc9d45e11d0c9b757390c8d3f83f5d59c8081238a1c711da11434",
-    "integrations/codex-plugin/lib/flush-job.mjs": "c6f218a860e961de737bbd064b5e2549aeb43849c48076643b73acbf162b4b64",
+    "integrations/codex-plugin/lib/flush-job.mjs": "b95ba13379f01a149657b265b779bf01bf5465a8dbd130b6d701705b650e3f8b",
     "integrations/codex-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/codex-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/codex-plugin/lib/loom-client.mjs": "a14efd1b22b86e4ba35042c433b57e9955bbea5e34d72ec8f2d44be64bccc41b",
+    "integrations/codex-plugin/lib/loom-client.mjs": "63dac9015419b31fee0b4f6d23a2c287736a3c4bdc1eb8ef916d17a8bd1be703",
     "integrations/codex-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
-    "integrations/codex-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
+    "integrations/codex-plugin/lib/pr-offer.mjs": "500067ed37ee95446bf6a76879639fcc07a28a05aa74297b03905997854e34d3",
     "integrations/codex-plugin/lib/prompt-focus.mjs": "d4627aea0202a251c072a606214657cd09b40cf91735437348019b35beb2526a",
     "integrations/codex-plugin/lib/prompt-pack.mjs": "a16a3bc783eb6f5467fae4b3364d0753ea21882be90da0e7e46582a1484cae55",
     "integrations/codex-plugin/lib/repo-row.mjs": "70d5c23c697a64650ed2a1625ff66ddb806eaa37410089963dc533175867ab87",
@@ -695,31 +739,33 @@
     "integrations/codex-plugin/lib/run-citation.mjs": "d7d004c7b482c09f1e8e27f34028600f484a1548a164114798b930392d36e0a3",
     "integrations/codex-plugin/lib/session-brief.mjs": "9c80fa343fcd31419a845f0d3a2921422f9bbabf896dcff6a2c34c9f9018e778",
     "integrations/codex-plugin/lib/session-start.mjs": "464ab53dd80e669e4d0be65adf7778bd868a7f93780d00a73ee29e047cc3e323",
-    "integrations/codex-plugin/lib/switch-actions.mjs": "6da27099eda79b873a575d80a5fb87ecdf4a4f48647adc1e7a967068fe3bbdbb",
+    "integrations/codex-plugin/lib/switch-actions.mjs": "e43d2c589a17b327f1b48167a2be12597c5f871edf7c48122de72a15198142f1",
     "integrations/codex-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",
     "integrations/codex-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/codex-plugin/lib/tracker-shunt.mjs": "003cd08a2d97d0ed12bdeeaad0bc5039bcea4a694fe55677cfc5d495499c6206",
     "integrations/codex-plugin/lib/user-corrections.mjs": "b0953a8b45a0f376c52a78e3c0a3ba479b34f85cd9c1eae2c53835906d7090d8",
-    "integrations/codex-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
+    "integrations/codex-plugin/lib/workstream-start.mjs": "23011eec13c779b775b5a631e2cd195c9d5dc85c817fbd5b88d4c8296d4d6954",
     "integrations/cursor/cursor-session-hook.sh": "701862345ba7adbfa1ebd9248305ea6475ae5fb12e5d536ac097803bf4725e70",
     "integrations/generic/ingest.sh": "6c54fa77b873cdb0e7d7f6ab60093d50cbda4a2fcd1291d9182a8e4945e22b41",
-    "sdk/python/loom/integrations/agno.py": "ea7b8aacfe45bef704793d7d401e15d10ff54be0adf48b909252a91bdb274fa4",
+    "sdk/python/loom/integrations/agno.py": "2423440b1160b0cd69614b5c1c28122f9e0f27c93bec3e172c627c6f8d89c9e5",
     "sdk/python/loom/integrations/claude_memory.py": "034a068ab5d044478b0497678883d657f9563feb1a8d0a8c42ef7b3ae564aa43",
-    "sdk/python/loom/integrations/google_adk.py": "cee24ba7320f4781c8851a2b1aca44a5d51ea75ac065d3d746b19504e8eca068",
-    "sdk/python/loom/integrations/haystack.py": "8ab24c9dfb4220b35c8194605a77368a9b7b8a29d27a0b6b30569668947a31e0",
-    "sdk/python/loom/integrations/langgraph.py": "8fa29d6dcd9b8b590a406e575728d72e192e9cd4990414517b29cd9578e7c53b",
-    "sdk/python/loom/integrations/llamaindex.py": "d06590460615b3a0a97b397dfd0eb73430f70f10c0761dd37499ca04a94dcdf2",
-    "sdk/python/loom/integrations/openai_agents.py": "860917aa822fd5a395568be4c3387fca1a1ac230e84cc54f66bf1b83011002d5",
-    "sdk/python/loom/memory.py": "739714e39a28554f2286161e2c4519dac2485c910fbd93a2308516dabbe4407e",
+    "sdk/python/loom/integrations/dspy.py": "3eccfd40b85dad2e4ab9121c167cbd5a31756f721d150278709654b03917a28f",
+    "sdk/python/loom/integrations/google_adk.py": "e7ce0a436af7f9df4b9dc9b6e39dfd6e52fe6e3e30892cc246b07558ef924776",
+    "sdk/python/loom/integrations/haystack.py": "379a1d07dea8786a58bc72e92d8be1f167670bc311748157df819b7f2e107229",
+    "sdk/python/loom/integrations/langchain.py": "37d9e42698617083bd6b8d5f2e543063bae5110d71a796f5e0b909092844325e",
+    "sdk/python/loom/integrations/langgraph.py": "66a8cd6e43132f3d6dbf8a3ea78b070b4eb48bb1b192195bca35344866cc722f",
+    "sdk/python/loom/integrations/llamaindex.py": "4a2aca621f25ac2c03f73fd556d8a5d2d57905121e50e5776089cf6ca177837d",
+    "sdk/python/loom/integrations/openai_agents.py": "5bc63169df715b89b9338f088ae546d841f095469383404ec7d78bb42b3a4e15",
+    "sdk/python/loom/memory.py": "ff35e09460a2092dd5011e985801902f0681556180c28b3f1c26e1a055571e37",
     "sdk/python/loom/run.py": "b9617d254b95d3edd9a6129ae891015474adb64c6e81a43eb5977d05236295a7",
-    "sdk/python/loom/session.py": "57c50bd166731b2e3858b5ec0c747ca4d7dd51a809426e402dd314a8b9ee37b2",
+    "sdk/python/loom/session.py": "cc5524287a8179f924c5f96b0d9468e0b55b94ddcd4b035912c6b5c599ea2a8e",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
-    "sdk/typescript/src/integrations/google-adk.ts": "4a55368ae9d3259f24f684528d6fecbb0c97c3770121758631faa75a24af8f0c",
-    "sdk/typescript/src/integrations/langchain.ts": "8c37e338f288657726e9eba7663fed302ee17ce5f43f9c1962333ae13d83fbae",
-    "sdk/typescript/src/integrations/langgraph.ts": "4b72d044e5a5063d458206cff79e61f1083c50885ce6d5af53a1c2aba7bcf386",
-    "sdk/typescript/src/integrations/mastra-memory.ts": "d0b9bf9a6a5903e8eadbb49695549bc9412d963bdf1d1a33aa90e95d72873d95",
-    "sdk/typescript/src/integrations/openai-agents.ts": "a63a2020932f2626df5b57ca32edf4701fe8784888958c7a4505161cb16bb166",
-    "sdk/typescript/src/session.ts": "abc34ac959c283cd0165a55bc07b902976e12cd8bebc2f7409b57e63d871664d",
+    "sdk/typescript/src/integrations/google-adk.ts": "80f21f1fe3bc8e7230e26387f4d9c6c10c02602eab615b95ce3b0516c0e2196f",
+    "sdk/typescript/src/integrations/langchain.ts": "5fd19bcf471036599ae7bef597008423499697a29bd59c68f884bf07ca58a1db",
+    "sdk/typescript/src/integrations/langgraph.ts": "6c57baa8dd2a6c8fc809216a79a9f6c807db9905e61ec507c17d3d94dc11f3e1",
+    "sdk/typescript/src/integrations/mastra-memory.ts": "845f98f378d06f89455385a5ac3d019aceca82d58eb7290fe9884edbd2c936cc",
+    "sdk/typescript/src/integrations/openai-agents.ts": "180421fed6a0d69f386922e85fbd5c1f8ae1b2503cdc7db8dda2fa9eea437b19",
+    "sdk/typescript/src/session.ts": "7267a1f11de187b0d0112d1261298bdac84075bc0ba85f11bb57ba66cb44e056",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832"
   }
 }

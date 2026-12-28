@@ -579,7 +579,7 @@ def _tier(src: KnowledgeSource, mode: ModeView) -> modes.QualityTier | None:
     documents can always be fetched by address."""
     return modes.quality_tier(
         contract_view.rung_of(mode.computed),
-        mirrored=src.access != NAMESPACE_ACCESS,
+        access=src.access,
         fetchable=True,
     )
 

@@ -49,7 +49,7 @@ Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` pr
 | `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
 | `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
 | `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
-| `offered_per_input` | `int` | The accepted entity types extraction offers per input, those the input names first. |
+| `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
 | `applied` | `AppliedCounts` | What the apply wrote: the term rows it stored and the refused terms it left out. |
 
 ## `namespace.audit`
@@ -310,6 +310,8 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `deny` when facet counts and facets group_by over person-typed fields are refused here (a stored value this build does not know reads as deny), else `allow`; None when not found. |
 | `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads (`label_person_writes`); None when not found, or when the label settings could not be read. |
+| `recall_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | A collection's limit on the per-item content a clamped recall read serves (`collection.settings_set`): `any`, `people` or `off`, '' for the deployment default (a stored value this build does not know reads as off); None when not found. |
+| `bulk_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | A collection's limit on the per-item content a clamped bulk read serves, as `recall_per_item`; None when not found. |
 | `label_settings` | `LabelSettingsOut \| None` | The label settings; null when each holds its default, or when they could not be read, which the answer's degraded notes name (label_settings_unread). |
 | `created_at` | `datetime \| None` | When the namespace was first registered (UTC). |
 | `updated_at` | `datetime \| None` | When the registry row was last written (UTC). |
@@ -701,7 +703,7 @@ Preview what applying a loom-ontology/1 file changes in this namespace; writes n
 | `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
 | `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
 | `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
-| `offered_per_input` | `int` | The accepted entity types extraction offers per input, those the input names first. |
+| `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
 
 ## `namespace.register`
 

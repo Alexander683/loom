@@ -39,6 +39,7 @@ server/code/app/common.py::record_code_shunt::1                                 
 server/code/app/common.py::record_hook_events::1                                       telemetry
 server/code/app/common.py::schedule_code_trace._write::1                               telemetry
 server/code/app/common.py::schedule_code_trace_validation_failure::1                   telemetry
+server/code/app/file_links.py::attach::1                                               answer  # links are leads (docs/guides/code-tools.md): left out, no row gets a links list; a note would drop the listing's declarations (keepable) and make the SDK catalog refuse the reply
 server/code/app/grep.py::_cover_batch_chunks::timeout::1                               deadline  # cut at what the caller's deadline_ms left; partial_reason names the scan
 server/code/app/grep.py::_extra_related_source::timeout::1                             deadline  # cut at what the caller's deadline_ms left; partial_reason names the stage
 server/code/app/grep_bodies.py::definitions_for::timeout::1                            deadline  # cut at what the caller's deadline_ms left; definitions_partial says so
@@ -373,7 +374,7 @@ server/knowledge/app/source_retirements.py::_retire_orphaned::2                 
 server/knowledge/app/source_retirements.py::_run_once::1                               logged_only_nonanswer  # the source-retirement worker's pass; one source's failure is counted
 server/knowledge/app/source_retirements.py::_stale_lists::1                            logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed count is counted as a failure and finds no stale source
 server/knowledge/app/source_revocation.py::_receipt::1                                 write  # the sync turn's purge receipt; an unwritten one is written by the next turn
-server/knowledge/app/source_search.py::count_left_out::1                               fail_closed  # a left-out source's count read: its failure invalidates the plan, which serves no copy, and the answer's include_per_item entry names no count
+server/knowledge/app/source_search.py::count_left_out::1                               fail_closed  # a left-out source's count read: its failure invalidates the plan, noted as mirror_unread past the handler when the plan serves copies, and the answer's include_per_item entry names no count
 server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.collect::1                  fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.finish::1                   fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
@@ -767,6 +768,7 @@ server/memory/app/pipeline.py::_step_fetch_namespace_categories::1              
 server/memory/app/pr_block.py::_each_namespace::gather::1                              noted_by_caller  # None for a failed read: handle_decision_pr_block counts it in the op's own degraded as decisions_unread:<n>
 server/memory/app/pr_block.py::_pr_paths::1                                            noted_by_caller  # appends files_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_repository::1                                          noted_by_caller  # appends switch_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
+server/memory/app/pr_block.py::_restricted::1                                          noted_by_caller  # None for a failed count: _pr_block appends restricted_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_run_prs::1                                             noted_by_caller  # appends links_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_runs::1                                                noted_by_caller  # sets unread: _runs appends runs_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_runs::2                                                noted_by_caller  # sets unread: _runs appends runs_unread to the op's own degraded (DecisionPrBlockOutput.degraded)

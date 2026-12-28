@@ -4,7 +4,7 @@ output carries a credential."""
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -50,6 +50,7 @@ from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
+from server.knowledge.api.models_presenters import KnowledgeSourcePresentable
 from server.knowledge.api.models_source_progress import (
     LAST_GOOD_DESCRIPTION,
     PROGRESS_DESCRIPTION,
@@ -90,6 +91,7 @@ from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.source_worker_schedule import FAILED_REASONS
 from server.knowledge.domain.sources import (
+    DUPLICATE_REASON_CHARS,
     IDENTITY_KIND_PATTERN,
     LINEAR_DATA_SETS,
     LINEAR_DEFAULT_INCLUDE,
@@ -2163,6 +2165,13 @@ class KnowledgeSourceSync(BaseModel):
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
     )
+    parts_left_out: int = Field(
+        default=0,
+        description="A mirrored source: the embedded parts with their own access the last "
+        "sync pass's writes left out of their items' copies, each in place of a line that "
+        "names no content: a Drive file's comments (`kind_options.include_comments`) where "
+        "some readers of the file cannot open them. 0 otherwise.",
+    )
     skipped_blocks: dict[str, int] = Field(
         default_factory=dict,
         description="notion only: the blocks the pages the last sync pass wrote left out, "
@@ -2421,7 +2430,10 @@ class KnowledgeSourceAccessRule(BaseModel):
     # the place whom the provider's permissions, as the last complete listing read them,
     # admit, while that listing is current; `owner_only`: at most the source's owner;
     # `current_team_access`: a source worker's live source, read by its owner and by each
-    # member who links their own account, through that account; `unavailable`: nobody,
+    # member who links their own account, through that account; `presenters_listed`: an
+    # observed source, at most a reader of the place who presents their own connected
+    # account to it and whose own complete listing, within the bound, held the copy;
+    # `unavailable`: nobody,
     # for `reason`; `not_stated`: this answer does not say, which never means nobody. A
     # client reads a code it does not know as `not_stated`.
     reader_policy: str
@@ -3181,6 +3193,13 @@ class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
         "unresolvable counted apart. Namespace admins only; for other callers no entry "
         "carries it and `applied` names the field.",
     )
+    presentable: bool = Field(
+        default=False,
+        description="Answer `presentable` instead of `sources`: the observed sources on "
+        "every collection you read, each with your presenter state, which you may present "
+        "your own connected account to (knowledge.source.presenter_set); `namespace` need "
+        "only be one you read. Default false.",
+    )
 
 
 class KnowledgeSourceCopyCounts(BaseModel):
@@ -3203,8 +3222,18 @@ class KnowledgeSourceCopyCounts(BaseModel):
 
 
 class KnowledgeSourceListOutput(AudienceEcho):
-    # The namespace's active sources, by name.
+    # The namespace's active sources, by name; none with `presentable`.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
+    presentable: list[KnowledgeSourcePresentable] | None = Field(
+        default=None,
+        description="With `presentable`: the observed sources on the collections you read, "
+        "by namespace and name, each with your presenter state; null otherwise.",
+    )
+    presenter_notice: str | None = Field(
+        default=None,
+        description="With `presentable`: the notice a person reads before presenting, whose "
+        "version each entry's `notice_version` names; null otherwise.",
+    )
     # Request fields this answer did not apply, each with why.
     applied: list[Applied] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
@@ -3226,11 +3255,13 @@ class KnowledgeSourceListOutput(AudienceEcho):
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
     # Whether a slack source of private channels may keep them for each channel's members
-    # here (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED); False otherwise.
+    # here (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green);
+    # False otherwise.
     slack_private_channel_members: bool = False
     # Whether this deployment lets a linear source keep private teams for their members
-    # (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources
-    # here; False otherwise. The kind option is private_teams access members.
+    # (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green) and the
+    # caller may add sources here; False otherwise. The kind option is private_teams access
+    # members.
     linear_private_team_members: bool = False
     revoked_sources: list[KnowledgeSourceRevoked] = Field(
         default_factory=list,
@@ -3349,6 +3380,12 @@ class KnowledgeSourceCrawlProof(BaseModel):
     members: int
 
 
+_DUPLICATE_REASON = (
+    "Why the source is kept beside another registration of the same upstream (a second "
+    "permission path, a segment of its readers), at most 200 characters, shown by inspect"
+)
+
+
 class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     """Register a document source on a namespace, read with a shared credential, the
     caller's connected account, or a delegated Workspace crawl. It names a kind and what
@@ -3425,6 +3462,15 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
     )
+    access: Literal["namespace", "mirrored", "observed"] | None = Field(
+        None,
+        description="Who reads the copies, fixed at add: `namespace` (the default), every "
+        "reader of the namespace; `mirrored`, each copy only the readers its upstream "
+        "permission list admits (with a shared credential, gdrive only); or `observed`, "
+        "each copy only the presenters whose own connected account's complete listing "
+        "held it (with a shared credential, on a kind whose conformance run proves "
+        "person_listing).",
+    )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export
     # but not the selectors.
@@ -3435,7 +3481,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     credential: str = Field(
         "",
         description="The source's read-only credential (gdrive: a service account's JSON key, "
-        "with the folders shared to the account read-only; github: a GitHub App's "
+        "with the folders shared to the account read-only, or as Editor for `access: "
+        "mirrored`, which reads who each file is shared with; github: a GitHub App's "
         "{app_id, installation_id, private_key}, its installation reading issues and "
         "metadata and nothing more; linear: a read-only API key of an account that sees "
         "the projects, or an app's {client_id, client_secret}, whose token Loom mints with "
@@ -3533,7 +3580,68 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     tier_override_reason: str | None = Field(
         None, min_length=1, max_length=REASON_CHARS, description=_TIER_OVERRIDE_REASON
     )
+    duplicate_reason: str | None = Field(
+        None,
+        min_length=1,
+        max_length=DUPLICATE_REASON_CHARS,
+        description=_DUPLICATE_REASON + ". Shared credential only; default none.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
+
+
+# The code of the warning an add answers when an active registration of its source's
+# upstream tenant exists anywhere in the org.
+ALREADY_REGISTERED: Final = "already_registered"
+# How a registration in a namespace the caller does not read is named.
+HIDDEN_REGISTRATION = "another registration (an org admin can see where)"
+
+
+def hidden_words(n: int) -> str:
+    """How `n` registrations in namespaces the caller does not read are named."""
+    if n == 1:
+        return HIDDEN_REGISTRATION
+    return f"{n} other registrations (an org admin can see where)"
+
+
+class KnowledgeSourceRegistration(BaseModel):
+    """Another active registration of a source's upstream tenant, in a namespace the
+    caller reads."""
+
+    namespace: str
+    name: str
+
+
+class KnowledgeSourceWarning(BaseModel):
+    """Something the add stored the source despite."""
+
+    code: Literal["already_registered"] = Field(
+        description="already_registered: an active registration of the same upstream "
+        "tenant exists in the org, under this credential or another."
+    )
+    message: str = Field(
+        description="What the warning says, naming no namespace the caller does not read."
+    )
+    registrations: list[KnowledgeSourceRegistration] = Field(
+        default_factory=list,
+        description="The other registrations in namespaces the caller reads.",
+    )
+    hidden: int = Field(
+        0,
+        description="The other registrations in namespaces the caller does not read, "
+        "counted and never named.",
+    )
+
+
+class KnowledgeSourceOverlap(BaseModel):
+    """The items a source and another registration of its upstream tenant both hold, as
+    the source's last pass counted them."""
+
+    # The other registration's namespace and name; both '' for one in a namespace the
+    # caller does not read, shown as "another registration (an org admin can see where)".
+    namespace: str = ""
+    name: str = ""
+    # The item addresses both hold copies of.
+    items: int = 0
 
 
 class KnowledgeSourceAddOutput(AudienceEcho):
@@ -3595,6 +3703,12 @@ class KnowledgeSourceAddOutput(AudienceEcho):
         default=None,
         description="The source's tier against this deployment's: unchecked, inherited, "
         "match or override.",
+    )
+    warnings: list[KnowledgeSourceWarning] = Field(
+        default_factory=list,
+        description="What the add stored the source despite, a dry run's included: "
+        "already_registered when an active registration of the same upstream tenant "
+        "exists in the org. [] for none.",
     )
 
 
@@ -4013,6 +4127,13 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "list was read past which it is rechecked live before it is served, and withheld "
         "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
         "0 turns it off; null leaves it as stored.",
+    )
+    duplicate_reason: str | None = Field(
+        None,
+        max_length=DUPLICATE_REASON_CHARS,
+        description="Namespace admins only, sent with no other change, on a source holding "
+        f"its own credential: {_DUPLICATE_REASON[0].lower()}{_DUPLICATE_REASON[1:]}. '' clears "
+        "it; null leaves it as stored.",
     )
     mailboxes: list[str] | None = Field(
         None,
@@ -4511,6 +4632,18 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # Of a connected source, to its owner whose standing holds: the items its last pass
+    # did not store because a central copy of the same upstream holds them and admits the
+    # owner, who reads them there. None to anyone else and for any other source.
+    covered: int | None = None
+    # To a caller shown the source's details: the items it and each other registration of
+    # its upstream tenant both hold, as its last pass counted them, the most first; a
+    # registration in a namespace the caller does not read is shown unnamed. None before
+    # a pass counted them, to anyone else, and for a source whose tenant is unknown.
+    overlaps: list[KnowledgeSourceOverlap] | None = None
+    # To a caller shown the source's details: why an administrator keeps it beside another
+    # registration of its upstream; '' none.
+    duplicate_reason: str = ""
     # Whether the read check holds a current listing of the provider's permissions
     # (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no
     # person owns, the namespace's administrators; '' to anyone else. `stale`: it holds

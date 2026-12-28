@@ -94,6 +94,7 @@ Batched ingestion: many documents in one CH round-trip.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -112,8 +113,9 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id` and chunk count. |
+| `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id`, chunk count and, for an entry drawn from per-item reads, how it was stored. |
 | `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
 | `skipped_checks_required` | `list[DocumentChecksHeld]` | The entries not written because a required regression suite holds their text, in input order; the other entries are written. |
 | `outcomes` | `list[_KnowledgeBulkEntryOutcome] \| None` | One per entry, in input order: what was done with it. |
@@ -1869,8 +1871,9 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video] (default docs, slides… |
 | `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, audio and video (transcribed by the deployment's speech-to-text service) (default docs… |
 | `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
+| `access` | `Literal['namespace', 'mirrored', 'observed'] \| None` | `None` | Who reads the copies, fixed at add: `namespace` (the default), every reader of the namespace; `mirrored`, each copy only the readers its upstream permission list admits (with a shared credential, gdrive only); or `observed`, each copy only… |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
-| `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, installation_id, private_key}, its installation reading issues and metadata and… |
+| `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`, which reads who each file is shared with; github: a GitHub App's {app_id… |
 | `mine_decisions` | `bool` | `True` | Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. |
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default each kind's. |
@@ -1891,6 +1894,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `profile` | `SourceProfile \| None` | `None` | Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the container rule bare references resolve in, trusted origins, facet rules that read… |
 | `tier` | `Literal['production', 'staging', 'development'] \| None` | `None` | The source's environment tier: production, staging or development. |
 | `tier_override_reason` | `str \| None` | `None` | Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used only when the tiers differ. |
+| `duplicate_reason` | `str \| None` | `None` | Why the source is kept beside another registration of the same upstream (a second permission path, a segment of its readers), at most 200 characters, shown by inspect. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1919,6 +1923,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `transcription` | `KnowledgeSourceTranscription \| None` | A dry run's projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcribe: the hours a window transcribes, the daily quota and what the first sync or… |
 | `transcription_unread` | `bool` | On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget, the source's retention controls or its exclusion rules that could not be read), so… |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked, inherited, match or override. |
+| `warnings` | `list[KnowledgeSourceWarning]` | What the add stored the source despite, a dry run's included: already_registered when an active registration of the same upstream tenant exists in the org. [] for none. |
 
 ## `knowledge.source.check`
 
@@ -2072,6 +2077,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents a read serves the caller, most recently ingested first, at most 200: of a source every reader of the namespace reads, the 200 the sync most recently wrote, less those a read leaves out for the caller. |
 | `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
+| `covered` | `int \| None` | Of a connected source, to its owner whose standing holds: the items its last pass did not store because a central copy of the same upstream holds them and admits the owner, who reads them there. |
+| `overlaps` | `list[KnowledgeSourceOverlap] \| None` | To a caller shown the source's details: the items it and each other registration of its upstream tenant both hold, as its last pass counted them, the most first; a registration in a namespace the caller does not read is shown unnamed. |
+| `duplicate_reason` | `str` | To a caller shown the source's details: why an administrator keeps it beside another registration of its upstream; '' none. |
 | `permission_evidence` | `str` | Whether the read check holds a current listing of the provider's permissions (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no person owns, the namespace's administrators; '' to anyone else. |
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
@@ -2169,20 +2177,23 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
 | `unresolved` | `bool` | `False` | Add each source's unresolved-reference report (`unresolved`): links whose target no document or entity you can read holds, by relation, scheme and container, with sample addresses, and links to schemes the source declares unresolvable… |
+| `presentable` | `bool` | `False` | Answer `presentable` instead of `sources`: the observed sources on every collection you read, each with your presenter state, which you may present your own connected account to (knowledge.source.presenter_set); `namespace` need only be… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name. |
+| `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name; none with `presentable`. |
+| `presentable` | `list[KnowledgeSourcePresentable] \| None` | With `presentable`: the observed sources on the collections you read, by namespace and name, each with your presenter state; null otherwise. |
+| `presenter_notice` | `str \| None` | With `presentable`: the notice a person reads before presenting, whose version each entry's `notice_version` names; null otherwise. |
 | `applied` | `list[Applied]` | Request fields this answer did not apply, each with why. |
 | `copy_counts` | `KnowledgeSourceCopyCounts` | How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespace with none. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
 | `slack_private_channels` | `bool` | Whether this deployment lets a slack source read private channels (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here; False otherwise. |
-| `slack_private_channel_members` | `bool` | Whether a slack source of private channels may keep them for each channel's members here (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED); False otherwise. |
-| `linear_private_team_members` | `bool` | Whether this deployment lets a linear source keep private teams for their members (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources here; False otherwise. |
+| `slack_private_channel_members` | `bool` | Whether a slack source of private channels may keep them for each channel's members here (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green); False otherwise. |
+| `linear_private_team_members` | `bool` | Whether this deployment lets a linear source keep private teams for their members (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green) and the caller may add sources here; False otherwise. |
 | `revoked_sources` | `list[KnowledgeSourceRevoked]` | The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconnected, by name, 100 at most: an assigned source's to every reader of the… |
 | `extractor_defaults` | `list[ExtractorDefault] \| None` | The reference extractors Loom ships, by id and version, sorted by id: a profile names one as {default: id}. |
 | `facet_fields` | `list[FacetFieldDeclared] \| None` | The facets the namespace's active sources declare, by field, each with the value types they declare it as; empty when none does, null when they could not be read. |
@@ -2279,6 +2290,30 @@ Read pasted links as a source's items, with no request to any store and nothing 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `links` | `list[KnowledgeSourceParsedLink]` | Each link, in the order given. |
+
+## `knowledge.source.presenter_set`
+
+Present your own connected account to an observed source, or stop presenting.
+
+`POST /v1/knowledge.source.presenter_set` · not served over MCP · role `viewer` · write, no replay · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `source_id` | `UUID` | required | The observed source's id, as knowledge.source.list with presentable answers it. |
+| `present` | `bool` | required | true presents your connected account of the source's kind to it; false stops presenting. |
+| `notice_version` | `int \| None` | `None` | With present true, required: the version of the notice you were shown, as knowledge.source.list with presentable names it; another version is refused with preview_changed. |
+| `single_presenter_opt_in` | `bool` | `False` | With present true: store the items only you can open in this source, readable by you only; default false. |
+| `opt_in_spaces` | `list[str]` | *(computed)* | With present true: the upstream spaces whose items only you can open are stored, readable by you only, when single_presenter_opt_in is false; default none. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `source_id` | `str` | The observed source's id. |
+| `namespace` | `str` | The collection the source is registered in. |
+| `presenter_state` | `Literal['presenting', 'waiting', 'stopped', '']` | Your presenter state on the source now: `presenting` after a present, `stopped` after a stop. |
+| `notice_version` | `int` | The notice version your row records: the one you presented under. |
+| `consented_at` | `datetime` | When you presented (UTC). |
+| `changed` | `bool` | Whether this call wrote a row: false for a stop of a row already stopped. |
 
 ## `knowledge.source.push_configure`
 
@@ -2572,6 +2607,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `group_evidence` | `KnowledgeSourceGroupEvidence \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin, and on a source assigned to a worker the subject that assigned it; sent with no other change but dry_run and preview_sha256: where the source's… |
 | `preview_sha256` | `str` | `''` | With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. |
 | `recheck_after_s` | `int \| None` | `None` | Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read past which it is rechecked live before it is served, and withheld when the source… |
+| `duplicate_reason` | `str \| None` | `None` | Namespace admins only, sent with no other change, on a source holding its own credential: why the source is kept beside another registration of the same upstream (a second permission path, a segment of its readers), at most 200 characters… |
 | `mailboxes` | `list[str] \| None` | `None` | Of a mail source, a card field: The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. |
 | `mailbox_attestations` | `list[KnowledgeSourceMailboxAttestation] \| None` | `None` | Of a mail source, a card field: A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. |
 | `mailbox_credential_ack` | `bool \| None` | `None` | Of a mail source, a card field: A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes are then read and shown as… |
@@ -3554,6 +3590,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -3586,6 +3623,9 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated', 'draft'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`, or… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
@@ -3613,6 +3653,26 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
 | `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
 | `decision_warnings` | `list[DecisionWarningOut]` | decisions: entries stored but not linked, or still linked to a decision that left, and decisions argument items not merged; the document is stored either way. |
+
+## `knowledge.vector_search_report`
+
+List the vector scopes past their method's report share, or whose graph is not helping their searches, ranked by their share of the deployment's scan CPU.
+
+`POST /v1/knowledge.vector_search_report` · not served over MCP · role `org_admin` · idempotent, no replay · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str \| None` | `None` | The org whose scopes are listed; null lists every org's, for a platform admin only. |
+| `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other'] \| None` | `None` | Only this vector class's scopes; null lists every class. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before; null for the first page. |
+| `page_size` | `int` | `50` | Entries a page holds, 1 to 200. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `entries` | `list[VectorSearchReportEntry]` | In the order of their scan CPU share, highest first. |
+| `next_cursor` | `str \| None` | The cursor of the next page; null on the last. |
+| `last_pass_at` | `datetime \| None` | When the threshold watch last completed a pass; null before its first, or when it could not be read (`degraded` then names `watch_unread`). |
+| `report_share` | `float` | vector_method_report_share: the share past which a scope is listed. |
 
 ## `knowledge.vector_search_set`
 

@@ -496,6 +496,11 @@ _INSTEAD: dict[str, str] = {
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
     ),
+    # A person presents their own connected account, from their own sign-in session.
+    "knowledge.source.presenter_set": person_decision(
+        "in the dashboard's Settings → Connected accounts, Present to, after reading the notice",
+        "the CLI's `loom call` with this operation from the person's own `loom login`",
+    ),
     # The org's identity source is trusted by every source declaring org group evidence.
     "org.set_identity_source": person_decision(
         "in the dashboard's Settings → Identity, Org identity source",
@@ -535,12 +540,13 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.decision_label": person_decision(
         "over HTTP or an SDK, where a writer of the namespace claims sampled items of its "
         "decision sample and labels them with their own credential",
-        "the CLI's `loom call` with this operation, the namespace and the action",
+        "`loom suites decisions label --namespace <namespace> --list` (the SDK CLI)",
     ),
     "knowledge.suites.decision_sample": operator_read(
         "over HTTP or an SDK, where a namespace admin draws, reads, reports on and closes a "
         "decision sample of the namespace",
-        "the CLI's `loom call` with this operation, the namespace and the action",
+        "`loom suites decisions sample --namespace <namespace>` or `loom suites decisions "
+        "report --namespace <namespace>` (the SDK CLI)",
     ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
@@ -750,6 +756,10 @@ _INSTEAD: dict[str, str] = {
         "on the session timeline a run opens on the dashboard's Runs page, where a person reads "
         "their own coding sessions too",
         "the CLI's `loom call` with this operation",
+    ),
+    "knowledge.vector_search_report": operator_read(
+        "on the Index methods tab of the dashboard's Health page",
+        "`loom knowledge vector-search report`",
     ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."

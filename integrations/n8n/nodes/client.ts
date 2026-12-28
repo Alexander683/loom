@@ -15,6 +15,12 @@ export const identityProperties: INodeProperties[] = [
   },
 ];
 
+/** The request header that marks a read the client made on its own. */
+const READ_HEADER = "X-Loom-Read";
+/** The nodes' build, `package.json`'s version, which replaces the SDK's own in its header:
+ *  the server serves each request the defaults of the release the nodes were built for. */
+const BUILD_HEADERS = { "X-Loom-SDK": "loom-n8n/0.1.0" };
+
 function trimUserId(value: string): string {
   // Server reads also strip NEL and the four information separators.
   const isWhitespace = (character: string) =>
@@ -26,7 +32,7 @@ function trimUserId(value: string): string {
   return value.slice(start, end);
 }
 
-export async function client(context: IExecuteFunctions | ISupplyDataFunctions, item: number) {
+async function identity(context: IExecuteFunctions | ISupplyDataFunctions, item: number) {
   const credentials = await context.getCredentials("loomApi");
   const text = (name: string) => String(context.getNodeParameter(name, item)).trim();
   const userId = trimUserId(text("userId"));
@@ -37,13 +43,31 @@ export async function client(context: IExecuteFunctions | ISupplyDataFunctions, 
   if (!org || !namespace || !name || name === "-" || name === "*") {
     throw new Error("Organization, namespace and agent name must be set");
   }
+  const options = {
+    baseUrl: String(credentials.baseUrl),
+    apiKey: String(credentials.apiKey),
+    logLevel: "off" as const,
+    headers: BUILD_HEADERS,
+  };
+  return { org, namespace, name, options, userId: userId || undefined };
+}
+
+export async function client(context: IExecuteFunctions, item: number) {
+  const { org, namespace, name, options, userId } = await identity(context, item);
+  return { agent: new Agent(org, namespace, name, options), userId };
+}
+
+/** `client` and a second client of the same identity, which the chat memory reads its history through. */
+export async function memoryClient(context: ISupplyDataFunctions, item: number) {
+  const { org, namespace, name, options, userId } = await identity(context, item);
   return {
-    agent: new Agent(org, namespace, name, {
-      baseUrl: String(credentials.baseUrl),
-      apiKey: String(credentials.apiKey),
-      logLevel: "off",
+    agent: new Agent(org, namespace, name, options),
+    // Each request marked as a read the client makes on its own.
+    reader: new Agent(org, namespace, name, {
+      ...options,
+      headers: { ...options.headers, [READ_HEADER]: "automatic" },
     }),
-    userId: userId || undefined,
+    userId,
   };
 }
 

@@ -49,7 +49,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     SourceRetirements,
 )
-from server.knowledge.app import source_gates, source_probes
+from server.knowledge.app import source_covering, source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as domain
@@ -232,6 +232,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return source_probes.Probe(documents=3, sample=["Deck"], items=items or [])
 
     monkeypatch.setattr(source_probes, "probe", _probe)
+
+    async def _no_tenant(kind: str, credential: str, config: dict[str, Any]) -> str:
+        return ""  # the faked upstream reports no tenant
+
+    monkeypatch.setattr(source_covering, "tenant_id", _no_tenant)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -6147,7 +6152,11 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
         return True
 
     async def _route(fmt: str, media_type: str = "") -> Any:
-        return SimpleNamespace(backend="local")
+        # A local route that takes media as long as the setting does, so it bounds no
+        # meeting the projection counts.
+        return SimpleNamespace(
+            backend="local", max_media_seconds=settings.knowledge_stt_max_media_seconds
+        )
 
     for k in range(9_000 - 3):
         account_store.add_user(f"s-{k}", f"staff{k}@example.com")

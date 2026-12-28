@@ -728,7 +728,8 @@ that decides it):
   coverage watch, a code fan-out, an owner report and a verification;
 - the `/v1/admin` gate, the collection gate and an instance transfer;
 - the erasure refusals of a mirror, of a scope the token does not administer and of an
-  export of a user or a namespace list without the org-wide view;
+  export of a user, a namespace list or a per-user section of a person's export without
+  the org-wide view;
 - a blacklist scope, an assigned source's removal, the self-service repository rule and
   a git proxy identity.
 
@@ -4191,6 +4192,48 @@ request's org, and its `internal` reads `members` with an audience or without on
 audience. A row stored for one user reads `personal` after the refinement, so a person's
 own row never reads as a group.
 
+## What per-item protection covers
+
+A row drawn from a mirrored copy carries the copy as a per-item item and is served only
+to the readers every item's access list admits, or, when it was kept, only to the person
+it was kept for ([per-item labels](per-item-labels.md)). Loom attributes a write to the
+items its writer read from the records it keeps of those reads: the write's run and the
+runs it continues, the MCP session's run, and the writer identity of the token or sign-in
+session within `labels_token_run_window_s`
+([per-item reads and attribution](labels.md#per-item-reads-and-attribution)). Content
+carried where Loom cannot attribute it is outside the technical guarantee by design: what
+a person remembers of a copy or retypes from it, a write made through a credential other
+than the one that read the copy, and a write from another run or session once that window
+has passed since the read. The read audit records who read which item: each copy served
+leaves a [read receipt](read-receipts.md) that names the request, the run and the reader,
+and each item read is kept under the reader's run and writer identity.
+
+Whoever holds the deployment's store credentials reads beneath every per-item check. The
+check runs in the server for each request, and a database login, a backup or the document
+bucket's bytes hold the rows as stored, as the [threat model](#threat-model) leaves an
+operator of the database out of scope. The commands that write files from the stores keep
+those rows out: `loom export` sends `include_per_item: false` on every read
+([rows that drew on per-item items](../operations/okf-sync.md#rows-that-drew-on-per-item-items)),
+`loom instance export` leaves behind every row whose label carries items
+([snapshots, restores and transfers](labels.md#snapshots-restores-and-transfers)), and
+`loom entity-export` holds nothing drawn from such a row, since the entity graph takes no
+labelled row ([entity graph](../features/entity-graph.md)).
+
+A namespace snapshot leaves out every row whose label carries per-item entries, whatever
+the call sends: its payload carries a label as its entries alone, it is a file in its
+caller's hands, and a restore would serve each row by those entries alone. Its rows are
+read under `per_item_ceiling(Rows.NONE)`
+([snapshots, restores and transfers](labels.md#snapshots-restores-and-transfers)).
+
+Loom's publication commands write what they read where no per-item check runs: a bundle,
+a pull request's description, a repository's instruction files. They send
+`include_per_item: false` on every bulk read they make, or read a rendered block, which
+holds no per-item row whatever the call sends
+([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)):
+`loom export` posts bulk reads, `loom pr decisions` and the plugins' `loom-pr-decisions`
+read `decision.pr_block`, and the plugins' `loom-instructions` reads
+`memory.instructions_plan`. A unit test pins each command and the reads it posts.
+
 ## Prompt safety
 
 Everything an agent stores is untrusted input to later prompts. Two mechanisms bound it:
@@ -5289,12 +5332,20 @@ or names its citations show, the names its coverage shows and its charts' titles
 and values, and sends the screened answer or none. An answer for the asker alone is not
 held.
 
+- **Citations.** The screen reads every field of a citation but its addresses and those
+  that hold no text a source or a person wrote: its kind and verdict, its dates, digests,
+  counts and flags, and the fixed words Loom writes, such as why it is not verified
+  (`server/assistant/app/answer_screen.py`). A field a citation gains is read unless it is
+  listed there, and a unit test fails on a field that is neither text nor listed.
+
 - **Addresses.** A citation's key, link and namespace are what a host links it by, and
   so are the links of the sources the coverage asks the reader to connect or an admin
   withheld, and the refs whose recheck failed. The terms and the email detector read
   them, but the phone and card detectors do not, since an id in a link is often a long
-  run of digits. A citation whose address the screen masked is left out with its marker;
-  a masked coverage address stays masked in place.
+  run of digits. A citation whose address the screen masked is left out with its marker,
+  and the answer's support is computed again over the citations it sends, so an answer
+  whose one verified citation was left out is unsupported; a masked coverage address
+  stays masked in place.
 - **Numbers.** Every number the answer shows, such as a chart's values or a citation's
   page or offset, is read as its digits by the terms and the card detector, but not the
   phone detector, since a byte count, a row count, an offset or a timestamp is often a
@@ -5320,21 +5371,28 @@ held.
   blocks the answer. Overlapping spans join, and `block` wins.
 - **Classifier.** `outbound_screen_classifier_model` may read the text after the
   matchers and may only block. A failure or a reply that is not a clear verdict
-  withholds the answer as `unavailable` (reason `classifier`). For an org whose admin
-  switched its model calls off, the screen is refused 403 `MODEL_CALLS_DISABLED` before
-  the matchers run, whatever the text holds, as every model call for that org is, and
-  counts as no screen failure.
+  withholds the answer as `unavailable` (reason `classifier`), and so does a classifier
+  set while `LOOM_LLM_PROVIDER=none` runs no server-side LLM (reason `llm_disabled`), for
+  which `content.screen` answers 409 `LLM_DISABLED`, since no retry runs it. For an org
+  whose admin switched its model calls off, the screen is refused 403
+  `MODEL_CALLS_DISABLED` before the matchers run, whatever the text holds, as every model
+  call for that org is, and counts as no screen failure.
 - **Withholding.** A list that cannot be read or holds more than
   `outbound_screen_terms_max` terms, a screen past `outbound_screen_timeout_ms` and a
   text past `outbound_screen_max_chars` withhold the answer. A withheld answer's coverage
   counts `withheld.screen` and names nothing; nothing is sent unscreened.
-  `content.screen` answers 503 `screen_unavailable` instead.
+  `content.screen` answers 503 `screen_unavailable` instead. Health shows each reason
+  with what clears it (`outbound_screen_unavailable`), a single answer past
+  `outbound_screen_max_chars` included, so that a limit set below what answers reach is
+  seen.
 - **Never quoted.** No screen answer names the term that matched, and no refusal, log
   line, metric or ledger row quotes a term or the screened text. A span names its place
   and kind, and a refused term its index. The ledger keeps the verdict, the span kinds
   with their counts and the revision. An answer's own facts on its row, such as how
-  many searches it ran and its coverage's leg states, are taken before the screen, so a
-  withheld answer's row still counts what it searched.
+  many searches it ran, its coverage's leg states and its
+  [quality trail](assistant.md#quality-trail), are taken before the screen, so a withheld
+  answer's row still counts what it searched and grades what the model wrote; its
+  `out_outcome` is the answer as sent.
 
 The list is one org's rows in `loom.content_screen_terms`. A replica keeps it and checks
 it on every screen with one read of the rows' newest version and their count, so a set

@@ -21,6 +21,11 @@ reviews — memory changes, deletes included, become a diff. With `--own` the bu
 planned from the rows no import wrote, after the whole namespace was read: what this
 Loom wrote itself, for machines that exchange memory through a folder each.
 
+A bundle is a file its readers open without any item's access check, so every read of the
+export sends `include_per_item: false` (`_EXPORT_READ`): no row whose label carries a
+per-item item, no row kept for a person because it drew on one, and none of their raw
+chunks, session digests or typed edges, the caller's own rows included.
+
 Typed edges travel: export pages the namespace's live
 `operator_edges` through `memory.export_evidence kind=edges` and writes them
 as `relates_to` frontmatter; import re-creates them with `memory.link`
@@ -71,6 +76,7 @@ from server.cli._client import (
     not_signed_in,
     printed_command,
     refusal_code,
+    refusal_detail,
     refused_for_agent,
     renewed,
     run_notes,
@@ -84,6 +90,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
 from server.core.http_redirects import drop_location
 from server.core.naming import SENTINEL, fits_rule, named
+from server.core.per_item_scope import FIELD as PER_ITEM_FIELD
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
@@ -109,6 +116,11 @@ _BULK = 500
 _DIGESTS = 2000  # not a setting: the most digests memory.export_evidence serves in one call
 # Listings of a namespace that keeps changing before the export gives up calling it complete.
 _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace changes
+# What every read of an export adds to its body: the bundle serves no per-item row, the
+# caller's own included (server.core.per_item_scope). An import's reads take the server's
+# default for a bulk read: what they read decides what the import writes in its target, and
+# none of it reaches a bundle.
+_EXPORT_READ: dict[str, Any] = {PER_ITEM_FIELD: False}
 # The agent of a concept that names none, imported without --agent.
 _NO_AGENT = "okf-import"
 # A target row: (agent, user_id, session_id, memory_key).
@@ -173,11 +185,7 @@ class _OpRefused(RuntimeError):
 
     def __init__(self, line: str, raw: bytes) -> None:
         super().__init__(line)
-        try:
-            detail = json.loads(raw or b"{}").get("detail")
-        except (ValueError, AttributeError):
-            detail = None
-        self.detail: dict[str, Any] = detail if isinstance(detail, dict) else {}
+        self.detail = refusal_detail(raw)
         self.code = str(self.detail.get("code") or "")
 
 
@@ -337,6 +345,7 @@ async def _list_namespace(
         # them would let --prune delete their copies.
         "include_superseded": True,
         "include_duplicates": True,
+        **_EXPORT_READ,
     }
     # A row a shifted page served twice counts once, as the pages arrive: a repeat must not
     # count toward --limit.
@@ -364,7 +373,7 @@ async def _not_listed(
     statement, so the namespace at one moment) is among them. A row written after that
     moment is a later change, which the next export carries."""
     try:
-        got = await client.post("memory.keys", {"org": org, "namespace": namespace})
+        got = await client.post("memory.keys", {"org": org, "namespace": namespace, **_EXPORT_READ})
     except RuntimeError as e:
         return f"the source did not answer memory.keys ({e})"
     keys = got.get("keys") or []
@@ -426,6 +435,7 @@ async def _with_full_values(
                     "user_id": user_id,
                     "session_id": session_id,
                     "memory_keys": keys[i : i + _BULK],
+                    **_EXPORT_READ,
                 },
             )
             full.update(got.get("results") or {})
@@ -513,6 +523,7 @@ async def _fetch_evidence(
                 "limit": page,
                 "cursor": cursor,
                 "include_high": include_high,
+                **_EXPORT_READ,
             },
         )
         held += int(resp.get("held_high") or 0)
@@ -544,6 +555,7 @@ async def _fetch_evidence(
             "kind": "digests",
             "limit": _DIGESTS,
             "include_high": include_high,
+            **_EXPORT_READ,
         },
     )
     held += int(resp.get("held_high") or 0)
@@ -569,7 +581,13 @@ class _OwnNotListed(RuntimeError):
 
 
 async def _fetch_edges(
-    client: _Client, org: str, namespace: str, *, own: bool = False, page: int = 2000
+    client: _Client,
+    org: str,
+    namespace: str,
+    *,
+    own: bool = False,
+    export: bool = False,
+    page: int = 2000,
 ) -> tuple[list[dict[str, Any]], str]:
     """Every live typed edge of the namespace, paged by edge
     `(from_key, to_key, relation)` through memory.export_evidence kind=edges, and why the
@@ -577,12 +595,15 @@ async def _fetch_edges(
     part, or a listing that ended before its last page. With `own`, the edges the caller
     holds a live row of, each with that row's explanation. A server that does not know
     `own` lists every author's edges and names the field in `ignored_args`; only an answer
-    that says `own` is taken as the caller's, and any other raises `_OwnNotListed`."""
+    that says `own` is taken as the caller's, and any other raises `_OwnNotListed`. With
+    `export`, as an export reads them (`_EXPORT_READ`)."""
     edges: list[dict[str, Any]] = []
     cursor, why = "", ""
-    body = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
+    body: dict[str, Any] = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
     if own:
         body["own"] = True
+    if export:
+        body |= _EXPORT_READ
     while True:
         resp = await client.post("memory.export_evidence", {**body, "cursor": cursor})
         if own and resp.get("own") is not True:
@@ -899,7 +920,7 @@ async def _export_namespace(
                 client, org, namespace, include_high=bool(args.include_high)
             )
         if not args.no_links:
-            edges, links_why = await _fetch_edges(client, org, namespace)
+            edges, links_why = await _fetch_edges(client, org, namespace, export=True)
     # The listing and its comparison with memory.keys ran over every row, so `--own`
     # leaves the completeness of the bundle as it is: only what is planned narrows.
     plan, held_here, left_out = _travelling(

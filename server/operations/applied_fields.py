@@ -38,6 +38,12 @@ _ENTRY_LABEL_FIELDS: dict[str, str] = {
     f"entries[].{name}": "labels_applied" for name in _LABEL_FIELDS
 }
 
+# How a write that stores content stores what it drew from per-item reads: a top-level
+# field of every such op, its bulk ops included, which a server a release behind names in
+# `ignored_args`. No answer field proves it: `applied` is sent only for an outcome served
+# otherwise, and `withheld` only for a row drawn from such reads.
+_PER_ITEM_FIELDS: dict[str, str] = {"per_item_outcome": ""}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers over the home namespace alone, names `namespaces`
     # and `live` in `ignored_args`, and answers neither `namespaces_read` nor `live`.
@@ -84,13 +90,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # nothing that proves a default answer set. A call that sends only
     # `facet_person_grouping`, a default answer set or label settings sends no setting that
     # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
-    # and stores nothing. A server that does not keep decision categories treats
+    # and stores nothing. So does a call that sends only the per-item limits, which a
+    # current server echoes. A server that does not keep decision categories treats
     # `decision_categories` alike: it names the field in `ignored_args` beside another
     # setting it writes, and refuses a call that sends only the list with that 422.
     "collection.settings_set": {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "bulk_per_item": "bulk_per_item",
         "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
@@ -98,6 +106,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "dry_run": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
+        "recall_per_item": "recall_per_item",
         "working_for": "",
     },
     # A server a release behind runs a fresh search for a `page` and names it in
@@ -296,6 +305,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].expected_revision": "outcomes",
         "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
+        **_PER_ITEM_FIELDS,
     },
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
@@ -448,6 +458,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "expected_revision": "outcome",
         "labels": "label_checked",
         "replaces": "",
+        **_PER_ITEM_FIELDS,
     },
     # A server a release behind sets the documents method of the whole namespace in place
     # of the class and scope asked for, and answers every class's status in the old flat
@@ -475,7 +486,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind writes each entry with no end, so reads keep serving it,
     # and answers no `valid_to_written`; it drops the entries' label fields without naming
     # them, stores the entries unlabelled and answers no `labels_applied`.
-    "memory.import": {**_ENTRY_LABEL_FIELDS, "entries[].valid_to": "valid_to_written"},
+    "memory.import": {
+        **_ENTRY_LABEL_FIELDS,
+        **_PER_ITEM_FIELDS,
+        "entries[].valid_to": "valid_to_written",
+    },
     # A server a release behind answers every hit, whatever its date or the types of its
     # entities, any one of `tags` enough and no tag left out, and names the date window,
     # the entity type and the tag fields in `ignored_args`.
@@ -501,6 +516,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # takes memory.set's fields.
     "memory.pin": {
         **_LABEL_FIELDS,
+        **_PER_ITEM_FIELDS,
         "entity_types": "",
         "only_for": "",
         "private": "",
@@ -511,6 +527,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.write": {"if_record_version": ""},
     "memory.set": {
         **_LABEL_FIELDS,
+        **_PER_ITEM_FIELDS,
         "entity_types": "",
         "only_for": "",
         "private": "",
@@ -521,7 +538,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A release behind drops the entries' label fields and entity types without naming
     # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
     # no `types_resolved`.
-    "memory.bulk_set": {**_ENTRY_LABEL_FIELDS, "entries[].entity_types": "types_resolved"},
+    "memory.bulk_set": {
+        **_ENTRY_LABEL_FIELDS,
+        **_PER_ITEM_FIELDS,
+        "entries[].entity_types": "types_resolved",
+    },
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
@@ -539,6 +560,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind opens the run without linking it to the run it continues,
     # and names `parent_run` in `ignored_args`; one that links it echoes it.
     "run.begin": {"parent_run": "parent_run"},
+    # A server a release behind stores a run's lines for every reader and names
+    # `per_item_outcome` in `ignored_args`; so do the task writes that store a line.
+    "run.complete": {**_PER_ITEM_FIELDS},
+    "run.intent": {**_PER_ITEM_FIELDS},
+    "run.progress": {**_PER_ITEM_FIELDS},
     # A window, the entity type and the tag fields, as for memory.search; `include_turns`
     # as for knowledge.search. A server a release behind gives the live sources its own
     # deadline and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
@@ -599,13 +625,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that has no `dry_run` on the op and does not refuse the key stores the
     # assignment a dry run asks it to judge, and answers without `dry_run`.
     "stewardship.assign": {"dry_run": "dry_run"},
+    "task.complete": {**_PER_ITEM_FIELDS},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},
+    "task.fail": {**_PER_ITEM_FIELDS},
     # A server a release behind answers a task's first events again for `since_seq`, and
     # names it in `ignored_args`.
     "task.history": {"since_seq": ""},
     "task.list": {"for_me": ""},
+    "task.progress": {**_PER_ITEM_FIELDS},
+    "task.wont_do": {**_PER_ITEM_FIELDS},
     # A server a release behind serves a store switch as a mapping change with no
     # `mapping`, which returns the binding to Loom's views, and names the switch fields in
     # `ignored_args`; one that switches answers the store the binding reads in `store`.
@@ -616,9 +646,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that labels working-memory blocks answers `label_checked`; one a release
     # behind names these fields in `ignored_args` and stores the block unlabelled.
-    "working_memory.append": _RUN_LABEL_FIELDS,
-    "working_memory.replace": _RUN_LABEL_FIELDS,
-    "working_memory.set": _RUN_LABEL_FIELDS,
+    "working_memory.append": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},
+    "working_memory.replace": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},
+    "working_memory.set": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},
 }
 
 # The fields of an op with a contract that no SDK checks, each with why. A field is here for

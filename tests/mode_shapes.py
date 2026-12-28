@@ -228,7 +228,9 @@ P_KEPT: tuple[Kept, ...] = (
     # other cases send it, the new keys of `memory.set`'s own never.
     *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
-    *_kept((*_DELETE, *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    *_kept(_REDACT, ["final:memory_embeddings"], _REWRITE),
+    # A delete tombstones the key's vectors, one that landed above its tombstone too.
+    *_kept(_DELETE, _seq("memory.app.handlers._retire_searched", "memory_embeddings"), _REWRITE),
     # A demote's send reads the key's live shared vectors to retire them.
     *_kept(
         ("memory.demote",),
@@ -624,6 +626,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "instance_transfer_orgs",
                 "knowledge_reports",
                 "knowledge_schema_checks",
+                "knowledge_source_presenters",
                 "learnings_queue",
                 "learnings_supporters",
             ),
@@ -651,6 +654,10 @@ P_KEPT: tuple[Kept, ...] = (
                 "memory_versions",
             ),
             *_seq("erasure.store.steps_ledgers.delete_corrections_by_user", "corrections"),
+            *_seq(
+                "erasure.store.steps_ledgers.delete_presenters_by_user",
+                "knowledge_source_presenters",
+            ),
             *_seq("erasure.store.steps_living_documents.delete_drafts_by_user", "document_drafts"),
             *_seq(
                 "erasure.store.steps_ledgers.delete_knowledge_reports_by_user", "knowledge_reports"

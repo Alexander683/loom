@@ -35,7 +35,7 @@ from server.knowledge.api.models_knowledge import KnowledgeMediaParticipant
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.entry_links import ENTRY_FACETS_MAX, ENTRY_LINKS_MAX
 from server.knowledge.domain.group_cap import GROUP_MEMBERS_MAX
-from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, WORDS, Word
+from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, PERSON_LISTING, WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
 from server.knowledge.domain.source_worker_observations import (
@@ -645,6 +645,19 @@ class KnowledgeSourceWorkerWordResult(ClosedModel):
         pattern=r"^[A-Za-z0-9_./-]*$",
         description="The name of the fixtures directory the word was judged on; '' for none.",
     )
+    enumeration_complete: bool | None = Field(
+        None,
+        description="On a proven person_listing result only: whether each person's listing "
+        "holds every item that person can open.",
+    )
+
+    @model_validator(mode="after")
+    def _flag_on_a_proven_person_listing(self) -> KnowledgeSourceWorkerWordResult:
+        if self.enumeration_complete is not None and (
+            self.word != PERSON_LISTING or self.outcome != "proven"
+        ):
+            raise ValueError("enumeration_complete is sent on a proven person_listing alone")
+        return self
 
 
 class KnowledgeSourceWorkerCheck(ClosedModel):
@@ -1452,15 +1465,17 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
     it alone would be refused with; `BATCH_SPLIT` when the embedder refused a window of
     several entries as too long, or when the texts of the entries up to it pass
     32,000,000 bytes: send it and the rest in smaller batches; and a dependency's code
-    (the extractor, the embedder or a store) with `retry_after_s`), and `not_attempted`
-    for every entry after it, which nothing wrote. A copy that holds the entry's text
-    under another revision, or a list due a refresh, is written whole and answers
-    `stored`, where a put rewrites its row alone and answers `unchanged`. A document type
-    whose stored copy holds the same bytes, revision and title answers `unchanged` and is
-    not extracted. Send each call with an Idempotency-Key (`_idempotency_key` over MCP)
-    that names this batch of this turn: a call sent again with its key answers what the
-    first answered and writes nothing. 409 CLAIM_LOST when the claim is not current before
-    any entry is answered, and for any caller but the source's worker subject."""
+    (the extractor, the embedder or a store) with `retry_after_s`) and, but for
+    `BATCH_SPLIT`, the class of that failure in `category` and `retryable`, and
+    `not_attempted` for every entry after it, which nothing wrote. A copy that holds the
+    entry's text under another revision, or a list due a refresh, is written whole and
+    answers `stored`, where a put rewrites its row alone and answers `unchanged`. A
+    document type whose stored copy holds the same bytes, revision and title answers
+    `unchanged` and is not extracted. Send each call with an Idempotency-Key
+    (`_idempotency_key` over MCP) that names this batch of this turn: a call sent again
+    with its key answers what the first answered and writes nothing. 409 CLAIM_LOST when
+    the claim is not current before any entry is answered, and for any caller but the
+    source's worker subject."""
 
     model_config = _PRIVATE
 
@@ -1497,6 +1512,15 @@ class KnowledgeSourceWorkerBatchResult(BaseModel):
     error_code: str = ""
     # With `failed`: seconds to wait before sending the entry again; 0 for no wait.
     retry_after_s: int = 0
+    # With `failed`: whose move the failure is, as an error with that code is classed:
+    # `input`, `auth`, `capacity`, `dependency`, `configuration` or `internal`; a
+    # dependency that cannot answer now is `dependency` whatever its code. '' with
+    # `BATCH_SPLIT`, the worker's cue to send smaller batches and no error a caller sees,
+    # which has no class.
+    category: str = ""
+    # With `failed`: whether the entry sent again unchanged can succeed later, after
+    # `retry_after_s` when that is above 0.
+    retryable: bool = False
     # The entry's declared links not kept, malformed or over a bound, and its copy's
     # links its derive held back (`item_links.HELD_BACK`) or whose attribute or address
     # the write found not of its type.

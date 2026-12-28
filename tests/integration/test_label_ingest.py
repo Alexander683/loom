@@ -45,6 +45,7 @@ PUT = SimpleNamespace(
     name="knowledge.source.worker.put",
     maturity="experimental",
     input_model=KnowledgeSourceWorkerPutInput,
+    stores_content=False,
 )
 PUT_BATCH = "knowledge.source.worker.put_batch"
 
@@ -299,6 +300,8 @@ def test_a_derived_sources_batch_ends_at_its_undeclared_entry(
         "VALIDATION_FAILED",
         "derivation_required",
     )
+    # The entry carries the class its error's body carries over HTTP.
+    assert (results[1]["category"], results[1]["retryable"]) == ("input", False)
     ((copies,),) = ch_client.query(
         "SELECT count() FROM loom.documents FINAL WHERE org = {org:String} "
         "AND superseded_at IS NULL",

@@ -1467,6 +1467,16 @@ settings:
   # (label_too_wide) rather than stored for almost nobody. [live]
   # write_label_max_namespaces: 16
 
+  # Restricted items one write's label may carry and still be stored for its target's
+  # readers that every item's list admits: past it the write is kept in its person's own
+  # scope, or served to a writer with no person alone. Read at write time only. [live]
+  # write_label_max_items: 64
+
+  # Restricted items one kept row's label may carry: past it the write is refused
+  # (per_item_label_over_limit) and nothing is stored. Read at write time only, so a row
+  # stored under a higher value still reads. [live]
+  # kept_label_max_items: 4096
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -4042,34 +4052,71 @@ settings:
   # build's recall check raises it for the namespace. [live]
   # vector_ivf_codes_multiplier: 50
 
-  # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-  # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it;
-  # also the most rows of the coded copies one search reads whole. [live]
+  # The scan threshold of documents, 10,000 to 50,000,000: rows of one scope past which
+  # a codes-first scan of it no longer meets the search latency bar. An `ivf` coded copy
+  # past it is clustered and an `ivf` read's probes are cut to it, and it is the most
+  # rows of the coded copies one search reads whole. The threshold report measures each
+  # scope against it and never changes a method. [live]
   # vector_method_threshold_documents: 2200000
 
-  # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it
-  # yet. [live]
+  # The scan threshold of a memory scope, 10,000 to 50,000,000. [live]
   # vector_method_threshold_memory: 1070000
 
   # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
-  # 50,000,000. Reserved: nothing reads it yet. [live]
+  # 50,000,000. [live]
   # vector_method_threshold_code: 1070000
 
   # The scan threshold of conversations and session summaries, 10,000 to 50,000,000.
-  # Reserved: nothing reads it yet. [live]
+  # [live]
   # vector_method_threshold_conversations: 1070000
 
-  # The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it
-  # yet. [live]
+  # The scan threshold of entities, 10,000 to 50,000,000. [live]
   # vector_method_threshold_entities: 1070000
 
-  # The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads
-  # it yet. [live]
+  # The scan threshold of tracker items, 10,000 to 50,000,000. [live]
   # vector_method_threshold_tracker: 1070000
 
-  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved:
-  # nothing reads it yet. [live]
+  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. [live]
   # vector_method_threshold_other: 1070000
+
+  # The exact-scan threshold of documents, at least 1,000: rows of one scope past which
+  # a full-precision scan no longer meets the search latency bar. [live]
+  # vector_method_threshold_exact_documents: 300000
+
+  # The exact-scan threshold of a memory scope, at least 1,000. [live]
+  # vector_method_threshold_exact_memory: 160000
+
+  # The exact-scan threshold of a code branch's vectors, at least 1,000. [live]
+  # vector_method_threshold_exact_code: 160000
+
+  # The exact-scan threshold of conversations, at least 1,000. [live]
+  # vector_method_threshold_exact_conversations: 160000
+
+  # The exact-scan threshold of entities, at least 1,000. [live]
+  # vector_method_threshold_exact_entities: 160000
+
+  # The exact-scan threshold of tracker items, at least 1,000. [live]
+  # vector_method_threshold_exact_tracker: 160000
+
+  # The exact-scan threshold of categories and query nodes, at least 1,000. [live]
+  # vector_method_threshold_exact_other: 160000
+
+  # Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report
+  # lists a vector scope and an incident opens; it stays listed until the clear share.
+  # Above the clear share and at most the check share, a live change included. [live]
+  # vector_method_report_share: 0.8
+
+  # Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and `loom
+  # doctor --capacity --check` fails. [live]
+  # vector_method_check_share: 1.0
+
+  # Share of its method threshold, 0.1 to 1.0, below which a listed scope clears. [live]
+  # vector_method_clear_share: 0.5
+
+  # Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or
+  # version-resolved (at least 100 reads) past which the graph is reported as not
+  # helping its searches; a scope that never built its graph is never reported. [live]
+  # vector_method_not_helping_share: 0.5
 
   # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
   # asks for more candidates keeps that many. [live]
@@ -4603,7 +4650,9 @@ settings:
   # knowledge_source_self_service_enabled: true
 
   # Require protected automatic session capture and persist deployment privacy state.
-  # Off does not lift protection while the deployment latch remains set. [restart]
+  # Off does not lift protection while the deployment latch remains set. Mirrored
+  # sources serve while it is on and mirror readiness is green (`loom doctor`).
+  # [restart]
   # knowledge_mirrored_sources_enabled: false
 
   # Let an admin of a restricted namespace add a slack source that reads private
@@ -4660,9 +4709,24 @@ settings:
   # it widens. [live]
   # knowledge_source_permission_lag_max_seconds: 21600
 
+  # Per-item content recall and automatic reads serve agents, bots, tokens and CLI
+  # logins where a collection's recall_per_item is '': any caller, people (a person's
+  # own calls) or off (none). [live]
+  # knowledge_recall_per_item_default: "any"
+
+  # As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys,
+  # memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is
+  # ''. [live]
+  # knowledge_bulk_per_item_default: "any"
+
   # Most aliases (extra email addresses an org admin enters for a person) one person
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
+
+  # Most people who present their own connected account to one observed source,
+  # presenting or waiting together; a join past it is refused (`limit_reached`), and the
+  # people already presenting keep presenting when it is lowered. [live]
+  # knowledge_observed_presenters_max: 10000
 
   # Most levels of groups held by groups that the org identity source's flattening walks
   # from each group: a member reached only through a deeper path is not a member of that

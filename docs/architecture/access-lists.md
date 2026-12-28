@@ -263,9 +263,12 @@ read scope, from the op's class, the field, the client's build and the automatic
 and binds the answer for the request (`server/core/per_item_scope.py`); every read takes
 it from there and never reads the field. A mirrored copy follows the answer's items in
 the read plan (`source_access.prepare`), on every document read and in the knowledge
-section and the memory stack of `context.pack`. The resolved `rows` say which
-rows carrying per-item entries a read serves; no stored row carries any yet, so none is
-left out.
+section and the memory stack of `context.pack`. A memory read lets in a row carrying
+per-item entries only when the call's items are `admitted` and every item's list admits
+the caller ([per-item entries](labels.md#per-item-entries)), whatever its `rows`: a bulk
+read that does not ask, or a call that sends `"own"`, serves no such row, the caller's own
+included. Only a person's export (`erasure.export` of a `user_id` scope) applies the
+resolved `rows`: it reads such rows only when its `rows` are `admitted`.
 
 The document search of `knowledge.search`, `search.query` and `context.pack`, and the
 knowledge passages of the pack's memory stack, count what the call leaves out, and the
@@ -315,17 +318,35 @@ Two request headers change how a call resolves:
 
 - `X-Loom-Read: automatic` marks a read a client makes on its own, as a plugin hook or
   an SDK recall callback does. A marked call that sends `true` takes the `recall`
-  collection limit and counts, as a `recall` call does.
-- `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
-  above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
-  serves these defaults. Over HTTP, a call that names no such build (an absent or
-  malformed header, a client the map does not name, an earlier version) and sends no
-  `include_per_item` on one of the reads an earlier release's stores and hooks make on
-  their own (`client_build.EARLIER_AUTOMATIC_READS`: `memory.get`, `memory.search`,
-  `memory.proposals`, `memory.user_corrections.list`, `session.brief_list`,
-  `knowledge.search`, `knowledge.list`, `knowledge.get`, `conversation.get`,
-  `conversation.threads`) is served every item its check admits and only its own rows,
-  and counts what that left out.
+  collection limit and counts, as a `recall` call does. The SDKs send it from
+  `automatic_read` (`automaticRead` in TypeScript and Java), with `include_per_item` set
+  to the client's `automatic_per_item`, `"own"` by default. The recall callbacks and
+  knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy, CrewAI, AutoGen, AG2,
+  Microsoft Agent Framework, Google ADK and Pipecat adapters read through it ([the
+  list](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)),
+  which `tests/unit/test_sdk_automatic_reads.py` checks in their sources. So does every
+  read a framework store, session or chat memory makes of its own rows, which
+  `tests/unit/test_store_own_scope_reads.py` checks in the sources and
+  `tests/integration/test_framework_stores_per_item.py` over HTTP: with `"own"` it reads
+  back the rows its token kept or labelled in the namespace and under the user it reads,
+  and it warns of a save the answer kept in another namespace, or under another user.
+- `X-Loom-SDK: <client>/<version>` names a first-party client's build: the Python,
+  TypeScript, Go, Ruby, Rust, Java and .NET SDKs (`loom-py`, `loom-ts`, `loom-go`,
+  `loom-ruby`, `loom-rust`, `loom-java`, `loom-dotnet`), the Claude Code and Codex
+  plugins and the code hook package (`loom-claude-code-plugin`, `loom-codex-plugin`,
+  `loom-code-hook`), the Hermes provider (`loom-hermes`), the n8n nodes (`loom-n8n`) and
+  the dashboard (`loom-dashboard`, with the server's version). A build at or above its
+  client's entry in `client_build.PER_ITEM_RELEASE` is of the release that serves these
+  defaults. Over HTTP, a call that names no such build (an absent or malformed header, a
+  client the map does not name, an earlier version) and sends no `include_per_item` on
+  one of the reads an earlier release's stores and hooks make on their own that can
+  serve a labelled row (`client_build.EARLIER_AUTOMATIC_READS`: `memory.get`,
+  `memory.search`, `memory.proposals`, `memory.user_corrections.list`,
+  `session.brief_list`, `knowledge.search`, `knowledge.list`, `knowledge.get`,
+  `conversation.get`, `conversation.threads`, the code reads that carry lessons
+  (`code.search`, `code.symbol`, `code.outline`, `code.callers`, `code.enclosing`,
+  `code.impact`), `namespace.validate` and `tracker.duplicate_check`) is served every
+  item its check admits and only its own rows, and counts what that left out.
 
 An MCP tool call reads neither header: a model chose to make it, so it is never
 automatic and never an earlier client's read.
@@ -334,10 +355,14 @@ Each entry is the first version of its client past every release tag: the next m
 above the highest version any tag gives it (`tests/fixtures/previous_release.json`,
 written by hand with `make previous-release`). The Go, Ruby and Rust SDKs keep their
 version across server releases and carry their entry in the tree. The Python and
-TypeScript SDKs carry the server's version, which only the release pull request sets, so
-`scripts/release/prepare.py` refuses a release below their entry, in its `bump` and in
-the tag run's `check`; until that release a build from `main` names the release already
-out and is served as an earlier client, which serves less.
+TypeScript SDKs and the dashboard carry the server's version, which only the release pull
+request sets, so `scripts/release/prepare.py` refuses a release below their entry, in its
+`bump` and in the tag run's `check`; until that release a build from `main` names the
+release already out and is served as an earlier client, which serves less. A client whose
+released builds sent no header (the plugins, the code hook package, the Java and .NET
+SDKs, the Hermes provider and the n8n nodes) takes the version at which it first sends
+one. `tests/unit/test_client_build_headers.py` fails on a client directory that neither
+names its build nor says how its requests reach the server.
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts, a worker), a read serves no per-item content and counts nothing.
@@ -352,6 +377,67 @@ token minted from another does not inherit it. The claim says how a token was mi
 which program holds it: a program given such a token, or a person's password to mint one,
 reads as that person's dashboard. A token without it, from a CLI login, a service account,
 an agent, a delegation or an earlier server, is no dashboard session.
+
+### The census
+
+`server/operations/per_item_census.py` classifies every surface beside the ops under the
+same rules. A bulk or export read serves no item unless asked, and of the rows that carry
+one at most the caller's own; any other read serves what the caller's per-item check
+admits; a surface whose readers Loom cannot check one by one serves no row that carries a
+per-item item:
+
+- The SQL views: each `sql_v1_*` view either emits memory rows, versions, conversation
+  turns or memory keys, and every row policy of it leaves out the mirrors and the derived
+  shadows (`naming.not_reserved_sql()`), or carries none of them (`sql_v1_runs`,
+  `sql_v1_usage_daily`).
+- The commands that publish what they read: `loom export`, whose reads are bulk reads
+  sent `include_per_item: false`, and `loom pr decisions` and the plugins'
+  `loom-pr-decisions` and `loom-instructions`, which read rendered blocks.
+- The operator commands: `loom entity-export` writes the entity graph, which takes nothing
+  from a row a label set names (`graph_holders.derives_graph`).
+- The webhooks: a change in a derived shadow raises no memory event, and the task inbox
+  webhook sends no labelled line.
+
+`tests/unit/test_per_item_census.py` fails on a content op without a class, a view left
+unclassified or a row policy of a view that emits rows without the predicate, a command
+read that is neither, and a read the previous release's clients make on their own
+(`reads` in `tests/fixtures/previous_release.json`, from the release tag's sources) that
+can serve a labelled row and is not in `EARLIER_AUTOMATIC_READS`. The reads that serve no
+such row, such as `collection.list` or `task.counts`, say why in
+`EARLIER_READS_WITHOUT_ROWS`.
+
+### Collection limits
+
+A call that sends `true` takes a clamp: the `recall_per_item` limit on a `recall` op or
+an automatic read, and the `bulk_per_item` limit on a `bulk` op, both on an automatic
+`bulk` read. A dashboard session and a person's export take none. Each collection sets
+its own in its directory row (`loom.namespaces`, under the Postgres authority its head),
+and '' reads the deployment's `knowledge_recall_per_item_default` or
+`knowledge_bulk_per_item_default` (`per_item_limits.limits_for`). `any` admits every
+caller, `people` a caller with a person behind its credential (`person_behind`), and `off`
+none; a value the build does not know reads as `off` (`per_item_scope.served_limit`). A
+`read` op called without the automatic mark, such as an agent's own `knowledge.search`,
+takes neither limit. No `bulk` op plans mirrored sources and no stored row carries
+per-item entries yet, so `bulk_per_item` is stored and gated now but binds nothing until
+a bulk read serves per-item rows or documents.
+
+The read plan applies the clamp after it maps the sources (`source_access._clamp`): each
+source whose registering collection sets a limit that refuses the caller is served to no
+one, and a stale one is dropped. A read that counts what it leaves out (`counts_left_out`)
+binds those sources to `left_out_sources` and notes the limit
+(`per_item_scope.note_clamped`), and its entry then answers `reason: "clamped"` with the
+limit in `setting`, the recall limit first. Any other read, such as `memory.stack` or a
+repository's document search, drops them and notes nothing, so it counts nothing and
+answers no entry whether or not a limit refused a collection. It is decided by the sources
+the plan binds, never by a copy, so the answer is the same whether or not a copy matched;
+the count of the left-out sources is the same count as above, of copies the caller's own
+check admits. The limits are read for each plan from a replica that has every change of
+the row and never cached, so a narrowed limit binds from the next plan. A failed read
+serves no copy, notes `mirror_unread` and names no count. The memory stack of
+`context.pack` counts the left-out copies of a plan it serves from, as the document search
+does; a failed count fails that plan, so it serves the admitted collections' copies no
+more than the refused ones, and notes `mirror_unread` when the plan had such copies to
+serve. The rows that carry per-item entries take no clamp yet, since none is stored.
 
 ## The fleet gate
 
@@ -406,6 +492,18 @@ names it in `ignored_args` and answers no `include_per_item` entry. No row carri
 per-item entries yet, so a mixed fleet serves no more per-item content than either build.
 From the deploy on, neither the knowledge section nor the memory stack of `context.pack`
 serves a mirrored passage to a call that does not send `include_per_item: true`.
+
+A previous build reads no collection limit, so it serves per-item content to a clamped
+call as `any` would. A collection's limit changes only once every live process runs
+`per_item_scope.LIMITS_MIGRATION` (503 `OVERLOADED`, `reason: rollout_incomplete`, retry
+after 30 s), and a deployment default narrower than `any` is refused at save until then
+(409 `fleet_not_ready`, `setting_gates.FLEET_GATED`). A previous build names either limit
+in `ignored_args` of `collection.settings_set`, which the SDKs and the dashboard report as
+not applied; a call that sends only the limits sends no setting it knows, so it refuses
+the call with a 422 and stores nothing. A rollback leaves the columns, which the
+previous build neither reads nor enforces; its writes of a collection's row keep them,
+since each rewrites the whole row it read, so the stored limits bind again once the
+current build serves, with no step for an administrator.
 
 Search and listing hide `org` and `link` copies from the deploy on, without waiting for
 the gate, since the class of a list stored without one is derived on read; a previous

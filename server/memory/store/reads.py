@@ -341,12 +341,13 @@ async def live_heads_of_key(
     the request's label scope admits: the pair a keyed write supersedes across both names
     (`server.memory.domain.labels.pair_of` splits it). The caller serves, compares and
     counts only the head the scope admits. Under the wildcard agent a name holds a head
-    per identity, and the one taken there is a head the scope admits (with `own_actor`, a
-    write's writer, its own shadow heads too) before any other, then as `get_by_key`
-    orders them, so a head the caller cannot read never hides one it can. `strong`: read
-    with sequential consistency, as a write's read of the head it replaces is.
-    `include_tombstoned`: a name's deleted head too, which a write under Postgres is
-    committed above. Under the Postgres authority, from the authority."""
+    per identity, and the one taken there is a live head before a deleted one, then one the
+    scope admits (with `own_actor`, a write's writer, its own shadow heads too) before any
+    other, then as `get_by_key` orders them, so a head the caller cannot read never hides
+    one it can. `strong`: read with sequential consistency, as a write's read of the head it
+    replaces is. `include_tombstoned`: a name's deleted head too, which a write goes above.
+    Under the Postgres authority, from the authority, which orders a name's heads by the
+    scope, then as `get_by_key` does: there a deleted head can come before a live proposal."""
     target = target_of(identity.namespace)
     if pg.enabled():
         heads = await pg_memory.live_heads_of_key(
@@ -381,7 +382,7 @@ async def live_heads_of_key(
         admitted = label_scope.namespaces_sql(
             label, params, own_actor=own_actor, table="loom.memory"
         )
-        order = f"{admitted} DESC, {WILDCARD_KEY_ORDER}"
+        order = f"(tombstoned_at IS NULL) DESC, {admitted} DESC, {WILDCARD_KEY_ORDER}"
     else:
         order = "version DESC"
     identity_clause = "".join(f" AND {column} = {{{param}:String}}" for column, param, _ in axes)
@@ -2149,7 +2150,13 @@ async def head_versions_by_keys(
 
 
 # What a write's label reads of a memory it cites: the head's namespace and label columns.
-_LABEL_HEAD_COLUMNS = ("memory_key", "namespace", "input_namespaces", "reach_removed")
+_LABEL_HEAD_COLUMNS = (
+    "memory_key",
+    "namespace",
+    "label_set_id",
+    "input_namespaces",
+    "reach_removed",
+)
 
 
 async def label_heads_by_keys(

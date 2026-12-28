@@ -2,6 +2,7 @@
 // Authorization on every request; in paste mode, we use the token from
 // localStorage.
 
+import { version } from "../package.json";
 import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
 import { claimsFromToken } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
@@ -609,6 +610,10 @@ export function boundedSignal(signal?: AbortSignal): AbortSignal | undefined {
   }
 }
 
+/** The dashboard's build, which the server reads to serve each read the defaults of the
+ *  release it was built for (`server/core/client_build.py`). It carries the server's version. */
+export const BUILD_HEADERS: Readonly<Record<string, string>> = { "X-Loom-SDK": `loom-dashboard/${version}` };
+
 /** The dashboard's consumer: usage reports leave out a person's reads through it
  *  (`namespace.audit` and `namespace.summary` still count a change the person makes). */
 export const UI_CONSUMER = "loom-ui";
@@ -617,10 +622,46 @@ export const UI_CONSUMER = "loom-ui";
 // (`/v1/admin/...`, `/v1/me/...`) have their own bodies, and some refuse an unknown field.
 const OP_PATH = /^\/v1\/[^/]+$/;
 
+/** The bulk and recall reads, and the reads an earlier client made on its own that can
+ *  serve a labelled row: with no `include_per_item` they serve a person less than their
+ *  access admits, so the dashboard asks for all of it. No collection limit binds a
+ *  dashboard session.
+ *  `namespace.snapshot` is left out: a download keeps no per-item content.
+ *  `tests/unit/test_per_item_scope.py` holds this equal to the server's census. */
+export const PER_ITEM_READS: ReadonlySet<string> = new Set([
+  "code.callers",
+  "code.enclosing",
+  "code.impact",
+  "code.outline",
+  "code.search",
+  "code.symbol",
+  "context.pack",
+  "conversation.get",
+  "conversation.threads",
+  "knowledge.get",
+  "knowledge.list",
+  "knowledge.search",
+  "memory.bulk_get",
+  "memory.export_evidence",
+  "memory.for_file",
+  "memory.get",
+  "memory.keys",
+  "memory.list",
+  "memory.proposals",
+  "memory.search",
+  "memory.user_corrections.list",
+  "namespace.validate",
+  "session.brief_get",
+  "session.brief_list",
+  "tracker.duplicate_check",
+]);
+
 function asDashboardCall(path: string, body: unknown): unknown {
   if (!OP_PATH.test(path) || body === null || typeof body !== "object" || Array.isArray(body)) return body;
-  // A body's own `consumer` is kept: some ops take it as an input (a cost summary's filter).
-  return { consumer: UI_CONSUMER, ...(body as Record<string, unknown>) };
+  // A body's own `consumer` and `include_per_item` are kept: some ops take `consumer` as an
+  // input (a cost summary's filter).
+  const perItem = PER_ITEM_READS.has(path.slice("/v1/".length)) ? { include_per_item: true } : {};
+  return { consumer: UI_CONSUMER, ...perItem, ...(body as Record<string, unknown>) };
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's
@@ -690,6 +731,7 @@ async function send(
           headers: {
             "Content-Type": raw ? "application/octet-stream" : "application/json",
             ...headers,
+            ...BUILD_HEADERS,
             ...DECLARATION,
             ...authHeader(),
           },
@@ -697,7 +739,11 @@ async function send(
           signal: boundedSignal(signal),
           ...(keepalive ? { keepalive } : {}),
         }
-      : { method, headers: { ...headers, ...DECLARATION, ...authHeader() }, signal: boundedSignal(signal) },
+      : {
+          method,
+          headers: { ...headers, ...BUILD_HEADERS, ...DECLARATION, ...authHeader() },
+          signal: boundedSignal(signal),
+        },
   );
   if (r.status === 401 && sent) {
     // The first refusal of the stored token ends the session, before any await, so

@@ -44,7 +44,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"app_key_file": None, "app_id": None, "installation_id": None}
     base |= {"private_repositories_attested": None}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
-    base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
+    base |= {"no_mining": False, "mining": None, "paused": None, "read_again": [], "access": None}
     base |= {"backfill_days": None, "confirm_channel": [], "notice_sha256": None}
     base |= {"meeting_id": [], "recording_links": False, "config": None}
     base |= {"participants_notified": None, "rule_json": []}
@@ -57,6 +57,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
+    base |= {"duplicate_reason": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
     base |= {"acknowledge_wide_credential": None}
@@ -218,6 +219,7 @@ def test_a_failed_call_prints_one_line_and_exits_1(
         server_url="http://x",
         progress=False,
         unread=False,
+        presentable=False,
     )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
@@ -244,6 +246,7 @@ def test_list_prints_the_rule_the_server_answered(
         server_url="http://x",
         progress=False,
         unread=False,
+        presentable=False,
     )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
@@ -355,6 +358,51 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     assert run_source([*assign, "--access", "mirrored", "--dry-run"]) == 1
     err = capsys.readouterr().err
     assert "access" in err and "run the assignment again" not in err
+
+
+def test_add_sends_per_item_access_only_when_asked(tmp_path: Path, calls: list[Any]) -> None:
+    """Fails when an add sends `access` it was not given, or namespace access, which an
+    older server would name in `ignored_args` of an add it stored as asked."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source(add) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "namespace"]) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "mirrored"]) == 0
+    assert calls[-1][1]["access"] == "mirrored"
+    assert run_source([*add, "--access", "observed"]) == 0
+    assert calls[-1][1]["access"] == "observed"
+
+
+def test_an_add_whose_access_was_not_applied_prints_the_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an older server's add, stored for every reader of the namespace, exits
+    0, or prints no line saying so and no removal that takes the source and its documents
+    away in the run's namespace and org, since no update changes who reads a source."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    answer_every_call(monkeypatch, 200, {"name": "decks", "ignored_args": ["access"]})
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key), "--access", "mirrored"]
+    assert run_source(add) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[:2] == [
+        "not applied by this server: access; the server stored the source without it",
+        cli._ACCESS_NOT_ADDED,
+    ]
+    removal = shlex.split(lines[2])
+    assert removal[:4] == ["loom", "knowledge", "source", "remove"]
+    assert removal[removal.index("--namespace") + 1] == "docs"
+    assert removal[removal.index("--org") + 1] == "acme"
+    assert removal[removal.index("--confirm") + 1] == "decks"
+    assert "--delete-documents" in removal and "--token" not in removal
+    assert len(lines) == 3
+    # A dry run stored nothing: it asks for the add again after the upgrade.
+    assert run_source([*add, "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "try again after the upgrade" in err and "remove" not in err
 
 
 def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
@@ -773,6 +821,18 @@ def test_dry_run_calls_the_preview_operation(
         (404, {}, 2, "This server cannot preview; nothing was written."),
         (
             404,
+            {
+                "detail": {
+                    "code": "UNKNOWN_OP",
+                    "message": "no operation 'knowledge.source.worker_assign_preview'",
+                    "did_you_mean": [],
+                }
+            },
+            2,
+            "This server cannot preview; nothing was written.",
+        ),
+        (
+            404,
             {"detail": {"code": "NAMESPACE_NOT_FOUND", "message": "no namespace 'fleet-scout'"}},
             1,
             "knowledge.source.worker_assign_preview → HTTP 404 NAMESPACE_NOT_FOUND: "
@@ -786,7 +846,7 @@ def test_dry_run_calls_the_preview_operation(
             "managed by host",
         ),
     ],
-    ids=["no-such-path", "no-such-method", "no-detail", "coded-404", "refusal"],
+    ids=["no-such-path", "no-such-method", "no-detail", "unknown-op", "coded-404", "refusal"],
 )
 def test_an_unknown_operation_is_reported_as_nothing_written(
     monkeypatch: pytest.MonkeyPatch,
@@ -804,9 +864,13 @@ def test_an_unknown_operation_is_reported_as_nothing_written(
     printed = capsys.readouterr()
     assert printed.out == "" and printed.err.strip() == line
     assert [call["op"] for call in sent] == ["knowledge.source.worker_assign_preview"]
-    # The assignment itself keeps its one line for the same answer.
+    # The assignment prints its own refusal line for the same answer, then, from a server
+    # that does not serve the op, that it does not.
     assert run_source(ASSIGN) == 1
-    assert "cannot preview" not in capsys.readouterr().err
+    refusal, *rest = capsys.readouterr().err.splitlines()
+    assert refusal.startswith(f"knowledge.source.worker_assign → HTTP {status}")
+    unserved = cli.UNSERVED_LINE.format(op="knowledge.source.worker_assign")
+    assert rest == ([unserved] if code == 2 else [])
 
 
 @pytest.mark.parametrize(
@@ -969,6 +1033,49 @@ def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
         "shares       —                          "
         "platform admins only: every item of the source is private",
     ]
+
+
+def test_list_presentable_prints_each_observed_source_with_your_state_and_the_notice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the list asks without `presentable`, a source with no presenter row
+    reads as presenting, or the notice a present confirms is left out."""
+    rows = [
+        {"id": "s1", "name": "team-wiki", "kind": "notion", "namespace": "support"},
+        {"id": "s2", "name": "handbook", "kind": "notion", "namespace": "people"},
+    ]
+    rows[0] |= {"presenter_state": "presenting", "notice_version": 1}
+    rows[1] |= {"presenter_state": "", "notice_version": 1}
+    answer = {"presentable": rows, "presenter_notice": "Read this\nfirst."}
+    sent = answer_every_call(monkeypatch, 200, answer)
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--presentable"]) == 0
+    assert sent == [
+        {"op": "knowledge.source.list", "org": "acme", "namespace": "docs", "presentable": True}
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        "SOURCE     KIND    NAMESPACE  YOUR STATE",
+        "team-wiki  notion  support    presenting",
+        "handbook   notion  people     —",
+        "",
+        "Presenting means: Read this first.",
+    ]
+    answer_every_call(monkeypatch, 200, {"presentable": []})
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--presentable"]) == 0
+    assert capsys.readouterr().out.strip() == cli.NO_PRESENTABLE
+
+
+def test_list_presentable_exits_1_when_the_server_ignored_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a server that ignored `presentable` has its namespace's sources printed
+    as presentable, or the run exits 0."""
+    answer_every_call(
+        monkeypatch, 200, {"sources": [{"name": "decks"}], "ignored_args": ["presentable"]}
+    )
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--presentable"]) == 1
+    captured = capsys.readouterr()
+    assert "decks" not in captured.out
+    assert "presentable" in captured.err
 
 
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]
@@ -1936,10 +2043,10 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
     # Once the governance pass read its copies: the oldest's age and those removed.
     swept = {**sync, "max_derived_age_s": 25 * 86400 + 3600, "purged_unrederived": 3}
     assert _list_lines(monkeypatch, capsys, {**decks, "sync": swept}) == [
-        "decks: 28-day window: 12 copies re-derived; oldest copy 25 d; 3 removed unrederived"
+        "decks: 28-day window: 12 copies re-derived; oldest copy 25 days 1 h; 3 removed unrederived"
     ]
-    # Under a day the age is in hours.
-    for age, words in ((5 * 3600 + 60, "5 h"), (59 * 60, "<1 h")):
+    # The age in its two largest units, as every age `list` prints.
+    for age, words in ((5 * 3600 + 60, "5 h 1 min"), (59 * 60, "59 min")):
         young = {**sync, "max_derived_age_s": age}
         assert _list_lines(monkeypatch, capsys, {**decks, "sync": young}) == [
             f"decks: 28-day window: 12 copies re-derived; oldest copy {words}"

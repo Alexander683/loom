@@ -280,6 +280,34 @@ ORDER BY created_at DESC
 LIMIT {RUN_RECORDS_MAX} BY rid
 LIMIT {{lim:UInt32}}"""
 
+# The keys of the current decision records the named runs wrote in one derived shadow under
+# one of the label sets bound, less those the request's removal entries leave out: the rows
+# a pull request's block, which reads under a `none` per-item ceiling, leaves out and counts
+# for its caller alone. The run-id field rows name the records, each run's share as
+# `_RUN_FIELD_ROWS` reads it; the PREWHERE names sort-key columns only, so FINAL merges
+# every version of a record before its state and label columns are tested. Keys only: no
+# record text is read.
+_PER_ITEM_RUN_KEYS = f"""
+SELECT DISTINCT memory_key
+FROM loom.memory_records FINAL
+PREWHERE org = {{org:String}}
+  AND namespace = {{shadow:String}}
+  AND schema_name = {{schema:String}}
+  AND record_id IN (
+    SELECT record_id
+    FROM loom.memory_record_fields
+    WHERE org = {{org:String}}
+      AND namespace = {{shadow:String}}
+      AND schema_name = {{schema:String}}
+      AND field_name = 'run_id'
+      AND value_string IN {{rids:Array(String)}}
+    ORDER BY created_at DESC
+    LIMIT {RUN_RECORDS_MAX} BY value_string)
+WHERE status = 'active'
+  AND tombstoned_at IS NULL
+  AND label_set_id IN {{sets:Array(UInt64)}}/*scope*/
+LIMIT {{lim:UInt32}}"""
+
 # Those records' keys, when each was made (`DecisionRecord.made_at`: the stated time, else
 # the write time) and whether it is current. The PREWHERE names sort-key columns only, so
 # FINAL still merges every version of a record and the state is its newest; it reads the
@@ -1081,6 +1109,39 @@ async def run_decision_keys(
     current = _keys_by_run(fields, states, current=True, per_run=per_run)
     departed = _keys_by_run(fields, states, current=False, per_run=per_run)
     return [(run, key) for run, key, _ in current], [(run, key) for run, key, _ in departed]
+
+
+async def per_item_run_keys(
+    org: str,
+    shadow: str,
+    run_ids: Sequence[str],
+    label: label_scope.LabelScope,
+    *,
+    scope: ReadFilters,
+    per_run: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The keys of the current decision records `run_ids` wrote in the derived shadow
+    `shadow` under one of the label sets that carry items `label` lets in there
+    (`per_item`), less those its removal entries leave out (`label_scope.removals_and`),
+    inside `scope`, at most `per_run` a run on average: what a pull request's block left
+    out because their label carries items. ClickHouse's projection under either authority,
+    as `key_row_facts` reads; keys only."""
+    sets = label.per_item.get(shadow)
+    if not run_ids or not sets:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "shadow": shadow,
+        "schema": SCHEMA_NAME,
+        "rids": list(run_ids),
+        "sets": sorted(sets),
+        "lim": per_run * len(run_ids),
+    }
+    removals = label_scope.removals_and(label, naming.target_of(shadow), params)
+    sql = _PER_ITEM_RUN_KEYS.replace("/*scope*/", scope_and(scope, params) + removals)
+    rows = await (ch or _default_client()).query_all(sql, params)
+    return [str(r["memory_key"]) for r in rows]
 
 
 async def _run_records(

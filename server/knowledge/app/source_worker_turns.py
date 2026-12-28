@@ -75,7 +75,9 @@ put with one makes the mirror. A reader of the namespace reads such a copy only 
 its list admits the reader and is younger than the source's bound
 (docs/architecture/access-lists.md). Such a source is offered, and the claim answers
 `access_lists` among its `server_features`, only once every live process stores lists,
-and `discoverability`, a list's class, once every live process reads that too.
+and `discoverability`, a list's class, once every live process reads that too. The claim
+lists `person_listing` once every live process reads a report that names the word, so a
+worker sends that result only then.
 
 A claim is `w1.<row version>.<32 random bytes>`, or `i1.` for an identity turn, which
 reads a source's users and groups (`identity_stream`) and ends with the last page of
@@ -240,7 +242,12 @@ from server.knowledge.domain.mail_guard import (
     MAIL_UNREADABLE,
     MailUnreadable,
 )
-from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
+from server.knowledge.domain.source_contract import (
+    PERSON_LISTING,
+    WORDS,
+    WordResult,
+    check_link_pattern,
+)
 from server.knowledge.domain.source_controls import (
     HOLDS_UNREADABLE,
     RETENTION_UNREADABLE,
@@ -574,6 +581,8 @@ async def handle_knowledge_source_worker_claim(
         features.append(ORIGINALS)
     if await instances.fleet_at_cached(MAIL_SOURCES_MIGRATION):
         features.append(mail_guard.FEATURE)
+    if await instances.fleet_at_cached(conformance.PERSON_LISTING_MIGRATION):
+        features.append(PERSON_LISTING)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 

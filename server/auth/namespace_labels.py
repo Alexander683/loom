@@ -60,7 +60,17 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from server.auth import fail_closed, reach
 from server.auth.directory import code_entries_once
-from server.core import ch, ch_params, grant_cache, label_scope, naming, pg, request_work, set_ids
+from server.core import (
+    ch,
+    ch_params,
+    grant_cache,
+    label_scope,
+    naming,
+    per_item_scope,
+    pg,
+    request_work,
+    set_ids,
+)
 from server.core.background import gather_or_cancel
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -1273,7 +1283,7 @@ def _log_sets_cut(org: str) -> None:
         )
 
 
-async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
+async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = False) -> LabelScope:
     """`scope` with each target's shadow label sets the request may read (`shadows`): a
     set is readable when the request's reach holds every entry of it at the namespace's
     current incarnation (`label_scope.set_admitted`) and, for a set that carries items,
@@ -1287,13 +1297,17 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     person entry the caller holds and the audience hides, costs rows no read counts
     (`uncounted`). Label state that cannot be read serves no shadow row, and a namespace a
     set names whose grant the gate could not verify holds no set naming it; either way the
-    scope says so (`shadows_unread`), and the removal part of `scope` is kept."""
+    scope says so (`shadows_unread`), and the removal part of `scope` is kept.
+    `check_items` checks the sets that carry items whatever the ceiling, for a caller that
+    reads only `per_item` (`scope_with_items`): a scope whose shadows hold none is returned
+    as given."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
     try:
         sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
-        if not any(held.sets for held in sets.values()):
+        # No set to read, or under `check_items` no set that carries items.
+        if not any(s.item_set_id or not check_items for held in sets.values() for s in held.sets):
             return scope
         entries = {e for held in sets.values() for s in held.sets for e in s.entries}
         named = {
@@ -1317,7 +1331,8 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         shadow: [s for s in held.sets if label_scope.set_admitted(s.entries, admit)]
         for shadow, held in sets.items()
     }
-    per_item = await _per_item_sets(org, entered) if label_scope.lets_in_per_item() else {}
+    checked = check_items or label_scope.lets_in_per_item()
+    per_item = await _per_item_sets(org, entered) if checked else {}
     shadows: dict[str, tuple[int, ...]] = {}
     for shadow, held in entered.items():
         items = per_item.get(shadow, frozenset())
@@ -1337,6 +1352,37 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         uncounted=not named.isdisjoint(reach.withheld_namespaces())
         or _audience_hides_a_person(entries, admit),
     )
+
+
+# The per-item scope `scope_with_items` checks the items' lists under: one that reads them.
+_CHECKS_ITEMS: Final = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, Rows.ADMITTED)
+
+
+async def scope_with_items(org: str, targets: Iterable[str]) -> LabelScope:
+    """The request's scope over `targets` as a read that lets in rows whose label carries
+    items would take it, whatever `per_item_ceiling` the caller runs under: the removal
+    part (`unheld`, `summary_unread`) and, in `per_item`, each shadow's label sets that
+    carry items whose every entry the request holds and whose every item's list admits it
+    (`_with_shadows`). For a surface that reads under a `none` ceiling and counts, for its
+    caller alone, the rows it left out: a statement picks them by those sets and leaves out
+    what the removal part does (`label_scope.removals_and`). The items' lists are checked
+    for the caller even where the op serves no per-item content (a rendered block), and the
+    check serves none. Nothing is noted on the running read, so the count records no read
+    of an item. `per_item` is empty for a request with no caller, and when the label state
+    or a grant cannot be read."""
+    from server.auth.context import current_auth
+
+    names = tuple(sorted({t for t in targets if not naming.is_reserved_name(t)}))
+    auth = current_auth()
+    if auth is None or not names:
+        return LabelScope(targets=names)
+    try:
+        with code_entries_once(), per_item_scope.bound(_CHECKS_ITEMS):
+            removals = await _scope(auth, org, names, await _removals(org))
+            return await _with_shadows(org, removals, check_items=True)
+    except Exception as e:  # noqa: BLE001 — an unread grant counts no row
+        log.warning("label scope of org %s unread: %s", log_value(org), error_summary(e))
+        return LabelScope(targets=names)
 
 
 async def _per_item_sets(
@@ -1379,7 +1425,8 @@ class ItemMemo:
 
 # The memo beside the principal it was built for. Binding a principal binds a new one
 # (`context.set_current_auth`), before any task of the request starts, so the tasks a read
-# fans out to share it.
+# fans out to share it; a request that reads again over a long life starts one per read
+# (`renew_items_memo`).
 items_memo: ContextVar[tuple[object, ItemMemo] | None] = ContextVar(
     "loom_label_items", default=None
 )
@@ -1394,6 +1441,15 @@ SELECT item_set_id, mirror, source_uri
 FROM loom.label_item_sets
 WHERE org = $1 AND item_set_id = ANY($2::bigint[])
 """
+
+
+def renew_items_memo() -> None:
+    """Start the request's item memo again, so its next read checks each item's list as it
+    is then: for a request that reads again over a long life (a `task.watch` stream, a
+    `task.updates` long poll), which must not serve a line on what an earlier read found
+    of a list since changed. A request with no memo (no principal bound) keeps none."""
+    if (bound := items_memo.get()) is not None:
+        items_memo.set((bound[0], ItemMemo()))
 
 
 def _memo() -> ItemMemo:
@@ -1462,12 +1518,15 @@ async def _load_item_sets(
         log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
         return {}
     memo.loaded += charge
-    # A set that loads short lost an item to an erasure of its mirror; one holding the
-    # retired marker lost one to a whole purge of its document, and is never read again.
-    return {
-        i: loaded[i] if len(loaded[i]) == count else (*loaded[i], label_scope.RETIRED_ITEM)
-        for i, count in taken.items()
-    }
+    return {i: as_counted(loaded[i], count) for i, count in taken.items()}
+
+
+def as_counted(items: tuple[ItemRef, ...], count: int) -> tuple[ItemRef, ...]:
+    """An item set's items as its label set counts them (`item_count`): a set that loads
+    short lost an item to an erasure of its mirror, and carries the retired marker too, so
+    no list admits it; one holding the marker already lost one to a whole purge of its
+    document. Neither is read again."""
+    return items if len(items) == count else (*items, label_scope.RETIRED_ITEM)
 
 
 async def item_sets(org: str, ids: Iterable[int]) -> Mapping[int, tuple[ItemRef, ...]]:
@@ -1571,10 +1630,11 @@ async def _admission(
     show, not a namespace the call acts on, so none is kept for a repeat of the call
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
     namespace (`reach_memo`), whatever scope asks. With `needs_persons` (a set may name a
-    person), the context also says whom the request reads as, its bot and its audience
-    (`_person_context`). Beside it, whether the gate could not verify one of `names`, in
-    this call or earlier in the request."""
-    from server.auth import authz
+    person), the context also says whom the request reads as, its bot, its audience
+    (`_person_context`) and its writer identity (`reader_identity.writer_identity`).
+    Beside it, whether the gate could not verify one of `names`, in this call or earlier
+    in the request."""
+    from server.auth import authz, reader_identity
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
     from server.core.background import bounded_gather
@@ -1604,6 +1664,7 @@ async def _admission(
         reader=reader,
         bot=bot,
         audience=audience,
+        writer=reader_identity.writer_identity(auth, bot_family=bot) if needs_persons else "",
     )
     return admit, any(known[(org, n, bound)] is None for n in names)
 

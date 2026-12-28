@@ -2683,6 +2683,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.parse_links", body, **options),
         )
 
+    async def source_presenter_set(
+        self, body: _ops.KnowledgeSourcePresenterSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourcePresenterSetOutput:
+        """`knowledge.source.presenter_set`."""
+        return cast(
+            "_ops.KnowledgeSourcePresenterSetOutput",
+            await self._agent.call("knowledge.source.presenter_set", body, **options),
+        )
+
     async def source_push_configure(
         self, body: _ops.KnowledgeSourcePushConfigureBody | None = None, /, **options: Any
     ) -> _ops.PushStatusOutput:
@@ -3050,6 +3059,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeUpsertOutput",
             await self._agent.call("knowledge.upsert", body, **options),
+        )
+
+    async def vector_search_report(
+        self, body: _ops.KnowledgeVectorSearchReportBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchReportOutput:
+        """`knowledge.vector_search_report`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchReportOutput",
+            await self._agent.call("knowledge.vector_search_report", body, **options),
         )
 
     async def vector_search_set(
@@ -5545,7 +5563,7 @@ class TaskOps:
         )
 
     async def wont_do(
-        self, body: _ops.TaskReasonBody | None = None, /, **options: Any
+        self, body: _ops.TaskWontDoBody | None = None, /, **options: Any
     ) -> _ops.TaskOutput:
         """`task.wont_do`."""
         return cast("_ops.TaskOutput", await self._agent.call("task.wont_do", body, **options))

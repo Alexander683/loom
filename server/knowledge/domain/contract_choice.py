@@ -228,11 +228,11 @@ def effective_terms(declared: Terms, stored: CardContract) -> Terms:
 
 
 def _alternatives(
-    rung: RungName, held: frozenset[Word], *, team_namespace: bool, permissioned: bool
+    rung: RungName, held: frozenset[Word], *, team_namespace: bool, access: str
 ) -> str:
     """The unproven words of each way the rung can be proven, in WORDS order: `a`, `a and
     b`, or several ways joined by `or`."""
-    ways = modes.required(rung, team_namespace=team_namespace, permissioned=permissioned)
+    ways = modes.required(rung, team_namespace=team_namespace, access=access)
     unproven = dict.fromkeys(
         tuple(word for word in WORDS if word in way - held) for way in ways if way - held
     )
@@ -264,7 +264,7 @@ def _check_rung(
     contract: Contract,
     terms: Terms,
     team_namespace: bool,
-    permissioned: bool,
+    access: str,
     assigned: bool,
     kind: str,
     kept: bool = False,
@@ -275,12 +275,20 @@ def _check_rung(
     (`modes.mode_for`), as any spec's do."""
     data_set = next(ds for ds in contract.data_sets if ds.name == name)
     caps = contract.capabilities
-    flags = {"team_namespace": team_namespace, "permissioned": permissioned}
     by_terms = modes.terms_ceiling(terms)
     try:
-        modes.check_choice(choice, None if kept else by_terms, caps, data_set, **flags)
+        modes.check_choice(
+            choice,
+            None if kept else by_terms,
+            caps,
+            data_set,
+            team_namespace=team_namespace,
+            access=access,
+        )
     except modes.RungUnproven as e:
-        words = _alternatives(choice.name, modes.held(caps, data_set), **flags)
+        words = _alternatives(
+            choice.name, modes.held(caps, data_set), team_namespace=team_namespace, access=access
+        )
         if kept:
             why = (
                 "not proven by the revision; send a lower rung with the approval, or qualify "
@@ -289,7 +297,11 @@ def _check_rung(
         elif assigned:
             why = "not proven under the current spec; qualify the source and set it again"
         else:
-            ceiling = rung_text(modes.capability_ceiling(caps, data_set, **flags))
+            ceiling = rung_text(
+                modes.capability_ceiling(
+                    caps, data_set, team_namespace=team_namespace, access=access
+                )
+            )
             why = (
                 f"not proven for the {kind} kind in this release; its proven words allow "
                 f"at most {ceiling}"
@@ -332,7 +344,7 @@ def validate_change(
     stored: CardContract,
     deletion_max_s: int,
     team_namespace: bool,
-    permissioned: bool,
+    access: str,
     assigned: bool,
     kind: str,
     always_withhold: bool,
@@ -412,7 +424,7 @@ def validate_change(
                 contract=contract,
                 terms=terms,
                 team_namespace=team_namespace,
-                permissioned=permissioned,
+                access=access,
                 assigned=assigned,
                 kind=kind,
                 kept=kept,

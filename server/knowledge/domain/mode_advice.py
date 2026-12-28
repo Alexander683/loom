@@ -83,7 +83,7 @@ class DataSetMode:
     mode: Mode
     caps: Capabilities
     team_namespace: bool
-    permissioned: bool
+    access: str
     permissions_s: int
     window: bool = False
 
@@ -131,7 +131,7 @@ def target(at: DataSetMode, wanted: Rung) -> tuple[Rung, tuple[Reason, ...]] | N
             at.caps,
             at.data_set,
             team_namespace=at.team_namespace,
-            permissioned=at.permissioned,
+            access=at.access,
         )
     except (modes.ModeNotBuilt, modes.RungUnproven, modes.RungAboveCeiling):
         return None

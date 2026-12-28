@@ -31,6 +31,7 @@ from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain import fact_scope
 from server.memory.domain.clean_up import GROUPS
+from server.tasks.store.rows import NONE_LEFT_OUT, LeftOut
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 from tests.unit.session_reach_fakes import mine_only
@@ -2188,8 +2189,10 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     bloom reads), the open questions of the runs `run.active` lists, a namespace's open
     questions for its caller and the counts of several namespaces (both by the question
     inboxes they own), a poll's read by the whole sort key, the tasks of listed runs that
-    wait on a person (by the whole key), `task.list` and `task.counts` with `for_me`, and
-    the decision record versions a served answer reads."""
+    wait on a person and the labelled lines of a cursor page's tasks (each by the whole
+    key), `task.list` with `for_me` and with refused labelled lines left out by set and
+    every one, `task.counts` with `for_me` and the labelled lines it subtracts per item
+    set and per group, and the decision record versions a served answer reads."""
     from server.memory.store import records
     from server.tasks.store import questions, repo
 
@@ -2202,8 +2205,12 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     task_id = "00000000-0000-4000-8000-000000000001"
     await repo.fetch_task(ORG, task_id, inbox=f"questions-{NS}", ch=ch)
     await repo.task_waits(ORG, [("work", task_id)], ch=ch)
-    await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch)
+    await repo.task_line_sets(ORG, [("work", task_id)], ch=ch)
+    for left in (NONE_LEFT_OUT, LeftOut((7, 9)), LeftOut(every=True)):
+        await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch, left_out=left)
     await repo.inbox_counts(ORG, namespace=NS, me=me, ch=ch)
+    await repo.labelled_counts(ORG, namespace=NS, me=me, ch=ch)
+    await repo.labelled_counts(ORG, inbox=f"questions-{NS}", me=me, per_set=False, ch=ch)
     await records.decision_record_versions(
         ORG, NS, [("decision:k", "00000000-0000-4000-8000-000000000002")], ch=ch
     )
@@ -2211,7 +2218,8 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a decision key's state: its record history, its decision rows inside a
-    read scope (also as a PR block's row facts), the namespaces holding an active record
+    read scope (also as a PR block's row facts, and the keys of the runs' records a PR block
+    leaves out for the items their label carries), the namespaces holding an active record
     at it; and a namespace's decision keys whose rows or records took a version after a
     cut cursor and below a bound, and whose live rows lapse after a cut cursor."""
     from server.memory.domain.upstream import ChangeCursor, LapseCursor
@@ -2226,6 +2234,17 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records.decision_record_history(ORG, NS, keys, ch=ch)
     await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, ch=ch)
     await records.key_row_facts(ORG, NS, keys, scope=scope, ch=ch)
+    # A lapsed removal the caller does not hold, while the removals are unread.
+    label = LabelScope(
+        targets=(NS,),
+        unheld={NS: ("acme/private#0:everyone",)},
+        summary_unread=True,
+        allowed=frozenset({"acme/team#0"}),
+        per_item={f"{NS}~derived": frozenset({21, 22})},
+    )
+    await records.per_item_run_keys(
+        ORG, f"{NS}~derived", ["r1", "r2"], label, scope=scope, per_run=50, ch=ch
+    )
     await records.namespaces_holding(ORG, keys[0], limit=11, ch=ch)
     since = 1_700_000_000_000_000_000
     await upstream_reads.decision_changes_since(

@@ -27,8 +27,8 @@ from server.erasure.domain.person_hash import hash_prefix
 from server.erasure.domain.scopes import ERASED, SESSION_NAMESPACE_COLUMNS
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import removal_markers
-from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
+    count_deadline,
     count_then_mutate,
     delete_scoped,
     namespaces_of,
@@ -52,6 +52,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    PRESENTER_PERSON,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
@@ -694,7 +695,7 @@ async def count_late_read_receipts(
     else:
         where, params = _reader_receipts(spellings, up_to_recorded=True)
     total = 0
-    with _count_deadline(scope_type):
+    with count_deadline(scope_type):
         for table in RECEIPT_TABLES:
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {where}",
@@ -1300,6 +1301,35 @@ async def delete_copy_rules_by_namespace(
     first: a step that stops between the two leaves rules to delete, never a run row
     whose rule is gone."""
     return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
+
+
+PRESENTERS_TABLE = "loom.knowledge_source_presenters"
+
+
+async def delete_presenters_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Who presented to each observed source registered in the namespace, every version."""
+    return await delete_scoped(
+        PRESENTERS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_presenters_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the user's presenter rows, under any of `spellings`: their
+    presents, their connection id and their listing times on every observed source of the
+    org. The sort key orders a source's presenters, not a person's, so every part is read
+    with sequential consistency."""
+    with sequential_reads():
+        return await delete_scoped(
+            PRESENTERS_TABLE,
+            org=org,
+            scope_where=PRESENTER_PERSON,
+            params={"spellings": sorted({s.lower() for s in spellings if s})},
+            ch=ch,
+        )
 
 
 async def delete_org_identity_members_by_user(
