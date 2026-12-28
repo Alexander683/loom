@@ -117,8 +117,8 @@ async def _residue(org: str, scope_type: str, value: str, **kw: Any) -> int:
 async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue(
     client: Any,
 ) -> None:
-    """A reader who goes on asking for an erased namespace, session or user records a read
-    behind the step each time: counted, it would fail the erasure for as long as they ask.
+    """A reader who goes on reading in an erased namespace or session, or as an erased user,
+    records reads behind the step: counted, they would fail the erasure for as long.
     One recorded in the erasure's own second is still its residue."""
     org = unique_org("runreads")
     asked = naive_utc_now().replace(microsecond=500_000) - timedelta(minutes=1)

@@ -573,7 +573,7 @@ def test_a_users_census_counts_the_receipts_up_to_the_second_the_erasure_was_rec
     assert len(counted) == 2
     assert not [sql for sql, _ in counted if "recorded_at" in sql]
     [reads] = [sql for sql, _ in ch.counts if "loom.run_reads" in sql]
-    assert "first_read_at <= {recorded_at:DateTime}" in reads
+    assert "toStartOfSecond(first_read_at) <= {recorded_at:DateTime}" in reads
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

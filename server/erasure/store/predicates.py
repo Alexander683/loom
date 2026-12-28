@@ -609,11 +609,12 @@ CREDIT_CITER_UP_TO = f"({CREDIT_CITER} AND ts <= {{recorded_at:DateTime}})"
 # `user_bloom` serves the step and the census.
 RUN_READ_READER = "hasAny(subjects, {spellings:Array(String)})"
 # What a census counts of them: the reads recorded up to the second the erasure was
-# recorded in, as for `RECEIPT_READER_UP_TO`.
-_READ_BY_THEN = "first_read_at <= {recorded_at:DateTime}"
+# recorded in, as for `RECEIPT_READER_UP_TO`; the column holds milliseconds, so it is cut to
+# its second.
+_READ_BY_THEN = "toStartOfSecond(first_read_at) <= {recorded_at:DateTime}"
 RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND {_READ_BY_THEN})"
-# The same of a namespace's and of a session's: a reader who still asks for an erased name
-# finds nothing in it, and each ask records a read.
+# The same of a namespace's and of a session's, whose readers may go on asking: each read
+# records one more row, also where it finds nothing.
 RUN_READ_NS_UP_TO = f"({NS_EQ} AND {_READ_BY_THEN})"
 RUN_READ_SESSION_UP_TO = f"({table_session_pred('loom.run_reads')} AND {_READ_BY_THEN})"
 # A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the

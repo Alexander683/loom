@@ -131,22 +131,26 @@ async def test_a_sweep_deletes_expired_rows_and_keeps_a_fresh_one(
 async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reader who goes on asking for an erased name records a read behind the step each
-    time; one recorded in the erasure's own second is still its residue."""
+    """A reader who goes on reading in an erased scope records reads, and item reads,
+    behind the step; one recorded in the erasure's own second is still its residue."""
     asked = datetime(2030, 1, 1, 12, 0, 0, 500_000, tzinfo=UTC)
     scopes = [
         ("namespace", "r1"),
         ("session", json.dumps({"namespace": "team", "session_id": "s1"})),
         ("user_id", "sa:x"),
     ]
+    tables = ("loom.run_reads", "loom.run_read_items")
     async with _authority(monkeypatch) as admin:
-        await run_reads_pg.insert([_read("run:a", "r1", session="s1")])
+        row = _read("run:a", "r1", session="s1")
+        item = {**row, "kind": "item", "item": "doc-1"}
+        await run_reads_pg.record([row], [item])
         for recorded, left in ((asked + timedelta(seconds=1), 0), (asked, 1)):
-            await admin.execute("UPDATE loom.run_reads SET first_read_at = $1", recorded)
+            for table in tables:
+                await admin.execute(f"UPDATE {table} SET first_read_at = $1", recorded)
             with recorded_scope(asked):
                 for scope_type, value in scopes:
                     counts = await steps_pg.pg_residue("acme", scope_type, value)
-                    assert counts["pg:loom.run_reads"] == left, scope_type
+                    assert [counts[f"pg:{t}"] for t in tables] == [left, left], scope_type
 
 
 async def test_the_erasure_steps_leave_none_of_their_scope(monkeypatch: pytest.MonkeyPatch) -> None:
