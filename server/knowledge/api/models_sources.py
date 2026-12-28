@@ -2488,8 +2488,8 @@ class KnowledgeSourceAccessRule(BaseModel):
     # not state it.
     acknowledgement: Literal["ok", "ack_due", "declaration_due"] | None = None
     # Of a source with an `acknowledgement` and `acknowledged_at`: whether a `public` grant
-    # on its collection or one above opens it past the reader count it names. False
-    # otherwise.
+    # on its own collection opens it past the reader count it names; one on a collection
+    # above opens only that collection. False otherwise.
     public_grant: bool = False
 
 
@@ -3621,7 +3621,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         description=_DUPLICATE_REASON + ". Shared credential only; default none.",
     )
     collection_wide_ack: str | None = Field(
-        default=None, pattern=r"^[0-9a-f]{64}$", description=_ACK_HASH + " Shared credential only."
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        description=_ACK_HASH + " Shared credential only: a connected or crawl add, which "
+        "is mirrored, is refused 422 nothing_to_acknowledge.",
     )
     dry_run: bool = Field(
         False,

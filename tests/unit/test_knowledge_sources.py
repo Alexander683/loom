@@ -6353,6 +6353,20 @@ def test_upstream_rights_on_a_native_source_are_refused_by_the_dry_run_too(
         assert (code, reason) == ("BAD_CONFIG", "upstream_rights") and fake.rows == before
 
 
+def test_an_acknowledgement_sent_with_a_connected_or_crawl_add_is_refused(fake: _Store) -> None:
+    """Fails when a connected or crawl add, mirrored by its credential mode, takes
+    `collection_wide_ack` and drops it unnamed, while the shared-only `duplicate_reason`
+    beside it is refused."""
+    for mode in ("connected", "crawl"):
+        for dry_run in (True, False):
+            body = _add(
+                credential_mode=mode, credential="", collection_wide_ack="a" * 64, dry_run=dry_run
+            )
+            code, reason, _ = _refused(app.handle_knowledge_source_add(body))
+            assert (code, reason) == ("BAD_CONFIG", "nothing_to_acknowledge")
+    assert fake.rows == {}
+
+
 def test_a_public_grant_is_named_on_the_list_and_the_card(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

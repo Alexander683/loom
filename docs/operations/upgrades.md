@@ -1860,7 +1860,9 @@ acknowledges one with **Renew** on its card, or
 `loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
 `--collection-wide-ack` with the printed hash. A rollback leaves the acknowledgements in
 each source's options until an older build rewrites the source, which drops them from a
-source holding its own credential; its admin renews it after the next upgrade.
+source holding its own credential, and from a worker source on an assignment that changes
+it. Such a source reads as never acknowledged, a worker source as `declaration_due`, until
+its admin declares and renews it after the next upgrade.
 
 ## Upgrade procedure
 

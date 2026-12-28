@@ -12,7 +12,7 @@ import pytest
 
 from server.core import governance_fields
 from server.core.errors import PreconditionFailedError, ValidationError
-from server.identity.app.collection_readers import Readers
+from server.identity.app.collection_readers import Readers, Widened
 from server.knowledge.app import collection_wide_ack as cwa
 from server.knowledge.domain import exposure
 from server.knowledge.domain import sources as domain
@@ -172,12 +172,10 @@ def readers(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     one-item list a test changes. Her verified address writes a grant under her handle."""
     count = [2]
 
-    async def widened(
-        org: str, namespaces: Any, adding: Any, **_: Any
-    ) -> dict[str, tuple[Readers, ...]]:
+    async def widened(org: str, namespaces: Any, adding: Any, **_: Any) -> dict[str, Widened]:
         people = frozenset({f"p{i}@example.com" for i in range(count[0])} | {"ada"})
         after = people | {s.lower() for s in adding if "@" in s}
-        return {ns: (Readers(people, False), Readers(after, False)) for ns in namespaces}
+        return {ns: Widened(Readers(people), Readers(after), after - people) for ns in namespaces}
 
     async def canonical(org: str, subject: str, **_: Any) -> str:
         return _ALIASED.get(subject.lower(), subject)
@@ -595,7 +593,56 @@ async def test_nothing_is_checked_before_the_fleet_keeps_acknowledgements(
         assert renewal.found is not None
         assert await cwa.stamp_written("acme", found, renewal.found) == []
     # A check that read nothing while keeping counts the source acknowledged by then.
-    assert [d.readers_now for d in await cwa.stamp_written("acme", cwa.Widening("docs"))] == [4]
+    assert [
+        d.readers_now for d in await cwa.stamp_written("acme", cwa.Widening.unread("docs"))
+    ] == [4]
+
+
+async def test_a_write_over_several_namespaces_reads_their_sources_once(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a write of grants on several namespaces (a repository's maintainers, an
+    import) reads the acknowledged sources once per namespace, or counts the readers of a
+    namespace that holds none, before its write or after it."""
+    _gate(monkeypatch, person=False, keeping=True)
+    src = replace(_acked(3), namespace="b")
+    reads: list[list[str]] = []
+    counted: list[list[str]] = []
+    stamped: list[str] = []
+    widened = cwa.collection_readers.widened_in
+
+    async def below(org: str, namespace: str) -> list[str]:
+        return [namespace]
+
+    async def acknowledged_in(org: str, names: list[str]) -> list[KnowledgeSource]:
+        reads.append(names)
+        return [src] if src.namespace in names else []
+
+    async def counting(org: str, namespaces: Any, adding: Any) -> Any:
+        counted.append(list(namespaces))
+        return await widened(org, namespaces, adding)
+
+    async def stamp(stale: list[cwa.Stale]) -> list[cwa.AckDue]:
+        stamped.extend(s.src.namespace for s in stale)
+        return []
+
+    monkeypatch.setattr(cwa.collection_readers, "below", below)
+    monkeypatch.setattr(cwa.store, "acknowledged_in", acknowledged_in)
+    monkeypatch.setattr(cwa.collection_readers, "widened_in", counting)
+    monkeypatch.setattr(cwa, "_stamp", stamp)
+    rows = [
+        {"namespace": ns, "subject": subject}
+        for ns, subject in (("a", "bo@example.com"), ("b", "bo@example.com"), ("c", "agent:x"))
+    ]
+    found = await cwa.stamp_by_namespace("acme", rows)
+    assert [(w.namespace, w.state) for w in found] == [
+        ("a", "unread"),
+        ("b", "read"),
+        ("c", "inert"),
+    ]
+    assert (reads, counted, stamped) == ([["a", "b"]], [["b"]], ["b"])
+    await cwa.stamp_written("acme", *found)
+    assert (reads[1:], counted[1:]) == ([["a", "b"]], [["b"]])
 
 
 async def test_a_public_collection_is_widened_by_no_grant(
@@ -603,45 +650,121 @@ async def test_a_public_collection_is_widened_by_no_grant(
 ) -> None:
     _gate(monkeypatch, person=True, keeping=True)
 
-    async def public(
-        org: str, namespaces: Any, adding: Any, **_: Any
-    ) -> dict[str, tuple[Readers, ...]]:
-        before = Readers(frozenset({"a@example.com"}), True)
-        after = Readers(frozenset({"a@example.com", *adding}), True)
-        return {ns: (before, after) for ns in namespaces}
+    async def public(org: str, namespaces: Any, adding: Any, **_: Any) -> dict[str, Widened]:
+        before = Readers(frozenset({"a@example.com"}), public=True)
+        after = Readers(frozenset({"a@example.com", *adding}), public=True)
+        return {ns: Widened(before, after, after.people - before.people) for ns in namespaces}
 
     monkeypatch.setattr(cwa.collection_readers, "widened_in", public)
     assert await _stale("group:eng", "bo@example.com") == []
 
 
-async def test_an_everyone_grant_counts_every_person_granted_in_the_org(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the readers of a namespace open to `everyone` leave out a person granted
-    elsewhere in the org, or count a grant to someone who reads already as a reader it
-    adds."""
+class _Org:
+    """The live grants (place, subject, rank) the readers are counted from, each place's
+    lineage, each group's members, the people granted only elsewhere in the org, and the
+    people each count of the org was asked about."""
+
+    def __init__(self) -> None:
+        self.grants: list[tuple[str, str, int]] = []
+        self.lines = {"docs": ["docs"], "col-top": ["col-top"], "col-leaf": ["col-leaf", "col-top"]}
+        self.members: dict[str, list[str]] = {}
+        self.elsewhere: set[str] = set()
+        self.asked: list[list[str]] = []
+
+    def grant(self, place: str, *subjects: str, rank: int = 1) -> None:
+        self.grants += [(place, s, rank) for s in subjects]
+
+
+@pytest.fixture
+def org(monkeypatch: pytest.MonkeyPatch) -> _Org:
+    from server.auth.bot_flags import is_person_subject
     from server.identity.app import collection_readers
 
-    on = [("docs", "ann", 1), ("docs", "bo", 1), ("docs", "everyone", 1)]
+    o = _Org()
+
+    async def lineage(org: str, namespace: str) -> list[str]:
+        return o.lines[namespace]
 
     async def lineage_grants(org: str, places: list[str], **_: Any) -> list[Any]:
-        return [g for g in on if g[0] in places]
+        return [g for g in o.grants if g[0] in places]
 
-    async def org_people(org: str, **_: Any) -> list[str]:
-        return sorted({s for _, s, _ in on if s != "everyone"} | {"cy"})
+    async def members_by_group(org: str, groups: Any) -> dict[str, list[str]]:
+        return {g: o.members.get(g, []) for g in groups if g.startswith("group:")}
 
+    async def org_people_among(org: str, candidates: list[str], **_: Any) -> Any:
+        o.asked.append(list(candidates))
+        people = {s.lower() for _, s, _ in o.grants if is_person_subject(s)} | o.elsewhere
+        return len(people), frozenset(c for c in candidates if c in people)
+
+    monkeypatch.setattr(collection_readers, "lineage", lineage)
     monkeypatch.setattr(collection_readers.grants_repo, "lineage_grants", lineage_grants)
-    monkeypatch.setattr(collection_readers.grants_repo, "org_people", org_people)
+    monkeypatch.setattr(collection_readers.sharing, "members_by_group", members_by_group)
+    monkeypatch.setattr(collection_readers.grants_repo, "org_people_among", org_people_among)
+    return o
 
-    async def counts(subject: str) -> tuple[int, int]:
-        before, after = (await collection_readers.widened_in("acme", ["docs"], [subject]))["docs"]
-        return before.count, after.count
 
-    assert await counts("Bo") == (3, 3)
-    assert await counts("cy") == (3, 3)
-    assert await counts("dee") == (3, 4)
-    on.pop()  # no `everyone` grant: cy, granted elsewhere, reads nothing here
-    assert await counts("cy") == (2, 3)
+async def _widened(subject: str, place: str = "docs") -> Widened:
+    from server.identity.app import collection_readers
+
+    return (await collection_readers.widened_in("acme", [place], [subject]))[place]
+
+
+async def test_an_everyone_grant_counts_every_person_granted_in_the_org(org: _Org) -> None:
+    """Fails when the readers of a namespace open to `everyone` leave out a person granted
+    elsewhere in the org, count a grant to someone who reads already as a reader it adds,
+    or read the org's people as a list rather than ask about those the grants name."""
+    org.grant("docs", "ann", "bo", "everyone")
+    org.elsewhere = {"cy"}
+    org.members["group:eng"] = ["user:eve", "cy"]
+
+    async def counts(subject: str) -> tuple[int, int, frozenset[str]]:
+        w = await _widened(subject)
+        return w.before.count, w.after.count, w.added
+
+    assert await counts("Bo") == (3, 3, frozenset())
+    assert await counts("cy") == (3, 3, frozenset())
+    assert await counts("dee") == (3, 4, frozenset({"dee"}))
+    assert org.asked[-1] == ["ann", "bo", "dee"]
+    # A group's member granted nowhere is one more reader; one granted elsewhere is not.
+    assert await counts("group:eng") == (3, 4, frozenset({"user:eve"}))
+    org.grants.pop()  # no `everyone` grant: cy, granted elsewhere, reads nothing here
+    assert await counts("cy") == (2, 3, frozenset({"cy"}))
+
+
+async def test_a_grant_to_everyone_adds_the_people_no_grant_on_the_place_names(
+    org: _Org,
+) -> None:
+    """Fails when a grant to `everyone` adds no one the check after its write can find
+    among the readers then, though it opens the place to people no grant there names, or
+    adds someone when every person of the org reads already."""
+    org.grant("docs", "ann")
+    org.elsewhere = {"cy"}
+    w = await _widened("everyone")
+    assert (w.before.count, w.after.count, w.added) == (1, 2, frozenset({"everyone"}))
+    assert w.after.reads_any(w.added) and not w.before.reads_any(w.added)
+    org.elsewhere = set()
+    w = await _widened("everyone")
+    assert (w.after.count, w.added) == (1, frozenset())
+
+
+async def test_a_public_grant_opens_only_the_collection_it_names(org: _Org) -> None:
+    """Fails when a `public` grant on a collection above counts as opening the one under
+    it, which would let any grant there add readers past its acknowledgement unchecked and
+    name a public grant on its card, or when a grant whose role ranks no read counts its
+    subject as a reader."""
+    from server.identity.app import collection_readers
+    from server.operations.base import grant_rank
+
+    org.grant("col-top", "public", "ann", rank=grant_rank("viewer"))
+    org.grant("col-leaf", "bo")
+    org.grant("col-leaf", "zed", rank=0)
+    leaf = await collection_readers.readers("acme", "col-leaf")
+    assert (leaf.people, leaf.public) == (frozenset({"ann", "bo"}), False)
+    assert (await collection_readers.readers("acme", "col-top")).public
+    assert not await collection_readers.opened_publicly("acme", "col-leaf")
+    assert await collection_readers.opened_publicly("acme", "col-top")
+    w = await _widened("dee", "col-leaf")
+    assert (w.after.public, w.after.count, w.added) == (False, 3, frozenset({"dee"}))
 
 
 def test_the_renewal_hash_follows_the_new_count() -> None:

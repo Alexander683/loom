@@ -4615,8 +4615,10 @@ worker (its reader a worker, a push or a table) that declared `per_item` upstrea
 or carries mail. A dry run answers what it exposes (`notion_paths.exposure` for a page store, else the roots its items name and the
 copies it stores, `exposure.stored_exposure`), its readers
 (`server/identity/app/collection_readers.py`: the live grants of the collection and the
-collections above it, each group expanded through its members, a grant to `everyone`
-read as every person granted in the org, `public` flagged apart) and `ack_hash`, a hash
+collections above it as `sharing.reach_map` reads them, each group expanded through its
+members, a grant whose role ranks no read left out, a grant to `everyone` read as every
+person granted in the org, and a `public` grant flagged apart only on the collection it
+names, the one it opens) and `ack_hash`, a hash
 of the exposure's digest (`Exposure.hash_parts`) and the count (`exposure.ack_hash`),
 never of the access path. The add's own write verifies the hash sent with `widening.require_preview`
 (409 `preview_changed`) and stores `collection_wide_ack`: the time, the count, the hash
@@ -4641,7 +4643,10 @@ Every grant write that adds a person checks the count. Each calls `renew_for_gra
 or under the namespace that still take an acknowledgement (`takes_ack`; one statement,
 `store.acknowledged_in`, sequentially, of their address and options only) and, only when
 it finds one, the readers before and after the grant, every namespace's in one read of
-the lineage grants (`collection_readers.widened_in`). It lists a source only when the
+the lineage grants (`collection_readers.widened_in`). An `everyone` grant on a lineage,
+or one being added, takes one more read (`grants_repo.org_people_among`): the number of
+people granted in the org and which of the people the grants name are among them, never
+the org's list. It lists a source only when the
 grant adds a reader and the readers with it exceed the stored count. It counts each
 subject as the handle its grant is written under (`aliases.canonical_subject`), so a
 grant to a verified address of a person who reads adds no one. A renewal or a stamp
@@ -4662,7 +4667,10 @@ count, which the person accepted, takes no renewal. A join that would widen one 
 other writes that insert grant rows (adopting a namespace, a snapshot restore, the
 repository maintainers' sync, an instance import, an accepted invitation) stamp the
 widened sources due before their write and again after it, and so does every grant write
-after its own. The check before the write answers the people the grant adds to each
+after its own. A write over several namespaces (the maintainers' sync, an import) reads
+the acknowledged sources of all of them in one statement and the readers only of a
+namespace holding one, and the check after a write reads the sources and the readers once
+for every namespace written. The check before the write answers the people the grant adds to each
 place it read (`Widening`), and the check after it (`stamp_written`) counts only those as
 added: it runs only when the grant adds someone, and stamps a source whose readers now
 exceed its count and include one of them. So a grant to someone who reads already (an
@@ -4678,8 +4686,9 @@ stamps nothing either.
 
 `access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
 row, whether a collection-wide source takes an acknowledgement and whether it is due;
-list and inspect add `public_grant` from one read of the lineage grants
-(`collection_readers.opened_publicly`). `tests/unit/test_grant_writes_ack.py` walks
+list and inspect add `public_grant` from one read of the namespace's own grants
+(`collection_readers.opened_publicly`), since a `public` grant opens only the collection
+it names. `tests/unit/test_grant_writes_ack.py` walks
 the server's code for every grant insert and fails on one that is not listed with the
 class it takes.
 

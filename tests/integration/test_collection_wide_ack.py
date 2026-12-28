@@ -8,8 +8,9 @@ it then. A grant on `leaf`, `mid` or `top` that adds a person is refused
 `acknowledgement_stale` without its pair; its dry run lists the source with both counts
 and grants nothing, and the confirm with its hash grants and stores the new count. A
 grant that adds no one takes no pair, a confirm after another grant moved the count is
-`preview_changed`, MCP is refused even with the hash, and a `public` grant above the
-source leaves its count to no renewal. An invitation of someone in the org and the
+`preview_changed`, MCP is refused even with the hash, and a `public` grant on the
+source's own collection leaves its count to no renewal, while one on a collection above
+opens only that collection. An invitation of someone in the org and the
 approval of a join take the same pair; a join that would add a reader waits for an admin,
 and one that adds none past the count grants at once.
 
@@ -334,21 +335,34 @@ async def test_the_same_grant_over_mcp_is_refused_with_its_hash(wide: Wide) -> N
     assert (held.collection_wide_ack["reader_count"], held.ack_due_at) == (t.readers, "")
 
 
-async def test_a_public_grant_takes_no_renewal_and_a_later_grant_under_it_none(
-    wide: Wide,
-) -> None:
-    """Fails when the confirm of a `public` grant above the source renews or stamps it,
-    or when a later grant on that collection, whose reach no count states any more, is
-    asked for the pair."""
-    w = wide
-    t = await _tree(w)
-    public = {"namespace": t.top, "subject": "public", "role": "viewer"}
+async def _opened(w: Wide, namespace: str) -> None:
+    """`namespace` granted to `public` through its dry run and confirm, renewing nothing."""
+    public = {"namespace": namespace, "subject": "public", "role": "viewer"}
     preview = (await w.ok(w.admin, "grants.create", {**public, "dry_run": True}))["preview"]
     sent = {**public, "preview_sha256": preview["preview_sha256"]}
     opened = await w.ok(w.admin, "grants.create", sent)
     assert opened["granted"] is True and opened["renewed"] == []
+
+
+async def _named_public(w: Wide, namespace: str) -> bool:
+    """Whether the list of `namespace` names a `public` grant in its source's rule."""
+    listed = await w.ok(w.admin, "knowledge.source.list", {"namespace": namespace})
+    [rule] = [s["access_rule"] for s in listed["sources"] if s["name"] == NAME]
+    return bool(rule["public_grant"])
+
+
+async def test_a_public_grant_takes_no_renewal_and_a_later_grant_over_it_none(
+    wide: Wide,
+) -> None:
+    """Fails when the confirm of a `public` grant on the source's collection renews or
+    stamps it, or when a later grant above that collection, whose reach no count states
+    any more, is asked for the pair."""
+    w = wide
+    t = await _tree(w)
+    await _opened(w, t.leaf)
     held = await _stored(w.org, t.leaf)
     assert (held.collection_wide_ack["reader_count"], held.ack_due_at) == (t.readers, "")
+    assert await _named_public(w, t.leaf)
 
     group = await _group(w.org, "user:eve", "user:fay")
     engineers = {"namespace": t.top, "subject": group, "role": "viewer"}
@@ -356,6 +370,21 @@ async def test_a_public_grant_takes_no_renewal_and_a_later_grant_under_it_none(
     assert later["granted"] is True and (later["renewal"], later["renewed"]) == (None, [])
     held = await _stored(w.org, t.leaf)
     assert (held.collection_wide_ack["reader_count"], held.ack_due_at) == (t.readers, "")
+
+
+async def test_a_public_grant_above_the_source_leaves_a_grant_that_adds_a_reader_stale(
+    wide: Wide,
+) -> None:
+    """Fails when a `public` grant on a collection above the source counts as opening the
+    source's own collection: a public grant opens only the collection it names, so a grant
+    that adds a reader to the source's collection still takes the pair."""
+    w = wide
+    t = await _tree(w)
+    await _opened(w, t.mid)
+    jo = {"namespace": t.leaf, "subject": "jo", "role": "viewer"}
+    dry = await _previewed(w, "grants.create", jo, t.leaf, (t.readers, t.readers + 1))
+    await _confirmed(w, "grants.create", jo, dry, t.leaf, t.readers + 1)
+    assert not await _named_public(w, t.leaf)
 
 
 async def test_an_invitation_of_someone_in_the_org_takes_the_pair(wide: Wide) -> None:

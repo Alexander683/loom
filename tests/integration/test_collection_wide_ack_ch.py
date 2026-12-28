@@ -92,7 +92,8 @@ async def test_an_acknowledgement_reads_back_and_a_new_reader_makes_it_stale(
     await grants_repo.insert_row(_grant(org, "elsewhere", "bo@example.com"))
     await grants_repo.insert_row(_grant(org, "elsewhere", "public"))
     await grants_repo.insert_row(_grant(org, "elsewhere", "cy@example.com", revoked=True))
-    assert sorted(await grants_repo.org_people(org)) == ["ada@example.com", "bo@example.com"]
+    asked = ["ada@example.com", "cy@example.com", "dee@example.com"]
+    assert await grants_repo.org_people_among(org, asked) == (2, frozenset({"ada@example.com"}))
 
     await sources.insert_assigned_source(_source(org, readers=1))
     got = await sources.get_source(org, HOME, "notes")

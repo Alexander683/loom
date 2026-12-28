@@ -644,7 +644,9 @@ widens the source without a person accepting the new count. `grants.create`, `gr
   `reason: "preview_changed"`, and a new dry run answers the new counts.
 
 A grant to an agent, a service account or `public` adds no person and renews nothing, and
-neither does a grant on a collection a `public` grant opens. A `namespace.join` that would
+neither does a grant to a source on a collection a `public` grant on that collection
+opens. A `public` grant opens only the collection it names, so a grant that adds a reader
+to a collection under it still renews. A `namespace.join` that would
 widen such a source waits for an admin's approval, which renews it. The dashboard asks in
 the grant's own confirm (**Renew and add**, **Renew and grant**, **Renew and approve**),
 listing each source with both counts. Until every live replica runs the build that keeps

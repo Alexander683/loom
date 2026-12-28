@@ -315,10 +315,11 @@ def org_grew(monkeypatch: pytest.MonkeyPatch, world: _World) -> _World:
     NS added anyone."""
     world.grants.add("everyone")
 
-    async def org_people(org: str, **_: Any) -> list[str]:
-        return sorted({*world.grants, "eve"} - {"everyone"})
+    async def org_people_among(org: str, candidates: list[str], **_: Any) -> Any:
+        people = {*world.grants, "eve"} - {"everyone"}
+        return len(people), frozenset(people.intersection(candidates))
 
-    monkeypatch.setattr(collection_readers.grants_repo, "org_people", org_people)
+    monkeypatch.setattr(collection_readers.grants_repo, "org_people_among", org_people_among)
     return world
 
 
@@ -381,6 +382,56 @@ async def test_adopting_a_namespace_stamps_a_source_its_new_admin_widens(
     assert await grants.adopt_namespace(ORG, NS, "fay", actor="ops") is not None
     assert world.grants == {*READERS, "eve", "fay"}
     assert (world.count, world.due) == (4, True)
+
+
+async def test_an_admin_grant_to_a_group_syncs_its_branches_after_the_groups_claim(
+    monkeypatch: pytest.MonkeyPatch, world: _World
+) -> None:
+    """Fails when an admin grant's repository fan-out, which stamps a source on another
+    branch under that branch's sources lease, runs inside the group's claim: a sources
+    lease comes before every other claim, so two changes taking them the other way round
+    would wait each other out."""
+    from server.code.app.index import maintainers
+
+    held = [False]
+    leased: list[tuple[str, bool]] = []
+
+    @contextlib.asynccontextmanager
+    async def group_held(*_: Any) -> AsyncIterator[None]:
+        held[0] = True
+        try:
+            yield
+        finally:
+            held[0] = False
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        leased.append((namespace, held[0]))
+        yield
+
+    async def sync_quietly(org: str, namespace: str, **_: Any) -> None:
+        async with source_ops.sources_lease(org, "team-docs-main"):
+            pass
+
+    async def write(input: GrantsCreateInput, subject: str, *_: Any) -> grants.Granted:
+        return grants.Granted(datetime(2026, 12, 1), subject, [], None)
+
+    async def members(org: str, groups: Any) -> dict[str, list[str]]:
+        return {g: [] for g in groups if g.startswith("group:")}
+
+    async def canonical(org: str, subject: str, **_: Any) -> str:
+        return subject
+
+    monkeypatch.setattr(grants, "check_grant", _unchecked)
+    monkeypatch.setattr(grants, "_group_held", group_held)
+    monkeypatch.setattr(grants, "_write_or_lower", write)
+    monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
+    monkeypatch.setattr(collection_readers.sharing, "members_by_group", members)
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(maintainers, "sync_quietly", sync_quietly)
+    admin = GrantsCreateInput(org=ORG, namespace=NS, subject="group:eng", role="admin")
+    await grants.store_grant(admin)
+    assert leased == [("team-docs-main", False)]
 
 
 # -- grants.invite

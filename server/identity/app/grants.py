@@ -393,6 +393,14 @@ async def store_grant(
     async with _group_held(input.org, input.subject):
         granted = await _create_grant(input, may_replace, issuer)
     await collection_wide_ack.stamp_written(input.org, found)
+    if input.role == "admin":
+        # Admin flows to the repository's other branches: from an operator entry to all of
+        # them, from a page-added branch to standard page-added ones. After the group's
+        # claim: the fan-out stamps the sources its copies widen under their sources
+        # leases, which come before every other claim.
+        from server.code.app.index import maintainers
+
+        await maintainers.sync_quietly(input.org, input.namespace)
     if "@" in granted.subject:
         await identity_index.invited(granted.subject, input.org)
     return granted
@@ -434,14 +442,7 @@ async def _create_grant(
             f"the account of {quoted_name(input.subject)} signs in under the reserved name "
             "public, so no grant is written for it"
         )
-    granted = await _write_or_lower(input, subject, may_replace, issuer)
-    if input.role == "admin":
-        # Admin flows to the repository's other branches: from an operator entry to
-        # all of them, from a page-added branch to standard page-added ones.
-        from server.code.app.index import maintainers
-
-        await maintainers.sync_quietly(input.org, input.namespace)
-    return granted
+    return await _write_or_lower(input, subject, may_replace, issuer)
 
 
 async def _write_or_lower(
@@ -1222,7 +1223,7 @@ async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutpu
     if renewing and out.role is not None:
         # After the approve row: a grant that landed since the renewal stamps the source,
         # and a request that appeared after the read counts every acknowledged source.
-        found = renewal.found or collection_wide_ack.Widening(input.namespace)
+        found = renewal.found or collection_wide_ack.Widening.unread(input.namespace)
         await collection_wide_ack.stamp_written(input.org, found)
         out = out.model_copy(update=renewal.answer())
     if out.decision == "approve" and out.role == "admin":

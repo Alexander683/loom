@@ -27,7 +27,7 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from server.auth import machines
 from server.auth.aliases import canonical_subject
@@ -110,25 +110,45 @@ class Stale:
 
 @dataclass(frozen=True)
 class Widening:
-    """What the check before a grant's write on `namespace` found: the acknowledged sources
-    the grant widens past their stored count (`stale`), and the people it adds to the
-    readers of `namespace` and of each place under it holding an acknowledged source
-    (`added`, by place). `added` is {} when no subject can add a person, or when no check
-    ran because acknowledgements are not kept yet: the check after the write then stamps
-    nothing. A place maps to no one when the subjects read it already. It is None when
-    the check read no acknowledged source, or when an approval's request appeared after
-    its read: the check after the write then counts every source acknowledged by then."""
+    """What the check before a grant's write on `namespace` found, in the `state` each
+    constructor names, which decides the check after the write (`stamp_written`):
+
+    - `read`: the acknowledged sources at or under `namespace` the grant widens past their
+      stored count (`stale`), and the people it adds to the readers of `namespace` and of
+      each place under it holding one (`added`, by place, as `collection_readers.Widened`
+      names them), no one where the subjects read it already. The check after counts as
+      added only those people.
+    - `unread`: no acknowledged source was read, or an approval's request appeared after
+      the read. The check after counts every source acknowledged by then.
+    - `inert`: no subject can add a person, or acknowledgements were not kept yet. The
+      check after stamps nothing.
+    """
 
     namespace: str
+    state: Literal["read", "unread", "inert"]
     stale: list[Stale] = dataclasses.field(default_factory=list)
-    added: Mapping[str, frozenset[str]] | None = None
+    added: Mapping[str, frozenset[str]] = MappingProxyType({})
+
+    @classmethod
+    def read(
+        cls, namespace: str, stale: list[Stale], added: Mapping[str, frozenset[str]]
+    ) -> Widening:
+        return cls(namespace, "read", stale, MappingProxyType(dict(added)))
+
+    @classmethod
+    def unread(cls, namespace: str) -> Widening:
+        return cls(namespace, "unread")
+
+    @classmethod
+    def inert(cls, namespace: str) -> Widening:
+        return cls(namespace, "inert")
 
     @property
     def adds_no_one(self) -> bool:
         """Whether the grant adds no reader at or under its namespace: a place under it
         reads through the namespace's grants, so a grant that adds no one there adds no one
         under it."""
-        return self.added is not None and not any(self.added.values())
+        return self.state == "inert" or (self.state == "read" and not any(self.added.values()))
 
 
 @dataclass(frozen=True)
@@ -563,63 +583,81 @@ async def widened_by(org: str, namespace: str, subjects: Sequence[str]) -> Widen
     once an acknowledged source is held, so a person who reads already adds no one, and a
     grant that adds no one flags nothing, whatever the readers of an `everyone` grant or
     of a group have become since the count was stored. No source is listed for subjects
-    that add no person, nor on a collection a `public` grant opens: its confirm was the
-    org admin's acknowledgement of public reach. Every role reads, so a grant's role
+    that add no person, nor on a collection a `public` grant on it opens: its confirm was
+    the org admin's acknowledgement of public reach. Every role reads, so a grant's role
     decides nothing."""
-    countable = sorted({s.strip() for s in subjects if _countable(s)})
+    countable = _countables(subjects)
     if not countable:
-        return Widening(namespace, added={})
-    acked = await _acknowledged(org, namespace)
+        return Widening.inert(namespace)
+    acked = (await _acknowledged(org, [namespace]))[namespace]
+    return await _widened(org, namespace, countable, acked)
+
+
+def _countables(subjects: Iterable[str]) -> list[str]:
+    """`subjects` whose grant can add a person who reads, each once and stripped."""
+    return sorted({s.strip() for s in subjects if _countable(s)})
+
+
+async def _widened(
+    org: str, namespace: str, countable: Sequence[str], acked: Sequence[KnowledgeSource]
+) -> Widening:
+    """`widened_by` of the `countable` subjects over `acked`, the acknowledged sources at
+    or under `namespace` as read."""
     if not acked:
-        return Widening(namespace)
+        return Widening.unread(namespace)
     adding = sorted({await canonical_subject(org, s) for s in countable})
     places = sorted({namespace, *(s.namespace for s in acked)})
     widened = await collection_readers.widened_in(org, places, adding)
     stale = []
     for src in acked:
-        before, after = widened[src.namespace]
+        w = widened[src.namespace]
         stored = _count(src.collection_wide_ack.get("reader_count"))
-        if not after.public and after.count > max(before.count, stored):
-            stale.append(Stale(src, stored, after.count))
-    added = {ns: after.people - before.people for ns, (before, after) in widened.items()}
-    return Widening(namespace, stale, MappingProxyType(added))
+        if not w.after.public and w.after.count > max(w.before.count, stored):
+            stale.append(Stale(src, stored, w.after.count))
+    return Widening.read(namespace, stale, {ns: w.added for ns, w in widened.items()})
 
 
-async def _acknowledged(org: str, namespace: str) -> list[KnowledgeSource]:
-    """The sources at or under `namespace` that hold an acknowledgement and still take
-    one, read past every acknowledged write."""
-    places = await collection_readers.below(org, namespace)
+async def _acknowledged(org: str, namespaces: Sequence[str]) -> dict[str, list[KnowledgeSource]]:
+    """The sources at or under each of `namespaces` that hold an acknowledgement and still
+    take one, in one read past every acknowledged write; none read for no namespace."""
+    if not namespaces:
+        return {}
+    below = {ns: frozenset(await collection_readers.below(org, ns)) for ns in namespaces}
     with sequential_reads():
-        held = await store.acknowledged_in(org, places)
-    return [s for s in held if s.collection_wide_ack.get("at") and takes_ack(s)]
+        held = await store.acknowledged_in(org, sorted({p for ps in below.values() for p in ps}))
+    kept = [s for s in held if s.collection_wide_ack.get("at") and takes_ack(s)]
+    return {ns: [s for s in kept if s.namespace in places] for ns, places in below.items()}
 
 
-async def _widened_by_write(org: str, found: Widening) -> list[Stale]:
-    """The acknowledged sources at or under `found.namespace` a grant's write widened past
-    their stored count, read after the write from what the check before it found
-    (`found`): of a place's readers now, the people that check saw the grant add are the
-    ones it added, so a grant to someone who read already adds no one however the readers
-    grew since the count was stored, and of two grants that land after one renewal the
-    check that runs last counts both. A place that check did not read, a source
-    acknowledged since, counts as widened when its readers now exceed its count, as the
-    acknowledgement's own check after its write reads it (`recheck`)."""
-    if found.adds_no_one:
+async def _widened_by_write(org: str, found: Sequence[Widening]) -> list[Stale]:
+    """The acknowledged sources a grant's writes widened past their stored count, read
+    after the writes, at or under the namespace of each check before them (`found`), in
+    one read of the sources and one of the readers. Of a place's readers now, the people
+    a check saw its grant add are the ones it added, so a grant to someone who read
+    already adds no one however the readers grew since the count was stored, and of two
+    grants that land after one renewal the check that runs last counts both. A place that
+    check did not read, a source acknowledged since, counts as widened when its readers
+    now exceed its count, as the acknowledgement's own check after its write reads it
+    (`recheck`)."""
+    checked = [one for one in found if not one.adds_no_one]
+    if not checked:
         return []
-    acked = await _acknowledged(org, found.namespace)
-    if not acked:
+    acked = await _acknowledged(org, sorted({one.namespace for one in checked}))
+    places = sorted({s.namespace for one in checked for s in acked[one.namespace]})
+    if not places:
         return []
-    now = await collection_readers.widened_in(org, sorted({s.namespace for s in acked}), ())
-    added = found.added or {}
-    stale = []
-    for src in acked:
-        readers, _ = now[src.namespace]
-        stored = _count(src.collection_wide_ack.get("reader_count"))
-        if readers.public or readers.count <= stored:
-            continue
-        people = added.get(src.namespace)
-        if people is None or people & readers.people:
-            stale.append(Stale(src, stored, readers.count))
-    return stale
+    now = await collection_readers.readers_in(org, places)
+    stale: dict[tuple[str, str], Stale] = {}
+    for one in checked:
+        for src in acked[one.namespace]:
+            readers = now[src.namespace]
+            stored = _count(src.collection_wide_ack.get("reader_count"))
+            if readers.public or readers.count <= stored:
+                continue
+            people = one.added.get(src.namespace) if one.state == "read" else None
+            if people is None or readers.reads_any(people):
+                stale[(src.namespace, src.name)] = Stale(src, stored, readers.count)
+    return list(stale.values())
 
 
 def renewal_hash(stale: Stale) -> str:
@@ -687,7 +725,7 @@ async def renew_for_grant(
     if not await keeping():
         if dry_run:
             return GrantRenewal(renewal=GrantRenewalPreview())
-        return GrantRenewal(found=Widening(namespace, added={}))
+        return GrantRenewal(found=Widening.inert(namespace))
     found = await widened_by(org, namespace, [subject])
     stale = found.stale
     expected = grant_hash(op, org, namespace, subject, role, stale) if stale else ""
@@ -771,7 +809,7 @@ async def stamp_widened(org: str, namespace: str, subjects: Sequence[str]) -> Wi
     Before every live process keeps acknowledgements it reads nothing and answers that the
     grant adds no one, so a mark that lands before the write leaves it unstamped too."""
     if not await keeping():
-        return Widening(namespace, added={})
+        return Widening.inert(namespace)
     found = await widened_by(org, namespace, subjects)
     await _stamp(found.stale)
     return found
@@ -784,20 +822,28 @@ async def stamp_written(org: str, *found: Widening) -> list[AckDue]:
     before every live process keeps acknowledgements."""
     if not found or not await keeping():
         return []
-    due = []
-    for one in found:
-        due += await _stamp(await _widened_by_write(org, one))
-    return due
+    return await _stamp(await _widened_by_write(org, found))
 
 
 async def stamp_by_namespace(org: str, rows: Iterable[Mapping[str, Any]]) -> list[Widening]:
     """`stamp_widened` over the live grant rows `rows` of `org`, by namespace, before their
-    write; `stamp_written` takes the answers after it."""
+    write, with one read of the acknowledged sources at or under every namespace written:
+    a namespace holding none reads no readers. `stamp_written` takes the answers after
+    it."""
     by_ns: dict[str, list[str]] = {}
     for row in rows:
         if row.get("revoked_at") is None and str(row.get("status") or "active") == "active":
             by_ns.setdefault(str(row["namespace"]), []).append(str(row["subject"]))
-    return [await stamp_widened(org, ns, subjects) for ns, subjects in sorted(by_ns.items())]
+    if not by_ns or not await keeping():
+        return [Widening.inert(ns) for ns in sorted(by_ns)]
+    countable = {ns: _countables(subjects) for ns, subjects in sorted(by_ns.items())}
+    acked = await _acknowledged(org, [ns for ns, subjects in countable.items() if subjects])
+    found = []
+    for ns, subjects in countable.items():
+        one = await _widened(org, ns, subjects, acked[ns]) if subjects else Widening.inert(ns)
+        await _stamp(one.stale)
+        found.append(one)
+    return found
 
 
 async def _stamp(stale: Sequence[Stale]) -> list[AckDue]:

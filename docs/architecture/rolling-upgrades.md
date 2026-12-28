@@ -22628,8 +22628,10 @@ in ClickHouse as before.
       worker, push or table source's declaration of its upstream's rights
       (`upstream_rights`), and the time an acknowledgement fell due (`ack_due_at`). N-1
       reads none of them. Its rewrite of a source holding its own credential (a pause, an
-      update) builds the options from the fields it knows and drops them, while a worker
-      row keeps them in its history options. Its add, update and assignment name
+      update) builds the options from the fields it knows and drops them, and so does its
+      assignment that changes a worker source, which encodes the row again from the call;
+      any other N-1 rewrite of a worker row keeps them in its history options. Its add,
+      update and assignment name
       `collection_wide_ack` and `upstream_rights` in `ignored_args`. Its `grants.create`
       refuses `dry_run` or `preview_sha256` outside a grant to `public` (422
       `nothing_to_preview`), while its invitation and approval name both in
@@ -22641,9 +22643,10 @@ in ClickHouse as before.
       `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
       `declaration_due`) and refuses none, checks and stamps no grant write, nor stamps
       after the mark one whose check before its write ran before it, and turns no join
-      into a request. A source whose acknowledgement an N-1 rewrite dropped reads as
-      one never acknowledged: no grant is checked against it, and its admin renews it from
-      its card. From the mark, a person's add or assignment without the hash a dry run
+      into a request. A source whose keys an N-1 rewrite dropped reads as one never
+      acknowledged: no grant is checked against it, a worker source's card answers
+      `declaration_due` until it is declared, and its admin declares and renews it from its
+      card. From the mark, a person's add or assignment without the hash a dry run
       answered is refused 422 `acknowledgement_required` (`upstream_rights_missing`
       without a declaration), a grant, invitation or approval that adds a person past a
       stored count is refused 409 `acknowledgement_stale` until a person confirms it with
@@ -22653,7 +22656,7 @@ in ClickHouse as before.
       and `observed` until it holds `OBSERVED_MIGRATION`
       (`collection_wide_ack.ready_paths`), so the dashboard never sends a pick N-1 would
       store as `namespace`. A rollback leaves the option keys in place until an older
-      build rewrites the row, and N reads those left on the next upgrade.
+      build rewrites the row as above, and N reads those left on the next upgrade.
       `tests/unit/test_collection_wide_ack.py` checks the due path before the mark,
       `tests/unit/test_path_offers.py` the offers each mark gates, and the mixed-version
       gate the offers while N-1 serves (`who_reads_offers_wait_for_the_fleet`).

@@ -3957,8 +3957,9 @@ readers · acknowledged" with the date. `access_rule.acknowledgement` says wheth
 collection-wide source takes an acknowledgement and where it stands: `ok`, `ack_due`
 (none held, or a grant widened it since) or `declaration_due` (a worker source without
 `upstream_rights`); it is absent for a source that takes none. List and inspect also say,
-in `public_grant`, whether a `public` grant on the collection or one above opens the
-source, and the column and the card then name that grant in place of the count. The source card's Access
+in `public_grant`, whether a `public` grant on the source's own collection opens it, and
+the column and the card then name that grant in place of the count. A `public` grant on
+a collection above opens only that collection, so it changes nothing here. The source card's Access
 section shows the row for a source that takes an acknowledgement and, to an admin,
 **Renew**: a dry run of `knowledge.source.update` answers the
 source's `exposure`, `reader_count` and `ack_hash` now, and an update that sends
@@ -3979,7 +3980,9 @@ sent with that hash, by a person, renews each source and grants, and answers `re
 Without it, or from an agent, a service account or a bot, the call is refused 409
 `acknowledgement_stale` naming the sources, and with a hash that no longer matches 409
 `preview_changed`. A grant that adds no person (an agent, a service account, `public`)
-renews nothing, and neither does a grant on a collection a `public` grant opens. An
+renews nothing, and neither does a grant that reaches a source only on a collection a
+`public` grant on that same collection opens. A grant that adds a reader to a collection
+under one granted to `public` still renews its sources. An
 address an account verified counts as that account's person, so a grant to the address of
 someone who reads already renews nothing. A join
 that would widen such a source becomes a request for an admin to approve. Writes that

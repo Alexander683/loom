@@ -813,7 +813,7 @@ async def test_a_restore_stamps_what_its_grants_widen_before_and_after_them(
     grants[(ORG, NS, "kim@x")] = Role.ADMIN
     ch = install(None, "kim@x", Role.VIEWER)
     stamps: list[tuple[str, Any, int]] = []
-    found = collection_wide_ack.Widening(NS)
+    found = collection_wide_ack.Widening.unread(NS)
 
     async def stamp_widened(org: str, namespace: str, subjects: Any) -> Any:
         stamps.append(("before", list(subjects), len(ch.rows_for("loom.namespace_grants"))))

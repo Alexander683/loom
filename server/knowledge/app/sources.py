@@ -344,6 +344,10 @@ _DUPLICATE_SHARED = (
     "duplicate_reason: only a source holding its own credential that Loom syncs records why "
     "it is kept beside another registration of its upstream"
 )
+_ACK_SHARED = (
+    "collection_wide_ack: a connected or crawl source is mirrored, each copy read by the "
+    "readers its upstream list admits, so it takes no acknowledgement"
+)
 _RATE_ADMIN = "rate_budget is set by a namespace administrator"
 _RATE_CRAWL = (
     "rate_budget applies to a source Loom reads with its own client; a crawl source's "
@@ -1350,9 +1354,9 @@ async def _fill_public_grant(
     org: str, namespace: str, rules: Iterable[KnowledgeSourceAccessRule | None]
 ) -> None:
     """Set `public_grant` on each of `rules`, of sources of `namespace`, of a source a
-    person acknowledged while a `public` grant on the namespace's lineage opens it past
-    the reader count it names: the Library column and the source card name that grant in
-    place of the count. One read of the lineage grants, none when no rule is of one."""
+    person acknowledged while a `public` grant on the namespace itself opens it past the
+    reader count it names: the Library column and the source card name that grant in
+    place of the count. One read of the namespace's grants, none when no rule is of one."""
     acked = [
         r
         for r in rules
@@ -3312,6 +3316,8 @@ async def _add_admitted(
         raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
     if input.credential_mode != "shared" and input.duplicate_reason is not None:
         raise BadConfigError(_DUPLICATE_SHARED, reason="duplicate_reason")
+    if input.credential_mode != "shared" and input.collection_wide_ack is not None:
+        raise BadConfigError(_ACK_SHARED, reason="nothing_to_acknowledge")
     options = sent_options(input.kind_options)
     if options and not kinds.takes_options(kind, input.credential_mode):
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")

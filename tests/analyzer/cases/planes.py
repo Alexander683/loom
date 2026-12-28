@@ -2580,8 +2580,9 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
     # The people a grant to everyone admits, which a collection-wide source's
-    # acknowledgement counts.
-    await grants_repo.org_people(ORG, ch=ch)
+    # acknowledgement counts: their number, and which of those the grants name are among
+    # them.
+    await grants_repo.org_people_among(ORG, ["alice", "bob@x.io"], ch=ch)
     await grants_repo.pending_to_decide(
         ORG,
         ["alice", "alice@x.io"],

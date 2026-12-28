@@ -532,7 +532,7 @@ async def test_a_grant_to_another_subject_previews_only_its_renewal(
         return True
 
     async def widened_by(org: str, namespace: str, *_: Any) -> Any:
-        return collection_wide_ack.Widening(namespace, added={})
+        return collection_wide_ack.Widening.inert(namespace)
 
     monkeypatch.setattr(grants, "create_grant", create_grant)
     monkeypatch.setattr(collection_wide_ack, "keeping", keeping)

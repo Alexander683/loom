@@ -938,9 +938,14 @@ async def handle_knowledge_source_worker_assign_preview(
     stored = await _owner_card(plan, {**owner, **sent})
     mail = await _mail(plan, stored, sent, write=False)
     card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
+    # The held source's acknowledgement fields with the declaration sent made, and whether
+    # its card names mail after the assignment: what the stored row then holds.
+    carried = _carried(plan)
+    declared = collection_wide_ack.declared(carried, input.upstream_rights)
+    carries_mail = _carries_mail(await _held_mail(plan, stored), mail.changes)
     # The rule list and inspect answer for the stored row, so the source then shows it.
     config, _items = decode_assigned_source(plan.row)
-    rule = source_ops._access_rule(plan.row, items_shown=True, assignment=config)
+    rule = source_ops._access_rule(declared, items_shown=True, assignment=config, mail=carries_mail)
     limits: dict[str, Any] = (
         {
             "permission_lag_bound_min_s": bound_floor_s(),
@@ -953,10 +958,7 @@ async def handle_knowledge_source_worker_assign_preview(
     specs = await spec_summaries(
         input.org, input.namespace, [config.profile_digest], judged_on=plan.row
     )
-    carried = _carried(plan)
-    declared = collection_wide_ack.declared(carried, input.upstream_rights)
-    held_mail = await _held_mail(plan, stored)
-    who_reads = await _who_reads(declared, mail=_carries_mail(held_mail, mail.changes))
+    who_reads = await _who_reads(declared, mail=carries_mail)
     return KnowledgeSourceWorkerAssignPreviewOutput(
         name=plan.name,
         # A new source's id is made by the assignment.
