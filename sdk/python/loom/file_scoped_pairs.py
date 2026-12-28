@@ -470,7 +470,8 @@ _QUALIFIER = re.compile(
 
 _TRAILING = re.compile(
     r"[a-z]+ly|clockwise|otherwise|backwards?|forwards?|today|tomorrow|yesterday|twice|often|sometimes|always|"
-    r"soon|later|earlier|everywhere|elsewhere|together|apart|here|there|offline|online|overnight|late|next",
+    r"soon|later|earlier|everywhere|elsewhere|together|apart|here|there|offline|online|overnight|"
+    r"late|next|upfront|afterwards?",
     re.I,
 )
 
@@ -535,7 +536,10 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         return None
     subjects = set(terms(a.name + " " + b.name))
     left, right = (frozenset(terms(v.action)) for v in roles)
-    report = frozenset(terms(pair.report)).difference(subjects, left, right)
+    # Even a prompt word such as "branch" in "which branch in Ticket"
+    # is part of the question. It cannot independently link the methods.
+    questions = sentences(query)[-1].text
+    report = frozenset(terms(pair.report)).difference(terms(questions))
     if not report:
         return None
 

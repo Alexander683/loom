@@ -492,9 +492,11 @@ Each method needs a distinct object from its question. For example,
 “check damaged receipts” needs an identifier containing “receipt”.
 This check accepts one verb and a simple object with at most one
 modifier. The modifier must appear in the report or the source file.
-The check skips hyphenated objects and ambiguous endings such as
-“daily”. The file must rank first locally without a tie. A class name
-in a comment cannot establish a match.
+The check skips hyphenated objects and some ambiguous endings such
+as “daily”. It uses word patterns and can still mistake an adverb for
+an object. The file must rank first locally without a tie. A class
+name in a comment cannot establish a match. Verify the suggested
+methods before relying on the match.
 
 A filename example such as “a filename ending in daily-sales.csv” can
 look like a symbol. When a hyphenated example describes the input to

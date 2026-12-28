@@ -858,6 +858,8 @@ def test_a_trailing_step_is_a_separate_request(tail: str) -> None:
     ("action", "identifier"),
     [
         ("check the invoice daily", "daily_total"),
+        ("check the invoice upfront", "upfront_payment"),
+        ("check the invoice afterwards", "afterwards"),
         ("check the invoice locally", "locally_cached"),
         ("check the invoice twice", "twice"),
         ("check the delivery-receipt", "delivery"),
@@ -958,3 +960,13 @@ def test_a_separate_target_cannot_collapse_to_one_module(phrase: str) -> None:
 def test_a_shared_word_in_the_question_cannot_also_link_the_report(action: str) -> None:
     query = _SHARED.replace("check the receipt", action)
     assert not _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("frame", ["part", "branch"])
+def test_a_word_in_the_question_opening_cannot_link_the_methods(frame: str) -> None:
+    source = _STORES.replace("data.manifest", "data." + frame + "_flag")
+    query = _SHARED.replace("manifest", frame).replace(
+        "Where does Ticket check", f"Which {frame} in Ticket checks"
+    )
+    local = _local(first=source, second=_OTHER_FILE)
+    assert not local.shortlist(query, expected_commit=_COMMIT)
