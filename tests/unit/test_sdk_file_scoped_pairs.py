@@ -847,7 +847,15 @@ def test_a_command_suffix_in_the_report_is_not_a_request(noun: str) -> None:
 
 @pytest.mark.parametrize(
     "tail",
-    ["followed by saving an invoice", "besides saving an invoice", "followed up with a refund"],
+    [
+        "followed by saving an invoice",
+        "besides saving an invoice",
+        "followed up with a refund",
+        "while you find the invoice loader",
+        "while you enumerate all invoices",
+        "after you inspect the manifest",
+        "then identify the invoice loader",
+    ],
 )
 def test_a_trailing_step_is_a_separate_request(tail: str) -> None:
     query = _SHARED.replace("balance?", "balance " + tail + "?")
@@ -990,6 +998,10 @@ def test_a_word_in_the_question_opening_cannot_link_the_methods(frame: str) -> N
         "A damaged manifest arrived, look for its parser.",
         "After a failure, look for the manifest parser.",
         "After a failure look for the manifest parser.",
+        "After a failure bring me the manifest parser.",
+        "After a failure enumerate all manifest accesses.",
+        "After a failure, enumerate all manifest accesses.",
+        "In billing/ only, a damaged manifest arrived.",
         "After a failure, bring me the manifest parser.",
         "A manifest arrived and fetch its parser.",
         "A manifest arrived, then enumerate its attributes.",
@@ -1015,10 +1027,25 @@ def test_a_request_for_another_location_cannot_supply_the_common_input(report: s
 
 
 @pytest.mark.parametrize(
-    "unit", ["folder", "subfolder", "directory", "subdirectory", "folders", "subdirectories"]
+    "scope",
+    [
+        "in the billing " + unit
+        for unit in (
+            "folder",
+            "subfolder",
+            "directory",
+            "subdirectory",
+            "folders",
+            "subdirectories",
+            "dir",
+            "subdir",
+            "source tree",
+        )
+    ]
+    + ["under billing", "within the accounts source tree", "in the accounts dir", "in billing"],
 )
-def test_a_different_source_folder_cannot_be_ignored(unit: str) -> None:
-    query = _SHARED.replace("balance?", f"balance in the billing {unit}?")
+def test_a_different_source_folder_cannot_be_ignored(scope: str) -> None:
+    query = _SHARED.replace("balance?", f"balance {scope}?")
     files = {_PAIR[0]: _STORES, "billing/orders.py": _OTHER_FILE}
     reader = Mock(side_effect=AssertionError)
     catalog = _catalog(_listing(files))

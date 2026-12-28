@@ -7,6 +7,8 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import (
+    _COMMAND,
+    _REPORT_REQUEST,
     _SEPARATOR,
     _TEMPORAL,
     class_roles,
@@ -440,14 +442,15 @@ class SharedFile(NamedTuple):
 _MORE_ACTIONS = re.compile(
     r"\b(?:along|together|paired|combined|coupled|joined) with\b"
     r"|\b(?:followed|besides|additionally|separately)\b"
-    r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to|with (?:a |the )?second)\b"
+    r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to)\b"
     r"|\b(?:method|function|handlers?|routines?|callbacks?|branches)\b"
     r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
     re.I,
 )
 _SEPARATE = re.compile(
-    r"\b(?:files?|paths?|modules?|packages?|(?:sub)?(?:folders?|director(?:y|ies))|locations?|separate|"
-    r"different|distinct|other|elsewhere|additional|alternate|unrelated|second|third)\b",
+    r"\b(?:files?|paths?|modules?|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies)|trees?)|"
+    r"repos?|repositor(?:y|ies)|locations?|separate|different|distinct|other|elsewhere|"
+    r"additional|alternate|unrelated|second|third)\b",
     re.I,
 )
 _QUALIFIER = re.compile(
@@ -476,6 +479,9 @@ def _object(action: str, terms: _Terms) -> tuple[bytes, _Words] | None:
     head = _SEPARATOR.split(action, maxsplit=1)[0]
     head = _TEMPORAL.split(head, maxsplit=1)[0]
     head = _QUALIFIER.split(head, maxsplit=1)[0].strip()
+    tail = action[len(head) :]
+    if _COMMAND.search(tail) or _REPORT_REQUEST.search(tail) or "you" in tail.split():
+        return None
     while head:
         first, _, rest = head.partition(" ")
         if not _ADVERB.fullmatch(first) or first in {"apply", "supply", "multiply", "reply"}:
@@ -516,6 +522,11 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         return None
     a, b = (indexed_class(catalog, v.name) for v in roles)
     if not a or not b or a.path != b.path or max(a.start, b.start) <= min(a.end, b.end):
+        return None
+    # A bare directory name can also restrict the search to another subtree.
+    words = set(re.findall(r"[a-z0-9_-]+", query.lower()))
+    words.difference_update(a.path.lower().split("/")[:-1])
+    if any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules):
         return None
     # Count the requests before collapsing the two declarations into one file.
     if not _locations(query, (a.path, b.path)):
