@@ -24772,8 +24772,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_pending_evidence.py` and `tests/unit/test_extraction_jobs.py`
      check N's side; the mixed-version gate does not check this rule.
 
-997. **A mining asks another link scope's documents to compare a decision again only
-     once every live build keeps the asks** (`496_decision_mining_compare_keys.sql`,
+997. **A removal states a decision version again from its remaining sources only once every
+     live build reads the rows that wait for it** (`496_decision_rederivations.sql`,
+     additive: the table `decision_rederivations`). N's cascade strips a version whose
+     author a privacy removal took while another told source still supports it, queues it,
+     and its `decision_rederive` worker states it again or purges it at its deadline. N-1
+     reads no such row: it would serve the stripped version as a decision with no text and
+     its review actions open, place a candidate onto it, and never purge it. So N queues no
+     version until every live process runs migration 496 (`decision_gates.rederive_ready`,
+     `instances.fleet_at_cached`) and purges such a version in the removal's pass, as N-1
+     does. A row shows that a pass past the gate wrote it, so a replay of the removal's
+     pass keeps the removal's rows, and N's reads read the table, whatever the fleet read
+     answers; both find it empty before then. N's `cost.summary` takes the `removal` group
+     and N-1 refuses it with 422; N serves `rederiving` on decision reads and N-1 does not.
+     **Rollback**: N-1 neither runs the worker nor reads the rows, so a version pending at
+     the rollback stays stripped, served with no text and open to review, until N is back;
+     N's first pass then purges each pending row past its deadline before any other try,
+     and its cascade judges the decision's other versions as before.
+     `tests/unit/test_decision_rederive.py` and `tests/unit/test_decision_removal.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+998. **A mining asks another link scope's documents to compare a decision again only
+     once every live build keeps the asks** (`497_decision_mining_compare_keys.sql`,
      additive: the column `compare_keys Array(String) DEFAULT []` of
      `loom.decision_mining`; `mining.COMPARE_ASKS_MIGRATION`). When N's extractor writes
      a decision whose comparison could not be shown a link scope's closest decisions,
@@ -24783,7 +24803,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      once it is mined, keeping a key that an ask added while the run read. N-1's worker
      settles a row mined at its revision without mining it, and writes every row whole
      without the column, which drops the keys; so N sends no ask until every live
-     process runs migration 496 (`instances.fleet_at_cached`), and a decision written
+     process runs migration 497 (`instances.fleet_at_cached`), and a decision written
      before then is linked to a decision mined before it on the other side only as N-1
      links it, when the side that may be shown both mines after the other. N's ask
      rewrites a row with `INSERT … SELECT *`, which keeps every column N-1 wrote.
@@ -25218,6 +25238,29 @@ The CI job runs the gate twice, each on its own empty ClickHouse:
   build's migrations apply to a schema the published build created: the migrations of a
   published build are fixed, and the ClickHouse release under test can refuse a
   statement of theirs.
+
+### Under the Postgres authority
+
+`scripts/gates/mixed_version_pg.py` (`make test-mixed-version-pg`, the `mixed-version-pg` CI
+job, with `HEAD~1` as the base build) boots the two builds the same way on one Postgres and
+one ClickHouse with `LOOM_STORAGE_AUTHORITY=postgres`. They serve one deployment with one
+publication lane between them, so either build's lane publishes what both commit. It checks:
+
+- what each build commits, and its revision by the other build, is published once: each
+  revision a build acknowledges is in the journal and each key's head is its last write, and
+  ClickHouse holds every revision the journal holds, each head at its version, and each
+  commit's audit row once;
+- a process killed while its lane's insert into `loom.audit_log` runs (a materialized view
+  holds each such insert for two seconds): the other build takes the lane over, every
+  revision lands, and each audit row lands once, the one in flight included. It runs twice,
+  so each build takes over from the other;
+- an erasure through each build, of a user and of a namespace whose memories both builds
+  wrote and revised, completes, and the residue census of each build finds no row left in
+  scope, so neither build's `memory.set` writes a table the other's eraser misses; a memory
+  outside the scope stays, in Postgres and in ClickHouse.
+
+It does not check redactions, a restore's replay, or the rules whose text says the
+mixed-version gate does not check them.
 
 ### Analyst event storage cutover
 
