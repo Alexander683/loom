@@ -24906,6 +24906,78 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1002. **A restore's, a procedure fork's, an account's, a token's and a consent's audit row
+      names a namespace only to a caller who reads it, and a forked procedure's value does
+      not say where its original is** (no migration; the `forked_from` of a forked
+      procedure's value, the description of a namespace a restore creates, and the namespace
+      and subject of the op's own `namespace.restore` audit row): N's `procedure.fork`
+      stores `forked_from` without the original's `org`, `namespace` and `memory_key`, which
+      its answer still carries; N-1 stores all three, and a copy N-1 wrote keeps them in its
+      value and in every version of it, which a memory read of either build serves as
+      stored. No read of either build parses the stored `forked_from`, so each serves the
+      other's copies. N describes a namespace its restore creates as
+      `Restored from a snapshot`; N-1 names the snapshot's org and namespace there, and a
+      description N-1 wrote stays until an admin changes it. N files the op's own
+      `namespace.restore` row under the target, without the payload's `org` and
+      `source_namespace`; N-1 files it under `-` with both, where a read of the org's own
+      rows by either build answers it as stored. Both builds write the same row of what a
+      restore stored, the same `procedure.fork` audit and ledger rows and the same account,
+      token and consent rows. For a row of either build, N's `audit.list`, `erasure.export`
+      and snapshot audit tail answer a restore's `source_namespace` and a fork's
+      `from_namespace` only to a caller who reads the namespace, and a namespace of another
+      org blank, with its org; in the `namespaces` of an `auth.sso_signin`,
+      `auth.sso_linked`, `auth.password_link_made`, `auth.password_set`,
+      `auth.platform_admin_minted` or `token.minted` row, and in the `ns_roles` of the last
+      and of an `auth.delegation_granted`, `auth.delegation_revoked` or
+      `auth.delegation_admin_consent_set` row, they answer only the namespaces the caller's
+      read of the org shows, and the one the row is filed under, and count the others
+      (`namespaces_hidden`, `ns_roles_hidden`). N's export answers the `from_namespace` of a
+      `procedure.fork` ledger row, and the `_sha256` beside it, blank to a caller who does
+      not read the original, as rule 979 says of a copy's. N-1 answers each as stored, so
+      while both builds serve, and after a rollback, a caller gets the names from an N-1
+      replica and not from an N one, and N's `audit.list` answers no `row_hash` beside a row
+      it cut. A rollback leaves no row N-1 cannot read
+      ([reading the trail](../features/observability/audit.md#reading-the-trail)).
+      `tests/unit/test_audit_naming.py`, `tests/unit/test_copy_rule_audit_projection.py`,
+      `tests/unit/test_procedure_fork.py`, `tests/unit/test_audit_input_subject.py` and
+      `tests/unit/test_namespace_restore_existing_target.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1003. **The report phase of an accepted correction resolves a report on a procedure only
+      over a row a procedure write goes over** (no migration; no field and no reason
+      code added). For a report its `procedure` item fixes,
+      `knowledge.corrections.apply` reads the procedure and compares the digest of the
+      graph the row serves with the digest the item published. Both builds read a row
+      whose `graph` no read serves (rule 939's graph its model refuses, rule 977's graph
+      past the bound) by the digest of an empty graph, and an item can publish an empty
+      graph: a row written with such a `graph` after that item's revision was accepted
+      serves the item's digest. Where the digests are equal, N goes on only over a row
+      that holds its fields and its bookkeeping records in the shape Loom writes, the
+      row `procedure.revise` does not refuse as `procedure_unreadable` (rules 939, 955
+      and 977): it stores the line `open` with `under_test` while that row holds a
+      revision under test and resolves the report otherwise. Over any other row N stores
+      the report's line `open` with `not_served_revision`, the reason both builds store
+      for an added row that is no longer the head its outcome names, calls no
+      `knowledge.reports.update` and writes no audit row for one. The plan stays
+      `partly_applied`, and a repeat of the accept resolves the report once the row is
+      written again in Loom's shape, serves the item's graph and holds no revision under
+      test. N-1 does not ask the row's shape: over such a row it stores `under_test`
+      while the row holds a revision under test, a wait no verdict ends since
+      `procedure.evolve` refuses the row, and resolves the report on the version of the
+      row it read otherwise. While both serve, an accept that reaches N-1 resolves a
+      report N left open or stores `under_test` over N's `not_served_revision`, and an
+      accept that reaches N stores `not_served_revision` over N-1's `under_test`; both
+      builds keep a line stored `resolved` or `dismissed` as it is, so N opens no report
+      N-1 resolved. Over a row in Loom's shape, and for a line `open` with
+      `revision_replaced`, the two builds store the same line. Beyond the report line
+      each build writes, what differs is what N-1's resolve stores where N stores none:
+      the report record resolved on that revision, its `knowledge.reports.update` audit
+      row, and the correction's `plan_state`, `applied` where N keeps `partly_applied`.
+      N-1 reads an `open` line N stored as it reads any open line and settles it by its
+      own rule at the next accept, so a rollback needs no step.
+      `tests/unit/test_correction_plan.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
