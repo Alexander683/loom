@@ -443,6 +443,12 @@ def _stops(step: ast.stmt) -> bool:
     return not isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
 
 
+def _field_write(key: ast.expr) -> tuple[str, str]:
+    if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value != "__dict__":
+        return key.value, ""
+    return "", ""
+
+
 def _invalidated(
     node: ast.AST,
     parameters: frozenset[str],
@@ -462,7 +468,39 @@ def _invalidated(
             receivers.update(arg for arg in args if _name(arg) == "self")
         case ast.Name("self") if node not in receivers:
             return "", ""
-        case ast.Call(ast.Attribute(ast.Attribute(ast.Name("self"), _) as obj, "get"), _, _):
+        case ast.Call(
+            ast.Name("setattr" | "delattr") | ast.Attribute(_, "__setattr__" | "__delattr__"),
+            [ast.Name("self") as owner, key, *_],
+            _,
+        ):
+            receivers.add(owner)
+            return _field_write(key)
+        case ast.Call(
+            ast.Attribute(ast.Name("self"), "__setattr__" | "__delattr__") as setter, [key, *_], _
+        ):
+            receivers.add(setter)
+            return _field_write(key)
+        case ast.Subscript(
+            (
+                ast.Attribute(ast.Name("self"), "__dict__")
+                | ast.Call(ast.Name("vars"), [ast.Name("self")], [])
+            ) as fields,
+            key,
+            ast.Store() | ast.Del(),
+        ):
+            receivers.add(fields)
+            return _field_write(key)
+        case ast.Call(ast.Name("vars"), [ast.Name("self") as owner], []) if node in receivers:
+            receivers.add(owner)
+        case ast.Attribute(ast.Name("self"), "__dict__" | "__setattr__" | "__delattr__") if (
+            node not in receivers
+        ):
+            return "", ""
+        case ast.Call(
+            ast.Attribute(ast.Attribute(ast.Name("self"), attr) as obj, "get"), _, _
+        ) | ast.Subscript(ast.Attribute(ast.Name("self"), attr) as obj, _, ast.Load()) if (
+            attr != "__dict__"
+        ):
             receivers.add(obj)
         case ast.Call(
             ast.Attribute(ast.Attribute(ast.Name("self"), attr) as obj, "pop"), [key, *_], _
@@ -470,6 +508,8 @@ def _invalidated(
             ast.Attribute(ast.Name("self"), attr) as obj, key, ast.Del() | ast.Store()
         ):
             receivers.add(obj)
+            if attr == "__dict__":
+                return _field_write(key)
             return attr, _literal(key).lower()
         case ast.Attribute(ast.Name("self"), attr, ast.Load()) if node not in receivers:
             return attr, ""
