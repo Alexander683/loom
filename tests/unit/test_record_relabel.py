@@ -210,9 +210,9 @@ async def test_a_beat_below_the_labels_before_the_walk_is_marked_passed_restarts
     walk: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A process below the record labels that beats after the pass that reads the last head
-    started, or after a pass on another process deleted the walk's record, leaves the walk
-    unpassed: the pass checks once more before it marks the walk passed, and deletes the
-    record instead."""
+    started leaves the walk unpassed: the pass checks once more before it marks the walk
+    passed, and deletes the record instead, as it does for a beat a pass on another process
+    found."""
     state = walk([_page(0, None)])
     state.cursor, state.now = _cursor(K1), SINCE + timedelta(hours=1)
     state.below_ms = 3_600_001

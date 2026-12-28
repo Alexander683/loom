@@ -212,9 +212,10 @@ below it, publishes its writes with the defaults, behind the cursor too, and enq
 jobs after the time the walk recorded. A pass that finds such a beat while the walk's row
 is not marked passed deletes the row, so the walk starts again from the first head, at a
 new time, once no such process can still publish; the pass that would mark the row passed
-checks once more, and since the beat stays, a pass that started before it, on any
-process, finds it too. Once the row is marked passed, the versions such a build publishes
-keep the defaults until their record is written again, as above.
+checks once more just before the mark, so a pass that started before the beat, on any
+process, finds it too, and a beat between that check and the mark counts as one after the
+walk passed. Once the row is marked passed, the versions such a build publishes keep the
+defaults until their record is written again, as above.
 
 A ClickHouse restore takes back what the walk sent after the restore point, and nothing
 else sends it again: the relabel writes ClickHouse rows alone and leaves each head's
@@ -3199,7 +3200,8 @@ while the earlier versions stay out (a head that stores none closes with the row
 so that close is served too), and a `loom reconcile` over its key, or the record relabel
 while its walk has not passed the head, sends its head again with the row's label. The
 record stays hidden, never served sooner than its row. The other labelled tables keep the
-label columns of the head they are built from, so no selection finds a labelled row there (`server/memory/store/declassify.py`,
+label columns of the head they are built from, so no selection finds a labelled row there
+(`server/memory/store/declassify.py`,
 `NOT_REWRITTEN`). A row whose label carries [per-item entries](#per-item-entries) is
 never selected: a narrowed label holds entries alone, so it would serve the row to
 readers its items refuse.
