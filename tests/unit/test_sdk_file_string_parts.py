@@ -443,3 +443,12 @@ def redirect(self, key):
 def test_an_unrelated_instance_dictionary_key_keeps_the_formatter():
     init = "class Parcel:\n    def __init__(self): self.__dict__['title'] = 'label'"
     _check(_PRINT.replace("class Parcel:", init), _ORDER, (_PATH,))
+
+
+def test_a_sort_field_and_owner_are_not_two_requested_declarations() -> None:
+    source = _PRINT.replace("Parcel", "ParcelItem").replace("labels", "label_names")
+    rival = "class Rival:\n    def label_names(self): pass\n"
+    question = _MOVED.replace("parcel", "ParcelItem").replace("labels", "label_names")
+    _check(source, question, (_PATH,), rival=rival, reads=1)
+    _check(source.replace("sorted(self.label_names)", "self.label_names"), question, rival=rival)
+    _check(source, question.replace("their order", "its order"), rival=rival, reads=0)

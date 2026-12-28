@@ -59,10 +59,17 @@ _REFERENCE = re.compile(rf"{_ASK} (?:that )?{_OUTCOME} (?:equality|{_VALUE} {_AT
 
 def names_boundary(query: str) -> bool:
     """A flag and a boundary in prose cannot prove which side rejects equality."""
+    if "_inclusive" not in query and "_exclusive" not in query:
+        return False
+    if re.search(rf"\b(?:upper|lower) {_LIMIT}\b", query) and re.search(
+        rf"\b{_CHECK} (?:in|inside) ", query, re.I
+    ):
+        return True
+    # An identifier ending in "exclusive" need not be a validator option.
     return (
-        ("_inclusive" in query or "_exclusive" in query)
-        and bool(re.search(rf"\b{_ENDPOINT}\b", query))
-        and bool(re.search(rf"\b{_CHECK} (?:in|inside) |\b{_ASK}\b", query, re.I))
+        bool(re.search(rf"\b{_ENDPOINT}\b", query))
+        and bool(re.search(rf"\b{_ASK}\b", query, re.I))
+        and any(m[1] in _SIDES for m in re.finditer(r"\b([a-z]+)_(?:in|ex)clusive\b", query))
     )
 
 

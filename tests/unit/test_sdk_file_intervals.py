@@ -371,3 +371,17 @@ class Base(ABC):
     def __call__(self, reading): ...
 """
     _boundary((_BOUNDS,), text=text + _DERIVED, reads=1)
+
+
+def test_an_exclusive_method_name_does_not_imply_a_boundary_flag() -> None:
+    text = """class Options:
+    def check_mutually_exclusive(self, minimum, maximum):
+        if minimum and maximum: raise ValueError('minimum and maximum are mutually exclusive')
+"""
+    _boundary(
+        (_BOUNDS,),
+        query="Which check rejects minimum and maximum in check_mutually_exclusive?",
+        text=text,
+        rival="class Other:\n    pass\n",
+        reads=1,
+    )

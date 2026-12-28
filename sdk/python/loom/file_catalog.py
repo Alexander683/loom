@@ -297,6 +297,9 @@ class FileCatalog:
             response_header(query, self)
             or reports_tie(query, self._owners)
             or names_boundary(query)
+            # A formatter and its field describe one operation even if an
+            # unrelated method elsewhere has the same name as that field.
+            or string_request(self, query) is not None
         ):
             return ()
         anchors = _ordered_anchors(query)
@@ -320,7 +323,7 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        if needs_copy(query, self) or string_request(self, query) is not None:
+        if needs_copy(query, self):
             return ()
         answer = _locations(original, match(self._modules, query)) or _locations(
             original, connected(query, (), self._owners, self._links)

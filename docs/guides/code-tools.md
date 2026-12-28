@@ -321,8 +321,8 @@ Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
 A Python lookup can connect a report to a question about the same
-operation. For example, “A value equal to the lower bound fails a Band
-check when I set min_inclusive to false. Which condition rejects equality?”
+operation. For example, “A value equal to the lower bound fails a `Band`
+check when I set `min_inclusive` to false. Which condition rejects equality?”
 can locate the validator. The comparison in the checkout must agree with
 the flag and the reported result. A description of an archive name or a
 change in order after a round trip through `str()` can also identify the
