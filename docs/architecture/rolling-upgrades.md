@@ -25052,7 +25052,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `deploy/helm/loom/rules/tests/vector-index.test.yaml` the rule; the mixed-version
       gate does not check this rule.
 
-996. **A live profile's `credential` block, and a credential block of kind `github_app`**
+1006. **A live profile's `credential` block, and a credential block of kind `github_app`**
      (the source worker only, no migration; no wire field added or removed): worker N
      reads a live profile that names a `credential` block in place of `service_records`
      and `bearer_audience`, and sends its `service` operations with the token it mints
