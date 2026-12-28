@@ -500,6 +500,23 @@ def test_a_conflicting_archive_report_cannot_be_answered_by_its_field_names() ->
     )
 
 
+def test_a_question_about_a_report_does_not_request_its_operands() -> None:
+    _check(
+        "class ParcelItem: pass\n",
+        "Why do the labels in a ParcelItem come back in a different order after a round trip via str()? "
+        "Which formatter determines the order of label_names?",
+        rival="class Release:\n    def label_names(self): pass\n",
+        reads=0,
+    )
+    _check(
+        "class PackageName: pass\n",
+        "Our archive filename has a hyphenated shipment code. "
+        "Which line in PackageName decides which dot separates the code from ReleaseTag?",
+        rival="class ReleaseTag: pass\n",
+        reads=0,
+    )
+
+
 def test_archive_fields_can_share_method_names() -> None:
     _check(
         "class Package:\n    def package_name(self): pass\n",
@@ -513,6 +530,11 @@ def test_archive_fields_can_share_method_names() -> None:
 @pytest.mark.parametrize(
     ("first", "second", "query"),
     [
+        (
+            "where",
+            "submit_order",
+            "Where does InvoiceBuilder.where() select a formatter and where does OrderService submit the order?",
+        ),
         (
             "select_formatter",
             "submit_order",

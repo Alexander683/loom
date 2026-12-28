@@ -15,6 +15,7 @@ from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
 from loom.file_intent import (
     _COMMAND,
+    _LOCATION,
     Sentence,
     inline_names,
     sentences,
@@ -53,6 +54,14 @@ _FILES = 500
 _ROWS = 8192
 _SHA = re.compile("(?!0{40})[0-9a-f]{40}")
 _REQUEST = re.compile(rf"\b(?:{_QUESTION_START.pattern}|{_COMMAND.pattern})", re.I)
+# An embedded question about a separator or a member named "where"
+# cannot start another request for a file.
+_TARGET_START = re.compile(
+    r"(?:^|[.;?] +(?:and +)?|,? +and +|, +)"
+    r"(?:(?:can|could|would) you )?(?:please )?(?:in )?"
+    rf"(?={_LOCATION.pattern}|(?:find|locate|show|identify|point|tell) )",
+    re.I,
+)
 _DEFINITION_INTENT = re.compile(
     rf"\b{_DEFINITION_REQUEST.format(name=r'.+?')}"
     r"|\b(?:which|what)\b.*?\b(?:defines|declares|implements)\b"
@@ -344,11 +353,13 @@ def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
     """Two independent questions must each supply their own declaration."""
     if len(anchors) != 2:
         return False
-    report, *clauses = _REQUEST.split(query)
-    if _ordered_anchors(report):
-        return False
-    targets = [_ordered_anchors(clause) for clause in clauses]
-    return [names for names in targets if names] == [anchors[:1], anchors[1:]]
+    report, *clauses = _TARGET_START.split(query)
+    return (
+        len(clauses) == 2
+        and not _ordered_anchors(report)
+        and _ordered_anchors(clauses[0]) == anchors[:1]
+        and _ordered_anchors(clauses[1]) == anchors[1:]
+    )
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:
