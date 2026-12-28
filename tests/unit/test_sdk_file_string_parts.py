@@ -547,6 +547,8 @@ def test_a_reported_operand_is_not_an_independent_location() -> None:
         "Which step partitions PackageName and ReleaseTag at the last dot?",
         "What divides PackageName from ReleaseTag at a dot?",
         "Which dot is the delimiter between PackageName and ReleaseTag?",
+        "Where does the parser separate ReleaseTag values?",
+        "Which dots separate ReleaseTag values?",
     ],
 )
 def test_a_conflicting_archive_report_cannot_be_answered_by_its_field_names(
@@ -796,6 +798,10 @@ def _check_locations(sources: dict[str, str], query: str) -> None:
     "claim",
     [
         "preserves the order of",
+        "for the parcel orders",
+        "in the parcel class orders",
+        "for the parcel does not order",
+        "in the parcel class can order",
         "does not order",
         "never orders",
         "always orders",
@@ -830,9 +836,8 @@ def test_an_unverified_sort_claim_cannot_use_the_class_filename(claim: str) -> N
         include_links=True,
     )
     assert catalog
-    assert not catalog.shortlist(
-        f"Which formatter {claim} the parcel labels?", expected_commit=_SHA
-    )
+    target = "its labels" if "parcel" in claim else "the parcel labels"
+    assert not catalog.shortlist(f"Which formatter {claim} {target}?", expected_commit=_SHA)
     _check(
         "class ParcelItem: pass\n",
         "After I round-trip a ParcelItem through repr(), its label_names have moved around. "
@@ -848,19 +853,10 @@ def test_an_unverified_sort_claim_cannot_use_the_class_filename(claim: str) -> N
         "Where is the revision separated from the code?",
         "Which dot does the parser use to separate the revision?",
         "Which separators divide the code and revision?",
+        "Where does the parser separate revision numbers?",
+        "Which dots separate revisions?",
     ],
 )
-def test_a_passive_split_question_cannot_select_by_filename(request_text: str) -> None:
-    files = [
-        _file("lib/revision.py", "class Revision: pass\n"),
-        _file("lib/extra.py", "class Other: pass\n"),
-    ]
-    catalog = from_files(
-        "org",
-        "code-one",
-        dict(files=files, total=2, truncated=False, as_of=dict(commit=_SHA, status="fresh")),
-        include_links=True,
-    )
-    assert catalog
+def test_an_unverified_split_cannot_select_by_filename(request_text: str) -> None:
     query = "My source archive's shipment code contains hyphens. " + request_text
-    assert not catalog.shortlist(query, expected_commit=_SHA)
+    _check("class Other: pass\n", query, reads=0)

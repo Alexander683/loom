@@ -35,7 +35,7 @@ _ORDER_HINT = re.compile(
 # "formatter for order numbers" or a second location request.
 _ORDER_VERB = re.compile(
     rf"\b(?:{_FORMATTER}|where does str\(\)) +"
-    r"(?:(?!(?:for|of|an?|the|where|which|how|what|when|why)\b)[a-z]+(?:['’][a-z]+)? +)*"
+    r"(?:(?!(?:where|which|how|what|when|why)\b|(?:for|of|an?|the) +orders?\b)[^ ,;?!]+ +)*"
     r"orders?\b"
 )
 _ORDER = re.compile(
@@ -86,6 +86,7 @@ _SPLIT = re.compile(
     r"divides?|divided|dividing|delimit\w*)\b"
     # The adjective in "separate shipments" does not request a split.
     r"|\b(?:to separate|separate (?:the|their|its|an?))\b"
+    r"|\b(?:do(?:es)?|can|will|should|which|what) (?:the |an? )?[\w.()]+ separate\b"
     r"|\bseparate (?=(?:\w+ +){1,6}(?:from|into|at|on|with|using|"
     r"and (?!where |which |how |what ))\b)"
 )
@@ -144,24 +145,27 @@ def _order_request(parts: tuple[Sentence, ...]) -> tuple[str, str] | None:
     return owner.capitalize() if owner.islower() else owner, field
 
 
-def _format_claim(text: str) -> bool:
-    return bool(
-        _FORMAT_HINT.search(text) and (_ORDER_HINT.search(text) or _ORDER_VERB.search(text))
-    )
+def _reports_order(query: str, prose: str, *, named: bool) -> bool:
+    def claim(text: str) -> bool:
+        if not (formatter := _FORMAT_HINT.search(text)):
+            return False
+        # Even an ambiguous "order" following a formatter rules out a
+        # filename guess. Keep independent locations separate below.
+        if not named and re.search(r"\borders?\b", text[formatter.end() :]):
+            return True
+        return bool(_ORDER_HINT.search(text) or _ORDER_VERB.search(text))
 
-
-def _reports_order(query: str, prose: str) -> bool:
     if "str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)):
         return True
-    if not _format_claim(prose):
+    if not claim(prose):
         return False
     # A report can supply evidence to both requests. A verb or operand
     # in one location request says nothing about the other.
     if pair := paired_locations(prose):
-        return any(_format_claim(f"{pair.report} {step}") for step in (pair.first, pair.second))
+        return any(claim(f"{pair.report} {step}") for step in (pair.first, pair.second))
     parts = sentences(prose)
     if len(parts) > 1 and all(p.asked for p in parts) and not parts[0].has("why"):
-        return any(_format_claim(p.action) for p in parts)
+        return any(claim(p.action) for p in parts)
     return True
 
 
@@ -170,7 +174,7 @@ def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> 
     if len(query) > 256:
         return None
     prose = query.lower()
-    order = _reports_order(query, prose)
+    order = _reports_order(query, prose, named=named)
     # A description alone can rule out a filename guess. A named lookup
     # needs a split request distinct from the archive adjective.
     description = _DESCRIBED.match(prose) if "archive" in prose else None
@@ -179,7 +183,7 @@ def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> 
         (not named and description)
         or (
             ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", prose))
-            and _SPLIT.search(action)
+            and (_SPLIT.search(action) or (not named and "separat" in action))
         )
     )
     if not (order or split) or not all(m.path.endswith(".py") for m in catalog._modules):
