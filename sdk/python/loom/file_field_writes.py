@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import paired_locations, sentences
+from loom.file_intent import _COMMAND, _REPORT_REQUEST, paired_locations, sentences
 from loom.file_options import (
     _body,
     _child,
@@ -74,7 +74,13 @@ def _request(query: str) -> _Request | None:
     if len(formats) != 1 or not re.search(rf"\b{_CUSTOM} (?:[a-z]+ )?fields?\b", text):
         return None
     report = " ".join(s.lower for s in parts[:-1])
-    if re.search(r"\b(?:and|where)\b", report):
+    # A field name can be part of the report, but a separate command
+    # must not be swallowed when only the last sentence is parsed.
+    if (
+        re.search(r"\band\b", report)
+        or _COMMAND.search(report)
+        or _REPORT_REQUEST.search(re.sub(r"\bthe name\b", "the key", report))
+    ):
         return None
     question = parts[-1].lower
     if intro := re.match(r"(?:in|for) (?:the |our |my )?" + _OUTPUT.pattern + r",? ", question):
@@ -455,7 +461,7 @@ def _fields_written(
 _PLATFORM = re.compile(
     r"_(?:aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|"
     r"plan9|solaris|wasip1|windows|zos|386|amd64p32|amd64|arm64|arm|loong64|mips(?:64)?(?:le)?|"
-    r"ppc64(?:le)?|riscv64|s390x|sparc64|wasm)\.go$"
+    r"ppc64(?:le)?|riscv64|s390x|sparc64|wasm)$"
 )
 
 
@@ -477,7 +483,7 @@ def sites(
                 path
                 for path, source in package.items()
                 if path.rpartition("/")[2].startswith((".", "_"))
-                or _PLATFORM.search(path)
+                or _PLATFORM.search(path.rpartition("/")[2].partition(".")[0].removesuffix("_test"))
                 or re.search(r"//[ \t]*(?:go:build|\+build)\b", source)
             )
             packages[directory] = go_loader(

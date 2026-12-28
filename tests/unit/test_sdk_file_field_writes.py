@@ -228,6 +228,8 @@ def test_helper_must_move_the_same_lookup_result_and_delete_its_old_key(old, new
         {"stale": "protect"},
         {"stale": "lookup"},
         {"pair": ("xml_linux.go", "reserve.go")},
+        {"pair": ("xml_windows.gen.go", "reserve.go")},
+        {"pair": ("xml_writer.go", "reserve_linux.extra.go")},
         {"pair": ("xml_writer.go", "reserve_arm64.go")},
         {"pair": ("xml_writer.go", "other/reserve.go")},
         {"writer": "//go:build linux\n\n" + _WRITER},
@@ -264,6 +266,9 @@ def test_linked_participants_must_be_unique_and_unconditional(changes):
     "query",
     [
         _GROUP.replace("XML", "YAML"),
+        "Locate the parser. " + _GROUP,
+        "List all callers. " + _GROUP,
+        "The helper runs twice. Please identify the parser. " + _GROUP,
         _GROUP.replace("XML", "XML or CSV"),
         _GROUP.replace("renamed", "never renamed"),
         _GROUP.replace("nested", "flattened"),
