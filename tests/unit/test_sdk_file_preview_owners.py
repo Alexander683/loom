@@ -845,6 +845,11 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
         ("compared main with stable", False),
         ("compared main to stable", False),
         ("used Mailbox with a broken envelope alongside a shipping tag", True),
+        (
+            "tested the checkout with the shipping tag alongside a receipt and "
+            "saw Mailbox lose the region of a broken envelope",
+            True,
+        ),
         ("tested main vs. stable", False),
         ("tested main and stable side by side", False),
         ("tried main and stable side-by-side", False),
@@ -859,6 +864,8 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
         ("compared two commits", False),
         ("tested both tags", False),
         ("tested two local checkouts", False),
+        ("tested two local checkouts separately", False),
+        ("tried two different versions independently", False),
         ("tested two tagged releases", False),
         ("tried the old and new versions", False),
         ("tested the main and feature branches", False),
@@ -1170,6 +1177,7 @@ def test_a_joint_input_cannot_move_a_match_to_another_class(same_file: bool) -> 
         "I tried the new checkout experience.",
         "I tried envelopes together with receipts.",
         "I tested checkout with a shipping tag.",
+        "I tested the checkout with the shipping tag alongside a receipt.",
     ],
 )
 async def test_an_input_can_mention_a_tag_or_checkout(report: str) -> None:
@@ -1240,13 +1248,14 @@ def test_a_decision_needs_the_field_in_the_test(name: str, joint: bool, guard: s
 @pytest.mark.parametrize("defer", [True, False])
 @pytest.mark.parametrize("verb", ["load", "read"])
 @pytest.mark.parametrize("demonstrative", [False, True])
+@pytest.mark.parametrize("field", ["region", "default_region"])
 async def test_an_ordinary_action_still_uses_the_named_method(
-    verb: str, defer: bool, demonstrative: bool
+    verb: str, defer: bool, demonstrative: bool, field: str
 ) -> None:
     sources = {
         **_OBSERVED,
         _ONE: f"""class Ticket:
-    def {verb}_region(self, envelope):
+    def {verb}_{field}(self, envelope):
         if envelope.broken and not envelope.region:
             return self.default_region
         return envelope.region
@@ -1344,3 +1353,22 @@ def test_a_field_test_must_control_the_requested_result(
     query = "I sent Mailbox a broken envelope. Where does Ticket choose the default region?"
     paths = local._check_preview(query, "org", "code-a", preview)
     assert paths == ((_ONE,) if value == "self.default_region" else ())
+
+
+@pytest.mark.parametrize("field", ["shipping_region", "billing_region", "region", "region_count"])
+def test_a_qualifier_can_come_from_a_matching_method_and_value(field: str) -> None:
+    sources = {
+        **_OBSERVED,
+        _ONE: f"""class Ticket:
+    def choose_shipping_region(self, envelope):
+        if envelope.broken and not envelope.{field}:
+            return self.{field}
+        return envelope.{field}
+""",
+    }
+    rows, preview = _evidence(sources)
+    local = _catalog(rows).with_sources(sources, expected_commit=_PIN)
+    assert local
+    query = "I sent Mailbox a broken envelope. Where does Ticket choose the shipping region?"
+    paths = local._check_preview(query, "org", "code-a", preview)
+    assert paths == ((_ONE,) if field == "shipping_region" else ())

@@ -253,7 +253,8 @@ def comparing_runs(query: str) -> bool:
         if (
             after
             and not re.match(
-                r" (?:with|and|on|of|from|in|using|at|for|to|or|by|but|before|after)\b", after
+                r" (?:with|and|on|of|from|in|using|at|for|to|or|by|but|before|after|[a-z]+ly$)\b",
+                after,
             )
             and not _COMPARISON.match(after.lstrip())
         ):
@@ -279,9 +280,8 @@ def comparing_runs(query: str) -> bool:
         # Only identify two bare names as runs with a revision clue.
         # Descriptions on either side can name inputs to one operation.
         left, right = activity[: link.start()].strip(), activity[link.end() :].strip()
-        if checked or (
-            all(re.fullmatch(r"[\w-]+", name) for name in (left, right))
-            and re.search(r"\b(?:main|master|trunk|stable|head|develop)\b", activity, re.I)
+        if all(re.fullmatch(r"[\w-]+", name) for name in (left, right)) and re.search(
+            r"\b(?:main|master|trunk|stable|head|develop)\b", activity, re.I
         ):
             return True
     return False
@@ -528,8 +528,14 @@ def _check_action(
         obj = frozenset(terms(details))
         # A report may qualify the outcome. Its noun must occur in code.
         noun = frozenset(terms(details.split()[-1]))
-        if not noun or not obj - noun <= context:
+        if not noun:
             return None
+        if not obj - noun <= context:
+            if predicate or tuple(terms(method.name)) != tuple(terms(verb + " " + details)):
+                return None
+            # A qualifier supplied by the method must also occur in
+            # the actual operand on both sides of the branch.
+            noun = frozenset({b"".join(terms(details))})
         # A decision about what to use can be an assignment. Other
         # explicit actions need a call that names the operation.
         if predicate in ("", "use"):
@@ -547,7 +553,13 @@ def _check_action(
         if not dest:
             # "Load that region" may name load_region itself. The
             # earlier behavior check still needs this exact method.
-            named = tuple(terms(method.name)) == tuple(terms(f"{verb} {direct[1]}"))
+            label = tuple(terms(method.name))
+            named = (
+                len(label) >= 2
+                and label[:1] == tuple(terms(verb))
+                and label[-1:] == tuple(terms(direct[1]))
+                and context.issuperset(label[1:-1])
+            )
             return _Observation(method, objects, context, verbs, argument=True, named=named)
         destination = frozenset(terms("msg message" if dest == "message" else dest))
         if destination:
@@ -572,6 +584,18 @@ def reported_field(
     return frozenset()
 
 
+def _value_keys(node: Node, words: Callable[[str], _Words]) -> _Words:
+    field = _leaf(node, words)
+    if not field:
+        return frozenset()
+    name = node.child_by_field_name("attribute") if node.type == "attribute" else node
+    parts = IDENTIFIER_PART.findall((name.text or b"").decode()) if name else []
+    if len(parts) != 2:
+        return field
+    # Keep the qualified spelling in order alongside its final noun.
+    return field | frozenset(first + last for first in words(parts[0]) for last in field)
+
+
 def tested_fields(guard: Node, words: Callable[[str], _Words]) -> _Words:
     """A branch must test and return the field. A separate log statement
     or a value passed to a predicate cannot establish this decision.
@@ -592,7 +616,7 @@ def tested_fields(guard: Node, words: Callable[[str], _Words]) -> _Words:
         if len(operands) != 1:
             return frozenset()
         value = operands[0]
-    field = _leaf(value, words)
+    field = _value_keys(value, words)
     if not field:
         return frozenset()
     found: set[bytes] = set()
@@ -607,8 +631,8 @@ def tested_fields(guard: Node, words: Callable[[str], _Words]) -> _Words:
         }:
             pending.extend(node.named_children)
         elif node.type in {"attribute", "identifier"}:
-            found.update(_leaf(node, words))
-    return field.intersection(found)
+            found.update(field.intersection(_value_keys(node, words)))
+    return frozenset(found)
 
 
 def observed_methods(
