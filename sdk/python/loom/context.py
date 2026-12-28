@@ -215,6 +215,7 @@ class ContextClient:
         token_budget: int = 2000,
         top_k: int = 5,
         mode: str = "task",
+        startup_pins_only: bool = False,
         include_knowledge: bool = False,
         include_conversations: bool = False,
         include_chunks: bool = False,
@@ -249,6 +250,9 @@ class ContextClient:
           mode: "startup" | "task" | "debug" | "handoff" — shifts the
             per-section budget mix (e.g. the handoff mode, a session passed to
             another agent, weights working memory and conversations).
+          startup_pins_only: in a startup pack without a query, load only pins
+            in memories and private notes. Use only_sections to leave out
+            other sections. Raises LoomError if the server ignored the filter.
           include_knowledge / include_conversations / include_chunks:
             opt-in sections beyond the always-on core.
           block_order: override section placement; unlisted sections keep
@@ -264,6 +268,9 @@ class ContextClient:
             three namespaces the caller took up, each line naming its namespace
             and writer, at most 300 tokens on top of token_budget. Sent only
             when set; unset, the pack reads the deployment's default scope.
+          The pack of a person who keeps private notes about the namespace has a
+            private_notes section after memories, for them alone, on top of
+            token_budget; `only_sections=["memories"]` brings it too.
           reviewed_only: keep only memory rows that a person other than their
             writer attested at their current content. The memories, decisions
             and taken_up_memories sections are filtered; every other section is
@@ -309,6 +316,8 @@ class ContextClient:
             payload["block_order"] = list(block_order)
         if namespace_scope:
             payload["namespace_scope"] = namespace_scope
+        if startup_pins_only:
+            payload["startup_pins_only"] = True
         if reviewed_only:
             payload["reviewed_only"] = True
         if include_vocabulary is not None:
@@ -316,6 +325,8 @@ class ContextClient:
         if include_per_item is not None:
             payload["include_per_item"] = include_per_item
         result = await self._agent.transport.post("/v1/context.pack", payload)
+        if startup_pins_only and "startup_pins_only" in (result.get("ignored_args") or ()):
+            raise LoomError("This server does not support startup_pins_only for context.pack")
         if reviewed_only and "reviewed_only" in (result.get("ignored_args") or ()):
             raise LoomError(
                 "this server does not filter context.pack by reviewed_only: "

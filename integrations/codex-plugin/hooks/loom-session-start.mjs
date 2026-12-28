@@ -11,7 +11,11 @@
 // line (its code namespace and memory tag), the task inbox line, the recording
 // line where the toolset lists the conversation tools, the switches line where
 // the client applies them, the line that an answered AskUserQuestion is
-// recorded where that capture runs (lib/asked-decisions.mjs), first-session notices,
+// recorded where that capture runs (lib/asked-decisions.mjs), the session to
+// pass with `only_for` where the MCP connection does not name it
+// (`onlyForLine`, lib/run-progress.mjs), a printed user-correction offer's
+// words copied from outside Loom in a recalled-data block
+// (lib/user-corrections.mjs), first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs), among them the agents' questions that wait for
 // the person, which the task inbox read counts (lib/task-inbox.mjs), the
@@ -43,6 +47,9 @@
 // that is off starts with no request at all: after the local setup, its
 // "needs attention" line and notice are printed locally.
 //
+// A session of the recall holdout (lib/recall-labels.mjs) starts without the parts that
+// hold stored text, and the person is told so.
+//
 // A hung server degrades to no primer; the unref'd exit timer bounds the
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off; the run flags of the
 // health answer are still kept, since the run ledger runs without it.
@@ -54,7 +61,7 @@ import {
   envNumber,
   envSwitch,
   git,
-  gitToplevel,
+  hookCheckout,
   okBody,
   planeEnabled,
   postBounded,
@@ -85,19 +92,29 @@ import {
 } from "../lib/mcp-project.mjs";
 import { sweepDurable } from "../lib/durable-state.mjs";
 import { armSendGate } from "../lib/off-record-gate.mjs";
-import { startSession } from "../lib/session-lineage.mjs";
+import { sessionParent, startSession } from "../lib/session-lineage.mjs";
+import { protectedNotice, startProtection, sweepProtection } from "../lib/session-protection.mjs";
 import { recordRoot } from "../lib/main-root.mjs";
 import { NO_NATIVE, nativeAttention } from "../lib/native-memory.mjs";
-import { START_LOST_NOTICE, SWITCHES_LINE, SWITCHES_NOTICE, offStartAnswer } from "../lib/session-switches.mjs";
+import {
+  START_LOST_NOTICE,
+  SWITCHES_LINE,
+  SWITCHES_NOTICE,
+  offStartAnswer,
+  offView,
+  protectedView,
+} from "../lib/session-switches.mjs";
 import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
+import { blockItems } from "../lib/prompt-recall.mjs";
+import { startConnectionRun } from "../lib/run-citation.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
 import { askedDecisionsLine, askedDecisionsNotice } from "../lib/asked-decisions.mjs";
-import { codexRunLine } from "../lib/run-progress.mjs";
+import { codexRunLine, onlyForLine } from "../lib/run-progress.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
@@ -119,8 +136,10 @@ import {
   matchNoteLine,
   notIndexedLine,
   opensConversation,
+  ownSectionsLine,
   ownsMcpEntry,
   primerBundleBudget,
+  primerHolds,
   primerPackText,
   recallFollows,
   refusedStartOutput,
@@ -153,11 +172,14 @@ import {
 } from "../lib/attention.mjs";
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
-import { teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
-import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
+import { checkoutRepoIds, teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
+import { answeredCall, likelyUsedLib, mayRecall, noteCall, noteStart, recallHeaders } from "../lib/recall-gate.mjs";
+import { holdoutLine, recallArm } from "../lib/recall-labels.mjs";
+import { copiedOfferWords, userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
   applyPluginOptions,
   endpointModeNotice,
+  endpointPerItemNotice,
   helperEnvHidden,
   installTokenNotice,
   projectContextOn,
@@ -174,9 +196,16 @@ import {
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
-import { exportRunId } from "../lib/session-env.mjs";
+import { exportProtection, exportRunId, unsharedNotice } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
-import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import {
+  readJsonFile,
+  removeFile,
+  sessionStatePath,
+  sweepStaleStateFiles,
+  tmpStatePath,
+  writeJsonFile,
+} from "../lib/tmp-state.mjs";
 import {
   instructionsOfferProvider,
   noteOfferPrinted,
@@ -193,16 +222,24 @@ import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mj
  *  checkout's root ("" outside one, without a remote or with the memory plane
  *  off), `client` the coding agent, `payload` the hook's, `namespaceState`
  *  the promise of this start's `namespaceState` (null without the memory
- *  plane). */
-const attentionProviders = [instructionsOfferProvider, captureReviewItems, workPointerProvider];
+ *  plane). workPointerProvider, which names a stored brief, joins them where
+ *  the start may read memory. */
+const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
+  // A resume, fork or clear can change context while the session id survives.
+  if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its
-  // repository header), and for a `/clear`'s next start, which reads the
-  // session it cleared from it before it is rewritten: every client's.
+  // repository header), and for the next start in the same client process (a
+  // `/clear`, a `/resume` typed in the session), which reads from it the
+  // session that ran before, then rewrites it: every client's.
   const proc = clientProcess();
-  const priorHost = payload.source === "clear" ? hostContext(proc)?.session || "" : "";
+  const priorHost = hostContext(proc)?.session || "";
+  // Before the headers helper can read this session: a start in a client that
+  // ran another session keeps that session's MCP connection, and so the run it
+  // reads under (startConnectionRun).
+  startConnectionRun(payload.session_id, priorHost);
   const published = proc ? publishProject(payload, { client: proc }) : null;
   // An invalid endpoint has no plane.
   const project = projectContextOn() ? published : null;
@@ -219,8 +256,26 @@ async function main() {
     client: hookClient(),
     mainRoot: recordRoot(checkoutDir(payload), hookClient()),
   });
+  // The session rule's root, bound before any read (lib/session-protection.mjs):
+  // a resume or a compaction keeps the session's own, a child of a session's
+  // shell takes the one its environment names, a fork the one of the session
+  // it was made from, flagged where that session is or cannot be known. This
+  // process's requests and the ones it starts read it from the environment;
+  // the session's later hooks read a hold where it could not be kept.
+  const sid = String(payload.session_id ?? "");
+  const protection = startProtection(hookClient(), sid, {
+    parents: [sessionParent(sid), view.lineage],
+    forked: view.forked,
+    transcript: String(payload.transcript_path || ""),
+  });
+  // The sweep of the session rule's state of sessions never flagged, after the
+  // binding, which dates this session's alias again: reading the payload named
+  // the session's root in the environment, which a binding after the sweep
+  // removed that root would read as unknown, and so flagged.
+  sweepProtection();
   // The payload armed the gate before a fork or a `/clear` had the off
-  // record this start just wrote: arm it again from that record.
+  // record this start just wrote, or the alias the session rule reads: arm it
+  // again from them.
   armSendGate(payload);
   // The setup up to the off return sends nothing, so a session that starts
   // off has it for when it goes back on. An invalid endpoint throws here,
@@ -239,13 +294,18 @@ async function main() {
   const optionPlan = applyPluginOptions(process.env, {}, { envHidden });
   const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
   const modeNotice = endpointModeNotice();
+  const perItemNotice = endpointPerItemNotice();
   // Before the returns below: a session with no primer or no credential still
   // gets pytest's result file (lib/test-report.mjs), which needs no server.
   // An invalid endpoint has stopped the hook at saveInstall, so neither this
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
-  // The session's run id in its shell, which the commit trailer hook reads
+  // The session rule's root in the session's shell, for the children started
+  // there (`claude -p`). Where the file cannot name it, they start with state
+  // of their own whatever this session holds, and the session says so once.
+  // And the session's run id, which the commit trailer hook reads
   // (lib/session-env.mjs); none for a session that starts off the record.
+  const unshared = exportProtection(protection) ? null : unsharedNotice(sid);
   exportRunId(payload, { view });
   // A session is counted for the repository's command conventions only from
   // the state this writes (lib/command-flags.mjs): for a new session whose
@@ -253,8 +313,13 @@ async function main() {
   // earlier part learned. Before the sign-up below: a session it signs up
   // started with no credential, and its commands so far were not noted.
   if (payload.session_id) startFlags(payload.session_id, payload.source);
-  if (view.off) {
-    const { section, notice } = offStartAnswer(view, { systemMessage: ownsMcpEntry() });
+  const startView = protectedView(view, protection.protected);
+  if (startView.off) {
+    const { section, notice } = offStartAnswer(startView, {
+      systemMessage: ownsMcpEntry(),
+      notice: protection.unkept,
+      also: unshared,
+    });
     process.stdout.write(sessionStartOutput(`${section}\n`, notice));
     scheduleExit(0);
     return;
@@ -263,9 +328,16 @@ async function main() {
   // store each tool call saved to, for the run's close (lib/store-writes.mjs).
   const ledger = planeEnabled("ledger") && runLedgerEnabled();
   if (ledger) startStoreWrites(payload, { forked: view.forked });
+  // Claude Code's plugin runs loom-subagent-recall at every subagent of the session.
+  if (ledger && ownsMcpEntry() && ["startup", "clear"].includes(payload.source)) noteStart(payload.session_id);
+  // Told once a conversation begins or goes on, not after a compaction inside one. In every
+  // mode: without the memory plane it still loses the offer of a pull request's decisions.
+  const heldOut = recallArm(process.env, payload.session_id) === "holdout";
+  const holdout = heldOut && payload.source !== "compact" ? holdoutLine() : "";
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header). The run
   // ledger is not the primer's: its flags come from the health answer either way.
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
+    if (holdout && ownsMcpEntry()) process.stdout.write(sessionStartOutput("", holdout));
     if (ledger) {
       const serverUrl = resolveServerUrl();
       writeRunFlags(serverUrl, (await probeHealth(serverUrl)).body);
@@ -306,7 +378,7 @@ async function main() {
     }
   }
 
-  const scope = resolveScope(payload.cwd);
+  const scope = resolveScope(payload.cwd, { top: hookCheckout(payload).root() });
   // The range `context.pack` takes: it refuses a budget outside it, and a
   // refused pack is a session with no primer.
   const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 200, max: 12000 }));
@@ -327,11 +399,14 @@ async function main() {
   // The endpoint the hooks themselves use (`claudeEntryInUse`).
   const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
+  // Whether the start reads stored text: its other memory lines are counts and names.
+  const recall = mayRecall({ payload, kind: "start", view }).ok;
   const code = planeEnabled("code");
   const client = hookClient();
   const switches = promptHookWired(client);
-  // The checkout's root, for the repository rules: their sync and their offer.
-  const root = memory && scope.repo ? gitToplevel(checkoutDir(payload)) : "";
+  // Only checkoutDir trims a nonblank path. Keep the scope's original spelling.
+  const checkout = hookCheckout({ session_id: payload.session_id, cwd: checkoutDir(payload) });
+  const root = memory && scope.repo ? checkout.root() : "";
   // The markers of the attention section are kept per server and namespace.
   const scopeKey = `${serverUrl}|${scope.org}|${scope.namespace}`;
   const endedSince = scopedEndedSince(scopeKey);
@@ -356,7 +431,7 @@ async function main() {
   // The checkout's repository lookup (LOOM_CODE_MAP=false drops the code block
   // and the lookup): the code block builds on it, and under Codex the pack
   // waits for it and the namespace read (`slotDecision`).
-  const codeLookup = code && envSwitch("LOOM_CODE_MAP", true) ? lookupCheckout(token, checkoutDir(payload)) : null;
+  const codeLookup = code && envSwitch("LOOM_CODE_MAP", true) ? lookupCheckout(token, checkout.root()) : null;
   const attentionSlot = slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view });
   const [
     { versionLine, body: healthBody },
@@ -371,7 +446,7 @@ async function main() {
     providedItems,
   ] = await Promise.all([
     health,
-    memory
+    recall
       ? attentionSlot.then((slot) =>
           startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot: slot }),
         )
@@ -380,7 +455,7 @@ async function main() {
     // additive to the primer's).
     codeLookup ? buildCodeBlock(scope, token, codeLookup, endpoint, headerMay(payload) ? project : null) : null,
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInbox(scope, token) : NO_TASKS,
-    memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
+    recall && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     // Read whenever memory runs, not only where the recording line is
     // printed: the notices read it too. `record_sessions` may turn recording
     // on from it (`recordOnce`), beside the other reads.
@@ -388,19 +463,21 @@ async function main() {
     memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
     memory ? conflictCount(scope, token, serverUrl) : null,
     // The person's open user-correction offers (lib/user-corrections.mjs).
-    memory ? userCorrectionsReply({ scope, token, serverUrl }).catch(() => null) : null,
+    recall ? userCorrectionsReply({ scope, token, serverUrl }).catch(() => null) : null,
     Promise.all(
-      attentionProviders.map((provide) =>
+      [...attentionProviders, ...(recall ? [workPointerProvider] : [])].map((provide) =>
         provide({ scope, token, serverUrl, root, client, payload, namespaceState: nsRead }).catch(() => []),
       ),
     ).then((lists) => lists.flat()),
   ]);
 
+  if (started) noteCall(payload.session_id, { kind: "start", answered: answeredCall(started) });
   const result = okBody(started);
   // The prompt and file hooks match the session's team vocabulary from these files.
   // A pack refused for the token leaves none (not a stub), so no prompt of the
-  // session is sent to `namespace.try_ontology` to be refused again.
-  if (memory) {
+  // session is sent to `namespace.try_ontology` to be refused again. A start that asks
+  // for no pack keeps the files of the session's last one.
+  if (recall) {
     const on = vocabularyMode() !== "off" && !refusedToken(started);
     startVocabulary(payload.session_id, result, { on });
   }
@@ -421,7 +498,7 @@ async function main() {
   // own: the file is shared by checkouts whose index differs.
   const setup =
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
-      ? setupNotice(gitToplevel(checkoutDir(payload)), {
+      ? setupNotice(checkout.root(), {
           client,
           pointers: promptsGetPointers(promptPointersSetting(), codeIndex.entry),
           shared: promptPointersSetting() === "auto",
@@ -472,6 +549,9 @@ async function main() {
     corrections,
     providedItems,
     sessionId: payload.session_id,
+    // The primer's reads may have flagged the session: it says so once.
+    flagged: offView(payload).protected === true,
+    unshared,
     startWriteLost: view.startWriteLost,
     switches,
     native: memory ? nativeAttention(payload, { client }) : NO_NATIVE,
@@ -493,13 +573,27 @@ async function main() {
   captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
   // After compose marked the capture's notice shown, which may let the capture run.
   const askedLine = askedDecisionsLine({ client, memory, ledger, serverUrl, scope });
+  // A printed offer's words copied from outside Loom, which its line names, as recalled data.
+  const offerWords = copiedOfferWords(corrections, attention.printed, { serverUrl, namespace: scope.namespace });
   // Codex's MCP connection names no session: the agent is told its run's id.
   const runLine =
     client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
       ? codexRunLine(sessionRunId(payload.session_id), { unattended: !interactive() })
       : "";
+  // Claude Code's MCP connection names another session after a `/clear`, after a `/resume`
+  // typed in a running one and in a fork: a save for this session would be kept for that one.
+  const sessionLine = memory ? onlyForLine(view, { client, source: payload.source, priorHost }) : "";
   const primer = renderPrimer({
-    notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
+    notices: [
+      ownsMcpEntry() ? "" : holdout,
+      firstSessionNotice,
+      versionLine,
+      dup,
+      optionNotice,
+      modeNotice,
+      perItemNotice,
+      setup,
+    ],
     project: scope.project,
     // The tag is for a memory save: a session that lists no memory tool is not told
     // it, nor one whose connection the header binds, where the server adds it.
@@ -507,7 +601,17 @@ async function main() {
     rendered: primerPackText(result),
     codeBlock: codeIndex?.text || "",
     bundle: codeIndex?.bundle || "",
-    lines: [tasks.line, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", askedLine, runLine],
+    lines: [
+      tasks.line,
+      briefsLine,
+      collectionsText,
+      memory && switches ? SWITCHES_LINE : "",
+      askedLine,
+      runLine,
+      sessionLine,
+      ownSectionsLine(result, { ownEntry: Boolean(endpoint) }),
+      offerWords,
+    ],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.
@@ -520,12 +624,24 @@ async function main() {
     attention: attention.section,
     tokenBudget,
   });
-  process.stdout.write(sessionStartOutput(primer, attention.notice));
+  const notice = [ownsMcpEntry() ? holdout : "", attention.notice].filter(Boolean).join("\n");
+  process.stdout.write(sessionStartOutput(primer, notice));
+  const likely = result ? await likelyUsedLib() : null;
+  if (likely) {
+    // The primer's cut can leave out a row that the pack holds.
+    const records = (result.blocks || []).flatMap((b) =>
+      blockItems(b)
+        .items.filter(({ text }) => primerHolds(primer, text))
+        .map((item) => ({ ...item, section: b.section })),
+    );
+    likely.noteServed(payload.session_id, payload.agent_id, likely.packRecords(records, scope.namespace));
+  }
   scheduleExit(0);
 }
 
 /** The "needs attention" section and the person's notice (lib/attention.mjs):
- *  the conflicts line and review notice, the team vocabulary's possibly stale
+ *  the session rule's once-said lines (`flagged`, `unshared`), the conflicts
+ *  line and review notice, the team vocabulary's possibly stale
  *  terms (`vocabularyStale`, an admin's count), the server's operator gaps, the
  *  person's user-correction offers and the notice that Loom counts them
  *  (lib/user-corrections.mjs), native memory beside Loom
@@ -561,6 +677,8 @@ function attentionFor(
     corrections,
     providedItems,
     sessionId,
+    flagged,
+    unshared,
     startWriteLost,
     switches,
     native,
@@ -570,7 +688,11 @@ function attentionFor(
 ) {
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
   const vocabulary = vocabularyAttention({ count: vocabularyStale, serverUrl, namespace: scope.namespace });
-  const offers = userCorrectionsAttention(corrections, { serverUrl, namespace: scope.namespace });
+  const offers = userCorrectionsAttention(corrections, {
+    serverUrl,
+    namespace: scope.namespace,
+    systemMessage: ownsMcpEntry(),
+  });
   // Conflicts that come back after the queue was cleared are told at once.
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
   const items = [
@@ -586,6 +708,8 @@ function attentionFor(
   return compose({
     items: offerYields(items, sessionId),
     notices: [
+      ...(flagged ? [protectedNotice(sessionId)] : []),
+      ...(unshared ? [unshared] : []),
       ...startNotices(scope, nsState, startWriteLost),
       ...(presence ? [presence] : []),
       ...offers.notices,
@@ -663,8 +787,18 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   await settledWithin(synced, SYNC_WAIT_MS);
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
-  // The server leaves out what the checkout's instruction file already says.
-  const headers = repoHeader(scope);
+  // The server leaves out what the checkout's instruction file already says and another
+  // repository's memories. The primer's reads go under the run the session's writes cite
+  // (recallHeaders), so a write that restates the primer carries its labels: after a
+  // /clear, the cleared session's begun run. At a session's first start no run has begun,
+  // and the server records none.
+  const headers = {
+    ...repoHeader(scope),
+    ...recallHeaders(payload, {
+      trigger: payload.source === "compact" ? "compaction" : "session_start",
+      repoIds: checkoutRepoIds(scope, checkoutDir(payload)),
+    }),
+  };
   const ask = (bookmark) =>
     postBoundedResult(
       "context.pack",
@@ -775,7 +909,7 @@ async function taskInbox(scope, token) {
 
 /** Ask the server each session so the line reflects the caller's current collection access. */
 async function collectionsLine(scope, token, endpoint) {
-  // A read-only toolset routes no write, and the assistant toolset neither tool the line names.
+  // The assistant and recall toolsets lack the router. A readonly connection routes reads.
   // Without an endpoint, or with a roster left to the server, the line assumes both.
   if (!scope || !scope.org || (endpoint && !listsCollections(endpoint.toolset))) return "";
   const result = await postBounded("collection.list", listBody(scope), { token, serverUrl: resolveServerUrl() });
@@ -804,17 +938,14 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
-/** The checkout's repository lookup as {root, remotes, entry, status}: `cwd`
- *  is the payload's checkout (checkoutDir), never this process's own
- *  directory, since the hook's process.cwd() is the plugin's, not the
- *  project's. The checkout's candidates — origin, upstream, the other remotes
+/** The repository lookup for the payload's checkout as {root, remotes, entry, status}.
+ *  The checkout's candidates — origin, upstream, the other remotes
  *  (or the repository LOOM_CODE_REPO / `code_repo` names, which stands in for
  *  the checkout's remotes and works outside any checkout) — are resolved by
  *  the one lookup every hook shares (lib/repo-scope.mjs), which also fills the
  *  cache the shunt and the MCP headers helper read. A fork resolves to its
  *  upstream's index. Without a remote nothing is asked: `entry` is null. */
-async function lookupCheckout(token, cwd) {
-  const root = gitToplevel(cwd);
+async function lookupCheckout(token, root) {
   const remotes = checkoutRemotes(root);
   if (!remotes.length) return { root, remotes, entry: null, status: null };
   const serverUrl = resolveServerUrl();

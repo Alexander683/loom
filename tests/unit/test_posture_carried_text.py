@@ -25,7 +25,7 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
-from tests.unit._assistant_script import tool_call
+from tests.unit._assistant_script import passing_check, tool_call, unlabelled
 from tests.unit.bisect_world import (
     SRC,
     STATS,
@@ -203,6 +203,14 @@ class _Tracker:
     """Pull request 7 of a tracker, its title naming the tracker, and the one issue its
     lexical leg finds; its vector table holds no row."""
 
+    on_loom = False  # an external database's source
+
+    async def reads_loom(self) -> bool:
+        return False
+
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
+
     async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
         return {"kind": "pr", "number": number, "title": f"crash in {ns}", "body": "the trace"}
 
@@ -278,7 +286,7 @@ async def test_a_tracker_items_text_is_judged_by_its_tracker(embedder, sent) -> 
     (the searches below)."""
     from server.tracker.app import similar
 
-    item = {"kind": "issue", "body": "the trace"}
+    item = {"kind": "issue", "title": "crash", "body": "the trace"}
     known = SimpleNamespace(number=7, title="crash")
     pasted = SimpleNamespace(number=0, title="")
 
@@ -317,8 +325,57 @@ async def test_linked_trackers_are_searched_judged_by_the_first_trackers_item(
     with customer.for_org(ORG, namespace="code-open"):
         linked["code-open"] = ["qa-first", "qa-open"]
         await similar.handle_tracker_similar(asked)
-    # the first tracker's own query, then the other's by the first's item text
-    assert _texts(sent) == ["crash in qa-first\nthe trace", "\ncrash in qa-first\nthe trace"]
+    # the item once, a document under the first tracker's posture, for both trackers
+    assert _texts(sent) == ["crash in qa-first\nthe trace"]
+
+
+async def test_the_shared_item_vector_is_judged_by_its_tracker(embedder, sent, monkeypatch) -> None:
+    """The item's vector the linked trackers share is judged by the first tracker whichever
+    leg embeds it: the first tracker's own, whose table holds no row of the item, or the
+    next one's, when the first leg's own read of the item found none. That leg searches by
+    the caller's text."""
+    from server.tracker.api.models import TrackerSimilarInput, TrackerSimilarOutput
+    from server.tracker.app import common, similar
+    from server.tracker.app import source as tsource
+
+    trackers: list[str] = []
+    found: list[bool] = []  # whether the first leg's own read of the item finds it
+
+    def item_of(ns: str) -> dict[str, Any]:
+        return {"kind": "issue", "title": f"crash in {ns}", "body": "the trace"}
+
+    async def linked(org: str, namespace: str) -> list[str]:
+        return trackers
+
+    class _First:
+        async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
+            return item_of(ns)
+
+    # Its vector query alone, outside the leg that leaves a held one out: a hold is raised.
+    async def one(input: Any, item_vector: Any = None) -> TrackerSimilarOutput:
+        number = int(input.issue_number)
+        own = item_of(input.namespace) if number > 0 and found[0] else None
+        q = SimpleNamespace(number=number, title=own["title"] if own else "")
+        await similar._vector_query(_Index(), input, q, own, item_vector=item_vector)
+        return TrackerSimilarOutput()
+
+    monkeypatch.setattr(common, "linked_trackers", linked)
+    monkeypatch.setattr(tsource, "tracker_source", lambda org, ns: _First())
+    monkeypatch.setattr(similar, "_similar_one", one)
+    asked = TrackerSimilarInput(org=ORG, namespace="code-open", issue_number=7)
+    with customer.for_org(ORG, namespace="code-open"):
+        trackers[:] = ["secret", "qa-open"]
+        for hit in (True, False):
+            found[:] = [hit]
+            with pytest.raises(ModelEndpointInsecure):
+                await similar.handle_tracker_similar(asked)
+            assert sent == []
+        trackers[:], found[:] = ["qa-first", "qa-open"], [True]
+        await similar.handle_tracker_similar(asked)
+        found[:] = [False]  # the first leg searches by the caller's text
+        await similar.handle_tracker_similar(asked.model_copy(update={"text": "my report"}))
+    item = "crash in qa-first\nthe trace"
+    assert _texts(sent) == [item, "\nmy report", item]  # the item once for both trackers
 
 
 async def test_a_bisect_embeds_the_trackers_issue_text_judged_by_the_tracker(
@@ -863,7 +920,7 @@ class _NumberedItems:
     async def prs_by_number(self, org: str, ns: str, nums: list[int], **_: object) -> dict:
         return {}
 
-    async def prs_linking_issue(self, org: str, ns: str, nums: list[int], **_: object) -> list:
+    async def prs_among(self, org: str, ns: str, nums: list[int], **_: object) -> list:
         return []
 
 
@@ -1285,7 +1342,13 @@ def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def may_read(auth: object, org: str, ns: str) -> tuple[bool, bool]:
         return (org, ns) in {(ORG, "n"), (ORG, "code-x")}, False
 
+    async def reads(auth: object, org: str, ns: str) -> bool:
+        return (await may_read(auth, org, ns))[0]
+
     monkeypatch.setattr("server.transport.mcp_auth._may_read", may_read)
+    # A search from a client that names no repository also asks whether its caller reads the
+    # deployment's default, `code-x`.
+    monkeypatch.setattr("server.code.app.source.reads_for_wording", reads)
 
     async def call(token: str, query: str = "Which code fixed issue 117585?") -> Any:
         native = tools.Tools(ORG, "n", token, f"answer-{token}")
@@ -1318,7 +1381,7 @@ async def test_an_assistant_answer_after_a_code_search_of_tracker_records_is_hel
         asked = [{"role": "user", "content": "Which code fixed issue 117585?"}]
         with customer.for_org(ORG, namespace="n"):
             async for _ in agent.run(
-                ORG, "n", token, "viewer", asked, state, reader_digest="reader"
+                ORG, "n", token, "viewer", asked, state, reader_digest="reader", check=passing_check
             ):
                 pass
         return state
@@ -1369,6 +1432,57 @@ async def test_a_code_search_that_looked_up_no_number_is_stored_and_replayed(
     replayed = await code_search.call("alice", query)
     assert replayed.result["retrieval_work"]["memo_hit"] == 1
     assert str(replayed.result["route"]).endswith("+memo") and code_search.rows == []
+
+
+async def test_a_phrase_search_whose_closure_a_sources_link_adds_to_is_not_replayed(
+    code_search, monkeypatch
+) -> None:
+    """A phrase's section lists merged pull requests with the issues they close: the code
+    plane's own links, the same for every reader, and a source's `fixes` link where the
+    caller reads it. A search a source's link added an issue to is not stored, and
+    another caller gets the closure their own reach reads, which is stored."""
+    from server.auth.context import current_auth
+    from server.code.app import closing
+    from server.code.domain import pr_links
+    from server.knowledge.app import item_links_read
+
+    monkeypatch.setattr(settings, "code_search_history_route", "on")  # phrases too
+
+    async def matched(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "pr_number": 11,
+                "title": "Retry the upload",
+                "author": "dana",
+                "merged_at": "2026-11-02 10:00:00",
+                "files": ["src/upload.py"],
+                "pr_score": 2.0,
+            }
+        ]
+
+    async def no_own_links(org: str, ns: str, ends: list[str], **_: Any) -> dict[str, Any]:
+        return {}
+
+    async def readable(org: str, ns: str, ends: Any, direction: str, scopes: Any) -> dict:
+        # the link a source states in a namespace alice reads and bob does not
+        auth = current_auth()
+        if auth is None or auth.subject != "alice":
+            return {}
+        return {e: [pr_links.issue_address("acme/uploads", 12)] for e in ends}
+
+    monkeypatch.setattr(_CodeIndex, "pr_history_search", matched)
+    entry = SimpleNamespace(remote_repo="acme/uploads")
+    monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: entry)
+    monkeypatch.setattr(item_links_read, "owned_ends", no_own_links)
+    monkeypatch.setattr(closing, "_readable", readable)
+    query = "which change touched the upload retry"
+    first = await code_search.call("alice", query)
+    [pr] = first.result["history"]["prs"]
+    assert pr["linked_issues"] == [12] and _CodeIndex.memo == {}
+    second = await code_search.call("bob", query)
+    [pr] = second.result["history"]["prs"]
+    assert "linked_issues" not in pr and "memo_hit" not in second.result["retrieval_work"]
+    assert len(_CodeIndex.memo) == 1
 
 
 async def test_a_search_memo_row_of_the_previous_version_is_not_served(
@@ -1438,7 +1552,7 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
                 endpoint_posture.note_quoted(ORG, namespace, records=records)
             return result
 
-        monkeypatch.setattr(tools.Tools, "_request", request)
+        monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
         state = agent.State()
         native = tools.Tools(ORG, "open", "t", "r")
         checked = native.prepare("c1", tool, {"query": "q"}, origin="model_tool", wrapped=False)
@@ -1528,7 +1642,7 @@ async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> Non
             await asyncio.sleep(0)
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     native = tools.Tools(ORG, "open", "t", "r")
     with customer.for_org(ORG, namespace="open"):
         one, two = await asyncio.gather(
@@ -1642,7 +1756,7 @@ def test_a_linked_trackers_search_held_answers_without_its_vector_leg_over_http(
     assert titles == {"a crash in secret", "a crash in qa-open"}
     linked["n"] = ["qa-first", "qa-open"]
     assert post(asked).status_code == 200
-    assert _texts(sent) == ["crash in qa-first\nthe trace", "\ncrash in qa-first\nthe trace"]
+    assert _texts(sent) == ["crash in qa-first\nthe trace"]  # the item once for both
 
 
 def test_a_single_trackers_held_vector_leg_is_left_out_over_http(

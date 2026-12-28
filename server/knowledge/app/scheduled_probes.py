@@ -7,9 +7,9 @@ Only a source whose credential Loom holds is probed: one shown to its whole name
 with a stored credential (`domain.served`). A connected source's check needs its owner,
 and crawl, mirrored and worker sources read with their owner's or their worker's
 credential, so none of those is probed. Neither is a source a governance block holds, one
-of an inactive namespace, one of an org that takes no work on this cell, nor one whose
-status waits for a person (a refused or revoked credential) or for its budget
-(`rate_limited`).
+its admin paused (it is probed again once resumed), one of an inactive namespace, one
+of an org that takes no work on this cell, nor one whose status waits for a person (a
+refused or revoked credential) or for its budget (`rate_limited`).
 
 A pass reads the active sources and the status, block, probe record and Slack config copy
 of their sync states, then probes the due ones, the oldest record first, at most
@@ -32,9 +32,11 @@ and only while the status is still one the probes visit and the record read agai
 still due, so of two passes that overlap (a leader handover, two colours during a deploy)
 only one records the source's probe of an interval. A probe the budget refused or the
 upstream throttled, or whose budget store did not answer, records `skipped`, which says
-nothing of whether the upstream works and leaves the failure count. A store that answers
-but does not know a person a recording source reads records `failed` with the reason
-`unknown_user`, as a check answers it unreachable.
+nothing of whether the upstream works and leaves the failure count. A recording source's
+probe records `failed` with the reason `unknown_user` when the store answers but does not
+know a person the source reads, `credential_refused` when an account scope's credential
+cannot list the account's users, and `unreachable` when the account has more active users
+than the source may read; a check answers each of the three unreachable.
 
 A passing probe of a source whose upstream API was turned off clears that status in the
 same write (`domain.clear_disabled`) and records a sync request (`sources.release_request`),
@@ -149,12 +151,12 @@ async def run_once() -> ProbePass:
 
 async def _candidates(refused: Sequence[str]) -> list[Candidate]:
     """Each source the probes visit, the oldest record first: a served source of an
-    active namespace, in an org that takes work, whose status the probes visit and which no
-    block holds."""
+    active namespace, in an org that takes work, that its admin has not paused, whose status
+    the probes visit and which no block holds."""
     found = [
         s
         for s in await store.all_active_sources()
-        if org_registry.takes_work(s.org, refused) and domain.served(s)
+        if org_registry.takes_work(s.org, refused) and domain.served(s) and not s.paused
     ]
     inactive = await store.inactive_namespaces(sorted({(s.org, s.namespace) for s in found}))
     keyed = {(s.org, s.namespace, s.name): s for s in found if (s.org, s.namespace) not in inactive}
@@ -264,6 +266,12 @@ async def _run_probe(c: Candidate, limit: float) -> tuple[ProbeStatus, str]:
         # The store answered, but not for a person the source reads: a check answers it
         # unreachable and releases nothing.
         return "failed", "unknown_user"
+    if source_probes.users_scope_refusal(found) is not None:
+        return "failed", "credential_refused"  # it cannot list the account's users
+    if source_probes.too_many_users_refusal(found) is not None:
+        # An account over the user bound: a check answers it unreachable, a turn reads
+        # nothing.
+        return "failed", "unreachable"
     return "ok", ""
 
 

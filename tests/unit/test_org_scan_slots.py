@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -475,18 +476,7 @@ async def test_a_knowledge_search_keeps_its_request_on_every_counted_read(
     monkeypatch.setattr(source_access.store, "active_sources", _no_mirrored_sources)
     monkeypatch.setattr(knowledge_search, "resolve_search", _scope)
     monkeypatch.setattr(knowledge_search, "_run_search", _search)
-    search = _with_org(
-        "acme",
-        include_hidden=False,
-        page="",
-        known_as_of=None,
-        glossary=False,
-        live_sources=[],
-        top_k=5,
-        sources=[],
-        kinds=[],
-        exclude=[],
-    )
+    search = _knowledge_search_input()
     with request_work.bind(request_work.RequestWork()), ch_mod.query_tag("knowledge.search r1"):
         with pytest.raises(LookupError):
             await knowledge_search.handle_knowledge_search(search)
@@ -577,6 +567,52 @@ async def test_shared_work_counts_on_no_request(table: _Table) -> None:
     assert table.sent == []
 
 
+async def test_a_search_s_recall_credit_decision_reads_on_its_scan_slots(
+    table: _Table, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The searches of one consumer share the closer read, yet it counts and is pinned as the
+    # reads of the search that starts it are.
+    from server.memory.app import recall_credit
+    from server.memory.app.search import telemetry
+    from server.observability import consumer
+
+    monkeypatch.setattr(settings, "memory_search_scan_max_threads", 2)
+    table.seed("acme", 2, 0)
+    client, driver = _client()
+    monkeypatch.setattr(ch_mod, "get_client", lambda: client)
+    search = SimpleNamespace(
+        org="acme", agent="clickgap", auto_touch=True, run_id=None, session_id=None
+    )
+    consumer.set_current_consumer("clickgap", consumer.SOURCE_SELF_REPORTED)
+    try:
+        with scan_slots.counting("acme"):
+            decision = telemetry.launch_recall_decision(search)
+            assert decision is not None and (await decision).credited
+        assert table.sent == ["claim"]
+        assert [s["max_threads"] for s in driver.settings] == [2]
+        # A first claim that finds no free row sends no read: not credited, nothing cached,
+        # and no warning, which the search's own claim would repeat.
+        recall_credit._reset_for_tests()
+        table.hold("acme", 0)
+        table.hold("acme", 1)
+        with tenant_slots.hold("acme"), scan_slots.counting("acme"):
+            decision = telemetry.launch_recall_decision(search)
+            assert decision is not None and not (await decision).credited
+        assert len(driver.settings) == 1
+        assert recall_credit._CLOSER_CACHE.get(("acme", "clickgap")) is None
+        assert [r for r in caplog.records if r.name == recall_credit.log.name] == []
+        # Nor does a claim Postgres does not answer.
+        table.down = True
+        with scan_slots.counting("acme"):
+            decision = telemetry.launch_recall_decision(search)
+            assert decision is not None and not (await decision).credited
+        assert len(driver.settings) == 1
+        assert recall_credit._CLOSER_CACHE.get(("acme", "clickgap")) is None
+        assert [r for r in caplog.records if r.name == recall_credit.log.name] == []
+    finally:
+        consumer.set_current_consumer("", "")
+
+
 async def test_the_per_process_share_refuses_nothing_under_postgres(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -594,6 +630,14 @@ async def test_the_per_process_share_refuses_nothing_under_postgres(
 
 def _with_org(org: str, **fields: Any) -> Any:
     return type("In", (), {"org": org, **fields})()
+
+
+def _knowledge_search_input() -> Any:
+    """A `knowledge.search` request of org acme with every other field at its default, so
+    a field the handler starts reading has a value here."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+
+    return KnowledgeSearchInput(org="acme", namespace="ns", query="why")
 
 
 @pytest.fixture
@@ -643,11 +687,7 @@ async def _knowledge_search() -> None:
     from server.knowledge.app import knowledge_search
 
     with pytest.raises(LookupError):
-        await knowledge_search.handle_knowledge_search(
-            _with_org(
-                "acme", include_hidden=False, page="", top_k=5, sources=[], kinds=[], exclude=[]
-            )
-        )
+        await knowledge_search.handle_knowledge_search(_knowledge_search_input())
 
 
 async def _conversation_search() -> None:
@@ -661,7 +701,7 @@ async def _document_search() -> None:
     """memory.ask and the source passages search documents through run_checked_search."""
     from server.knowledge.app import knowledge_search, source_access
 
-    request = type("Request", (), {"input": _with_org("acme")})()
+    request = type("Request", (), {"input": _with_org("acme", _links=None)})()
     with pytest.raises(LookupError):
         await knowledge_search.run_checked_search(request, source_access.ReadPlan("acme"))
 

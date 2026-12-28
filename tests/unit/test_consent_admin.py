@@ -5,14 +5,16 @@ listing read for a person."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.auth import consent, grant_claims, sharing
+from server.auth import consent, grant_claims, oauth, revocation, sharing
 from server.core import ch, governance_journal, leases
 from server.core.errors import BackendUnavailableError, GrantBusyError, ValidationError
+from server.erasure.domain.failure_reason import caller_audit_subject
 from server.settings import settings
 from tests.unit.claims_fake import MemoryClaims
 
@@ -188,6 +190,18 @@ async def test_a_group_consent_is_written_under_its_claim_then_recorded_then_aud
     assert audited["actor"] == "lead@example.com"
     assert audited["subject"]["consent_id"] == c.consent_id
     assert audited["subject"]["renewed"] is False
+    # The row is filed under `-` and lists the consent's namespace in the field its
+    # readers scope: one whose read of the org shows none of them is told their count.
+    assert (audited["namespace"], audited["subject"]["ns_roles"]) == (
+        "-",
+        [["support", "viewer"]],
+    )
+    answered = json.loads(
+        caller_audit_subject(
+            "auth.delegation_admin_consent_set", json.dumps(audited["subject"]), org="acme"
+        )
+    )
+    assert (answered["ns_roles"], answered["ns_roles_hidden"]) == ([], 1)
 
 
 async def test_setting_it_again_keeps_its_id_and_the_admin_who_created_it(store: Store) -> None:
@@ -273,9 +287,13 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
     assert _steps(store) == []
 
 
-async def test_an_opt_out_revokes_first_then_writes_its_row_once(store: Store) -> None:
+async def test_an_opt_out_revokes_first_then_writes_its_row_once(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
     c, _ = await _set()
     del store.log[:]
+    now = datetime.now(UTC)
+    monkeypatch.setattr(consent, "_now", lambda: now)
     assert await consent.opt_out("acme", "helpdesk", "ada", admin_consent_id=c.consent_id)
     oid = consent.opt_out_id("acme", "helpdesk", "ada")
     assert _steps(store) == [
@@ -288,9 +306,12 @@ async def test_an_opt_out_revokes_first_then_writes_its_row_once(store: Store) -
     assert store.log[0][1][0] == 'consent:["acme", "helpdesk", "ada"]'
     token_id, kw = store.log[1][1]
     assert token_id == oid and kw["revoked_by"] == "ada"
-    left = kw["expires_at"] - datetime.now(UTC)
-    assert left <= timedelta(seconds=consent.TOKEN_TTL_MAX_S + settings.jwt_leeway_seconds)
-    assert left > timedelta(seconds=consent.TOKEN_TTL_MAX_S - 60)
+    # Past every token's lifetime and the leeway at its cap, which a replica whose leeway
+    # was raised during a roll verifies within, issued before the opt-out's row lands on a
+    # replica whose clock runs ahead.
+    lifetime = consent.TOKEN_TTL_MAX_S + oauth.setting_cap("jwt_leeway_seconds")
+    lands = grant_claims.TTL_S + revocation.CLOCK_SKEW_S
+    assert kw["expires_at"] == now + timedelta(seconds=lifetime + lands)
     row = store.log[3][1]
     assert (row["kind"], row["person_id"], row["consent_id"], row["group_name"]) == (
         "opt_out",

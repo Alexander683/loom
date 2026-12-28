@@ -860,7 +860,7 @@ async def test_a_request_cannot_turn_filing_on(
     seen: list[tuple[Any, str, bool]] = []
 
     async def fake_inner(
-        input: Any, rule_agent: str, learnings_on: bool
+        input: Any, rule_agent: str, learnings_on: bool, replayed: bool
     ) -> MemorySetFromMessagesOutput:
         # The setting changes mid-call: the extraction keeps the value read on entry.
         monkeypatch.setattr(settings, "memory_extract_agent_learnings", not setting)
@@ -889,7 +889,7 @@ async def test_a_declared_request_files_no_learning(
     seen: list[tuple[Any, bool]] = []
 
     async def fake_inner(
-        input: Any, rule_agent: str, learnings_on: bool
+        input: Any, rule_agent: str, learnings_on: bool, replayed: bool
     ) -> MemorySetFromMessagesOutput:
         seen.append((input.agent_learnings, learnings_on))
         return MemorySetFromMessagesOutput()
@@ -953,6 +953,7 @@ def test_the_transport_keeps_an_ops_own_ignored_args() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_the_write_step_files_rules_and_never_writes_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1582,9 +1583,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
     monkeypatch.setattr(fanout, "tracker_leg", leg_down)
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
-    monkeypatch.setattr(
-        fanout, "answer_first", lambda payload, _ns, explain, moved, keep_conversations: Lead()
-    )
+    monkeypatch.setattr(fanout, "answer_first", lambda *_a, **_k: Lead())
     payload, _ = await fanout.search_sections(
         await search_plan(
             org="o",

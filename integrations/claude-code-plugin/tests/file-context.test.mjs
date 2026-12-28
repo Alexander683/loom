@@ -9,7 +9,6 @@ import {
   CLAIM_STALE_MS,
   FILE_CONTEXT_STATE,
   READ_LOOKUPS_PER_SESSION,
-  READ_UNANSWERED_PER_SESSION,
   claimLookup,
   contextPayload,
   decideInject,
@@ -22,12 +21,12 @@ import {
   recordId,
   relativeForLookup,
   releaseLookup,
-  runLabelHeaders,
   seenKey,
   targetPath,
   withHeld,
   withoutHeld,
 } from "../lib/file-context.mjs";
+import * as codexFileContext from "../../codex-plugin/lib/file-context.mjs";
 import { readSessionState } from "../lib/tmp-state.mjs";
 import { withTmpdir } from "./host-env.mjs";
 
@@ -70,10 +69,10 @@ test("decideInject: once per (session, path) within the TTL, bounded cache", () 
   assert.ok(Object.keys(cache.seen).length <= 500);
 });
 
-test("decideInject: a read never asks again about a seen file, and the session's counts are kept", () => {
-  let d = decideInject({ reads: 3, unanswered: 1 }, "/r/a.py", 1_000, Infinity);
+test("decideInject: a read never asks again about a seen file, and the session's count is kept", () => {
+  let d = decideInject({ reads: 3 }, "/r/a.py", 1_000, Infinity);
   assert.equal(d.inject, true);
-  assert.deepEqual(d.cache, { reads: 3, unanswered: 1, seen: { "/r/a.py": 1_000 } });
+  assert.deepEqual(d.cache, { reads: 3, seen: { "/r/a.py": 1_000 } });
   d = decideInject(d.cache, "/r/a.py", 1_000 + 24 * 3600 * 1000, Infinity);
   assert.equal(d.inject, false);
   assert.equal(d.cache.reads, 3);
@@ -133,16 +132,11 @@ test("seenKey: a subagent's read is kept apart from the main agent's", () => {
   assert.equal(seenKey(7, "/r/a.py"), "/r/a.py", "an id of the wrong type is the main agent");
 });
 
-test("readLookupsLeft: a fixed number per session, none once the server stopped answering", () => {
+test("readLookupsLeft: a fixed number per session", () => {
   assert.equal(readLookupsLeft({}), READ_LOOKUPS_PER_SESSION);
   assert.equal(readLookupsLeft(null), READ_LOOKUPS_PER_SESSION);
   assert.equal(readLookupsLeft({ reads: READ_LOOKUPS_PER_SESSION - 2 }), 2);
   assert.equal(readLookupsLeft({ reads: READ_LOOKUPS_PER_SESSION + 5 }), 0);
-  assert.equal(
-    readLookupsLeft({ reads: 1, unanswered: READ_UNANSWERED_PER_SESSION - 1 }),
-    READ_LOOKUPS_PER_SESSION - 1,
-  );
-  assert.equal(readLookupsLeft({ reads: 1, unanswered: READ_UNANSWERED_PER_SESSION }), 0);
 });
 
 // The block's note, one line that names no id: every block's, and a block's that holds a team row.
@@ -398,7 +392,7 @@ test("sends the flag: every lookup asks for the rules of the namespaces the call
   const bodies = [];
   const post = async (_op, body) => {
     bodies.push(body);
-    return { total: 0, rendered: "" };
+    return { status: 200, body: { total: 0, rendered: "" } };
   };
   const scope = { org: "o", namespace: "me", tags: ["project:x"] };
   const entry = { indexed: true, primaryNamespace: "code-x", org: "o" };
@@ -415,28 +409,22 @@ test("sends the flag: every lookup asks for the rules of the namespaces the call
   );
 });
 
-test("the lookup carries the session's run as the ledger label beside the repository header", async () => {
+test("the lookup sends its caller's headers beside the repository's, and gives its result to `ends`", async () => {
   const sent = [];
+  const ends = [];
+  const refused = { status: 500, body: { detail: "down" } };
   const post = async (_op, _body, opts) => {
     sent.push(opts);
-    return { total: 0, rendered: "" };
+    return refused;
   };
   const scope = { org: "o", namespace: "me", tags: ["project:x"], repo: { id: "abc" } };
-  const bound = { token: "t", headers: runLabelHeaders("s1", () => "run-s1") };
-  await lookupFileContext({ scope, rel: "src/pay.py", tokenBudget: 300, entry: null, repoIds: [], post, bound });
+  const bound = { token: "t", headers: { "x-loom-run-id": "run-s1" } };
+  const ask = { scope, rel: "src/pay.py", tokenBudget: 300, entry: null, repoIds: [], post, ends, bound };
+  assert.equal(await lookupFileContext(ask), null);
   assert.equal(sent[0].headers["x-loom-run-id"], "run-s1");
   assert.equal(sent[0].headers["X-Loom-Repo"], "repo:abc");
   assert.equal(sent[0].token, "t");
-  assert.deepEqual(
-    runLabelHeaders("", () => "run-x"),
-    {},
-    "no session, no label",
-  );
-  assert.deepEqual(
-    runLabelHeaders("s1", () => ""),
-    {},
-    "no run, no label",
-  );
+  assert.deepEqual(ends, [refused]);
 });
 
 test("prints the namespace label: a taken-up row is inside the block as the server wrote it", () => {
@@ -452,7 +440,14 @@ test("an answer from a server that ignores the flag renders as before", async ()
   const rendered = ["Loom: 1 memory anchored to src/a.py — read before editing:", line, FOOTER].join("\n");
   const answer = { total: 1, rendered, printed: [{ namespace: "code-x", memory_key: "rules/a/lock", line }] };
   const ask = (res) =>
-    lookupFileContext({ scope, rel: "src/a.py", tokenBudget: 300, entry: null, repoIds: [], post: async () => res });
+    lookupFileContext({
+      scope,
+      rel: "src/a.py",
+      tokenBudget: 300,
+      entry: null,
+      repoIds: [],
+      post: async () => ({ status: 200, body: res }),
+    });
   const ignored = await ask({ ...answer, ignored_args: ["include_taken_up"] });
   assert.deepEqual(ignored, await ask(answer));
   assert.deepEqual(memoryOf(ignored), { rendered, rows: [{ id: "code-x/rules/a/lock", line, binding: false }] });
@@ -568,6 +563,29 @@ test("withoutHeld: a held row's line is taken out, and a block with no new row i
   assert.equal(withoutHeld(asHeader, (r) => r.line === HEADER).rendered, asHeader.rendered);
 });
 
+test("withoutHeld: a held row whose line spans text lines goes with the lines under it", () => {
+  // A disputed definition as the server prints it: another definition on a line under
+  // its own, both in the row's one `printed` line.
+  const disputed = row(
+    "lessons",
+    "definition/a",
+    "- definition/a: thirty days\n" +
+      '  - [definition/b by=agent:b] DISPUTED with definition/a (name "active%20user"): none is preferred, so show ' +
+      "both or ask which applies. ninety days (every claim: memory.definitions.disputes)",
+  );
+  assert.deepEqual(
+    withoutHeld(answerOf([disputed]), () => true),
+    { rendered: "", rows: [] },
+  );
+  // Held, it goes with both its lines; not held, it keeps both beside a held row.
+  const gone = withoutHeld(answerOf([disputed, OTHER]), (r) => r === disputed);
+  assert.equal(gone.rendered, [HEADER, COMPARED, OTHER.line].join("\n"));
+  assert.deepEqual(gone.rows, [OTHER]);
+  const left = withoutHeld(answerOf([disputed, OTHER]), (r) => r === OTHER);
+  assert.equal(left.rendered, [HEADER, disputed.line].join("\n"));
+  assert.deepEqual(left.rows, [disputed]);
+});
+
 test("withoutHeld: a block that names rows it left out is sent without the held rows", () => {
   const more = '- … 2 more; memory.for_file(path="src/a.py") lists them.';
   const whole =
@@ -649,6 +667,51 @@ test("a file's block says what the markers mean once, and not once no line fence
   assert.equal(withoutHeld(alone, () => true).rendered, "");
 });
 
+// A set-aside decision with check lines, as the server prints it (`_line` and
+// `_with_checks` in server/memory/app/for_file.py): no current decision, so not
+// `binding`, and one fenced line per check under its line. A decision in force is
+// `binding` and never left out.
+const CHECKED = row(
+  "code-repo",
+  "decision:7f3a",
+  [
+    "- Team memory (by dana, 14 days ago): (set aside: a constraint, 15 Dec) Ship the export in 18 days. " +
+      "[id: decision:7f3a]",
+    "  Check the number <<data text 076474c1>> 18 days <</data 076474c1>> at 12:04 into the recording",
+    "  Check the term <<data text 0c12818e>> Loomis <</data 0c12818e>> at 12:04 into the recording, it may be " +
+      "<<data suggestion 133191ee>> Loom <</data 133191ee>>",
+  ].join("\n"),
+);
+
+for (const [copy, lib] of [
+  ["claude-code", { withoutHeld, contextPayload }],
+  ["codex", codexFileContext],
+]) {
+  test(`withoutHeld (${copy}): a held row with check lines goes with them and the sentence on their markers`, () => {
+    const plain = row("lessons", "style", '- style (namespace "lessons"): two spaces.');
+    const answer = {
+      rendered: [HEADER, plain.line, CHECKED.line, FENCE_NOTE, FOOTER].join("\n"),
+      rows: [plain, CHECKED],
+    };
+    const left = lib.withoutHeld(answer, (r) => r === CHECKED);
+    assert.equal(left.rendered, [HEADER, plain.line, FENCE_NOTE, FOOTER].join("\n"));
+    assert.deepEqual(left.rows, [plain]);
+    const block = lib.contextPayload("PostToolUse", [{ rendered: left.rendered }]).hookSpecificOutput.additionalContext;
+    assert.equal(notes(block), 0);
+    assert.ok(!block.includes("Check the") && block.includes(plain.line));
+    // Held alone, nothing is left to send.
+    const alone = { rendered: [HEADER, CHECKED.line, FENCE_NOTE].join("\n"), rows: [CHECKED] };
+    assert.equal(lib.withoutHeld(alone, () => true).rendered, "");
+    // A block that prints only the row's first line does not hold the row's lines.
+    const first = CHECKED.line.split("\n")[0];
+    const cut = { rendered: [HEADER, first, plain.line].join("\n"), rows: [CHECKED, plain] };
+    assert.equal(
+      lib.withoutHeld(cut, (r) => r === CHECKED),
+      cut,
+    );
+  });
+}
+
 test("withoutHeld: the legend of labels after the header stays when no row says a code state", () => {
   const legend = "undecided: put forward, never decided; lines marked undecided are not rules: ask the user first.";
   const plain = row("lessons", "style", '- style (namespace "lessons"): two spaces.');
@@ -677,7 +740,7 @@ test("lookupFileContext: the block and the rows it prints; none from a server th
         tokenBudget: 300,
         entry: null,
         repoIds: [],
-        post: async () => res,
+        post: async () => ({ status: 200, body: res }),
       }),
     );
   assert.equal(await ask(null), null, "no answer");

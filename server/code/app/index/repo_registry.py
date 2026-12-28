@@ -53,7 +53,7 @@ from server.settings import settings
 logger = logging.getLogger("loom.code_index.repo_registry")
 
 _LOADED_AT: float = -1e12
-_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,120}$")
+_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,120}")
 _NS_MAX = 63
 # The length the readable part of a mirror's directory name is cut to.
 # not a setting: a change renames every registry mirror, which each host then clones again.
@@ -75,7 +75,7 @@ def normalize_remote(repo: str) -> tuple[str, str, str]:
 
 def valid_branch(branch: str) -> bool:
     b = branch or ""
-    return bool(_BRANCH_RE.match(b)) and ".." not in b and not b.endswith(".lock")
+    return bool(_BRANCH_RE.fullmatch(b)) and ".." not in b and not b.endswith(".lock")
 
 
 def _slug(text: str) -> str:
@@ -178,6 +178,9 @@ def _indexing(r: dict[str, Any]) -> dict[str, Any]:
         "scip_ts_projects": _strings(r.get("scip_ts_projects")),
         "include_contrib": bool(r.get("include_contrib")),
         "include_contrib_paths": _strings(r.get("include_contrib_paths")),
+        "git_extra_branches": str(r.get("git_extra_branches") or ""),
+        # A row without the column carries the PR heads, as every entry did before it.
+        "git_fetch_pr_heads": r.get("git_fetch_pr_heads") is None or bool(r["git_fetch_pr_heads"]),
     }
     if r.get("ignore_file") is not None:
         out["ignore_file"] = str(r["ignore_file"])
@@ -196,6 +199,8 @@ def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
         "include_contrib": int(cfg.include_contrib),
         "include_contrib_paths": list(cfg.include_contrib_paths),
         "ignore_file": cfg.ignore_file,
+        "git_extra_branches": cfg.git_extra_branches,
+        "git_fetch_pr_heads": int(cfg.git_fetch_pr_heads),
     }
 
 
@@ -226,7 +231,8 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         github_token=token,
         github_token_unopened=unopened,
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
-        org_readable=False,
+        # A restricted entry is never org-readable, whatever its row says.
+        org_readable=bool(r.get("org_readable")) and not restricted,
         scip_checkout_dir=checkout_dir_for(org, namespace),
         exclude=_strings(r.get("exclude")),
         classification=classification,
@@ -240,6 +246,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         embed_reuse_from=str(r.get("base_namespace") or ""),
         indexer=_indexer_of(r),
         name_stem=str(r.get("name_stem") or ""),
+        trunk=bool(r.get("trunk")),
         inherits_trunk_access=inheritance.field_of(
             int(r.get("inherits_trunk_access", inheritance.UNDECIDED))
         ),
@@ -347,7 +354,8 @@ async def read_registry(ch: Any | None = None, *, whole: bool = False) -> bool:
         else:
             from server.code.store.index import CodeRepo
 
-            set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
+            async with _one_read():
+                set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
         _LOADED_AT = time.monotonic()
         return True
     except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale
@@ -495,8 +503,9 @@ async def insert_entry(
     ch: Any | None = None,
 ) -> None:
     """Write a new version of the entry's row. `columns` are the row's other columns
-    (`indexing_columns`), written over the defaults. `inherits_trunk_access`: whether a
-    branch takes its trunk's readers; undecided leaves it to the refresher's rule."""
+    (`indexing_columns`), written over the defaults; a row written restricted is never
+    org-readable, whatever `columns` says. `inherits_trunk_access`: whether a branch takes
+    its trunk's readers; undecided leaves it to the refresher's rule."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
@@ -523,6 +532,9 @@ async def insert_entry(
             "indexer": indexer,
             "name_stem": name_stem,
             "inherits_trunk_access": inherits_trunk_access,
+            "org_readable": int(
+                bool((columns or {}).get("org_readable")) and classification != "restricted"
+            ),
             "created_by": created_by,
             "active": True,
             "created_at": now,
@@ -626,13 +638,15 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     return None
 
 
-async def branch_base(cfg: Any) -> Any:
+async def branch_base(cfg: Any) -> tuple[Any, dict[str, Any] | None]:
     """The entry a branch of `cfg` is added from, built from its row read now (`live_row`:
     sequential, NOT_A_REPO for an entry removed or retired since) and not from this
     process's snapshot, which may lag a removal, a name added again or an access change.
     A registry entry is its row, as a registry read builds it: its remote, proxy identity,
     access rule, path rules and token are one row's. An operator entry is its
     configuration, token included, under its maintainer's access row when it has one.
+    Answered with that row (None for an operator entry with none), which holds what an
+    entry does not keep: a `closed` join rule.
     SealingUnavailable (503) while the row's token waits for the key manager, and
     CREDENTIAL_REFUSED where it stores a token no root of this process opens: the branch
     would be asked for and registered without one."""
@@ -640,10 +654,10 @@ async def branch_base(cfg: Any) -> Any:
 
     row = await live_row(cfg)
     if row is None:
-        return cfg
+        return cfg, None
     entry = row_to_config(row)
     if cfg.source == "config":
-        return under_access(cfg, entry)
+        return under_access(cfg, entry), row
     if entry.github_token_unopened:
         raise SealingUnavailable()
     if row.get("github_token_enc") and not entry.github_token:
@@ -657,7 +671,7 @@ async def branch_base(cfg: Any) -> Any:
             "approval, then code.repo.set_access)",
             code="CREDENTIAL_REFUSED",
         )
-    return entry
+    return entry, row
 
 
 async def upsert_access(
@@ -672,9 +686,10 @@ async def upsert_access(
 ) -> None:
     """A maintainer's access row for `cfg`'s namespace: a new version of the registry
     row carrying the chosen classification and join policy, and `inherits_trunk_access`
-    where given (None keeps the row's). `current` is the row `live_row` read under the
+    where given (None keeps the row's). A restriction turns `org_readable` off, so a later
+    way back to standard does not bring it back. `current` is the row `live_row` read under the
     caller's account claim. It is copied whole (every column, including ones added by
-    later migrations) with only those fields, `created_by` and the stamps changed, so a
+    later migrations) with only these fields, `created_by` and the stamps changed, so a
     member's add stays one. An operator entry with no active row gets an access row built
     from the repository as configured, which `_with_registry` lets win over the entry.
     Under the Postgres authority a current row is changed in place, so a column written
@@ -691,6 +706,8 @@ async def upsert_access(
     }
     if inherits_trunk_access is not None:
         access["inherits_trunk_access"] = inherits_trunk_access
+    # The Postgres statement of `change_access` turns it off itself.
+    reach = {"org_readable": 0} if classification == "restricted" else {}
     if current and pg.enabled():
         # Before governed_write records a narrowing that never commits.
         pg_code_repos.refuse_access(
@@ -704,7 +721,7 @@ async def upsert_access(
             "loom.code_repos",
             [current],
             lambda: pg_code_repos.change_access(cfg.org, cfg.namespace, **access),
-            sets=access,
+            sets=access | reach,
         )
         if changed:
             return
@@ -726,7 +743,7 @@ async def upsert_access(
             "created_at": now,
             "row_kind": "access",
         }
-    row.update({**access, "active": True, "updated_at": now, "version": time.time_ns()})
+    row.update({**access, **reach, "active": True, "updated_at": now, "version": time.time_ns()})
     await repo.insert_code_repo_row(row)
 
 
@@ -798,7 +815,7 @@ async def _ls_remote(
     git_remote: str = "",
     proxy_identity: str = "",
 ) -> str:
-    """`git ls-remote <flag> <remote> <refs>` against the repository's remote: its
+    """`git ls-remote <flag> -- <remote> <refs>` against the repository's remote: its
     stdout, or ValueError with a sentence a person can act on. Authenticates through the
     environment (the token never reaches argv); the child never outlives the call.
     `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
@@ -831,7 +848,7 @@ async def _ls_remote(
     provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(
-            ["git", "ls-remote", *upload_pack_args(remote), flag, remote, *refs],
+            ["git", "ls-remote", *upload_pack_args(remote), flag, "--", remote, *refs],
             env=auth_env(token, remote),
             timeout_s=timeout_s,
             keep_stdout=True,

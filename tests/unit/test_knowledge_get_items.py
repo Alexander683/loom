@@ -5,7 +5,8 @@ row and is judged by its history rules before any read; the count bound is a liv
 its refusal names; items past the reply budget are deferred and read by the answer's one
 `cut.next`, and a deferred item keeps no publication proof of its read; the fields of a
 read of one document are refused beside `items`, and a catalogue card's item beside the
-fields a card refuses, before any read; `fields` projects each item; the receipts name
+fields a card refuses, before any read, while `links` is named in `ignored_args` and no
+item's links are read; `fields` projects each item; the receipts name
 only the items the answer served; and under an audience an item in a namespace it does
 not read answers as a missing one, every continuation reads for the same audience and
 the answer echoes it."""
@@ -25,7 +26,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz
+from server.auth import audience_label, authz
 from server.auth import reach as auth_reach
 from server.auth.context import set_current_auth
 from server.auth.fail_closed import answered_unverified
@@ -39,7 +40,7 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
 from server.identity.app import (
     history_policy,
     namespace_classification,
@@ -63,7 +64,6 @@ from server.knowledge.app import (
     source_publication,
 )
 from server.knowledge.app.read_receipts import receipted_knowledge_get
-from server.knowledge.domain import fetch_page
 from server.knowledge.domain.catalog_card import card_uri
 from server.knowledge.store import documents
 from server.memory.app import read_receipts as rr
@@ -314,7 +314,9 @@ async def test_an_item_namespace_s_rules_refuse_the_call_before_any_read(
     labels = {"agent": "bot", "user_id": "u1", "session_id": "-"}
     with request_work.bind(request_work.begin()):
         op = OPERATIONS_BY_NAME["knowledge.get"]
-        policy_gate.keep_call(op, labels, {}, request_id="r", asked=(ORG, NS))
+        policy_gate.keep_call(
+            op, labels, {}, request_id="r", asked=(ORG, NS), exposed_as=("bot", "u1", "-")
+        )
         with pytest.raises(policy_gate.PolicyForbiddenError) as raised:
             await _get(_items("docs/1.md", ("vault", "docs/2.md"), (OTHER, "docs/3.md")))
         await policy_gate.drain()
@@ -451,9 +453,9 @@ async def test_an_answer_echoes_the_audience_it_was_served_for(
     without it as one kept to no audience."""
     op = OPERATIONS_BY_NAME["knowledge.get"]
     with auth_reach.bound(_reach("group:g")):
-        several = gates._echoed(op, await _get(_items("docs/1.md", "docs/2.md", fields=fields)))
+        several = gates.echoed(op, await _get(_items("docs/1.md", "docs/2.md", fields=fields)))
         one = KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md", fields=fields)
-        single = gates._echoed(op, await _get(one))
+        single = gates.echoed(op, await _get(one))
     sent = _dumped(several)
     assert sent["audience"] == "group:g"
     assert set(sent) == {"found", "source_uri", "truncated", "cut", "items", "audience"}
@@ -536,9 +538,11 @@ async def test_copied_items_are_measured_as_mcp_fences_them(
         units.reply_chars(item.model_dump(mode="json")) for item in (await _get(asked)).items or []
     ]
     # What the rest take as deferred is measured at the widest `reply_chars`, whatever it is.
-    chars = fetch_items._held(asked, asked.items or [], ReplyBudget(BUDGET, "call")) + sum(
-        sizes[:3]
+    budget = ReplyBudget(BUDGET, "call")
+    held = fetch_items._held(
+        asked, asked.items or [], budget, None, settings.knowledge_fetch_max_items
     )
+    chars = held + sum(sizes[:3])
     asked = asked.model_copy(update={"reply_chars": chars})
     over_http = await _get(asked, chars)
     with bind_budget(ReplyBudget(chars, "call", fences_copied_text=True)):
@@ -667,8 +671,33 @@ async def test_a_paged_first_item_fills_the_budget_beside_the_rest(
     deferred."""
     out = await _get(_items(LONG, "docs/1.md", reply_chars=BUDGET), BUDGET)
     size = units.reply_chars(out.model_dump(mode="json"))
-    margin = fetch_page.PAGE_MARGIN_CHARS
+    margin = PAGE_MARGIN_CHARS
     assert BUDGET - 2 * margin < size <= BUDGET - margin
+
+
+@pytest.mark.parametrize("sent", ["form", "adds"])
+async def test_each_item_is_measured_as_dumped_under_the_reply_s_own_measure(
+    world: dict[str, Any], sent: str
+) -> None:
+    """Fails when an item's read measures through the transport's measure of the reply
+    (`ReplyBudget.as_sent`): whether MCP leaves an answer's empty values out turns on every
+    item it serves (`lean_results.answer_as_sent`), which no item's read knows, and what
+    the reply adds beside the answer, and the clamp of its `reply_chars`, the room `_held`
+    keeps holds once. Under a sent form that would leave every value out, or additions
+    and a clamp that would take most of the budget, a long first item is served the page a
+    budget that sends each item as dumped serves."""
+    asked = _items(LONG, "docs/1.md", reply_chars=BUDGET)
+    as_dumped = await _get(asked, BUDGET)
+    if sent == "form":
+        budget = ReplyBudget(BUDGET, "call", sent_form=lambda _answer: {})
+    else:
+        pad = "x" * (BUDGET // 2)
+        budget = ReplyBudget(
+            BUDGET, "connection", 2 * BUDGET, sent_adds=lambda answer: {**answer, "pad": pad}
+        )
+    with bind_budget(budget):
+        out = await document_reads.handle_knowledge_get(asked)
+    assert (out.items or [])[0].truncated and _dumped(out) == _dumped(as_dumped)
 
 
 @dataclasses.dataclass(eq=False)
@@ -741,7 +770,11 @@ def _shown_cards(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
     async def full_card(org: str, namespace: str, card: str, card_type: str = "source") -> Any:
         return SimpleNamespace(name=card) if card in names else None
 
+    async def card_shown(org: str, namespace: str, card: str, card_type: str = "source") -> bool:
+        return card in names
+
     monkeypatch.setattr(catalog, "full_card", full_card)
+    monkeypatch.setattr(catalog, "card_shown", card_shown)
 
 
 @pytest.mark.parametrize("field", ["include_superseded", "include_hidden"])
@@ -833,6 +866,30 @@ async def test_fields_project_every_item_and_keep_the_address(world: dict[str, A
     assert raised.value.extra["reason"] == "unknown_field" and not world["reads"]
 
 
+async def test_each_found_item_carries_its_label_from_one_lookup(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an item of a read of several documents carries no label, when a missing
+    one carries one, or when the items' namespaces cost a lookup each: one lookup of every
+    item's namespace answers each item's read."""
+    lookups: list[set[str]] = []
+
+    async def lookup(org: str, namespaces: Any) -> Any:
+        lookups.append(set(namespaces))
+        return audience_label._Lookup(
+            {ns: "public" if ns == OTHER else "internal" for ns in namespaces}
+        )
+
+    monkeypatch.setattr(audience_label, "_labels", lookup)
+    with request_work.bind(request_work.begin()):
+        out = _dumped(await _get(_items("docs/1.md", (OTHER, "docs/2.md"), "docs/404.md")))
+    own, other, missing = out["items"]
+    assert lookups == [{NS, OTHER}]
+    assert (own["audience_label"], other["audience_label"]) == ("internal", "public")
+    assert other["_meta"]["ifc"]["audience_label"] == "public"
+    assert not {"audience_label", "machine_authored", "_meta"} & missing.keys()
+
+
 def test_receipts_name_only_served_items() -> None:
     """A served document at its revision, a served copy where its mirror stores it and a
     served card by its key; a deferred item, read or not, and a missing one, none."""
@@ -894,6 +951,8 @@ async def test_the_queued_receipts_hold_the_served_items_alone(
     where its mirror stores it and the card; none for a missing item, nor for one the
     batch read and noted but deferred."""
     stored, card, deferred = "drive:plan#s", f"catalog://{NS}/ledger", "docs/long.md"
+    # Room for the four labelled items before the long one, which never fits.
+    budget = 2 * BUDGET
 
     async def read_one(one: KnowledgeGetInput) -> KnowledgeGetOutput:
         if one.source_uri == "docs/404.md":
@@ -908,13 +967,13 @@ async def test_the_queued_receipts_hold_the_served_items_alone(
             out._card = rr.card_item(one.namespace, "source", "ledger")
         else:
             rr.note_document(one.namespace, one.source_uri, revision=3)
-            out.content = "x" * (BUDGET if one.source_uri == deferred else 10)
+            out.content = "x" * (budget if one.source_uri == deferred else 10)
         return out
 
     # The read of one document, which the read of several calls for each item.
     monkeypatch.setattr(document_reads, "handle_knowledge_get", read_one)
-    asked = _items("docs/1.md", "drive:plan", card, "docs/404.md", deferred, reply_chars=BUDGET)
-    with bind_budget(ReplyBudget(BUDGET, "call")), rr.deferring():
+    asked = _items("docs/1.md", "drive:plan", card, "docs/404.md", deferred, reply_chars=budget)
+    with bind_budget(ReplyBudget(budget, "call")), rr.deferring():
         out = await receipted_knowledge_get(asked)
         assert queued == []  # held until the reply is fitted
         await rr.flush_deferred(_dumped(out))

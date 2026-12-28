@@ -635,6 +635,7 @@ test("a one-file grep that asks for lines runs as content, and a symbol grep is 
         ["/v1/code.outline", "src/a.cpp"],
       ],
     );
+    assert.equal(seen[0].body.include_relationships, false);
     const sha = headOf(dir).slice(0, 7);
     assert.equal(
       first.text,
@@ -837,7 +838,7 @@ test("the tracker answers an issue search once per query with no event, and stan
     const v = await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample());
     assert.deepEqual(v, { action: "allow", events: [] });
   });
-  for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }]) {
+  for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }, { LOOM_RECALL_HOLDOUT: "100" }]) {
     await inSession(TRACKER, env, async ({ dir, seen }) => {
       assert.equal(await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample()), null);
       assert.deepEqual(seen, []);

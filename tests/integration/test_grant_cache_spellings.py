@@ -8,6 +8,11 @@ A password account's unverified email only caps. A deactivated account's pair,
 and a released account's `released_aliases`, still tie the spellings, but only
 to cap: their revoked rows cap a token's claim, their live grants never admit it.
 
+A verified alias of the person of a held account ties too, so a grant stored under the
+address counts as one under the handle; a pending or removed alias does not, nor does one
+another person's account holds (its handle, or its verified email: a typed one holds
+nothing), nor any alias of a deactivated person. One the person's own accounts hold ties.
+
 A row under `public` is the public principal's grant, which every caller holds: for a
 person whose older account's handle is `public` it ranks 0 and stays in the map, and the
 public principal reads no tie, so it holds none of that person's rows. The grant listing
@@ -25,7 +30,8 @@ from typing import Any
 
 import pytest
 
-from server.core import grant_cache, pg
+from server.auth import pg_alias_rows, pg_sso_links
+from server.core import grant_cache, mode_steps, pg
 from server.core.paths import REPO_ROOT
 from server.core.repo_base import _default_client
 from server.identity.store import grants as grants_repo
@@ -56,6 +62,19 @@ CASES = [
     ("q", {}, ["q"], ["q", "q@x"]),
     # nor is the released person its owner
     ("admin", {"live": 2, "gone": 0}, ["admin", "admin", "admin@x"], []),
+    # verified aliases tie, unless another person's account holds the address (h@x, l's
+    # linked email); u's typed email it does not hold
+    (
+        "al",
+        {"al-ns": 2, "live": 2, "gone": 0},
+        ["al", "al", "al@x", "al-old@x", "u@x"],
+        [],
+    ),
+    # a deactivated person's verified alias ties nobody
+    ("dd", {}, ["dd"], ["dd", "dd@x"]),
+    # aliases only the person's own accounts hold tie: o@h, the handle of both, and o2@x,
+    # the second's verified email, whose grant only the alias reaches from o@x
+    ("o@x", {"o-own": 2, "o-ns": 2}, ["o@x", "o@h", "o@x", "o2@x", "o@h"], []),
     # three rows, each read: a verified account, an unverified one, a release that kept m
     (
         "m",
@@ -95,6 +114,28 @@ def _accounts(org: str) -> list[dict[str, Any]]:
         account("m3", "", "", active=False, released_aliases=["m", "m-old@x"]),
         # An older account whose handle is `public`, with a verified email.
         account("pub", "public", "p@x"),
+        # The persons of the aliases (`_aliases`): one active, one deactivated.
+        account("al", "al", "al@x"),
+        account("dd", "dd", "dd@x", active=False),
+        # One person's two accounts, whose handle is an email address, the second's stored in
+        # capitals: the shared handle and the second's email are that person's aliases.
+        account("o1", "o@h", "o@x"),
+        account("o2", "O@H", "o2@x"),
+    ]
+
+
+def _aliases(org: str) -> list[tuple[str, str, str]]:
+    """(person, address, state): the alias rows, as stored, in lower case."""
+    return [
+        ("al", "al-old@x", "verified"),
+        ("al", "al-pending@x", "pending"),
+        ("al", "al-gone@x", "removed"),
+        ("al", "h@x", "verified"),
+        ("al", "u@x", "verified"),
+        ("al", _linked(org), "verified"),
+        ("dd", "dd-old@x", "verified"),
+        ("o@h", "o@h", "verified"),
+        ("o@h", "o2@x", "verified"),
     ]
 
 
@@ -121,7 +162,16 @@ def _grants(org: str) -> list[tuple[str, str, bool]]:
         ("col-two", "p@x", False),
         ("m-ns", "p@x", False),
     ]
-    return shared + own + public
+    # A grant under each alias's address.
+    aliased = [
+        ("al-ns", "al-old@x", False),
+        ("al-pend", "al-pending@x", False),
+        ("al-rm", "al-gone@x", False),
+        ("dd-ns", "dd-old@x", False),
+        ("o-own", "o@h", False),
+        ("o-ns", "o2@x", False),
+    ]
+    return shared + own + public + aliased
 
 
 def _expected(
@@ -147,6 +197,23 @@ async def org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     linked = _linked(name)
     link = {"email": linked, "org": name, "namespace": "l", "linked": 1, "linked_by": "it"}
     await client.insert("loom.sso_links", [{**link, "linked_at": now, "version": 1}])
+    await client.insert(
+        "loom.person_aliases",
+        [
+            {
+                "org": name,
+                "person": person,
+                "address": address,
+                "origin": "admin",
+                "state": state,
+                "entered_by": "it",
+                "proved_at": now if state == "verified" else None,
+                "version": time.time_ns(),
+            }
+            for person, address, state in _aliases(name)
+        ],
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
     grants: list[dict[str, Any]] = [
         {
             "org": name,
@@ -175,6 +242,11 @@ async def org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
             "ALTER TABLE loom.sso_links DELETE WHERE email = {e:String} SETTINGS mutations_sync = 2",
             params={"e": linked},
         )
+        await client.execute(
+            "ALTER TABLE loom.person_aliases DELETE WHERE org = {o:String}"
+            " SETTINGS mutations_sync = 2",
+            params={"o": name},
+        )
         for table in ("loom.namespace_grants", "loom.namespaces"):
             for partition in (name, f"{name}-other"):
                 await client.execute(
@@ -185,11 +257,13 @@ async def org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
 
 @pytest.fixture
 async def pg_org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    """The same rows in the registry's, the links' and the grants' heads, on a database of
-    the test's own (LOOM_PG_DSN) under the Postgres authority, with no ClickHouse."""
+    """The same rows in the registry's, the links', the aliases' and the grants' heads, on a
+    database of the test's own (LOOM_PG_DSN) under the Postgres authority, with no
+    ClickHouse, the copies of the links and the alias rows taken as passed."""
     import asyncpg
 
     name = "spellings"
+    monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP, pg_alias_rows.STEP})
     async with own_database() as dsn:
         await pg.close_pool()
         monkeypatch.setattr(settings, "storage_authority", "postgres")
@@ -207,6 +281,11 @@ async def pg_org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
                 " VALUES ($1, 'l', $2, true, 'it', now())",
                 name,
                 _linked(name),
+            )
+            await conn.executemany(
+                "INSERT INTO loom.person_aliases (org, person, address, origin, state, version)"
+                " VALUES ($1, $2, $3, 'admin', $4, 1)",
+                [(name, *a) for a in _aliases(name)],
             )
             grants = [(name, *g) for g in _grants(name)]
             await conn.executemany(
@@ -270,7 +349,7 @@ async def _check_the_public_principal(org: str) -> None:
     assert tied.ranks["m-ns"] == 2 and "public" in tied.held
     principal = await grant_cache._read(org, "public")
     assert principal.ranks == {"col-pub": 2, "col-two": 2}, "it holds no row of the person"
-    listed = await grants_repo.people_page(org, "col-two", after=None, limit=10)
+    listed = await grants_repo.people_page(org, "col-two", after=None, limit=10, held={})
     assert sorted(p.subject for p in listed) == ["p@x", "public"]
 
 

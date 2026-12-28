@@ -130,6 +130,19 @@ def test_an_error_is_classified_into_its_kind(text: str, kind: str) -> None:
     assert tier_health.classify(text) == kind
 
 
+def test_a_full_dependents_queue_is_its_own_kind_whose_fix_is_the_drain() -> None:
+    """The record keeps the error's class name (`caller_text`), so `ScanQueueFull`, which a
+    worker of the previous version raises on a full scan record, is what the kind's pattern
+    reads."""
+    error = f"commit {'c' * 12}: ScanQueueFull"
+    record = tier_health.failed(None, "ingest", error, T0)
+    assert record.kind == "dependents_backlog"
+    assert "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS" in record.fix
+    assert tier_health.owner(record.kind) == "operator"
+    assert tier_health.reason(record.kind) == "repair queue full"
+    assert tier_health.error_line(record.kind, record.error) == error
+
+
 def test_an_egress_fix_names_the_proxy_that_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Git prints the same words for the sandbox's egress proxy and for an operator's
     git proxy; with LOOM_CODE_GIT_PROXY_URL set only the operator's can have answered."""
@@ -177,7 +190,13 @@ def test_the_refusal_of_an_entrys_remote_has_a_fix_of_its_own(
         record = tier_health.failed(None, "fetch", UNREAD_REMOTE_REFUSAL, T0)
         assert (record.kind, record.error) == ("egress", UNREAD_REMOTE_REFUSAL)
         assert tier_health.error_line("egress", record.error) == UNREAD_REMOTE_REFUSAL
-        for named in ("code.repo.add", "git_remote", "github_token", "a path on the server"):
+        for named in (
+            "code.repo.add",
+            "git_remote",
+            "github_token",
+            "a path on the server",
+            "does not print",
+        ):
             assert named in record.fix
         assert "outbound_hosts_allowlist" not in record.fix and "git proxy" not in record.fix
         assert tier_health.fix_for("egress", record.error, name_where=False) == record.fix

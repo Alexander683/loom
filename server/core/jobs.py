@@ -264,6 +264,12 @@ SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j WHERE {_PENDING} LIMIT $
         LATERAL (SELECT j.created_at FROM loom.jobs j WHERE {_PENDING} AND j.org = walk.org
                  ORDER BY j.lease_until LIMIT 1) head) AS oldest
 """
+# Of the orgs $3, those holding a kind's ($1) ready or running job enqueued before $2: one
+# probe of `jobs_due` an org.
+_OPEN_BEFORE = (
+    "SELECT o AS org FROM unnest($3::text[]) AS o WHERE EXISTS (SELECT 1 FROM loom.jobs j "
+    f"WHERE {_PENDING} AND j.org = o AND j.created_at < $2)"
+)
 # A job and its index rows, the VALUES clause's end left to `_INSERT` and `_INSERT_HELD`.
 _INSERT_TEMPLATE = """
 WITH job AS (
@@ -722,6 +728,19 @@ WITH locked AS (
     WHERE j.org = $1 AND j.id = locked.id AND j.state IN ('ready', 'running')
 )
 SELECT id, live, left_s FROM locked
+"""
+# The jobs of kind $2 naming one of the threads $4 of namespace $3 whose runs may still
+# send, as `_FENCE_THREAD` finds them, each with its lease left, locked in id order and
+# left as they are: a claim skips a locked job, so a run that starts once the caller
+# commits reads what it committed.
+_THREAD_LEASES = f"""
+SELECT {_LEFT_S} AS left_s FROM loom.jobs j
+WHERE j.org = $1 AND j.kind = $2 AND j.namespace = $3
+  AND (j.payload->>'thread_id') COLLATE "C" = ANY($4::text[])
+  AND (j.state IN ('ready', 'running')
+       OR (j.state IN ('cancelled', 'failed')
+           AND j.lease_until > now() - make_interval(secs => $5)))
+ORDER BY j.id FOR UPDATE OF j
 """
 _DELETE_IDS = (
     "WITH gone AS (DELETE FROM loom.jobs WHERE org = $1 AND kind = $2 "
@@ -1553,6 +1572,15 @@ async def backlog(kind: str, cap: int) -> tuple[int, float | None]:
     return int(row["pending"]), None if oldest is None else float(oldest)
 
 
+async def open_before(kind: str, at: datetime, orgs: Collection[str]) -> set[str]:
+    """Of `orgs`, those holding a ready or running job of `kind` enqueued before `at`
+    (Postgres's clock, which stamps `created_at`); no statement for no org."""
+    if not orgs:
+        return set()
+    rows = await pg.fetch(_OPEN_BEFORE, kind, at, sorted(orgs))
+    return {r["org"] for r in rows}
+
+
 async def cancel(org: str, job_id: UUID) -> bool:
     """Cancel a ready or running job, raising its token so its run writes nothing more;
     False when it had ended or is gone."""
@@ -1813,6 +1841,21 @@ async def fence_thread(conn: Any, org: str, kind: str, namespace: str, thread_id
         kept=[],
         leases=[float(r["left_s"]) for r in rows if r["left_s"] is not None],
     )
+
+
+async def thread_leases(
+    conn: Any, org: str, kind: str, namespace: str, thread_ids: Sequence[str]
+) -> list[float]:
+    """In `conn`'s transaction, which changed the heads of `thread_ids`, the leases under
+    which a run of a job of `kind` naming one of them may still send what it read before
+    that change. The jobs stay as they are and are locked until the commit, so a run that
+    starts later reads the change. One range of `jobs_by_thread` per thread."""
+    if not thread_ids:
+        return []
+    rows = await conn.fetch(
+        _THREAD_LEASES, org, kind, namespace, list(thread_ids), pg.insert_bound_s()
+    )
+    return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
 
 
 async def delete_ids(org: str, kind: str, ids: Sequence[UUID]) -> int:

@@ -32,13 +32,13 @@ from server.code.app.index.entry_lock import (
     pass_lease,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
-from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
+from server.code.app.index.gitrepo import git_args, is_local_remote, upload_pack_args
 from server.code.app.index.local_paths import path_entry_skip
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
-from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
+from server.code.app.index.sandbox import JobOptions, data_limited, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
@@ -128,16 +128,16 @@ async def run_tier[R: TierResult](
     that executes the repository's own build (C++ CMake configure): a self-registered
     entry gets it only inside the sandbox. Without the sandbox a self-registered
     entry with a network remote gets no tier at all (`unsandboxed_skip`). With
-    `gc_checkout` each entry's checkout is repacked when due (`gc_if_due`) after its
-    work, under the entry lock where the tier takes it; only this tier's worker moves
-    that tree. A failed gc (a checkout this user cannot search) is logged, not recorded:
-    a later pass with nothing due could not clear it. Each entry's outcome is its
-    `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
-    success unless `run_repo` added a skip; when it returned False (it attempted nothing:
-    the entry was not due) the entry gets an ok record only if it holds none
-    (`tier_health.owned`), so the tier's records count the entries it owns. An entry
-    the tier does not own, or one another Loom instance indexes (no tier of this
-    deployment runs it), drops its record (`tier_health.forget`)."""
+    `gc_checkout` each entry's checkout and its submodule stores are repacked when due
+    (`gc_if_due`) after its work, under the entry lock where the tier takes it; only this
+    tier's worker moves that tree. A failed gc (a checkout this user cannot search) is
+    logged, not recorded: a later pass with nothing due could not clear it. Each entry's
+    outcome is its `health_tier` record (default: `producer`; `tier_health.record`): a
+    failure, or a success unless `run_repo` added a skip; when it returned False (it
+    attempted nothing: the entry was not due) the entry gets an ok record only if it
+    holds none (`tier_health.owned`), so the tier's records count the entries it owns.
+    An entry the tier does not own, or one another Loom instance indexes (no tier of
+    this deployment runs it), drops its record (`tier_health.forget`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -314,7 +314,8 @@ async def _record_success(
 
 async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     """`gc_if_due` of the `producer` tier's checkout of `cfg`, when it is a standalone
-    repository (`_checkout_metadata_error`); a failure is logged, never raised."""
+    repository (`_checkout_metadata_error`), then of each of its submodule stores; a
+    failure is logged, never raised."""
     import asyncio
 
     from server.code.app.index.mirrors import gc_if_due
@@ -324,10 +325,25 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     try:
         if await asyncio.to_thread(_checkout_metadata_error, checkout) is None:
             await gc_if_due(str(git_dir))
+            for store in await asyncio.to_thread(submodule_stores, git_dir):
+                await gc_if_due(str(store))
     except Exception as e:  # noqa: BLE001 — housekeeping never fails the tier: a pass not due records nothing to clear it
         logger.warning(
             "%s: checkout gc of %s failed: %s: %s", producer, git_dir, type(e).__name__, e
         )
+
+
+def submodule_stores(git_dir: Path) -> list[Path]:
+    """The repositories `git submodule update` keeps under `git_dir/modules`, nested
+    submodules' too, in path order. Each fetch of a new pin adds to its store, so each
+    needs a gc of its own."""
+    stores = []
+    for root, dirs, files in os.walk(git_dir / "modules"):
+        dirs.sort()
+        if "HEAD" in files and "objects" in dirs:
+            stores.append(Path(root))
+            dirs[:] = ["modules"] if "modules" in dirs else []
+    return stores
 
 
 UNSANDBOXED_SKIP = "self-registered repository, no build tier without the sandbox"
@@ -795,6 +811,35 @@ def resolve_binary(configured: str) -> Path:
     return Path(configured).absolute()
 
 
+# The (setting, heap, cap) values whose cap this process has logged: every pass of every
+# entry reads the heap.
+_heap_caps_logged: set[tuple[str, int, int]] = set()
+
+
+def capped_heap_mb(heap_mb: int, setting: str) -> int:
+    """`heap_mb` (read from `setting`), capped at three quarters of
+    LOOM_CODE_SANDBOX_MEMORY_MB when the job runs under that data limit
+    (`sandbox.data_limited()`).
+
+    A heap at the limit is never reached: the kernel refuses the runtime's other memory
+    first and it aborts without naming either setting (node with std::bad_alloc). The last
+    quarter is for what the runtime allocates beside its heap."""
+    if not data_limited():
+        return heap_mb
+    cap = settings.code_sandbox_memory_mb * 3 // 4
+    if heap_mb <= cap:
+        return heap_mb
+    if (setting, heap_mb, cap) not in _heap_caps_logged:
+        _heap_caps_logged.add((setting, heap_mb, cap))
+        logger.info(
+            "%s=%d: heap capped at %d MiB, three quarters of LOOM_CODE_SANDBOX_MEMORY_MB",
+            setting,
+            heap_mb,
+            cap,
+        )
+    return cap
+
+
 # The ref a checkout's fetched target lands on. A fetch negotiates from the
 # checkout's refs, and the detached HEAD a pass checks out is not one: with only
 # a weeks-old branch tip to offer, every fetch re-sent each object since it, a
@@ -956,7 +1001,16 @@ async def git(
         try:
             done = await run_job(
                 # never a repack inside a fetch: the tier's own gc does it (`gc_checkout`)
-                ["git", "-C", str(cwd), "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
+                [
+                    "git",
+                    "-C",
+                    str(cwd),
+                    "-c",
+                    "gc.auto=0",
+                    "-c",
+                    "maintenance.auto=false",
+                    *git_args(*args),
+                ],
                 **job,
             )
         except GitProxyRefused as e:

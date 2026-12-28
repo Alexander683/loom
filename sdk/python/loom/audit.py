@@ -1,13 +1,13 @@
 """Audit client. Surfaces tenant-scoped rows from loom.audit_log, and the read
 receipts of the namespaces the caller administers.
 
-page = await admin.audit.list(event_type="memory.deleted", limit=100)
+page = await admin.audit.list(event_type="memory.delete", limit=100)
 for row in page["rows"]:
     ...
 while page.get("next_cursor"):
     # the cursor carries only the position: pass the filters again
     page = await admin.audit.list(
-        event_type="memory.deleted", cursor=page["next_cursor"], limit=100
+        event_type="memory.delete", cursor=page["next_cursor"], limit=100
     )
 
 async for receipt in admin.audit.reads(bot="desk", since=week_ago):
@@ -18,10 +18,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from loom.agent import Agent
+
+# The kinds of team vocabulary term `audit.list` takes as `term_kind`.
+TermKind = Literal["entity_type", "relation_verb", "attribute"]
 
 
 class AuditClient:
@@ -32,15 +35,25 @@ class AuditClient:
         self,
         *,
         event_type: str | None = None,
+        resolver_memory_ids: list[str] | None = None,
         actor: list[str] | None = None,
         since: datetime | None = None,
+        until: datetime | None = None,
         limit: int = 50,
         cursor: str | None = None,
         fields: list[str] | None = None,
         document: str | None = None,
         document_source: str | None = None,
         document_day: date | None = None,
+        term_kind: TermKind | None = None,
+        term_name: str | None = None,
+        mirror_purges: bool = False,
     ) -> dict[str, Any]:
+        """One page of audit rows, newest first. `term_kind` (`entity_type`,
+        `relation_verb` or `attribute`) keeps only the rows of ontology terms of that kind,
+        and `term_name` with it only those of the term with that exact name.
+        `mirror_purges` (a platform admin's) adds the `knowledge.document.purged` rows of
+        the namespace's mirrors, each under the namespace with `mirror: true`."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -48,11 +61,16 @@ class AuditClient:
         }
         if event_type is not None:
             payload["event_type"] = event_type
+        if resolver_memory_ids is not None:
+            payload["resolver_memory_ids"] = resolver_memory_ids
         if actor is not None:
             # Exact actors, at most 20; pass them again with every cursor.
             payload["actor"] = actor
         if since is not None:
             payload["since"] = since.isoformat()
+        if until is not None:
+            # Only rows before this instant.
+            payload["until"] = until.isoformat()
         if cursor is not None:
             payload["cursor"] = cursor
         if fields:
@@ -66,6 +84,12 @@ class AuditClient:
         if document_day is not None:
             # With document_source: the rows of its documents whose item time falls on this UTC day.
             payload["document_day"] = document_day.isoformat()
+        if term_kind is not None:
+            payload["term_kind"] = term_kind
+        if term_name is not None:
+            payload["term_name"] = term_name
+        if mirror_purges:
+            payload["mirror_purges"] = True
         return await self._agent.transport.post("/v1/audit.list", payload)
 
     async def reads(
@@ -80,6 +104,7 @@ class AuditClient:
         source_id: str | None = None,
         item: dict[str, str] | None = None,
         request_id: str | None = None,
+        run: str | None = None,
         limit: int = 50,
     ) -> AsyncIterator[dict[str, Any]]:
         """Every read receipt the caller may see, newest first, one page at a time.
@@ -89,8 +114,9 @@ class AuditClient:
         administers in the org. With no `since` the server reads the last 24 hours
         before `until` (now when unset). `actor` holds exact reader principals, at most
         20; `person` matches a subject or an email as the reader, the person read for or
-        an audience member; `item` is `{"kind": ..., "key": ...}`. Each later page is
-        sent as the server's `next` names it, until a page names none.
+        an audience member; `item` is `{"kind": ..., "key": ...}`; `run` lists the
+        receipts of one run. Each later page is sent as the server's `next` names it,
+        until a page names none.
         """
         page = await self.reads_page(
             since=since,
@@ -102,6 +128,7 @@ class AuditClient:
             source_id=source_id,
             item=item,
             request_id=request_id,
+            run=run,
             limit=limit,
         )
         while True:
@@ -126,6 +153,7 @@ class AuditClient:
         source_id: str | None = None,
         item: dict[str, str] | None = None,
         request_id: str | None = None,
+        run: str | None = None,
         limit: int = 50,
         cursor: str | None = None,
     ) -> dict[str, Any]:
@@ -142,6 +170,7 @@ class AuditClient:
             "source_id": source_id,
             "item": item,
             "request_id": request_id,
+            "run": run,
             "since": since.isoformat() if since is not None else None,
             "until": until.isoformat() if until is not None else None,
             "cursor": cursor,

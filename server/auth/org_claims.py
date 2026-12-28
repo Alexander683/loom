@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import html
 import logging
+import secrets
 import time
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -26,7 +27,7 @@ from fastapi.responses import Response
 
 from server.auth import local_orgs, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
-from server.core import org_admins, org_names, pg, pg_registry, write_deadline
+from server.core import org_admins, org_names, pg_registry, write_deadline
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -289,6 +290,17 @@ async def reissue(
     return await update_row(name, version, actor, claim=reissued), claim
 
 
+async def reissue_random(name: str, actor: str) -> tuple[dict[str, Any], str]:
+    """A new claim for org `name`, as `reissue` makes one but random, for the host's
+    `loom org admin add --claim`: a CLI's process may not hold the root secret, and a claim
+    derived under the development default would redeem too, since a redeem compares only
+    its hash. Nothing derives it again: an org.create replay answers no claim for it."""
+    row = await directory_row(name)
+    claim = secrets.token_hex(32)
+    reissued = (org_admins.stored_hash(claim, name), row["owner_claim_version"] + 1)
+    return await update_row(name, row["version"], actor, claim=reissued), claim
+
+
 # -- the landing and the redeem ------------------------------------------------------------
 
 
@@ -479,18 +491,9 @@ def _refusal(e: HTTPException) -> Response:
 
 
 async def _account_exists(org: str, namespace: str) -> bool:
-    from server.auth import jit
-    from server.core.ch import get_client, sequential_reads
+    from server.auth import jit, namespace_rows
 
-    if pg.enabled():
-        return await pg_registry.exists(org, namespace) or await jit.holds_state(org, namespace)
-    with sequential_reads():
-        row = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
-            params={"org": org, "ns": namespace},
-        )
-    return row is not None or await jit.holds_state(org, namespace)
+    return await namespace_rows.registered(org, namespace) or await jit.holds_state(org, namespace)
 
 
 def _no_free_name() -> Response:
@@ -609,7 +612,11 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
     """Spend the claim and make `subject`, the SSO account the IdP-vouched email signs in
     to, an org admin. The account exists and is the person's, so nothing else is written,
     and nothing is revoked when the grant fails: a reissued claim binds it again. A grant
-    that may be in force says so on the page (`_may_be_in_force`)."""
+    that may be in force says so on the page (`_may_be_in_force`), and
+    `auth.org_owner_grant_unconfirmed` names the org and the account, so a row that
+    landed has an audit event."""
+    from server.observability import audit
+
     org = found.org
     refused = await _spend(found, claim, email)
     if refused is not None:
@@ -619,6 +626,15 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
     except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
         if _may_be_in_force(e):
             log.error("org claim of %r: spent, and %r may be an org admin: %s", org, subject, e)
+            # Names alone, never the error's text. `emit` logs a write that fails and
+            # answers, so the page below is served either way.
+            await audit.emit(
+                "auth.org_owner_grant_unconfirmed",
+                org=org,
+                namespace=subject,
+                actor=subject,
+                subject={"org": org, "namespace": subject},
+            )
             return _page(
                 "<h2>The claim is spent, and you may be the org's admin</h2>"
                 '<p><a href="/me?sign_in=sso">Sign in</a> with your identity provider to see. '

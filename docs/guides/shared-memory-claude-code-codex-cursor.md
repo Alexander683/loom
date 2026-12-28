@@ -15,7 +15,7 @@ Run one ClickHouse Loom server on your own machine, Docker host or Kubernetes cl
 
 ## What each setup shares
 
-Instruction files, one shared `AGENTS.md`, a hosted MCP memory server and ClickHouse Loom answer different questions. The code-change row for a store that only keeps text is the short form of [how stale lessons are handled after a refactor](../use-cases/memory-linked-to-code.md#how-stale-lessons-are-handled-after-a-refactor). Which file each client loads is in [where each client reads it](../features/integrations/agent-instructions.md#where-each-client-reads-it).
+Instruction files, one shared `AGENTS.md`, a hosted MCP memory server and ClickHouse Loom answer different questions. The code-change row for a store that only keeps text is the short form of [what a refactor does to a lesson](../use-cases/memory-linked-to-code.md#what-a-refactor-does-to-a-lesson). Which file each client loads is in [where each client reads it](../features/integrations/agent-instructions.md#where-each-client-reads-it).
 
 |                            | Native per-client files                                                    | Shared `AGENTS.md` alone                                                                                                                  | Plain hosted MCP memory server                           | ClickHouse Loom                                                                                   |
 | -------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -44,19 +44,11 @@ Instruction files, one shared `AGENTS.md`, a hosted MCP memory server and ClickH
    - Or follow the unified [connect a coding agent](../getting-started/connect-a-coding-agent.md) guide.
 4. **Index the shared repositories.** Once indexed, any lesson saved with the repository tag or code namespace is linked to its code symbols by the `memory_code_links` worker (on by default), so every connected client sees the same freshness state when a commit changes or deletes that code ([memory linked to code](../use-cases/memory-linked-to-code.md)).
 
-## Minimal MCP config
+### The same MCP endpoint
 
-The three files below name one Streamable HTTP MCP URL, `https://<loom>/mcp?toolset=coding`, and one Bearer token scoped to the shared namespace. A coding client uses `?toolset=coding` ([choosing a toolset](../features/integrations/mcp-clients.md#choosing-a-toolset)). Mint the token and export it as `LOOM_API_KEY`:
+Claude Code, Codex and Cursor each point at the same ClickHouse Loom endpoint, `<loom>/mcp`. `<loom>` is the server origin, such as `https://loom.example.com`. The `toolset=coding` query is the coding listing `loom install` writes. Export `LOOM_API_KEY` as the token for the shared namespace. The keys below are the ones the [MCP clients](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository) page records for these files.
 
-```bash
-loom mint-token --subject <name> --org <org> --namespaces <ns> --roles writer
-```
-
-A single-user server on the same machine takes the call with no token ([MCP clients](../features/integrations/mcp-clients.md)).
-
-### Claude Code
-
-`<repo>/.mcp.json`. Claude Code expands `${LOOM_API_KEY}` at launch ([Claude Code without the plugin](../features/integrations/mcp-clients.md#claude-code-without-the-plugin)).
+**Claude Code**, in `.mcp.json` at the repository root. Claude Code expands `${LOOM_API_KEY}` in the header.
 
 ```json
 {
@@ -64,15 +56,15 @@ A single-user server on the same machine takes the call with no token ([MCP clie
     "loom": {
       "type": "http",
       "url": "https://<loom>/mcp?toolset=coding",
-      "headers": { "Authorization": "Bearer ${LOOM_API_KEY}" }
+      "headers": {
+        "Authorization": "Bearer ${LOOM_API_KEY}"
+      }
     }
   }
 }
 ```
 
-### Codex
-
-`~/.codex/config.toml`. Codex reads `LOOM_API_KEY` from the environment. `loom install` also writes `output_token_limit = 25000` for `loom_code_read`, `loom_code_rename_plan` and `loom_op`. Without those tables Codex cuts the replies ([Codex: the server](../features/integrations/codex.md#the-server)).
+**Codex**, in `~/.codex/config.toml`. Codex reads the bearer from `LOOM_API_KEY` (`bearer_token_env_var`), so the token is not in the file.
 
 ```toml
 [mcp_servers.loom]
@@ -80,20 +72,24 @@ url = "https://<loom>/mcp?toolset=coding"
 bearer_token_env_var = "LOOM_API_KEY"
 ```
 
-### Cursor
+Long replies also need the output limit tables on [the Codex server entry](../features/integrations/codex.md#the-server).
 
-`~/.cursor/mcp.json`. The entry is `url` and `headers`, with no `type` field. A tracked file uses `${env:LOOM_API_KEY}`. A file that stays off Git can hold `Bearer <token>` in the header ([MCP tools](../features/integrations/cursor.md#mcp-tools)).
+**Cursor**, in `~/.cursor/mcp.json`. Cursor expands `${env:LOOM_API_KEY}`.
 
 ```json
 {
   "mcpServers": {
     "loom": {
       "url": "https://<loom>/mcp?toolset=coding",
-      "headers": { "Authorization": "Bearer ${env:LOOM_API_KEY}" }
+      "headers": {
+        "Authorization": "Bearer ${env:LOOM_API_KEY}"
+      }
     }
   }
 }
 ```
+
+A header that binds code tools to one repository is on the [MCP clients](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository) page.
 
 ## Verify shared memory in 3 steps
 
@@ -101,9 +97,16 @@ bearer_token_env_var = "LOOM_API_KEY"
 2. **Recall it from Codex or Cursor.** Open a session in Codex or Cursor connected to the same Loom server with a token that can read that namespace, and search for the lesson (`loom_search` or `memory.search`). Confirm the saved memory returns with its linked code symbol in the `fresh` state.
 3. **Edit the referenced function and confirm `changed`.** Modify that function, commit the edit so the repository index updates (and let the `memory_code_links` worker process the indexed commit), then search for the lesson again from either client. Confirm the memory now reports the `changed` state naming the commit that modified the function.
 
+OpenCode connects to that same server with `loom install --client opencode`
+([MCP clients](../features/integrations/mcp-clients.md#wire-a-client-with-loom-install)).
+It gets the tools and the code hook. Capture there is a transcript template.
+
+A team replacing a flat Markdown vault stores a standing constraint with `memory.pin`.
+A later write that contradicts a pinned fact of the same scope is refused
+([pinned facts](../features/memory/conflicts-and-refusal.md#pinned-facts)).
+
 ## When not to pick ClickHouse Loom
 
-- **No server process.** A local Markdown file or a single-client hook tool covers that case. One client on one laptop does not require Docker. Run [Loom Lite](../use-cases/loom-lite.md): one process on chDB with its embedded Keeper. The command is `loom lite`. The package name is `clickhouse-loom-lite`. Publication of that package waits for the pinned chdb-core and Pillow releases on PyPI.
 - **You only need static repo rules.** Keep short, unchanging team conventions in `AGENTS.md` or `CLAUDE.md` in Git, and use ClickHouse Loom for lessons, decisions, document search and cross-repo code navigation.
 
 <script type="application/ld+json">
@@ -116,7 +119,7 @@ bearer_token_env_var = "LOOM_API_KEY"
       "name": "How do I share memory across Claude Code, Codex and Cursor?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Run one self-hosted ClickHouse Loom server and connect Claude Code, Codex and Cursor to the same Streamable HTTP MCP endpoint using namespace-scoped tokens. Memories saved by any client are stored in ClickHouse, shared across all connected clients, and linked to indexed code symbols so stale notes are flagged after code changes."
+        "text": "Run one self-hosted ClickHouse Loom server and connect Claude Code, Codex and Cursor to the same Streamable HTTP MCP endpoint using namespace-scoped tokens. Memories saved by any client are stored in ClickHouse, shared across all connected clients, and linked to indexed code symbols so notes whose code changed are flagged."
       }
     }
   ]

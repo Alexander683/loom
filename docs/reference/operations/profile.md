@@ -92,6 +92,7 @@ Render every section in (org, namespace) into one prompt fragment.
 | `section_count` | `int` | How many sections were rendered. |
 | `total_chars` | `int` | Length of `rendered` in characters, markup included. |
 | `labels` | `list[str]` | The rendered sections' labels, in render order. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked: the `include_per_item` entry, with how many per-item documents the sections the render left out carry and the caller's own sections with per-item entries it served. |
 
 ## `profile.replace`
 
@@ -139,7 +140,7 @@ WHAT: Create or replace a profile section at `label`.
 | `value` | `str` | required | The section's whole new text. |
 | `char_limit` | `int` | `8192` | The section's size cap, measured on the JSON-encoded value; a longer value is a 422. |
 | `source_trace` | `str` | `''` | Where the section came from; the prefixes memory.set refuses, which only the server writes, are refused. |
-| `if_match_sha256` | `str` | `''` | Require this content hash, or 'absent' for no unexpired section under the exact identity (concrete agent required); mismatch is 409, empty skips checking. |
+| `if_match_sha256` | `str` | `''` | Require this content hash, or 'absent' for no unexpired section under the exact identity (concrete agent required); mismatch, or a live section the caller may not read, is 409, empty skips checking. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

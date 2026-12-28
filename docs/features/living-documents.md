@@ -18,7 +18,7 @@ the code its section describes:
 | Field                | What it holds                                                                                                                                                                                               |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code_state`         | The worst state of the section's code: `fresh`, `moved`, `changed`, `unresolved`, `missing`, or `unknown` when Loom could not check its repository or read its marks; empty when the section tracks no code |
-| `code_changed_since` | The commit that put `code_state` at `changed`, `unresolved` or `missing`                                                                                                                                    |
+| `code_changed_since` | The newest commit that changed or removed the code, when `code_state` is `changed`, `unresolved` or `missing`; for code that changes again while marked, the newest commit that changed its file            |
 | `code_rev`           | The commit the worst anchor was anchored at                                                                                                                                                                 |
 | `code_moved`         | The anchors whose code is now at another path or name                                                                                                                                                       |
 | `stale_anchors`      | Every anchor of the section that left fresh: `declared`, `channel`, `state`, `change_kind` (`signature` or `body`), commits, author, and where the code is now (`place`)                                    |
@@ -275,6 +275,8 @@ its state and reason alone.
   frontmatter names them, each in its state ([the Rests on list](#the-rests-on-list)).
   Empty when it names none, null when its marks or its links were not read (the answer's
   `degraded` names `marks_unread` or `links_unread`) or Loom has not parsed its text yet.
+  When the text the answer serves leaves part of the frontmatter out, only the decisions
+  the rest of it names, as for [`properties`](knowledge.md#frontmatter-properties).
 
 These fields are null on a read with `known_as_of` or `revision`: they describe the
 document now.
@@ -471,7 +473,8 @@ the mark's class (`[possibly stale]`, `[code changed (body)]`, `[code moved]`,
 cover it than `--limit` (default 10, at most 50) a last line gives the command that lists
 more, or under `--limit 50` says `the nearest 50 of N covering sections are listed`. A path
 that exists where you run it is read from the checkout's root; `--in` reads other namespaces
-or collections too.
+or collections too, as do the names after the first of a comma-separated `--namespace`
+(`--namespace docs,docs-internal`), whose first name is the namespace the command acts in.
 
 `--changed` checks every tracked file the branch changes since it forked from the base
 (default the trunk, `origin/HEAD`), committed, staged or modified (a new file once you
@@ -527,6 +530,11 @@ that is named at a revision above its live one, the page itself or one named twi
 refused with one 422, reason `derived_from_unknown`, whose text names only the entry
 (`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
 older than the live one is accepted, and the page is marked at once.
+
+A recording source with `summaries` on writes the meeting store's summary of a meeting
+the same way: machine-authored, `derived`, and `derived_from` the meeting's transcript at
+the revision it was written after, sent again built from each later revision of the
+transcript ([a recording source](knowledge.md#a-recording-source)).
 
 The recipe for a page Loom keeps fresh:
 
@@ -871,7 +879,9 @@ replaces it:
   ```
 
 - `knowledge.get` answers `replaced_by`, and `replaces`: each document this one replaces,
-  who declared it (`field` or `frontmatter`) and whether it is still `live`.
+  who declared it (`field` or `frontmatter`) and whether it is still `live`. When the text
+  it serves leaves part of the frontmatter out, `replaces` lists the `field` ones and the
+  `frontmatter` ones the rest of it names.
 - A `knowledge.list` row carries `replaced_by`; `exclude_replaced: true` leaves those rows
   out.
 
@@ -973,7 +983,8 @@ only by a glob with no literal directory, such as `**/*.ts` (`glob_without_prefi
 
 `memory.for_file` with `include_documents: true` also answers the sections that cover the
 file, in the repository the request names (the trunk of an `extra_namespaces` entry, else
-the first `repo:` tag), and `rendered` ends with them after a blank line:
+the first `repo:` tag, else the `namespace` itself when it is a code namespace), and
+`rendered` ends with them after a blank line:
 
 ```text
 Docs covering src/auth/token.ts (Loom):
@@ -1549,8 +1560,10 @@ drafts stops it. Give agents their own tokens.
 person in a namespace with a protected prefix or document, or with Agent drafts on.
 `loom call` sends a protection change, a change of Agent drafts, a draft decision, a
 choice of the hidden passages agents read (`hidden_visible`), or a confirm of a protected
-document or one under Agent drafts, and `loom namespace set` a prefix change, only after
-asking at a terminal: from a shell with no terminal they send nothing and exit 2.
+document or one under Agent drafts, and `loom namespace set` a change of the protected
+prefixes or of Agent drafts, only after asking at a terminal: from a shell with no
+terminal they send nothing and exit 2
+([every act the command asks about](../reference/cli.md#calling-an-operation)).
 
 A document's frontmatter `replaces` and `supersedes` are judged as its `replaces` field
 is: an agent's write whose frontmatter names a protected document answers 423 with

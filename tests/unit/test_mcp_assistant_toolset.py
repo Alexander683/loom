@@ -17,6 +17,7 @@ from typing import Any, get_args
 import pytest
 
 import server.transport.mcp as mcp
+from server.assistant.app.charts import CHART_TOOL
 from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import (
@@ -64,6 +65,14 @@ def test_the_listing_is_exactly_the_roster(monkeypatch: pytest.MonkeyPatch) -> N
     expected = {OPERATIONS_BY_NAME[n].mcp_tool_name for n in MCP_ASSISTANT_OPS}
     assert _listed("assistant") == expected
     assert "loom_op" not in expected and "loom_search" in expected
+
+
+@pytest.mark.parametrize("toolset", sorted(MCP_TOOLSETS))
+def test_no_listing_names_the_answer_s_chart_tool(toolset: str) -> None:
+    """The chart tool is the assistant's own, which it runs itself: no registry op, so an
+    MCP client can never call it."""
+    assert CHART_TOOL not in _listed(toolset)
+    assert CHART_TOOL not in {op.mcp_tool_name for op in OPERATIONS_BY_NAME.values()}
 
 
 def test_loom_search_lists_its_registry_schema_less_what_the_connection_sets() -> None:
@@ -117,7 +126,11 @@ async def test_an_assistant_search_records_no_usage(monkeypatch: pytest.MonkeyPa
     from tests.unit._search_plan import plan_of
 
     plan = plan_of(SearchInput(org="acme", namespace="home", query="deploy day"), "code-kj")
-    kept = SimpleNamespace(memory={"results": [{"memory_key": "a"}]})
+    kept = SimpleNamespace(
+        memory={"results": [{"memory_key": "a"}]},
+        _memory_hits=[SimpleNamespace(memory_key="a")],
+        _private_hits=[],
+    )
     searched: list[MemorySearchInput] = []
 
     async def memory_search(inp: MemorySearchInput) -> MemorySearchOutput:
@@ -327,6 +340,17 @@ def test_tune_apply_is_on_no_assistant_roster() -> None:
     one: the assistant drafts and a person approves, so the write is reached only by
     name, and never on the read-only listing."""
     op = OPERATIONS_BY_NAME["namespace.tune_apply"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    assert mcp_op.reachable(op, "core") and not mcp_op.reachable(op, "readonly")
+
+
+def test_remove_category_is_on_no_assistant_roster() -> None:
+    """Fails when the op that removes a category joins the assistant's roster or a curated
+    one: a person asks for a removal, so the write is reached only by name, and never on
+    the read-only listing."""
+    op = OPERATIONS_BY_NAME["namespace.remove_category"]
     assert op.name not in MCP_ASSISTANT_OPS
     assert op.name not in {o.name for o in assistant_ops()}
     assert op_toolsets(op.name) == []
@@ -567,10 +591,10 @@ async def test_namespace_summary_counts_a_dashboard_write_but_no_inspector_read(
     from server.identity.api.models_namespace_catalog import NamespaceSummaryInput
     from server.identity.app import namespace_summary
 
-    def call(operation: str, agent: str, consumer: str) -> str:
+    def call(operation: str, agent: str, consumer: str, kind: str = "request") -> str:
         return (
-            "INSERT INTO loom.agent_events (org, namespace, agent, operation, consumer, ts) "
-            f"VALUES ('o', 'ns', '{agent}', '{operation}', '{consumer}', now())"
+            "INSERT INTO loom.agent_events (org, namespace, agent, operation, consumer, kind, ts) "
+            f"VALUES ('o', 'ns', '{agent}', '{operation}', '{consumer}', '{kind}', now())"
         )
 
     rows = [
@@ -581,6 +605,8 @@ async def test_namespace_summary_counts_a_dashboard_write_but_no_inspector_read(
         # The dashboard's and the assistant's reads only look at it.
         call("memory.search", "alice", "loom-ui"),
         call("memory.search", "helper", "loom-assistant"),
+        # What embedding a memory cost names the agent that saved it, whenever that was.
+        call("worker.embedding", "retired", "", kind="worker"),
     ]
 
     class _Local:
@@ -767,6 +793,32 @@ def test_an_assistant_read_naming_no_agent_keeps_the_ops_default(
     assert named["agent"] == "writer"
 
 
+@pytest.mark.parametrize("assistant", [False, True])
+@pytest.mark.parametrize(
+    "op_name",
+    ["memory.get", "memory.verify", "stewardship.assign", "stewardship.get", "stewardship.review"],
+)
+def test_an_explicit_blank_memory_writer_is_part_of_the_address(
+    monkeypatch: pytest.MonkeyPatch, op_name: str, assistant: bool
+) -> None:
+    from server.observability.assistant_call import set_assistant_call
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": "o", "namespace": "ns", "agent": "client"}
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
+    arguments: dict[str, Any] = {"agent": ""}
+    set_assistant_call(assistant)
+    try:
+        asyncio.run(
+            mcp_call._bind_caller_identity(OPERATIONS_BY_NAME[op_name], arguments, None, None)
+        )
+    finally:
+        set_assistant_call(False)
+    assert arguments["agent"] == ""
+
+
 @pytest.mark.parametrize("op_name", ["memory.aggregate", "memory.provenance"])
 def test_an_assistant_read_of_one_writers_rows_needs_the_writer_named(
     monkeypatch: pytest.MonkeyPatch, op_name: str
@@ -848,12 +900,12 @@ def _home_pick(monkeypatch: pytest.MonkeyPatch, admits: Any) -> None:
     async def _pick(*_: Any) -> str:
         return "personal-alice"
 
-    async def _admits(self: Any, namespace: str, role: Any) -> bool:
+    async def _verdict(self: Any, namespace: str, role: Any, **_: Any) -> bool:
         return bool(admits(namespace))
 
     monkeypatch.setattr(settings, "identity_provider", "trust-network")
     monkeypatch.setattr(caller_home, "_pick_default", _pick)
-    monkeypatch.setattr(authz.CachedGate, "admits", _admits)
+    monkeypatch.setattr(authz.CachedGate, "verdict", _verdict)
 
 
 @pytest.mark.parametrize(
@@ -1170,9 +1222,11 @@ def test_a_tokens_own_org_placed_elsewhere_is_not_read_again(
 def test_an_unread_tenancy_row_of_the_tokens_own_org_is_a_503(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The cell cannot tell whether it holds `o`, so the defaults read answers a 503, as
-    # the gate would: never that the token has no default there.
+    # The cell cannot tell whether it holds `o`, so the defaults read fails with a 503, as
+    # the gate would: never that the token has no default there. The primer raises it, and
+    # a tool call answers the JSON-RPC error a gate's 503 gets.
     from server.core import errors, pg
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
 
     admin = _admin_of_unheld_org(monkeypatch)
 
@@ -1183,8 +1237,16 @@ def test_an_unread_tenancy_row_of_the_tokens_own_org_is_a_503(
     with pytest.raises(errors.BackendUnavailableError):
         asyncio.run(mcp_primer._loom_primer_text(admin, toolset="assistant"))
     ran = _fake_handler(monkeypatch, "code.search")
-    with pytest.raises(errors.BackendUnavailableError):
-        _call_as(admin, "code.search", {"namespace": "code-repo", "query": "q"}, "assistant")
+    params = {
+        "name": OPERATIONS_BY_NAME["code.search"].mcp_tool_name,
+        "arguments": {"namespace": "code-repo", "query": "q"},
+    }
+    answer = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "assistant"))
+    assert "result" not in answer, answer
+    error = answer["error"]
+    assert (answer["id"], error["code"]) == (1, TOOL_EXEC_FAILED)
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "code.search")
     assert ran == []
 
 
@@ -1332,10 +1394,10 @@ def test_the_agent_is_told_to_cite_only_what_the_citation_check_can_verify(
 ) -> None:
     # Native receipts, rather than a second runtime's exposure polling, decide
     # which returned sources a completed answer may cite.
-    from server.assistant.app import service
+    from server.assistant.domain.instructions import INSTRUCTIONS
 
     # As one line: where the text wraps is not what it says.
-    instructions = " ".join(service.current_definition().instructions.split())
+    instructions = " ".join(INSTRUCTIONS.split())
     for form in (
         "[memory:<key>@v<version>]",
         "[doc:<source_uri>]",

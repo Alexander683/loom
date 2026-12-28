@@ -1,3 +1,4 @@
+import { pickNamespace } from "../lib/pickNamespace";
 import {
   lazy,
   useEffect,
@@ -24,6 +25,7 @@ import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { isNamespaceAdmin } from "../lib/role";
+import { roleOnNamespace } from "../lib/namespaceRole";
 import { holdsDirectRow, manageLine, ROLE_LOADING, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
@@ -89,7 +91,6 @@ export function PickerDialog({
 export function NamespacePickerList({
   inputRef,
   triggerRef,
-  onPick,
   onClose,
   onCreate,
   onInvite,
@@ -98,7 +99,6 @@ export function NamespacePickerList({
   inputRef: RefObject<HTMLInputElement>;
   /** The picker's trigger, which holds the focus while this panel loads. */
   triggerRef: RefObject<HTMLButtonElement>;
-  onPick: (namespace: string) => void;
   /** Close the popover (before a jump to Namespaces in your org). */
   onClose: () => void;
   /** Close the popover and open the create dialog. */
@@ -376,6 +376,10 @@ export function NamespacePickerList({
     if (to < 0) inputRef.current?.focus();
     else items[to].focus();
   };
+  const onPick = (namespace: string) => {
+    pickNamespace(namespace);
+    onClose();
+  };
   const rowProps = { current, onPick, onCancelPending, tabIndexOf };
 
   return (
@@ -578,7 +582,8 @@ function inviteReason(
   const row = known.find((r) => r.namespace === namespace);
   if (!row && read.loading) return ROLE_LOADING;
   if (!row && read.unread) return unreadLine(false, namespace);
-  return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace, row?.token_role);
+  const held = roleOnNamespace(whoami, known, namespace);
+  return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace, held);
 }
 
 /** The folded group a row belongs in, from the server's `kind`; a collection is set apart

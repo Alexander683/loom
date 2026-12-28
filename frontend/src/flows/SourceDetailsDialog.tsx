@@ -13,7 +13,9 @@ import {
   letInConfirm,
   letInLabel,
   SIGN_IN_TO_EXCLUDE,
+  takesUnfurl,
   waitingChannels,
+  type ExtractorListing,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type PlaceNoun,
@@ -35,12 +37,14 @@ import { Jobs } from "./sourceDetail/Jobs";
 import { Overview } from "./sourceDetail/Overview";
 import { SECTION_ORDER, SECTION_TITLE, sectionShown, type SourceSection } from "./sourceDetail/sections";
 import { detailView } from "./sourceDetail/view";
+import { MINING_GROUP_ID } from "./sourceDetail/WaitingChannels";
 
 const ReadAgainDialog = lazy(() => import("./ReadAgainDialog").then((m) => ({ default: m.ReadAgainDialog })));
 const SourcePrivacyDialog = lazy(() =>
   import("./SourcePrivacyDialog").then((m) => ({ default: m.SourcePrivacyDialog })),
 );
 const SourceCardDialog = lazy(() => import("./SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
+const UnfurlLinksDialog = lazy(() => import("./UnfurlLinksDialog").then((m) => ({ default: m.UnfurlLinksDialog })));
 
 /** A button's key among the dialog's exclusion buttons: what it does and to which address. */
 function buttonKey(action: ExclusionAction, uri: string): string {
@@ -62,7 +66,9 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  Every reader of its place sees Overview (its settings, last sync and the documents it
  *  wrote) and Coverage (how much of it Loom has read); the place's administrator also sees
  *  Contract, Access (who reads its copies, its retention, and what it excludes), Content
- *  (the files a required regression suite holds, with the cases of their text) and Jobs.
+ *  (its decision mining, and the files a required regression suite holds, with the cases
+ *  of their text) and Jobs (the backfill a profile change started, which it cancels and
+ *  resumes, and a chat source's history imports, which it stops and undoes).
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
  *  subject that assigned it, a platform administrator). A section a caller does not see is
  *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
@@ -82,10 +88,14 @@ export function SourceDetailsDialog({
   onClose,
   focusChannels = false,
   siblings = [],
+  listed,
 }: {
   org: string;
   namespace: string;
   name: string;
+  /** The page's list answer for the source's reference extractors; absent where the page
+   *  holds none, and Content reads it. */
+  listed?: ExtractorListing;
   /** The names of the place's other sources, offered as the source's replacements. */
   siblings?: readonly string[];
   /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
@@ -98,7 +108,8 @@ export function SourceDetailsDialog({
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the source: its exclusion list, its channels, its
-   *  retention, its recording links, its card or a data set's mode. */
+   *  retention, its recording links, its card, a data set's mode, its link profile or its
+   *  backfill. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -106,20 +117,29 @@ export function SourceDetailsDialog({
   onClose: () => void;
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
+  // A change's failure, shown until the dialog closes.
   const [error, setError] = useState<unknown>(null);
-  // Bumped when a section or a dialog of the details changed the source: the details, and
-  // the Overview's card with its tier, are read again.
+  // The last read of the details failed: the next read that succeeds clears it, so a poll
+  // that failed once leaves no alert behind.
+  const [readError, setReadError] = useState<unknown>(null);
+  // Bumped when a section or a dialog of the details changed the source, or a history
+  // import is followed: the details, and the Overview's card with its tier, are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
+  const [unfurlOpen, setUnfurlOpen] = useState(false);
   // Open the rule: Privacy and retention… opens at that rule's Remove…; Open the setting
   // at a Slack source's opt-out reaction.
   const [privacyAt, setPrivacyAt] = useState<{ rule: string } | { setting: "optout_reaction" } | undefined>(undefined);
   useAbortableEffect(
     (signal, live) => {
       inspectKnowledgeSource({ org, namespace }, name, { signal })
-        .then((d) => live() && setDetail(d))
-        .catch((e) => live() && setError(e));
+        .then((d) => {
+          if (!live()) return;
+          setDetail(d);
+          setReadError(null);
+        })
+        .catch((e) => live() && setReadError(e));
     },
     [org, namespace, name, nonce],
   );
@@ -146,6 +166,13 @@ export function SourceDetailsDialog({
   const [readAgain, setReadAgain] = useState<KnowledgeSourceChannel | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(focusChannels ? { row: null } : null);
+  // The mining switch's answer named the channels waiting for the mining notice: each ask
+  // starts the waiting list on their page again, and their group takes the focus.
+  const [waitingAtMining, setWaitingAtMining] = useState(0);
+  const showWaiting = () => {
+    setWaitingAtMining((n) => n + 1);
+    setChannelFocus({ row: MINING_GROUP_ID });
+  };
   const channelsId = useId();
   const channelRows = useRef(new Map<string, HTMLLIElement>());
   const channelRow = (id: string, el: HTMLLIElement | null) => {
@@ -155,22 +182,32 @@ export function SourceDetailsDialog({
   useEffect(() => {
     if (!channelFocus || !detail) return;
     const row = channelFocus.row ? channelRows.current.get(channelFocus.row) : undefined;
-    const target = row ?? document.getElementById(channelsId);
+    const group = channelFocus.row === MINING_GROUP_ID ? document.getElementById(MINING_GROUP_ID) : null;
+    const target = row ?? group ?? document.getElementById(channelsId);
     if (!target) return;
     target.focus();
     setChannelFocus(null);
   }, [channelFocus, channelsId, detail]);
   // The channels as the list answers them now: one list call, in place. The list leaves out
   // the channels waiting for their notice, which neither change touches: the details keep
-  // theirs.
+  // theirs. It holds the read ones waiting for the mining notice.
   const reloadChannels = async (focus: string | null) => {
     try {
       const listed = await listKnowledgeSources({ org, namespace });
       const fresh = listed.sources.find((src) => src.name === name);
-      if (fresh)
+      if (fresh) {
+        const answered = fresh.channels ?? [];
+        const ids = new Set(answered.map((c) => c.id));
         setDetail((d) =>
-          d ? { ...d, channels: [...(fresh.channels ?? []), ...waitingChannels(d)], items: fresh.items ?? d.items } : d,
+          d
+            ? {
+                ...d,
+                channels: [...answered, ...waitingChannels(d).filter((c) => !ids.has(c.id))],
+                items: fresh.items ?? d.items,
+              }
+            : d,
         );
+      }
     } catch (e) {
       setError(e);
       return;
@@ -261,6 +298,7 @@ export function SourceDetailsDialog({
     );
   };
 
+  const failure = error || readError;
   return (
     <Modal
       open
@@ -273,8 +311,8 @@ export function SourceDetailsDialog({
         onShowDocuments?.(name);
       }}
     >
-      {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
-      {!error && detail === null && <Loading label="Loading the source" />}
+      {!!failure && <Alert role="alert" state="danger" text={humanizeError(failure, { read: true })} />}
+      {!failure && detail === null && <Loading label="Loading the source" />}
       {detail && view && (
         <div className="space-y-6">
           {SECTION_ORDER.filter((section) => sectionShown(section, caller, changesExclusions)).map((section) => (
@@ -290,6 +328,7 @@ export function SourceDetailsDialog({
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
                   }
                   onEditCard={caller.admin ? () => setCardOpen(true) : undefined}
+                  onEditUnfurl={caller.admin && takesUnfurl(detail) ? () => setUnfurlOpen(true) : undefined}
                   onShowDocuments={
                     onShowDocuments
                       ? () => {
@@ -307,6 +346,7 @@ export function SourceDetailsDialog({
                   detail={detail}
                   caller={caller}
                   hidden={view.hidden}
+                  waitingAtMining={waitingAtMining}
                   onWaitingChanged={() => {
                     setNonce((n) => n + 1);
                     onChanged();
@@ -326,6 +366,7 @@ export function SourceDetailsDialog({
                   org={org}
                   namespace={namespace}
                   name={name}
+                  contract={detail.table_contract}
                   rolling={isRolling(detail)}
                   headingId={`${sectionsId}-contract`}
                   onChanged={() => {
@@ -355,10 +396,39 @@ export function SourceDetailsDialog({
                     );
                     onChanged();
                   }}
+                  onTierSaved={() => {
+                    // Read again: the check and a held source's sync state follow the tier.
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                 />
               )}
-              {section === "content" && <Content org={org} namespace={namespace} detail={detail} />}
-              {section === "jobs" && <Jobs />}
+              {section === "content" && (
+                <Content
+                  org={org}
+                  namespace={namespace}
+                  detail={detail}
+                  listed={listed}
+                  onChanged={onChanged}
+                  onMiningChanged={() => {
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
+                  onShowWaiting={showWaiting}
+                />
+              )}
+              {section === "jobs" && (
+                <Jobs
+                  place={{ org, namespace }}
+                  detail={detail}
+                  reload={() => setNonce((n) => n + 1)}
+                  onChanged={onChanged}
+                  onDerivation={(derivation) => {
+                    setDetail((d) => (d ? { ...d, derivation } : d));
+                    onChanged();
+                  }}
+                />
+              )}
             </DetailSection>
           ))}
         </div>
@@ -397,6 +467,23 @@ export function SourceDetailsDialog({
               onChanged();
             }}
             onClose={() => setCardOpen(false)}
+          />
+        </Suspense>
+      )}
+      {unfurlOpen && detail && (
+        <Suspense fallback={null}>
+          <UnfurlLinksDialog
+            org={org}
+            namespace={namespace}
+            name={name}
+            stored={detail.unfurl?.stored ?? null}
+            limits={detail.unfurl?.limits ?? null}
+            layer="confirm"
+            onSaved={() => {
+              setNonce((n) => n + 1);
+              onChanged();
+            }}
+            onClose={() => setUnfurlOpen(false)}
           />
         </Suspense>
       )}

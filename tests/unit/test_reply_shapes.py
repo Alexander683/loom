@@ -4,8 +4,8 @@ hook, or the replay an `offset` shape and a `ReplyResume` input make) unless its
 dropped rows (`NO_RESUME`), fits or pages itself (`FITS_ITSELF`, `PAGES_ITSELF`), is never
 replayed (`NOT_REPLAYED`: it answers anew, its call carries a credential or its call is as
 large as a page) or is never cut (`WHOLE_ONLY`), a relevance search never replays, no op that
-replays reaches a model call however many calls down, and the refusal words its next step by
-the bound that set the budget."""
+replays reaches a model call however many calls down but through a ranking its cut pinned
+(`REPLAYS_PINNED`), and the refusal words its next step by the bound that set the budget."""
 
 from __future__ import annotations
 
@@ -28,13 +28,14 @@ from server.memory.app.search.handler import handle_memory_search
 from server.operations.base import MCP_HIDDEN
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
     ReplyResume,
 )
 from server.settings import Settings
-from server.transport.reply_budget import DEFAULT_SHAPE, PARKERS, shape_of
+from server.transport.reply_budget import PARKERS, PINNERS, shape_of
 from tests.unit._call_graph import Function, callees, calls_method, paths_to
 from tests.unit._credential_fields import credential_fields
 from tests.unit.tracked_files import tracked
@@ -43,12 +44,18 @@ BY_NAME = {op.name: op for op in ALL_OPERATIONS}
 # The ops whose reply is never cut, each with why.
 WHOLE_ONLY = {
     "audit.reads": "its `next` resumes after the page's last row, past any row a cut left out",
+    "content.screen": "a host posts the `redacted` text as served, so a cut would post part of it",
     "erasure.speaker_preview": "a confirmation erases what the preview lists",
     "memory.chain": "its edges name its nodes, and its own boolean `cut` is the walk's",
+    "namespace.plan_ontology": "an apply sent its `expect` writes what the plan previewed",
+    "org.plan_ontology": "an apply sent its `expect` writes what the plan previewed",
 }
-# The write ops that take `reply_chars` and ignore it, each with why.
+# The ops past the read-only floor that take `reply_chars`, each with why.
 WRITES_WITH_THE_FIELD = {
     "erasure.speaker_preview": "its preview is refused rather than served past the budget",
+    "org.export_ontology": "an org admin's read, fitted over MCP as namespace.export_ontology",
+    "org.list_ontology": "an org admin's read, fitted over MCP as namespace.list_ontology",
+    "org.plan_ontology": "an org admin's preview, refused past the budget as a namespace's",
 }
 # The ops whose cut names no continuation: each counts the rows it dropped.
 NO_RESUME = {"insights.query": "counts dropped rows"}
@@ -95,11 +102,6 @@ ANSWERS_ANEW = {
     "memory.ask": "synthesizes its answer with a model and credits the memories it cites",
     "memory.brief": "answers through memory.ask",
     "code.ask": "may synthesize its answer with a model, and writes a search trace",
-    "code.context_pack": (
-        "builds a task's briefing around a code.search, which may ask a model: a cut falls "
-        "in that one text or in its lessons, neither a list of the search's hits a page "
-        "could read again by key"
-    ),
     "tracker.duplicate_check": "may rerank and judge its candidates with a model",
     "namespace.tune": "drafts entity types with a model under `draft_entity_types`",
     "context.pack": "its document section may rerank with a model",
@@ -123,6 +125,23 @@ REPEATS_A_LARGE_CALL = {
 # The read ops whose call is never replayed: a cut of one falls where its reply is largest
 # and names no continuation, and its shape names the fields that narrow it.
 NOT_REPLAYED = {**ANSWERS_ANEW, **HOLDS_A_CREDENTIAL, **REPEATS_A_LARGE_CALL}
+# The read ops whose call may ask a model and that continue by replaying it, each with
+# why its replays ask none: a cut pins what the call ranked (`PINNERS`), and each replay
+# reads it by key in place of the ranking, through a call `PINNED_CALLS` names.
+REPLAYS_PINNED = {
+    "code.context_pack": (
+        "builds a task's briefing around a code.search, which may ask a model: a cut parks "
+        "the search's hits, and each replay builds the briefing again from them"
+    ),
+}
+# The calls toward a ranking that a replay of an op in `REPLAYS_PINNED` never makes, each
+# with why: the scans of what a replay reaches do not follow them.
+PINNED_CALLS = {
+    (
+        "server.code.app.context.handle_code_context_pack",
+        "server.code.app.context._task_hits",
+    ): "a replay sends the `page` its cut parked the search's hits in, read by key instead",
+}
 # The model clients: a call that reaches one asks a model. The reranker dispatcher calls
 # a reranking model, a provider's or a local one, under the fast posture too.
 MODEL_CLIENTS = (
@@ -138,6 +157,14 @@ NO_MODEL_CALL = {
         "server.memory.app.link_suggestions.model_missing",
         "server.memory.app.link_suggestions._client",
     ): "builds the suggestion model's client only to tell whether a key is set",
+    (
+        "server.tracker.app.loom_reads.similar",
+        "server.memory.app.loom_search.handler.handle_search",
+    ): (
+        "sends a search that reads the knowledge section alone with the query rewrite off and "
+        "no reranker (`similar_request`, pinned by tests/unit/test_tracker_loom_reads.py); the "
+        "memory and tracker sections, which ask models, are not run"
+    ),
 }
 # The ops that continue by replaying a read that costs more than a keyed read, each with
 # why the replay stands: a page costs what the first call cost, an answer that changed
@@ -166,9 +193,13 @@ REPLAYS_A_COSTLY_READ = {
         "id, so a replay over the same categories ranks them alike; it embeds the query again"
     ),
     "tracker.similar": (
-        "fuses its legs in an order that ends on each item's source id, so a replay over the "
-        "same items ranks them alike; it reads the tracker again, and its vector leg embeds "
-        "the query text again unless the item's stored vector serves"
+        "over a tracker database, fuses its legs in an order that ends on each item's source "
+        "id, so a replay over the same items ranks them alike; it reads the tracker again, "
+        "and its vector leg embeds the query text again unless the item's stored vector "
+        "serves. On a binding over Loom's store, each page runs the knowledge search again "
+        "and embeds the query again; the search orders its hits by `relevance_key`, which "
+        "ends on no unique key, so a replay may reorder tied hits, and the page then says "
+        "`set_changed`"
     ),
 }
 # The searches that rank what they read, which an op that replays one is listed for.
@@ -234,6 +265,7 @@ DECLARED = {
     "memory.search": ("items", ("results",), ("top_k", "bodies")),
     "knowledge.list": ("items", ("rows",), ("limit",)),
     "ops.capabilities": ("items", ("ops",), ()),
+    "memory.history": ("items", ("decision_versions", "rows"), ("limit",)),
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
     "knowledge.source.live": ("ranges", ("document.text",), ()),
@@ -248,7 +280,7 @@ DECLARED = {
     ),
     "skill.get": (
         "items",
-        ("files", "unserved_files", "operations", "evidence", "history"),
+        ("files", "unserved_files", "operations", "evidence", "history", "approvals"),
         ("include_files", "path", "history", "include_evidence"),
     ),
     "conversation.search": ("items", ("hits",), ("top_k",)),
@@ -257,12 +289,18 @@ DECLARED = {
     "decision.precedents": ("items", ("precedents",), ("top_k",)),
     "memory.demonstrate": ("items", ("demonstrations",), ("k", "max_block_chars")),
     "procedure.match": ("items", ("matches",), ("top_k",)),
+    "code.context_pack": ("items", ("lessons",), ("token_budget", "sections")),
     "code.read": ("self", (), ()),
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
     "audit.reads": ("whole", (), ("limit",)),
+    "content.screen": ("whole", (), ("text",)),
     "erasure.speaker_preview": ("whole", (), ("namespaces",)),
     "memory.chain": ("whole", (), ("depth", "direction")),
+    "namespace.plan_ontology": ("whole", (), ("only",)),
+    "org.export_ontology": ("ranges", ("document",), ()),
+    "org.list_ontology": ("items", ("entries",), ()),
+    "org.plan_ontology": ("whole", (), ("only",)),
 }
 
 
@@ -329,7 +367,7 @@ def test_a_cut_names_a_continuation_unless_its_op_is_listed_with_why():
     assert set(PARKS_SOME) <= set(PARKERS) and all(PARKS_SOME.values())
     # A replay of a costly read is listed with why only while the op replays, and each op
     # that replays a ranked search or an embedding call is listed.
-    costly = paths_to([BY_NAME[n].handler for n in replayed], _costly)
+    costly = paths_to([BY_NAME[n].handler for n in replayed], _costly, skip=PINNED_CALLS)
     assert {n for n in replayed if BY_NAME[n].handler in costly} <= set(REPLAYS_A_COSTLY_READ)
     # The scan sees an embedding call the handler makes itself, through a value.
     assert BY_NAME["namespace.search_categories"].handler in costly
@@ -463,6 +501,18 @@ def test_every_narrow_name_is_an_input_field():
     assert set(NARROW_HINTS) <= {n for op in ALL_OPERATIONS for n in op.input_model.model_fields}
 
 
+def test_a_field_that_shortens_one_lists_items_names_a_list_the_shape_cuts():
+    """Fails when `narrow_items` names a field the shape does not offer or a list it does not
+    cut, or when a shape that offers `snippet_chars` does not say which list it shortens."""
+    for op in ALL_OPERATIONS:
+        if (shape := op.reply_shape) is None:
+            continue
+        shortens = dict(shape.narrow_items)
+        assert set(shortens) <= set(shape.narrow), op.name
+        assert set(shortens.values()) <= set(shape.paths), op.name
+        assert ("snippet_chars" in shape.narrow) == ("snippet_chars" in shortens), op.name
+
+
 def _offset_shape_problems(op) -> list[str]:
     """What breaks the offset rule for `op`: an `offset` shape exactly when its input takes
     `ReplyResume` (`knowledge.get`, which pages itself, takes it with no such shape), and
@@ -498,10 +548,11 @@ def test_an_offset_shape_on_a_relevance_search_is_caught():
 def _model_paths() -> dict[str, tuple[str, ...]]:
     """Each op that replays, answers anew or asks and parks whose handler reaches a model
     client, however many calls down (`tests/unit/_call_graph.py`), with the shortest chain
-    of calls there, never through a call `NO_MODEL_CALL` names."""
+    of calls there, never through a call `NO_MODEL_CALL` or `PINNED_CALLS` names."""
     asks = {*ANSWERS_ANEW, *ASKS_AND_PARKS}
     ops = [op for op in ALL_OPERATIONS if _resumes_by_offset(op) or op.name in asks]
-    found = paths_to([op.handler for op in ops], MODEL_CLIENTS, skip=NO_MODEL_CALL)
+    skip = {*NO_MODEL_CALL, *PINNED_CALLS}
+    found = paths_to([op.handler for op in ops], MODEL_CLIENTS, skip=skip)
     return {op.name: found[op.handler] for op in ops if op.handler in found}
 
 
@@ -541,8 +592,24 @@ def test_an_op_that_may_ask_a_model_and_parks_never_replays():
         assert not issubclass(op.input_model, ReplyResume), name
 
 
+def test_an_op_whose_replay_is_pinned_reaches_a_model_only_through_a_call_it_skips():
+    """An op that may ask a model and replays has a pin that its cut stores (`PINNERS`) and
+    takes the `page` its replays send, and its handler reaches a model client only through
+    a call `PINNED_CALLS` names, which no replay makes."""
+    assert set(REPLAYS_PINNED) == set(PINNERS) and all(REPLAYS_PINNED.values())
+    assert all(PINNED_CALLS.values())
+    for name in REPLAYS_PINNED:
+        op = BY_NAME[name]
+        assert _resumes_by_offset(op) and issubclass(op.input_model, ReplyResume), name
+        assert "page" in op.input_model.model_fields and name not in PARKERS, name
+    handlers = [BY_NAME[name].handler for name in REPLAYS_PINNED]
+    asked = paths_to(handlers, MODEL_CLIENTS, skip=NO_MODEL_CALL)
+    assert all(handler in asked for handler in handlers)
+    assert not set(_model_paths()) & set(REPLAYS_PINNED)
+
+
 def test_each_call_the_model_scan_skips_is_one_the_caller_makes():
-    for caller, callee in NO_MODEL_CALL:
+    for caller, callee in {**NO_MODEL_CALL, **PINNED_CALLS}:
         made = callees(inspect.unwrap(pkgutil.resolve_name(caller)))
         assert inspect.unwrap(pkgutil.resolve_name(callee)) in made, caller
 
@@ -584,6 +651,7 @@ def test_the_continuation_fields_are_hidden_from_mcp_listings():
 UNCUT_LISTS = {
     "knowledge.outline": {"section_chunk_idxs", "repositories"},
     "skill.get": {"contributors"},
+    "code.context_pack": set(),
 }
 
 
@@ -611,10 +679,13 @@ def test_a_read_op_with_no_declared_shape_takes_the_measured_default():
         op.name for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.kind == "items"
     ]
     # A declared `items` shape names its paths, but that of an op that is never replayed,
-    # which is cut where its reply is largest, as the default is.
+    # which is cut where its reply is largest, as the default is, and the default itself
+    # with what the answer holds beside its rows (`spare`).
     for name in declared_items:
         shape = BY_NAME[name].reply_shape
-        assert shape is not None and (shape.paths or name in NOT_REPLAYED), name
+        assert shape is not None
+        default = dataclasses.replace(shape, spare=(), spare_left_out="") == DEFAULT_SHAPE
+        assert shape.paths or name in NOT_REPLAYED or default, name
 
 
 def test_the_wire_maximum_is_the_ceiling_setting_maximum():

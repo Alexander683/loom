@@ -342,7 +342,11 @@ _SIGNING_KEY = {
     "activate_at": _NAIVE,
     "retired_at": None,
 }
-_REFRESH_GRANT = {"org": "acme", **dict.fromkeys(pg_oauth_store._GRANT_COLUMNS, "")}
+_REFRESH_GRANT = {
+    "org": "acme",
+    "record_type": "session_refresh",
+    **dict.fromkeys(pg_oauth_store._GRANT_COLUMNS, ""),
+}
 _SCIM_USER = {
     "org": "",
     "id": "u1",
@@ -382,6 +386,7 @@ _SCHEMA = {
     "status": "active",
     "version": 1,
     "created_by": "ada",
+    "link_json": "",
 }
 # Each write and its statement: the whole of one a module names, else the part that tells a
 # statement built where it is sent from the module's others.
@@ -404,7 +409,7 @@ _WRITES_OF_ONE_STATEMENT: dict[str, tuple[Callable[[], Awaitable[Any]], str]] = 
     ),
     "a refresh grant": (
         lambda: pg_oauth_store.save_refresh_grant("0" * 64, _REFRESH_GRANT),
-        "VALUES ($1, 'session_refresh', $2,",
+        "VALUES ($1, $2, $3,",
     ),
     "a session's owed revocation": (
         lambda: pg_oauth_store.owe_revocation("family", "logout", 1_600_000_000),
@@ -505,6 +510,10 @@ _WRITES_OF_ONE_STATEMENT: dict[str, tuple[Callable[[], Awaitable[Any]], str]] = 
 }
 
 
+# The row a statement answers, where its writer reads it before the commit.
+_ANSWERS: dict[str, Any] = {"an org admin's revocation": {"revoked": True, "held": True}}
+
+
 @pytest.fixture
 def _a_cell_past_its_copies(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cell whose upgrade steps passed: its tables are written, and its org admins are
@@ -518,7 +527,7 @@ async def test_a_write_of_one_statement_whose_commit_answer_was_lost_is_reported
     monkeypatch: pytest.MonkeyPatch, _a_cell_past_its_copies: None, stored: str
 ) -> None:
     write, statement = _WRITES_OF_ONE_STATEMENT[stored]
-    conn = LostAnswers()
+    conn = LostAnswers(_ANSWERS.get(stored))
     pooled(monkeypatch, conn)
     with pytest.raises(pg.PostgresUnavailableError) as raised:
         await write()

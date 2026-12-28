@@ -6,8 +6,10 @@
 // rendered block as additionalContext. These helpers decide WHICH paths to ask
 // about and WHETHER to ask again — the same file read or edited ten times in a
 // session should cost one lookup, not ten — and WHICH rows of an answer the
-// session is given: a record it was handed already, whole with a prompt or as
-// the same line in another file's block, is not printed again.
+// session is given: a row it was handed already, as the same line in another
+// file's block or, for a row of one line, whole with a prompt, is not printed
+// again unless it is binding. A row printed with lines under it (check lines,
+// or a disputed definition's other definitions) is held only by its line.
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -15,6 +17,7 @@ import path from "node:path";
 import {
   FILE_TOOLS,
   git,
+  okBody,
   patchFiles,
   patchText,
   pathUnder,
@@ -23,15 +26,14 @@ import {
   shuntCachePath,
 } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
-import { sessionRunId } from "./run-hook.mjs";
 import { commandText, normalizeToolName, parseBashBulkSegments } from "./shell-command.mjs";
 import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionState } from "./tmp-state.mjs";
 
 /** The session state the hook keeps: {seen: {[key]: ts}, held: {[key]: ts},
- *  reads, unanswered}. `seen` are the files asked about, each under seenKey;
- *  `held` are the records handed whole with a prompt, each under seenKey, and
- *  the lines handed in a file's block, each under heldLine; the counts are the
- *  read lookups started and those the server did not answer. */
+ *  reads}. `seen` are the files asked about, each under seenKey; `held` are the
+ *  records handed whole with a prompt, each under seenKey, and the lines handed
+ *  in a file's block, each under heldLine; `reads` counts the read lookups that
+ *  got an answer of the server, an error's too. */
 export const FILE_CONTEXT_STATE = "file-context";
 
 /** The paths a file-editing tool call names its target files by, each once,
@@ -63,15 +65,13 @@ export function relativeForLookup(root, filePath, cwd) {
 
 // --- reads ---------------------------------------------------
 // A session reads far more files than it edits, and `memory.for_file` scans the
-// namespace, so the lookups a read starts are bounded three ways: per call, per
-// session, and by a server that stops answering.
+// namespace, so the lookups a read starts are bounded per call and per session. A
+// server that stops answering pauses every automatic read (lib/recall-gate.mjs).
 
 /** Files of one call that are looked up; a shell command can read more. */
 export const READ_FILES_PER_CALL = 3;
-/** Lookups reads start in one session; past it a file's memory arrives at its edit. */
+/** Answered lookups of reads in one session; past it a file's memory arrives at its edit. */
 export const READ_LOOKUPS_PER_SESSION = 40;
-/** Unanswered lookups after which reads start no more in the session. */
-export const READ_UNANSWERED_PER_SESSION = 3;
 /** How long a read's result waits for the lookups it started. */
 export const READ_LOOKUP_TIMEOUT_MS = 1000;
 
@@ -115,9 +115,7 @@ export function seenKey(agentId, abs) {
 
 /** How many more lookups reads may start in a session with this state. */
 export function readLookupsLeft(state) {
-  const s = state || {};
-  if (Number(s.unanswered || 0) >= READ_UNANSWERED_PER_SESSION) return 0;
-  return Math.max(0, READ_LOOKUPS_PER_SESSION - Number(s.reads || 0));
+  return Math.max(0, READ_LOOKUPS_PER_SESSION - Number(state?.reads || 0));
 }
 
 /**
@@ -195,10 +193,13 @@ const MEMORY_CITE = "memory:";
 /**
  * Keep the records a recall handed the main thread, or the subagent `agentId`,
  * whole: `citations` are the recall's for them (renderRecall's `whole`), and a
- * `memory:<namespace>/<key>` one names its record as recordId does. A citation
- * that also names the record's source (`…#<source>`) matches no row, and a
- * decision or a procedure is another rendering of its row: those are still
- * printed at their file.
+ * `memory:<namespace>/<key>` one names its record as recordId does. A record
+ * kept so holds only a row printed on one line: a recall gives the record's own
+ * text, not the lines the server prints under a row (check lines, or a disputed
+ * definition's other definitions), so a row printed with lines under it is held
+ * only by its line. A citation that also names the record's source
+ * (`…#<source>`) matches no row, and a decision or a procedure is another
+ * rendering of its row: those are still printed at their file.
  */
 export function holdPromptRecords(sessionId, citations, { agentId = "", now = Date.now() } = {}) {
   const keys = citations
@@ -352,7 +353,7 @@ function fileRulesGuidance(has, { rel = "", teamNamespace = "" } = {}) {
  * A file's answer without the rows the session holds: `answer` is
  * lookupFileContext's, `held(row)` says whether a row it prints was handed
  * already. Returns {rendered, rows}: the server's text with each held row's
- * line taken out, and the rows it still prints. `rendered` is "" when every
+ * lines taken out, and the rows it still prints. `rendered` is "" when every
  * row it printed is held and it names none it left out: a block with nothing
  * new is not sent. The sentence on what was compared, after the header,
  * goes when no row left says a code state (a legend of labels there stays).
@@ -364,10 +365,12 @@ export function withoutHeld(answer, held) {
   const lines = answer.rendered.split("\n");
   const out = [];
   for (const row of answer.rows) {
-    // The header is never a row's line.
-    const at = held(row) ? lines.indexOf(row.line, 1) : -1;
+    // A row with check lines, or a disputed definition with the other definitions
+    // under it, prints on several lines, which go with it.
+    const own = row.line.split("\n");
+    const at = held(row) ? linesAt(lines, own) : -1;
     if (at < 1) continue;
-    lines.splice(at, 1);
+    lines.splice(at, own.length);
     out.push(row);
   }
   if (!out.length) return answer;
@@ -377,6 +380,15 @@ export function withoutHeld(answer, held) {
   const rendered = lines.join("\n");
   const has = footerLines(rendered);
   return { rendered: rows.length || has.more || has.whole ? rendered : "", rows };
+}
+
+/** Where `own` stands whole in `lines`, after the header, which is never a
+ *  row's line; -1 when it does not. */
+function linesAt(lines, own) {
+  for (let at = lines.indexOf(own[0], 1); at >= 1; at = lines.indexOf(own[0], at + 1)) {
+    if (own.every((line, i) => lines[at + i] === line)) return at;
+  }
+  return -1;
 }
 
 /** `text` without the sentence on the markers of copied text. */
@@ -540,25 +552,42 @@ function memoryPart(res) {
  * inject ("" when Loom knows nothing about the file) and the rows it prints,
  * each {id, line, binding} (recordId, the row's line in `rendered`, and
  * whether the server marks it a team row, a decision or a constraint; none
- * from a server that does not list them), then the documents fields as the
+ * from a server that does not list them) and `private: true` for a private
+ * note of the person's own, then the documents fields as the
  * server names them (lib/doc-context.mjs prints them): empty from a server
- * without them. null when the server did not answer — this hook never errors.
- * `post` is injectable for tests.
+ * without them. null when the server gave no usable answer — this hook never
+ * errors. `post` is postBoundedResult, injectable for tests; `ends`, when given,
+ * takes its result.
  */
-export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoIds, documents, post, bound = {} }) {
+export async function lookupFileContext({
+  scope,
+  rel,
+  tokenBudget,
+  entry,
+  repoIds,
+  documents,
+  post,
+  ends,
+  bound = {},
+}) {
   // The server leaves out what the checkout's instruction file already says,
   // and offers no section of a file the client named here loads by itself.
   const opts = { ...bound, headers: { ...bound.headers, ...repoHeader(scope) } };
-  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds, documents), opts);
+  const sent = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds, documents), opts);
+  ends?.push(sent);
+  const res = okBody(sent);
   if (!res) return null;
   const rendered = memoryPart(res);
   const printed = rendered && Array.isArray(res.printed) ? res.printed : [];
+  const notes = rowsOf(res.hits).filter((hit) => hit.private);
+  const isPrivate = (row) => notes.some((n) => n.namespace === row.namespace && n.memory_key === row.memory_key);
   const rows = printed
     .filter((row) => row && typeof row.line === "string" && row.line && row.memory_key)
     .map((row) => ({
       id: recordId(String(row.namespace || ""), String(row.memory_key)),
       line: row.line,
       binding: row.binding === true,
+      ...(isPrivate(row) && { private: true }),
     }));
   return {
     rendered,
@@ -574,15 +603,6 @@ export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoId
     anchoredMore: objectOf(res.anchored_more),
     repositoryDocuments: objectOf(res.repository_documents),
   };
-}
-
-/** The header that files a `memory.for_file` read's receipts under the
- *  session's run (the ledger's run label, never a read filter); {} without a
- *  session or a run. */
-export function runLabelHeaders(sessionId, runIdOf = sessionRunId) {
-  if (!String(sessionId || "").trim()) return {};
-  const runId = runIdOf(sessionId);
-  return runId ? { "x-loom-run-id": runId } : {};
 }
 
 /** The session primer's one line naming the trunk code namespace `ns`

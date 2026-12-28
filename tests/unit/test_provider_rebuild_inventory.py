@@ -10,6 +10,8 @@ import pytest
 from server.core.schema import vector_index_ddl
 from server.insights.domain.provider_rebuild import (
     EMBEDDING_SURFACES,
+    EMPTY_TWIN_TABLES,
+    NO_TWIN_ACTIONS,
     REBUILD_TABLES,
     REEMBED_TABLES,
     EmbeddingSurface,
@@ -89,6 +91,25 @@ def test_catalogue_needs_publication_even_when_it_holds_the_only_vectors():
     assert table not in REBUILD_TABLES
 
 
+def test_a_derive_copy_surface_gets_an_empty_twin():
+    """The coded copies of the chunks' and memory's vectors get a twin, published empty as
+    the cache's is: neither re-embedded nor an index table, their live rows are of the old
+    model."""
+    for copy in ("chunk_ivf", "memory_ivf", "memory_chunk_ivf"):
+        assert EmbeddingSurface(copy, "embedding", "derive_copy") in EMBEDDING_SURFACES
+    assert "derive_copy" not in NO_TWIN_ACTIONS
+    assert EMPTY_TWIN_TABLES == (
+        "chunk_ivf",
+        "embedding_cache",
+        "memory_chunk_ivf",
+        "memory_ivf",
+        "vector_centroids",
+    )
+    assert set(EMPTY_TWIN_TABLES) <= set(REBUILD_TABLES)
+    assert not set(EMPTY_TWIN_TABLES) & set(REEMBED_TABLES)
+    assert "chunk_ivf" not in vector_index_ddl.INDEX_TABLES
+
+
 TABLES = vector_index_ddl.INDEX_TABLES
 
 
@@ -130,7 +151,22 @@ async def test_publication_truncates_and_redeclares_every_index_at_the_new_width
             "GRANULARITY 100000000",
         )
     ] + [truncate("knowledge_catalog_index")]
-    assert TABLES == ("chunk_vectors", "memory_vectors")
+    assert TABLES == (
+        "chunk_vectors",
+        "memory_vectors",
+        "chunk_vectors_staging",
+        "memory_vectors_staging",
+        *(
+            table
+            for cls in ("code", "conversations", "entities", "tracker", "other")
+            for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")
+        ),
+        "memory_chunk_vectors",
+        "memory_chunk_vectors_staging",
+        "chunk_vectors_2",
+        "chunk_vectors_3",
+        "chunk_vectors_4",
+    )
 
 
 @pytest.mark.asyncio
@@ -270,3 +306,13 @@ async def test_tables_with_vectors_counts_unknown_row_counts_as_rows():
     ]
     assert await tables_with_vectors(ch=client) == ("code_chunks", "memory_embeddings")
     assert "embedding_cache" not in client.query_all.await_args.args[1]["tables"]
+
+
+def test_the_centroids_get_an_empty_twin():
+    """Centroids trained in the old model's space are worthless in the new one: the
+    table is published empty, never re-embedded, and each `ivf` scope trains again."""
+    assert (
+        EmbeddingSurface("vector_centroids", "centroid", "invalidate_cache") in EMBEDDING_SURFACES
+    )
+    assert "vector_centroids" in REBUILD_TABLES
+    assert "vector_centroids" not in REEMBED_TABLES

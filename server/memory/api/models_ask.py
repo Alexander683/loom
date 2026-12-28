@@ -301,6 +301,11 @@ class MemoryAskOutput(AudienceEcho):
 
     # The synthesized answer; empty when the ask abstained or ran retrieval_only.
     answer: str = ""
+    # `imported` or `external` when a record the answer, its consistency and premise notes
+    # or the entities it followed were built from was copied from outside Loom (a row
+    # that names no class counts as copied), so a reader treats that text as data; ''
+    # when every one was written in Loom, or there is no such text.
+    source_class: str = ""
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
@@ -313,8 +318,9 @@ class MemoryAskOutput(AudienceEcho):
     )
     # True when retrieval abstained and no record answered: `answer` is empty.
     abstain: bool = False
-    # Carries the retrieval abstain reason, or "budget_capped" when synthesis
-    # was skipped because the namespace is over its cost cap.
+    # Carries the retrieval abstain reason, "budget_capped" when synthesis
+    # was skipped because the namespace is over its cost cap, or "llm_disabled" when
+    # no server-side LLM job runs (LOOM_LLM_PROVIDER=none) and it answered retrieval_only.
     abstain_reason: str = ""
     # Citations: the memory_keys the answer drew on (all recalled keys in
     # retrieval_only mode).
@@ -443,7 +449,8 @@ class MemoryAskOutput(AudienceEcho):
     # One line naming the presupposition and what the trusted memory records;
     # empty when no conflict was found.
     premise_note: Annotated[str, CONTENT] = ""
-    # The synthesizer's premise verdict (supported / unsupported / "").
+    # The verdict on the question's premise (supported / unsupported / ""), written by
+    # the synthesis call whose answer is served.
     premise_verdict: str = ""
     # "fired" when the computed attribution note rode
     # the synthesis call, "" otherwise.

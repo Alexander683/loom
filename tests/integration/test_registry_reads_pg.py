@@ -65,6 +65,8 @@ pytestmark = pytest.mark.asyncio
 
 ORG = "registry-reads"
 OTHER = "registry-reads-other"
+# A grant with no expiry and no reason.
+_UNENDED = {"expires_at": None, "reason": ""}
 
 ROWS: list[dict[str, Any]] = [
     {
@@ -300,7 +302,7 @@ def clickhouse_beside(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ch.CHClient, "query_one", query_one)
     monkeypatch.setattr(ch.get_client(), "_client", object())  # connected
     monkeypatch.setattr(me_callers, "caller_identity", caller)
-    monkeypatch.setattr(me_callers, "lowered_aliases", spellings)
+    monkeypatch.setattr(me_callers, "lowered_grant_aliases", spellings)
     monkeypatch.setattr(served_reads, "served_7d_by_namespace", none_served)
     monkeypatch.setattr(agents, "account_change", held)
 
@@ -310,7 +312,10 @@ async def test_the_reads_beside_other_stores_answer_from_the_head(
 ) -> None:
     # The caller's grants are Postgres heads under the authority, as the registry is.
     await pg_grants.write(
-        [{"org": ORG, "namespace": n, "subject": "ann", "role": "viewer"} for n in ("alice", "bob")]
+        [
+            {"org": ORG, "namespace": n, "subject": "ann", "role": "viewer", **_UNENDED}
+            for n in ("alice", "bob")
+        ]
     )
     summary = await me_routes.me_sharing_summary(cast(Request, None))
     shown = cast(list[dict[str, Any]], summary["namespaces"])

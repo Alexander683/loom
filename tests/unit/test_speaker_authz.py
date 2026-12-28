@@ -1,7 +1,8 @@
 """Which namespaces the org-wide view lets a speaker preview reach: never a restricted
 namespace hidden from the caller, nor a collection it may not read. And who reads a speaker
-saga (`saga_visible`): an org-wide admin decided by its view alone, or an admin of a scope
-namespace whose view reaches every one of them; a view that cannot be told refuses."""
+saga (`saga_view`): an org-wide admin decided by its view alone, or an admin of a scope
+namespace, or of one where the saga erased a row, whose view reaches every scope namespace;
+a view that cannot be told refuses."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.app import speaker_authz
+from server.erasure.app.speaker_authz import SagaScope
 from server.operations.base import Role
 
 COLLECTION = f"{COLLECTION_PREFIX}team"
@@ -106,7 +108,20 @@ async def test_a_read_view_leaves_out_the_repositories_and_an_erasures_view_keep
     assert [c.args for c in repositories.await_args_list] == [(admin, "acme")] * 2
 
 
-# ---- saga_visible: who reads a speaker saga in erasure.status and erasure.list ----
+# ---- saga_view: who reads a speaker saga in erasure.status and erasure.list ----
+
+
+async def _visible(
+    auth: AuthInfo,
+    org: str,
+    namespaces: list[str],
+    *,
+    refused: bool = False,
+    reached: tuple[str, ...] | list[str] = (),
+) -> bool:
+    """Whether `saga_view` serves the caller a saga of the stored scope `namespaces`."""
+    scope = SagaScope(tuple(namespaces), refused, tuple(reached))
+    return await speaker_authz.saga_view(auth, org, scope) is not None
 
 
 class Grants:
@@ -159,16 +174,16 @@ async def test_an_org_admin_is_decided_by_its_view_alone(grants: Grants) -> None
     would serve a scope that names a hidden restricted namespace beside an ordinary one."""
     grants.hidden = ["r"]
     org_admin = _auth(Role.ORG_ADMIN)
-    assert not await speaker_authz.saga_visible(org_admin, "acme", ["eng", "r"])
-    assert await speaker_authz.saga_visible(org_admin, "acme", ["eng", "ops"])
+    assert not await _visible(org_admin, "acme", ["eng", "r"])
+    assert await _visible(org_admin, "acme", ["eng", "ops"])
     assert grants.row_reads == []
 
 
 async def test_an_org_admin_is_refused_a_collection_it_may_not_read(grants: Grants) -> None:
     grants.readable = [COLLECTION]
     org_admin = _auth(Role.ORG_ADMIN)
-    assert not await speaker_authz.saga_visible(org_admin, "acme", ["eng", OTHER_COLLECTION])
-    assert await speaker_authz.saga_visible(org_admin, "acme", ["eng", COLLECTION])
+    assert not await _visible(org_admin, "acme", ["eng", OTHER_COLLECTION])
+    assert await _visible(org_admin, "acme", ["eng", COLLECTION])
 
 
 async def test_a_platform_admin_reads_every_collection_but_no_hidden_namespace(
@@ -176,13 +191,13 @@ async def test_a_platform_admin_reads_every_collection_but_no_hidden_namespace(
 ) -> None:
     grants.hidden = ["r"]
     platform = _auth(Role.PLATFORM_ADMIN)
-    assert await speaker_authz.saga_visible(platform, "acme", [OTHER_COLLECTION])
-    assert not await speaker_authz.saga_visible(platform, "acme", ["r"])
+    assert await _visible(platform, "acme", [OTHER_COLLECTION])
+    assert not await _visible(platform, "acme", ["r"])
 
 
 async def test_a_caller_who_administers_no_scope_namespace_reads_no_view(grants: Grants) -> None:
     grants.admin_of = {"ops"}
-    assert not await speaker_authz.saga_visible(_scoped_admin("ops"), "acme", ["eng", "web"])
+    assert not await _visible(_scoped_admin("ops"), "acme", ["eng", "web"])
     assert grants.row_reads == ["eng", "web"]
     assert grants.view_reads == 0
 
@@ -196,35 +211,56 @@ async def test_a_namespace_admin_needs_its_view_to_reach_every_scope_namespace(
     grants.hidden = ["r"]
     grants.readable = [COLLECTION]
     admin = _scoped_admin("eng")
-    assert await speaker_authz.saga_visible(admin, "acme", ["eng", "ops"])
-    assert not await speaker_authz.saga_visible(admin, "acme", ["eng", "r"])
-    assert not await speaker_authz.saga_visible(admin, "acme", ["eng", OTHER_COLLECTION])
-    assert await speaker_authz.saga_visible(admin, "acme", ["eng", COLLECTION])
+    assert await _visible(admin, "acme", ["eng", "ops"])
+    assert not await _visible(admin, "acme", ["eng", "r"])
+    assert not await _visible(admin, "acme", ["eng", OTHER_COLLECTION])
+    assert await _visible(admin, "acme", ["eng", COLLECTION])
 
 
 async def test_a_view_that_cannot_be_told_refuses_every_caller(grants: Grants) -> None:
     grants.admin_of = {"eng"}
     grants.hidden = ["*"]
-    assert not await speaker_authz.saga_visible(_auth(Role.ORG_ADMIN), "acme", ["eng"])
-    assert not await speaker_authz.saga_visible(_scoped_admin("eng"), "acme", ["eng"])
+    assert not await _visible(_auth(Role.ORG_ADMIN), "acme", ["eng"])
+    assert not await _visible(_scoped_admin("eng"), "acme", ["eng"])
 
 
 async def test_a_page_of_scopes_reads_the_view_once_and_each_namespace_once(
     grants: Grants,
 ) -> None:
     """`erasure.suppressions_list` decides its page's erasures together, by the rule
-    `saga_visible` applies to one."""
+    `saga_view` applies to one."""
     grants.admin_of = {"eng"}
     grants.hidden = ["r"]
-    scopes = [("eng",), ("eng", "ops"), ("eng", "r"), ("ops", "web")]
+    scopes = [SagaScope(s) for s in (("eng",), ("eng", "ops"), ("eng", "r"), ("ops", "web"))]
+    # A saga of ops that erased a row in eng shows to eng's admin; one of web that reached
+    # r does not: the caller administers neither.
+    reached = SagaScope(("ops",), reached=("eng",))
+    scopes += [reached, SagaScope(("web",), reached=("r",))]
     visible = await speaker_authz.visible_scopes(_scoped_admin("eng"), "acme", scopes)
-    assert visible == {("eng",), ("eng", "ops")}
-    assert sorted(grants.row_reads) == ["eng", "ops", "web"]
+    assert visible == {SagaScope(("eng",)), SagaScope(("eng", "ops")), reached}
+    assert sorted(grants.row_reads) == ["eng", "ops", "r", "web"]
     assert grants.view_reads == 1
 
 
+async def test_a_sagas_view_is_read_once_its_admin_test_passed(grants: Grants) -> None:
+    """`saga_view` answers the view `erasure.status` names the reached namespaces by, read
+    once and only for a caller who administers a namespace of the scope or one reached."""
+    grants.admin_of = {"eng"}
+    grants.hidden = ["r"]
+    admin = _scoped_admin("eng")
+    assert await speaker_authz.saga_view(admin, "acme", SagaScope(("web",))) is None
+    assert grants.view_reads == 0
+    view = await speaker_authz.saga_view(admin, "acme", SagaScope(("web",), reached=("eng",)))
+    assert view is not None and not admits_org_wide("r", view)
+    assert grants.view_reads == 1
+    assert await _visible(admin, "acme", ["web"], reached=["eng"])
+    assert not await _visible(admin, "acme", ["r"], reached=["eng"])
+
+
 async def test_a_page_no_scope_of_which_is_administered_reads_no_view(grants: Grants) -> None:
-    visible = await speaker_authz.visible_scopes(_scoped_admin("ops"), "acme", [("eng",)])
+    visible = await speaker_authz.visible_scopes(
+        _scoped_admin("ops"), "acme", [SagaScope(("eng",)), SagaScope(("eng",), refused=True)]
+    )
     assert visible == set()
     assert grants.view_reads == 0
 
@@ -261,9 +297,9 @@ async def test_a_view_a_failed_read_cut_shows_no_saga_and_says_so(
     the answer is the server's."""
     grants.admin_of = {"eng"}
     org_admin = _auth(Role.ORG_ADMIN)
-    assert not await speaker_authz.saga_visible(org_admin, "acme", ["eng", "ops"])
-    assert not await speaker_authz.saga_visible(org_admin, "acme", ["eng", COLLECTION])
-    page = await speaker_authz.visible_scopes(_scoped_admin("eng"), "acme", [("eng",)])
+    assert not await _visible(org_admin, "acme", ["eng", "ops"])
+    assert not await _visible(org_admin, "acme", ["eng", COLLECTION])
+    page = await speaker_authz.visible_scopes(_scoped_admin("eng"), "acme", [SagaScope(("eng",))])
     assert page == set() and cut == ["speaker_authz"] * 3
 
 
@@ -296,8 +332,63 @@ async def test_the_erasures_own_check_marks_a_refusal_a_cut_view_made(
     assert cut == ["speaker_saga"]
 
 
-async def test_an_unparsable_scope_is_read_by_an_org_admin_only(grants: Grants) -> None:
+async def test_a_refused_scope_is_read_by_an_org_admin_whose_view_reaches_what_it_holds(
+    grants: Grants,
+) -> None:
+    """Fails when a scope the parser refuses is served by role alone: an org admin without
+    a restricted namespace's grant would read a saga naming that namespace. One whose
+    namespaces cannot be read is checked against no view, so only a view that hides
+    nothing serves it; no namespace admin reads a refused scope."""
     grants.admin_of = {"eng"}
-    assert await speaker_authz.saga_visible(_auth(Role.ORG_ADMIN), "acme", None)
-    assert not await speaker_authz.saga_visible(_scoped_admin("eng"), "acme", None)
-    assert grants.row_reads == [] and grants.view_reads == 0
+    grants.hidden = ["r"]
+    grants.readable = [COLLECTION]
+    org_admin = _auth(Role.ORG_ADMIN)
+    for namespaces, served in (
+        (["eng"], True),
+        (["eng", COLLECTION], True),
+        (["eng", "r"], False),
+        (["eng", OTHER_COLLECTION], False),
+        ([], False),
+    ):
+        assert await _visible(org_admin, "acme", namespaces, refused=True) is served, namespaces
+        assert not await _visible(_scoped_admin("eng"), "acme", namespaces, refused=True), (
+            namespaces
+        )
+    assert grants.row_reads == []
+
+
+async def test_a_refused_scope_whose_namespaces_cannot_be_read_needs_a_view_hiding_nothing(
+    grants: Grants,
+) -> None:
+    """Fails when a whole view that hides a namespace, or a collection, serves a refused
+    scope whose namespaces cannot be read: they may name the hidden one."""
+    platform = _auth(Role.PLATFORM_ADMIN)
+    org_admin = _auth(Role.ORG_ADMIN)
+    assert await _visible(platform, "acme", [], refused=True)
+    assert not await _visible(org_admin, "acme", [], refused=True)
+    grants.hidden = ["r"]
+    assert not await _visible(platform, "acme", [], refused=True)
+
+
+async def test_a_view_that_cannot_be_told_serves_no_refused_scope(grants: Grants) -> None:
+    grants.hidden = ["*"]
+    platform = _auth(Role.PLATFORM_ADMIN)
+    assert not await _visible(platform, "acme", ["eng"], refused=True)
+    assert not await _visible(platform, "acme", [], refused=True)
+
+
+async def test_a_cut_view_serves_no_refused_scope_and_says_so(
+    grants: Grants, cut: list[str]
+) -> None:
+    """Fails when a cut view serves a refused scope, even one naming only namespaces the cut
+    view reaches: a cut view serves no speaker saga, as it serves no parsable one, and the
+    answer is marked."""
+    org_admin = _auth(Role.ORG_ADMIN)
+    page = [
+        SagaScope(("eng",), refused=True),
+        SagaScope(("eng", COLLECTION), refused=True),
+        SagaScope((), refused=True),
+        SagaScope(("eng",)),
+    ]
+    assert await speaker_authz.visible_scopes(org_admin, "acme", page) == set()
+    assert cut == ["speaker_authz"]

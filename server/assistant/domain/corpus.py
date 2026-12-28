@@ -2,7 +2,7 @@
 holds a document corpus, one a document source registers or a repository's document set
 targets (a catalogue card of a `CORPUS_CARDS` type). The plan follows the question; the
 roster never does, since the tool list leads the prompt prefix the provider caches. Pure:
-the catalogue read is the app layer's (`server.assistant.app.catalogue`)."""
+the catalogue and facet reads are the app layer's (`server.assistant.app.catalogue`)."""
 
 from __future__ import annotations
 
@@ -26,8 +26,9 @@ _AGGREGATE: Final = re.compile(
 _LOOM_TERMS: Final = re.compile(r"\bloom\b|\bLOOM_[A-Z0-9_]+\b", re.I)
 # The tools a corpus answer is offered: the agent read surface's search and fetch in
 # place of the plane searches, lists and grep, the analysis reads, Loom's documentation,
-# a memory's versions, the namespace's inventory and worklist, which the instructions
-# name, and the code tools, so that a code question and any other send the same tools.
+# a memory's versions and links, the namespace's inventory and worklist, which the
+# instructions name, and the code tools, so that a code question and any other send the
+# same tools.
 ROSTER: Final[frozenset[str]] = frozenset(
     {
         "search.query",
@@ -38,12 +39,23 @@ ROSTER: Final[frozenset[str]] = frozenset(
         "help.get",
         "memory.get",
         "memory.history",
+        "memory.chain",
         "namespace.inventory",
         "namespace.worklist",
         "code.search",
         "code.symbol",
     }
 )
+# What a corpus answer is also offered when a source of its namespace declares facets:
+# counts and summaries of documents by facet value.
+FACET_ROSTER: Final[frozenset[str]] = frozenset({"knowledge.query"})
+
+
+def roster(*, facets: bool = False) -> frozenset[str]:
+    """The tools a corpus answer is offered: `ROSTER`, and `FACET_ROSTER` too when a
+    source of its namespace declares `facets`. Both are namespace facts, never the
+    question, so the tool list stays the same whatever is asked."""
+    return ROSTER | FACET_ROSTER if facets else ROSTER
 
 
 def plan(question: str) -> context.Plan:
@@ -65,4 +77,4 @@ def plan(question: str) -> context.Plan:
     return planned
 
 
-__all__ = ["CORPUS_CARDS", "ROSTER", "plan"]
+__all__ = ["CORPUS_CARDS", "FACET_ROSTER", "ROSTER", "plan", "roster"]

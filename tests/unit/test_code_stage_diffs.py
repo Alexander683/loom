@@ -14,6 +14,7 @@ from server.code.app.index.ingest_chunks import ChunkDiff, chunk_row, diff_chunk
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.store.index import build_row
+from server.core.numbers import float32
 from tests.unit.test_code_ingest_stage_scope import _Repo
 
 ORG, NS, PATH, MODEL = "o", "code-ns", "src/a.cpp", "m"
@@ -81,6 +82,35 @@ async def test_write_symbol_diff_keeps_rewrites_and_tombstones() -> None:
     assert settled.written() == {}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("before,after", [("", "Gross."), ("Gross.", "Net."), ("Net.", "")])
+async def test_a_doc_edit_rewrites_only_its_symbol(before: str, after: str, snapshot: bool) -> None:
+    price, kept = _symbol("price", 1, 4), _symbol("kept", 6, 8)
+    price.doc_comment = before
+    first = _Repo()
+    await reconcile.write_symbol_diff(first, *FILE, [price, kept], _OLD, _stats())
+    old, sibling = _rows(first, "code_symbols")
+
+    price.doc_comment = after
+    price.indexed_commit = kept.indexed_commit = _OLD
+    repo, stats = _Repo({"code_symbols": [old, sibling]}), _stats()
+    assert await reconcile.write_symbol_diff(
+        repo, *FILE, [price, kept], _NEW, stats, snapshot=snapshot
+    )
+    (updated,) = _rows(repo, "code_symbols")
+    revision = _OLD if snapshot else _NEW
+    assert _columns(updated) == _columns(old | {"doc_comment": after, "indexed_commit": revision})
+    assert updated["tombstoned_at"] is None
+    assert not stats.symbol_names_added and not stats.symbol_names_removed
+
+    settled = _Repo({"code_symbols": [updated, sibling]})
+    assert not await reconcile.write_symbol_diff(
+        settled, *FILE, [price, kept], _NEW, _stats(), snapshot=snapshot
+    )
+    assert settled.written() == {}
+
+
 def _edge(callee: str, line: int) -> SimpleNamespace:
     ends = {"from_symbol_id": "id-caller", "to_symbol_id": f"id-{callee}"}
     names = {"from_qualified_name": "DB::caller", "to_qualified_name": f"DB::{callee}"}
@@ -106,6 +136,40 @@ async def test_write_edge_diff_inserts_new_keys_and_tombstones_gone_ones() -> No
     assert _columns(tombstone) == _columns(was_gone)
     assert (stats.edges_new, stats.edges_tombstoned) == (1, 1)
     assert stats.callee_symbol_ids == ["id-gone", "id-kept", "id-new"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("ranges", [[], [(11, 19)]])
+async def test_edge_confidence_changes_at_the_same_site(
+    snapshot: bool, ranges: list[tuple[int, int]]
+) -> None:
+    edge = _edge("read", 2)
+    edge.site_ranges = ranges
+    edge.indexed_commit = _OLD
+    edge.confidence = 0.8
+    first = _Repo()
+    await reconcile.write_edge_diff(first, *FILE, [edge], _OLD, _stats(), snapshot=snapshot)
+    (live,) = _rows(first, "code_edges")
+    live["confidence"] = float32(edge.confidence)
+
+    # A replay of a stored score keeps the row and its original commit.
+    replay = _Repo({"code_edges": [live]})
+    await reconcile.write_edge_diff(replay, *FILE, [edge], _NEW, _stats(), snapshot=snapshot)
+    assert replay.written() == {}
+
+    # Even the small increase changes the stored score. The key and ranges stay put.
+    for confidence in (0.8000001, 1.0, 0.8):
+        edge.confidence = confidence
+        repo, stats = _Repo({"code_edges": [live]}), _stats()
+        await reconcile.write_edge_diff(repo, *FILE, [edge], _NEW, stats, snapshot=snapshot)
+        (updated,) = _rows(repo, "code_edges")
+        change = {"confidence": confidence, "indexed_commit": _OLD if snapshot else _NEW}
+        assert updated["tombstoned_at"] is None
+        assert _columns(updated) == _columns(live | change)
+        assert (stats.edges_new, stats.edges_tombstoned) == (1, 0)
+        assert stats.callee_symbol_ids == ["id-read"]
+        live = updated | {"confidence": float32(confidence)}
 
 
 def _miss(disposition: str, candidates: int) -> SimpleNamespace:
@@ -198,11 +262,11 @@ def test_diff_chunks_names_new_moved_and_gone() -> None:
         live("gone", 25, 30, kind="function"),
     ]
     spans = [
-        ("kept", 1, 4, "function", ()),
-        ("fresh", 5, 5, "comment_block", ()),
-        ("shifted", 7, 10, "function", ()),
-        ("refiled", 11, 20, "function", ()),
-        ("unkinded", 22, 23, "other", ()),
+        ("kept", 1, 4, "function", (), ()),
+        ("fresh", 5, 5, "comment_block", (), ()),
+        ("shifted", 7, 10, "function", (), ()),
+        ("refiled", 11, 20, "function", (), ()),
+        ("unkinded", 22, 23, "other", (), ()),
     ]
     # `refiled` keeps its span and changes kind; a live row read without a kind takes
     # the chunk's own, so `unkinded` is kept
@@ -237,9 +301,9 @@ def test_diff_chunks_re_versions_a_kept_chunk_whose_doc_rows_the_report_adds() -
         },
     ]
     spans = [
-        ("doc", 2, 4, "function", [1, 2]),
-        ("same", 6, 8, "function", [1, 2]),
-        ("plain", 10, 11, "function", ()),
+        ("doc", 2, 4, "function", [1, 2], ()),
+        ("same", 6, 8, "function", [1, 2], ()),
+        ("plain", 10, 11, "function", (), ()),
     ]
     assert diff_chunks(existing, spans, _NEW) == ChunkDiff(
         new=[], moved={"doc": _span(2, 4, (1, 2))}, gone=[]
@@ -275,6 +339,23 @@ class _ChunkRepo(_Repo):
     async def chunks_full_by_ids(self, *args: Any) -> list[dict[str, Any]]:
         self.reads.append("code_chunks:full")
         return [r for r in self.live.get("code_chunks", []) if r["chunk_id"] in args[-1]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tags", [["b", "a"], []])
+async def test_a_retag_supersedes_a_faster_writer(
+    monkeypatch: pytest.MonkeyPatch, tags: list[str]
+) -> None:
+    from server.code.store.index import rows
+
+    live = _chunk_row("same", [0.25, 0.5]) | {"version": 500, "symbol_ids": ["a", "b"]}
+    repo = _ChunkRepo({"code_chunks": [live]})
+    spans = [("same", 3, 6, "function", [1, 2], tags)]
+    diff = diff_chunks([live], spans, _NEW)
+    monkeypatch.setattr(rows, "version_now", lambda: 499)
+    updated, gone = await rewritten_chunks(repo, *FILE, MODEL, diff)
+    assert not gone and not diff.new
+    assert updated == [live | {"version": 501, "symbol_ids": tags, "indexed_commit": _NEW}]
 
 
 @pytest.mark.asyncio

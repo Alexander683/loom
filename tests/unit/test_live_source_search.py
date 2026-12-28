@@ -29,10 +29,12 @@ from tests.unit.principals import acting_as, principal
 
 
 @asynccontextmanager
-async def _request(auth, *, bag=True, tail=True, protected=True):
+async def _request(auth, *, bag=True, tail=True, protected=True, token_reach=False):
     async with AsyncExitStack() as stack:
         stack.enter_context(request_work.http_owner({}))
-        if auth is not None:  # the person's own session, as the op transport binds it
+        if token_reach:  # a token's own reach, as the op transport binds it (`for_token`)
+            stack.enter_context(reach.bound(reach.for_token(auth, auth.org)))
+        elif auth is not None:  # the person's own session, as the op transport binds it
             stack.enter_context(reach.bound(reach.Reach(org=auth.org, person=auth.subject)))
         headers = [(b"x-loom-session-protection", b"v1")] if protected else []
         stack.enter_context(request_declaration({"headers": headers}))
@@ -75,6 +77,7 @@ def native(monkeypatch, request):
         items=[{"type": "project", "id": "22345678-1234-1234-1234-123456789abc"}],
         version=1,
         rate_budget={},
+        paused=False,
     )
     state = SimpleNamespace(
         auth=auth,
@@ -146,7 +149,8 @@ def native(monkeypatch, request):
                 raise RuntimeError("authority revoked")
             return await callback(state.access)
 
-    async def resolve(org, namespace, name, *, deadline, expected_source_id):
+    async def resolve(org, namespace, name, *, deadline, live_read, expected_source_id):
+        assert live_read is True
         private("resolve")
         assert org == "org"
         matched = state.registrations[namespace, name, expected_source_id]
@@ -231,6 +235,71 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
         assert result.fresh()
         assert native.events[:4] == ["subject", "sources", "latch", "resolve"]
         assert native.events.count("provider") == native.events.count("membership") == 1
+
+
+def _personal_agent_token(*, live_accounts: bool):
+    """The source owner's personal agent token: a service account's, made from their
+    sign-in session, reading as its creator."""
+    now = int(time.time())
+    return principal(
+        "viewer",
+        org="org",
+        namespaces=("allowed",),
+        subject="sa:laptop-ab12cd",
+        token_id="personal-token",
+        parents=("primary-token",),
+        parent_iats=(now - 20,),
+        issued_at=now,
+        creator="canonical@example.test",
+        reads_as_creator=True,
+        live_accounts=live_accounts,
+    )
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["unnamed", "named"])
+async def test_the_owners_personal_agent_token_searches_their_connected_sources_live(
+    native, monkeypatch, named
+):
+    """Fails when live search lists the caller's connected sources as `own_subject`, the
+    sign-in session's: the owner's personal agent token with `live_accounts` would then
+    search none of them, unnamed or named. Its creator's standing is checked with the
+    token's own lineage."""
+    from server.knowledge.app import connected_accounts
+
+    standing = []
+
+    async def in_standing(org, subject, since, keys):
+        standing.append((org, subject, keys))
+
+    async def no_session(actual):
+        raise connected_accounts.no_own_session()
+
+    monkeypatch.setattr(connected_accounts, "_standing", in_standing)
+    monkeypatch.setattr(connected_accounts, "own_subject", no_session)
+    selection = [("allowed", "personal")] if named else None
+    async with _request(_personal_agent_token(live_accounts=True), token_reach=True):
+        result = await live_search.search(
+            "org", ["allowed"], "question", top_k=2, selection=selection
+        )
+        assert result is not None
+        assert [r.state for r in result.legs] == ["searched"]
+        assert len(native.resolutions) == len(result.contributions) == 1
+    assert standing == [
+        ("org", "canonical@example.test", ("sa:laptop-ab12cd", "personal-token", "primary-token"))
+    ]
+    assert native.events[:3] == ["sources", "latch", "resolve"]
+
+
+async def test_a_personal_agent_token_without_live_accounts_lists_no_connected_source(
+    native,
+):
+    """Fails when the same token minted with live accounts off, which names no person, is
+    answered with an error rather than refused as not served: unified search would then
+    cancel the live section's service legs beside it. Nothing is listed or resolved."""
+    async with _request(_personal_agent_token(live_accounts=False), token_reach=True):
+        refused = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert refused is not None and refused.hits == () and refused.reason == "not_served"
+    assert native.events == [] and native.resolutions == []
 
 
 async def test_a_connected_leg_audits_its_source_and_nothing_the_account_answered(
@@ -494,6 +563,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        toolset=None,
         input_obj=request,
         arguments={"query": "question", "top_k": 2},
         rl_ns="allowed",
@@ -746,7 +816,8 @@ def named(native, monkeypatch):
             raise failed
         return [s for s in found if s.active]
 
-    async def resolve(org, namespace, name, *, deadline, expected_source_id):
+    async def resolve(org, namespace, name, *, deadline, live_read, expected_source_id):
+        assert live_read is True
         native.events.append("resolve")
         source = native.registry[(namespace, name)]
         assert expected_source_id == source.source_id
@@ -889,6 +960,23 @@ async def test_each_skip_predicate_has_its_reason(named, monkeypatch):
     ]
     # Every one is the caller's registration: none costs a registry read.
     assert named.registry_reads == [] and [asked[0] for asked in named.asked] == ["searchable"]
+
+
+async def test_a_paused_source_is_asked_nothing_and_answers_unavailable_when_named(named):
+    """Fails when a live search calls the upstream of a source its admin paused, answers
+    it as one the caller cannot search, or names it in a search that named no source."""
+    named.add("paused", paused=True)
+    named.add("running")
+    async with _request(named.auth):
+        result = await _named_search(["paused", "running"])
+        assert _outcomes(result) == [
+            ("paused", "unavailable", 0, ""),
+            ("running", "searched", 1, ""),
+        ]
+        unnamed = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert unnamed is not None and [hit.id for hit in unnamed.hits] == ["running-0"]
+    assert [r.source_name for r in unnamed.legs] == ["running"]
+    assert [asked[0] for asked in named.asked] == ["running", "running"]
 
 
 async def test_one_failing_provider_is_unavailable_and_the_next_source_is_searched(named):
@@ -1327,12 +1415,21 @@ async def test_a_cancelled_renewal_check_cancels_every_renewal(named, monkeypatc
 
 
 async def test_a_renewal_that_raises_cancels_the_rest_of_its_source(named, monkeypatch):
+    """Fails when a renewal that raises leaves the source's other renewals running, or
+    leaves the source anything but unavailable with no hits. The one that raises waits
+    until the other two are in their calls, since a renewal that has not started when
+    one raises is never started (`bounded_gather`)."""
     named.add("wide", hits=3)
-    cancelled = []
+    calling, cancelled = [], []
+    others_calling = asyncio.Event()
 
     async def revalidate(selected, access, hit, *, deadline):
         if hit.id == "wide-0":
+            await others_calling.wait()
             raise RuntimeError("provider detail")
+        calling.append(hit.id)
+        if len(calling) == 2:
+            others_calling.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:

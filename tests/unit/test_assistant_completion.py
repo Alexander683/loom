@@ -26,11 +26,13 @@ from server.assistant.api.models import (
 )
 from server.assistant.app import agent, ask, completion, ledger_facts, runtime, service
 from server.assistant.domain import outcomes
+from server.assistant.domain.answer_set import AnswerSet
 from server.auth.context import set_current_auth
 from server.core import request_work
 from server.core.errors import AssistantUpstreamError
 from server.core.logging_config import request_id_var
 from server.llm import agent as model
+from server.llm.billing import Usage
 from server.observability import cost_accumulator, metrics, provider_budget
 from server.observability.event_args import request_work_columns
 from server.settings import settings
@@ -80,7 +82,7 @@ def test_an_answer_ends_with_its_completion_between_its_citations_and_done(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     turns = [Turn(calls=[(SEARCH, {"query": "freeze"})]), ABSTAIN]
-    answer, events = run_answer(monkeypatch, "hi", turns=turns, live=True)
+    answer, events = run_answer(monkeypatch, "hi", turns=turns, progress=True)
     kinds = [e if isinstance(e, str) else e["object"] for e in events]
     assert kinds[-3:] == ["loom.citations", "loom.done", "[DONE]"]
     done = _done(events)
@@ -112,13 +114,20 @@ def test_a_failed_check_ends_the_stream_without_a_completion(
     """The completion goes out once the checks passed: a refusal in them is the stream's
     error event, and the answer's row carries no outcome of an answer that ended."""
 
-    async def unreadable(_text: str) -> list[str]:
+    async def unreadable(_text: str, _receipts: object) -> list[str]:
         raise AssistantUpstreamError("the citation check could not run", reason="model_failed")
 
     monkeypatch.setattr(runtime.citations, "unknown_names", unreadable)
     work = request_work.begin()
     ticket = runtime.Ticket(
-        "acme", "acme-handbook", "answer-token", 1, "viewer", work=work, reader_digest="reader"
+        "acme",
+        "acme-handbook",
+        "answer-token",
+        1,
+        "viewer",
+        AnswerSet("acme-handbook", ("acme-handbook",)),
+        work=work,
+        reader_digest="reader",
     )
     turns = ["Deploys freeze on Fridays."]
     answer, events = run_answer(monkeypatch, "hi", turns=turns, ticket=ticket)
@@ -231,7 +240,7 @@ def test_an_unknown_cost_is_never_a_number() -> None:
 def test_usage_sums_every_turn_and_agrees_with_the_ledger(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cached = model.Usage(100, 10, cache_read=500, cache_write_5m=20, cache_write_1h=5, reasoning=3)
+    cached = Usage(100, 10, cache_read=500, cache_write_5m=20, cache_write_1h=5, reasoning=3)
     turns = [
         Turn(calls=[(SEARCH, {"query": "a"})], usage=cached),
         Turn(calls=[(SEARCH, {"query": "b"})], usage=cached),
@@ -250,7 +259,7 @@ def test_usage_sums_every_turn_and_agrees_with_the_ledger(
     assert (got.steps, got.tool_calls) == (3, 2)
 
     # One turn without a reasoning count: the sum is not known, so none is sent.
-    turns[1] = Turn(calls=[(SEARCH, {"query": "b"})], usage=model.Usage(100, 10))
+    turns[1] = Turn(calls=[(SEARCH, {"query": "b"})], usage=Usage(100, 10))
     _, events = run_answer(monkeypatch, "hi", turns=turns)
     assert _done(events)["completion"]["usage"]["reasoning"] is None
 
@@ -273,6 +282,7 @@ def test_queue_time_counts_from_arrival_and_duration_from_the_start(
         "answer-token",
         1,
         "viewer",
+        AnswerSet("acme-handbook", ("acme-handbook",)),
         received=clock.t - 1.5,
         reader_digest="reader",
     )
@@ -313,8 +323,9 @@ def scripted(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
             self, messages: list[dict[str, Any]], _tools: Any, _maximum: int, turn: model.Turn
         ) -> AsyncGenerator[str]:
             sent.append(messages)
-            turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.mark_sent()
+            turn.usage_complete = True
+            turn.usage = Usage(100, 10)
             turn.text, turn.stop = ABSTAIN, "stop"
             yield ABSTAIN
 

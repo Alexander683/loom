@@ -230,6 +230,10 @@ def redact(text: str) -> str:
 # ssh's refusal, which names the methods it offered: (publickey), (password,...)
 _SSH_REFUSED = re.compile(r"permission denied \([a-z-]+(?:,[a-z-]+)*\)", re.IGNORECASE)
 
+# The Python harness's last line when scip-python ran out of memory: node's own message sits
+# above a native stack trace longer than the record keeps.
+PY_OUT_OF_MEMORY = ">> scip-python ran out of memory"
+
 # What a refusal that holds a run says of it (`refusal_held`): the words a held run's
 # record is fixed by when it does not carry the refusal's own words.
 REFUSAL_HELD = "held until its inputs change"
@@ -365,6 +369,9 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     ("harness", re.compile(r"^(?:\w+: )?harness exit", re.IGNORECASE | re.MULTILINE)),
+    # a dependents step of the previous version found its scan record full and raised
+    # `ScanQueueFull`, during a rolling upgrade; this version starts a lap instead
+    ("dependents_backlog", re.compile(r"\bScanQueueFull\b")),
 )
 
 
@@ -483,8 +490,9 @@ _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"\(a JVM ran out of heap\)"),
         "A JVM of the build ran out of heap. A repository that sets its own heap (-Xmx in "
         ".mvn/jvm.config, org.gradle.jvmargs, or .jvmopts for sbt) raises it there; "
-        "otherwise the operator raises LOOM_CODE_SCIP_JVM_HEAP_MB, which the tier holds to "
-        "three quarters of LOOM_CODE_SANDBOX_MEMORY_MB. The tier retries every pass.",
+        "otherwise the operator raises LOOM_CODE_SCIP_JVM_HEAP_MB, which the tier holds "
+        "inside the sandbox to three quarters of LOOM_CODE_SANDBOX_MEMORY_MB. The tier "
+        "retries every pass.",
     ),
     (
         re.compile(r"\(a JVM could not reserve its memory\)"),
@@ -595,7 +603,8 @@ _UNREAD_REMOTE_FIX = (
     "code.repo.add_branch: where the repository has a remote code.repo.add takes, remove "
     "the entry and add it by that remote, and where it has none ask the operator to list "
     "it over a path on the server. An operator's entry: rewrite its git_remote as a path "
-    "on the server or as a remote code.repo.add takes; the token goes in github_token."
+    "on the server or as a remote code.repo.add takes, with no tab or other character "
+    "that does not print; the token goes in github_token."
 )
 
 
@@ -796,8 +805,31 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "process runs there. Start no shell or agent session inside a checkout under "
             "the code repos root: a `git status` there takes the same lock."
         )
+    if kind == "harness" and PY_OUT_OF_MEMORY in text:
+        return (
+            "scip-python ran out of memory indexing the tree. The operator raises "
+            "LOOM_CODE_SCIP_PY_HEAP_MB, its node heap. Inside the repository sandbox on "
+            "Linux the tier holds the heap to three quarters of "
+            "LOOM_CODE_SANDBOX_MEMORY_MB, the data limit of each process there, so the "
+            "operator raises that limit with it. The tier retries every pass."
+        )
     if kind == "harness":
         return "The indexer failed: the error holds the tail of its output."
+    if kind == "dependents_backlog":
+        return (
+            "A worker of the previous version found the dependents repair queue full, so "
+            "the next commit waits until the drain frees room, and a first index runs its "
+            "slice again each pass until then. A worker of this version completes the "
+            "step, as a lap that re-derives every file's links when its lookups do not fit, "
+            "which clears this record; until the upgrade completes, a drain re-extracts up to "
+            "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS queued files within the pass "
+            "budget, and raising it catches up sooner. If the worker log reads 'dependents "
+            "scan record write passes its size limit', the drain itself cannot write the "
+            "record: no setting clears it and the entry stays stalled, so report it as a "
+            "defect with that log line. code.index_status shows the queue's size and where "
+            "a lap is in its state (dependents_pending, dependents_scans, "
+            "dependents_rederive)."
+        )
     if kind == "shipment":
         return (
             "A shipped index was refused (the error names the first difference): ship from "
@@ -831,15 +863,16 @@ REASONS: dict[str, str] = {
     "jvm_build": "JVM build failed",
     "jvm_dependency": "JVM dependency unavailable",
     "shipment": "shipped index refused",
+    "dependents_backlog": "repair queue full",
     "unknown": "unclassified error",
 }
-# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own
-# submodules, pins or build; `operator` for the host's disk, the operator's egress
-# proxy, Loom's own concurrent git and the host's file modes; `shared` where either can
-# be the cause (a credential the operator's git proxy holds or the tenant revoked, a
-# host one cannot reach, a timeout, an indexer crash, an unclassified error). An
-# operator-side cause fails many orgs' entries at once, so shared failures page only
-# above the fleet rules' entry and org floors.
+# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own submodules,
+# pins or build; `operator` for the host's disk, the operator's egress proxy, Loom's own
+# concurrent git, the host's file modes and the dependents repair queue's pace; `shared`
+# where either can be the cause (a credential the operator's git proxy holds or the tenant
+# revoked, a host one cannot reach, a timeout, an indexer crash, an unclassified error). An
+# operator-side cause fails many orgs' entries at once, so shared failures page only above
+# the fleet rules' entry and org floors.
 OWNER_BY_KIND: dict[str, str] = {
     "submodule_url": "tenant",
     "pin_missing": "tenant",
@@ -856,6 +889,7 @@ OWNER_BY_KIND: dict[str, str] = {
     "egress": "operator",
     "git_lock": "operator",
     "permission": "operator",
+    "dependents_backlog": "operator",
     "credential": "shared",
     "network": "shared",
     "timeout": "shared",

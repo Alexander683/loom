@@ -7,6 +7,7 @@ private repo answering 404 or a revoked token shows in the logs and in
 
 from __future__ import annotations
 
+import argparse
 import logging
 from datetime import UTC
 from typing import Any
@@ -15,6 +16,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from server.code.workers import pr_history as w
+from tests.unit.code_closing_fakes import CFG, World, issue, ledger_row
+from tests.unit.code_closing_fakes import world as world  # the fixture
 from tests.unit.code_fixtures import repo_config
 
 
@@ -177,6 +180,108 @@ async def test_merged_pr_none_when_not_merged() -> None:
     with patch.object(gh, "_get", _pr_get({**_PR, "merged_at": None}, urls)):
         assert await gh.merged_pr("o/r", "tok", 7) is None
     assert urls == ["https://api.github.com/repos/o/r/pulls/7"], "no file read"
+
+
+@pytest.mark.asyncio
+async def test_a_description_read_again_is_one_read_of_the_pr() -> None:
+    """The closing links' catch-up reads a cut description again from the PR alone, never
+    its files; a PR not merged gives none."""
+    from server.clients import github as gh
+
+    urls: list[str] = []
+    cfg = repo_config(repo="o/r", git_remote="https://github.com/o/r.git", github_token="tok")
+    with patch.object(gh, "_get", _pr_get(_PR, urls)):
+        assert await w._forge_description(cfg, {"pr_number": 7}) == _PR["body"]
+    assert urls == ["https://api.github.com/repos/o/r/pulls/7"]
+    with patch.object(gh, "_get", _pr_get({**_PR, "merged_at": None}, [])):
+        assert await gh.merged_pr_body("o/r", "tok", 7) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "gone"), [(404, True), (410, True), (403, False), (502, False)])
+async def test_a_pr_the_forge_no_longer_holds_reads_as_no_description(
+    status: int, gone: bool
+) -> None:
+    """Read after a sync in which the same token read the repository, a 404 or 410 for one
+    PR says the forge holds no such PR (an admin deleted it): the catch-up derives that
+    change from its excerpt and reads on. Any other refusal is raised with its status, and
+    stops the pass's reads."""
+    import httpx
+
+    from server.clients import github as gh
+
+    client = AsyncMock()
+    client.get.return_value = httpx.Response(status, text='{"message": "Not Found"}')
+    cfg = repo_config(repo="o/r", git_remote="https://github.com/o/r.git", github_token="tok")
+    with patch.object(gh, "get_client", return_value=client):
+        if gone:
+            assert await w._forge_description(cfg, {"pr_number": 7}) is None
+        else:
+            with pytest.raises(gh.GitHubError) as exc:
+                await w._forge_description(cfg, {"pr_number": 7})
+            assert exc.value.status == status
+
+
+@pytest.mark.asyncio
+async def test_after_a_sync_the_forge_refused_no_description_is_read_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forge answers 404 for a repository the token cannot see as for a PR it no longer
+    holds. After a sync whose list read it refused, the catch-up reads no description, so
+    no 404 for a PR reads as one gone: a cut change keeps the links found past its cut
+    through a rules change. Once the sync answers, the description is read again."""
+    from server.clients import github as gh
+    from server.code.app import closing
+    from server.code.domain import pr_links
+    from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
+
+    cut = "x" * BODY_EXCERPT_CHARS
+    world.rows = {12: ledger_row(12, cut)}
+    await closing.record(CFG, [world.rows[12]], {12: f"{cut}\nCloses #7"})
+    monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
+    real = closing.catch_up
+
+    async def catch_up(cfg: Any, repo: Any, refetch: Any, *, stop: Any) -> int:
+        return await real(CFG, world, refetch, stop=stop)  # the fake ledger's entry
+
+    async def no_items(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    repo = AsyncMock()
+
+    async def state(org: str, ns: str, key: str) -> str:
+        return "a" * 40 if key == "git_head" else ""
+
+    repo.get_state.side_effect = state
+    listed: list[Any] = [gh.GitHubError("404 Not Found: Org/Repo", status=404)]
+    bodies: list[Any] = [gh.GitHubError("404 Not Found", status=404)]
+
+    async def merged_prs_since(*_: Any, **__: Any) -> list[Any]:
+        if isinstance(answer := listed.pop(0), Exception):
+            raise answer
+        return list(answer)
+
+    async def merged_pr_body(*_: Any) -> str | None:
+        if isinstance(answer := bodies.pop(0), Exception):
+            raise answer
+        return str(answer)
+
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[_Cfg()]),
+        patch.object(gh, "merged_prs_since", merged_prs_since),
+        patch.object(gh, "merged_pr_body", merged_pr_body),
+        patch.object(gh, "github_items_since", no_items),
+        patch.object(w, "_backfill_windows", AsyncMock()),
+        patch.object(closing, "catch_up", catch_up),
+    ):
+        await w.run_pass()
+        assert len(world.batches) == 1 and len(bodies) == 1  # nothing derived, nothing read
+        listed.append([])
+        bodies[:] = [f"{cut}\nCloses #7\nCloses #8"]
+        await w.run_pass()
+    assert world.derived() == [[12], [12]] and bodies == []
+    assert [a.to_address for a in world.batches[-1][0].assertions] == [issue(7), issue(8)]
 
 
 @pytest.mark.asyncio
@@ -534,7 +639,7 @@ async def test_sync_repo_enqueues_after_trailers() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sync_repo_links_the_issues_of_the_entrys_repository() -> None:
+async def test_sync_repo_reads_the_titles_of_the_issues_of_the_entrys_repository() -> None:
     from dataclasses import replace
 
     repo, trailers, queue = _synced([])
@@ -551,8 +656,9 @@ async def test_sync_repo_links_the_issues_of_the_entrys_repository() -> None:
     ):
         result = w.CodePrHistoryResult()
         assert await w._sync_repo(_Cfg(), repo, result, w.KeepOut(_Cfg(), w.WORKER_ACTOR)) is True
+    repo.gh_item_titles.assert_awaited_once_with("o", "code-x", [5])
     table, rows = repo.insert_rows.call_args.args
-    assert table == "code_pr_history" and [r["linked_issues"] for r in rows] == [[5]]
+    assert table == "code_pr_history" and [r["linked_issues"] for r in rows] == [[]]
 
 
 @pytest.mark.asyncio
@@ -578,3 +684,170 @@ async def test_enqueue_failure_keeps_the_cursor() -> None:
     assert result.errors == ["o/code-x: RuntimeError: ClickHouse is down"]
     repo.set_state.assert_not_called()
     assert get_registry().snapshot()["code_pr_history"]["last_outcome"]["errors"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_closing_catch_up_leaves_the_entry_to_its_history_walk() -> None:
+    """The walk is the ledger's own backfill: an entry whose sync answered is handed to it
+    even when a later step of the entry's share of the pass, the closing catch-up here,
+    fails."""
+    cfg, walk = _Cfg(), AsyncMock()
+    failing = AsyncMock(side_effect=RuntimeError("ClickHouse is down"))
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+        patch("server.code.app.index.bootstrap.awaits_first_index", AsyncMock(return_value=False)),
+        patch.object(w, "_sync_repo", AsyncMock(return_value=True)),
+        patch.object(w, "_sync_items", AsyncMock()),
+        patch.object(w, "_fill_pr_heads", AsyncMock()),
+        patch.object(w.run_links, "resolve_pending", AsyncMock()),
+        patch.object(w, "_refetch", AsyncMock(return_value=None)),
+        patch.object(w.closing, "catch_up", failing),
+        patch.object(w, "_backfill_windows", walk),
+    ):
+        result = await w.run_pass()
+    assert failing.await_count == 1
+    assert result.errors == ["o/code-x: RuntimeError: ClickHouse is down"]
+    assert walk.await_args.args[0] == [cfg]
+
+
+# ---- an entry whose name carries a host -------------------------------------------
+
+_REMOTE = "https://github.com/ClickHouse/loom.git"
+_HOSTED = "git.example.com/team/loom"
+# (the entry's name, its remote, the repository GitHub is asked about)
+_NAMES = [
+    (_HOSTED, _REMOTE, "ClickHouse/loom"),
+    (_HOSTED, "git@github.com:ClickHouse/loom.git", "ClickHouse/loom"),
+    ("git.example.com:3000/team/loom", _REMOTE, "ClickHouse/loom"),
+    ("[2001:db8::1]/team/loom", _REMOTE, "ClickHouse/loom"),
+    ("gitea/team/loom", _REMOTE, "ClickHouse/loom"),
+    ("github.com/ClickHouse/loom", _REMOTE, "ClickHouse/loom"),
+    # A plain name is asked about as it stands, whatever the remote names.
+    ("org/loom", _REMOTE, "org/loom"),
+    ("clickhouse/Loom", _REMOTE, "clickhouse/Loom"),
+    ("Org/Repo", "", "Org/Repo"),
+]
+
+
+def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """(read, repository) of each request the fake GitHub gets; it holds nothing."""
+    seen: list[tuple[str, str]] = []
+
+    def reads(name: str, answer: Any) -> None:
+        async def read(repo: str, *_a: Any, **_k: Any) -> Any:
+            seen.append((name, repo))
+            return answer
+
+        monkeypatch.setattr(f"server.clients.github.{name}", read)
+
+    for name in ("merged_prs_since", "github_items_since", "pr_review_comments"):
+        reads(name, [])
+    reads("pr_head_and_base", ("", ""))
+    reads("merged_pr_assignees", {})
+    reads("merged_pr", None)
+
+    async def window(repo: str, *_a: Any, **_k: Any) -> Any:
+        seen.append(("merged_prs_window", repo))
+        for pr in ():
+            yield pr
+
+    monkeypatch.setattr("server.clients.github.merged_prs_window", window)
+    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
+    monkeypatch.setattr(w, "_SEARCH_GAP_S", 0.0)
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "remote", "asked"), _NAMES)
+async def test_github_is_asked_for_the_remotes_repository_when_the_name_carries_a_host(
+    monkeypatch: pytest.MonkeyPatch, name: str, remote: str, asked: str
+) -> None:
+    cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote, github_token="tok")
+    seen = _asked(monkeypatch)
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    result = w.CodePrHistoryResult()
+    keep = w.KeepOut(cfg, w.WORKER_ACTOR)
+    assert await w._sync_repo(cfg, repo, result, keep) is True
+    await w._sync_items(cfg, repo, result, keep)
+    await w._sync_reviews(cfg, repo, "o", "code-x", [7], keep)
+    await w._fill_from_github(cfg, [{"number": 7}], limit=1)
+    await w.walk_window(cfg, repo, months=0, max_prs=1)
+    await w.merged_pr(cfg, 7)
+    assert [read for read, _ in seen] == [
+        "merged_prs_since",
+        "github_items_since",
+        "pr_review_comments",
+        "pr_head_and_base",
+        "merged_prs_window",
+        "merged_pr",
+    ]
+    assert {repo for _, repo in seen} == {asked}
+    assert result.errors == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "remote", "asked"), [_NAMES[0], _NAMES[6]])
+@pytest.mark.parametrize("command", ["prs", "reviews", "items", "assignees"])
+async def test_a_backfill_command_asks_for_the_same_repository(
+    monkeypatch: pytest.MonkeyPatch, command: str, name: str, remote: str, asked: str
+) -> None:
+    from server.cli import code_prs
+
+    cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote, github_token="tok")
+    seen = _asked(monkeypatch)
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    repo._ch.query_all.return_value = [{"pr_number": 7}]
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr(code_prs, "_repo_cfg", lambda _args: cfg)
+    monkeypatch.setattr(code_prs, "connect_code_plane", AsyncMock())
+    monkeypatch.setattr("server.settings.settings.code_pr_backfill_months", 0)
+    args = argparse.Namespace(months=0, max_prs=1, prs=1, pages=1, since="")
+    assert await getattr(code_prs, f"_backfill_{command}")(args) == 0
+    assert {repo for _, repo in seen} == {asked}
+
+
+@pytest.mark.parametrize(("name", "remote", "asked"), _NAMES)
+def test_links_and_citations_name_the_repository_github_is_asked_about(
+    monkeypatch: pytest.MonkeyPatch, name: str, remote: str, asked: str
+) -> None:
+    from server.code.app import person_rows
+    from server.code.domain.index.remote import issue_web_url, pr_web_url
+
+    cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote)
+    at = {"git_remote": cfg.git_remote, "pr_source": cfg.pr_source}
+    assert pr_web_url(cfg.repo, 7, **at) == f"https://github.com/{asked}/pull/7"
+    assert issue_web_url(cfg.repo, 7, **at) == f"https://github.com/{asked}/issues/7"
+    monkeypatch.setattr(person_rows, "configured_repos", lambda: [cfg])
+    assert person_rows.login_repositories("o") == {"code-x": asked}
+    assert person_rows.citation_repositories("o") == {"code-x": f"github.com/{asked}"}
+
+
+def test_an_entry_not_read_from_github_keeps_its_name() -> None:
+    cfg = repo_config(repo=_HOSTED, git_remote="https://git.example.com/a/b.git", forge="forgejo")
+    assert (cfg.pr_source, cfg.remote_repo) == ("forgejo", _HOSTED)
+
+
+def test_a_remote_that_names_no_repository_leaves_the_name() -> None:
+    from server.code.domain.index.remote import remote_repo
+
+    for remote in ("", "/srv/git/loom.git", "https://git@github.com/ClickHouse/loom.git"):
+        assert remote_repo(_HOSTED, remote) == _HOSTED
+
+
+@pytest.mark.asyncio
+async def test_a_bare_closing_reference_is_an_issue_of_the_remotes_repository(
+    world: World,
+) -> None:
+    """The closing links of an entry whose name carries a host stand at the addresses of
+    the repository its changes come from."""
+    from server.code.app import closing
+
+    cfg = repo_config(org="acme", namespace="code-widgets", repo=_HOSTED, git_remote=_REMOTE)
+    await closing.record(cfg, [ledger_row(12, "Fixes #7")], {12: "Fixes #7"})
+    (asserted,) = world.batches[0]
+    (link,) = asserted.assertions
+    assert link.from_address == "github://clickhouse/loom/pull/12"
+    assert link.to_address == "github://clickhouse/loom/issues/7"

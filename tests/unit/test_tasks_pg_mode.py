@@ -138,6 +138,7 @@ class FakePg:
         actor: str,
         kinds: Any = None,
         exclude_kinds: Any = None,
+        admitted: Any = None,
     ) -> list[dict[str, Any]]:
         self.statements += 1
         todo = [
@@ -149,6 +150,10 @@ class FakePg:
         ]
         todo.sort(key=lambda r: (r["priority"], r["created_at"]))
         return [self._claimed(r, owner, lease_seconds, actor) for r in todo[:limit]]
+
+    async def todo_line_sets(self, org: str, inbox: str) -> list[int]:
+        # No fake task carries a line: a pull claims every task.
+        return []
 
     def _owned(self, row: dict[str, Any] | None, fence: int, agent: str) -> bool:
         return (
@@ -809,7 +814,9 @@ async def test_an_export_counts_the_tasks_it_leaves_behind_where_they_live(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ch = _ExportCH()
     left = await instance_export._left_behind(ch, [ORG], {ORG: ["team"]})
-    assert "loom.tasks" not in ch.sent[-1]
+    # The count statement; the skills' acts are read apart (`_SKILL_ACTS`).
+    (legs,) = [s for s in ch.sent if "UNION ALL" in s]
+    assert "loom.tasks" not in legs
     assert left["rows"] == [
         {"kind": "conversations", "org": ORG, "namespace": "team", "n": 2},
         {"kind": "tasks", "org": ORG, "namespace": "team", "n": 3},
@@ -819,4 +826,5 @@ async def test_an_export_counts_the_tasks_it_leaves_behind_where_they_live(
     monkeypatch.setattr(instance_export, "_pg_counts", None)
     ch = _ExportCH()
     await instance_export._left_behind(ch, [ORG], None)
-    assert "FROM loom.tasks FINAL WHERE" in ch.sent[-1]
+    (legs,) = [s for s in ch.sent if "UNION ALL" in s]
+    assert "FROM loom.tasks FINAL WHERE" in legs

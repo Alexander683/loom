@@ -21,7 +21,10 @@ from loom._version import __version__
 from loom.agent import Agent
 from loom.assistant import (
     AssistantAnswer,
+    AssistantChart,
+    AssistantChoice,
     AssistantCitation,
+    AssistantClarification,
     AssistantCompletion,
     AssistantHistoryUsed,
     AssistantNotChecked,
@@ -30,8 +33,16 @@ from loom.assistant import (
     AssistantText,
     AssistantTextRetry,
     AssistantUsage,
+    ChartDropped,
 )
-from loom.audience import WITHHELD_FOR_AUDIENCE, asker_note, choose_audience
+from loom.audience import (
+    WITHHELD_FOR_AUDIENCE,
+    Postable,
+    asker_note,
+    choose_audience,
+    postable,
+    within,
+)
 from loom.capabilities import Capabilities
 from loom.client import OpsClient
 from loom.credentials import login, logout, whoami
@@ -47,6 +58,7 @@ from loom.errors import (
     DelegationRequired,
     ErrorCategory,
     IdempotentConflict,
+    LabelRefused,
     Locked,
     LoomError,
     NotAppliedError,
@@ -54,12 +66,30 @@ from loom.errors import (
     OlderReplicaError,
     PastTimeNotAnswered,
     PreconditionFailed,
+    PrivateNotKept,
     RateLimited,
     SecretRefused,
     ValidationError,
     WrongCell,
 )
+from loom.per_item import LoomKeptWriteWarning, LoomPerItemWarning
 from loom.publication import PartResult, Publication, PublicationError, PublicationSet
+from loom.push_session import (
+    EMAIL_THREAD_MEDIA_TYPE,
+    EMAIL_THREAD_PUT,
+    ISSUE_THREAD_MEDIA_TYPE,
+    ISSUE_THREAD_PUT,
+    PUSH_CONTRACT,
+    PUSH_PROFILE_DIGEST,
+    PUSH_READER,
+    AccessListDict,
+    PushDocument,
+    PushError,
+    PushNotDue,
+    PushResult,
+    PushSession,
+    PushTurnExpired,
+)
 from loom.questions import Question
 from loom.retry import DEFAULT_RETRY_POLICY, RetryPolicy
 from loom.session import Resumed, Session
@@ -70,16 +100,27 @@ from loom.toolset_tools import ToolsetTools
 from loom.transport import CallResult, RateLimit
 
 __all__ = [
+    "EMAIL_THREAD_MEDIA_TYPE",
+    "EMAIL_THREAD_PUT",
     "INVALID_RESPONSE_CODE",
+    "ISSUE_THREAD_MEDIA_TYPE",
+    "ISSUE_THREAD_PUT",
     "LOOM_TOOL_SPECS",
     "NETWORK_ERROR_CODE",
+    "PUSH_CONTRACT",
+    "PUSH_PROFILE_DIGEST",
+    "PUSH_READER",
     "ROLE_RANK",
     "WITHHELD_FOR_AUDIENCE",
+    "AccessListDict",
     "Agent",
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
+    "AssistantChart",
+    "AssistantChoice",
     "AssistantCitation",
+    "AssistantClarification",
     "AssistantCompletion",
     "AssistantHistoryUsed",
     "AssistantNotChecked",
@@ -93,6 +134,7 @@ __all__ = [
     "BackendUnavailable",
     "CallResult",
     "Capabilities",
+    "ChartDropped",
     "Datapack",
     "DelegatedToken",
     "DelegationClient",
@@ -100,8 +142,11 @@ __all__ = [
     "ErrorCategory",
     "GrantStore",
     "IdempotentConflict",
+    "LabelRefused",
     "Locked",
     "LoomError",
+    "LoomKeptWriteWarning",
+    "LoomPerItemWarning",
     "MemoryGrantStore",
     "NotAppliedError",
     "NotFound",
@@ -109,10 +154,18 @@ __all__ = [
     "OpsClient",
     "PartResult",
     "PastTimeNotAnswered",
+    "Postable",
     "PreconditionFailed",
+    "PrivateNotKept",
     "Publication",
     "PublicationError",
     "PublicationSet",
+    "PushDocument",
+    "PushError",
+    "PushNotDue",
+    "PushResult",
+    "PushSession",
+    "PushTurnExpired",
     "Question",
     "DEFAULT_RETRY_POLICY",
     "RateLimit",
@@ -134,6 +187,8 @@ __all__ = [
     "decode_token_claims",
     "login",
     "logout",
+    "postable",
     "tool_definitions",
     "whoami",
+    "within",
 ]

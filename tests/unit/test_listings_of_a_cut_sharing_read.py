@@ -94,13 +94,20 @@ async def _as(auth: AuthInfo, call: Any, *, noted_before: bool = False) -> Any:
 
 @pytest.fixture
 def collection_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The page's own reads (labels, take-up, rules, archive, opt-outs) answer nothing."""
+    """The page's own reads (labels, take-up, rules, archive and person grouping, opt-outs,
+    default answer sets) answer nothing."""
 
     async def nothing(*_: Any) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(namespaces_repo, "labels", nothing)
-    for read in ("_in_sessions", "_page_rules", "_page_lifecycles", "_page_opt_outs"):
+    for read in (
+        "_in_sessions",
+        "_page_rules",
+        "_page_settings",
+        "_page_opt_outs",
+        "_page_answer_defaults",
+    ):
         monkeypatch.setattr(collections, read, nothing)
 
 
@@ -203,13 +210,13 @@ def accessible(monkeypatch: pytest.MonkeyPatch) -> None:
     """`resolve_my_namespaces` for a token whose claim names `team`: its grants hold none,
     no branch follows, no label hides a collection, and the gate admits every name."""
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, gate: Any) -> list[str]:
         return [subject]
 
     async def no_grants(org: str, subjects: list[str]) -> set[str]:
         return set()
 
-    async def unlabelled(org: str) -> list[str]:
+    async def unlabelled(auth: Any, org: str, among: Any = None) -> list[str]:
         return []
 
     class _NoBranches:

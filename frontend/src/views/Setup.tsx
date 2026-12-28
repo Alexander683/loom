@@ -14,21 +14,24 @@ import { Alert, PageHeader, TabTrigger, Unavailable } from "../components/ui";
 import { Modal } from "../components/ui/Modal";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
-import { isMemoryNamespace } from "../lib/namespace";
-import { hasPlatformAdminClaim } from "../lib/role";
+import { docsText } from "../lib/docsText";
+import { isMemoryNamespace, kindOf } from "../lib/namespace";
+import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../lib/role";
 import { TokensSection } from "./Tokens";
 import { ModelsSettings } from "./ModelsSettings";
 import { WebhooksSection } from "./WebhooksSection";
 import { StructureTab } from "./StructureTab";
+import { IdentitySourceTab } from "./IdentitySourceTab";
 
 /** The URL carries the open settings tab
  *  (`?tab=memory`). */
-const SETTINGS_TABS = [DEFAULT_SETTINGS_TAB, "memory", "structure", "models"] as const;
+const SETTINGS_TABS = [DEFAULT_SETTINGS_TAB, "memory", "structure", "identity", "models"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 const TAB_LABELS: Record<SettingsTab, string> = {
   tokens: "Tokens",
   memory: "Memory",
   structure: "Structure",
+  identity: "Identity",
   models: "Models & keys",
 };
 
@@ -48,11 +51,15 @@ export function Setup() {
   const setView = useStore((s) => s.setView);
   const whoami = useStore((s) => s.whoami);
   const canManageModels = isAuthDisabled() || hasPlatformAdminClaim(whoami);
+  // The org's identity source is an org admin's (org.identity_source is ORG_ADMIN), and the
+  // org ops refuse every caller with auth off.
+  const canManageIdentity = !!whoami?.authenticated && administersOrg(whoami);
   // list_mine was fetched once at boot (App.tsx) — reuse it, never re-read.
   const mine = useStore((s) => s.myNamespaces);
-  // A code index or a tracker namespace holds no memories: Structure is a memory
-  // namespace's tab only.
-  const memoryNamespace = isMemoryNamespace(namespace, mine) ? namespace : "";
+  // A code index holds no vocabulary: Structure is a memory or tracker namespace's tab, and a
+  // tracker's shows its vocabulary alone.
+  const tracker = ["tracker", "qa"].includes(kindOf(namespace, mine) ?? "");
+  const structureNamespace = isMemoryNamespace(namespace, mine) || tracker ? namespace : "";
 
   const [tokens, setTokens] = useState<TokenEntry[] | null>(null);
   const loadTokens = () => {
@@ -65,7 +72,12 @@ export function Setup() {
   // Structure is a memory namespace's: shown to every role there; one that cannot read it
   // sees what it needs, and nothing is read.
   const structureRead = useNamespaceRoleRead(namespace);
-  const structureReason = callReason("memory_schema.list", structureRead, whoami, namespace);
+  const structureReason = callReason(
+    tracker ? "namespace.list_ontology" : "memory_schema.list",
+    structureRead,
+    whoami,
+    namespace,
+  );
   const [tab, setTab] = useState<SettingsTab>(readTabParam);
   // A link or browser history can change the tab without remounting Settings.
   const navSeq = useStore((s) => s.navSeq);
@@ -100,6 +112,8 @@ export function Setup() {
       >
         {tab === "models" ? (
           <span className="text-sm text-text-muted">Deployment-wide</span>
+        ) : tab === "identity" ? (
+          <ScopeBadge kind="org" value={identity.org} />
         ) : (
           <ScopeBadge kind="namespace" value={namespace} />
         )}
@@ -150,9 +164,14 @@ export function Setup() {
               {TAB_LABELS.memory}
             </TabTrigger>
           )}
-          {!!memoryNamespace && (
+          {!!structureNamespace && (
             <TabTrigger value="structure" icon="table">
               {TAB_LABELS.structure}
+            </TabTrigger>
+          )}
+          {canManageIdentity && (
+            <TabTrigger value="identity" icon="users">
+              {TAB_LABELS.identity}
             </TabTrigger>
           )}
           {canManageModels && (
@@ -167,12 +186,23 @@ export function Setup() {
         <Tabs.Content value="memory">{namespace ? <MemoryTab /> : <p>{NO_NAMESPACE_PICKED}</p>}</Tabs.Content>
         <Tabs.Content value="structure">
           {/* Keyed by scope: another namespace starts with no rows, draft or dialog of this one. */}
-          {!memoryNamespace ? (
-            <p>Structure is shown for a memory namespace.</p>
+          {!structureNamespace ? (
+            <>
+              <p>{docsText("ui.structure.not_memory")}</p>
+              {hasOrgAdminClaim(whoami) && <p>{docsText("ui.structure.not_memory_org", { org: identity.org })}</p>}
+            </>
           ) : structureReason ? (
             <p className="m-0 text-sm text-text-muted">{structureReason}</p>
           ) : (
-            <StructureTab key={`${identity.org}/${namespace}`} />
+            <StructureTab key={`${identity.org}/${namespace}`} tracker={tracker} />
+          )}
+        </Tabs.Content>
+        <Tabs.Content value="identity">
+          {/* Keyed by org: another org starts with no answer or dialog of this one. */}
+          {canManageIdentity ? (
+            <IdentitySourceTab key={identity.org} />
+          ) : (
+            <p>The org identity source is managed by an org admin.</p>
           )}
         </Tabs.Content>
         <Tabs.Content value="models">

@@ -17,6 +17,7 @@ import pytest
 from server.clients import linear
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import source_sync
+from server.knowledge.domain.source_passes import LISTED_ITEMS, KindProgress, kind_progress
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     SYNC_WORKER_ACTOR,
@@ -215,6 +216,31 @@ def test_an_unchanged_document_is_not_fetched_and_a_changed_one_is(
     assert tracker.fetches(_doc_id(1)) == 0 and tracker.fetches(_doc_id(2)) == 1
 
 
+def test_a_document_marked_for_a_fetch_is_fetched_and_written_again_at_its_revision(
+    world: _World, tracker: _Tracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a changed strip rule left without text is marked as the turn reads every
+    copy (`source_sync.mark_refetch`): it is fetched and written again though the tracker
+    shows the same revision, and an unmarked one is not."""
+    tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
+    tracker.projects[OTHER] = [_node(2, "2026-01-02T00:00:00.000Z")]
+    _sync()
+    tracker.requests.clear()
+    written = len(world.upserts)
+
+    async def marked(src: Any, copies: list[dict[str, str]]) -> None:
+        for c in copies:
+            if c["file_id"] == _doc_id(1):
+                c["boilerplate_refetch"] = "1"
+
+    monkeypatch.setattr(source_sync, "mark_refetch", marked)
+    _sync()
+    assert tracker.fetches(_doc_id(1)) == 1 and tracker.fetches(_doc_id(2)) == 0
+    assert [inp.source_uri for inp, _ in world.upserts[written:]] == [
+        "https://tracker.example.com/acme/document/design-1-1"
+    ]
+
+
 def test_a_renamed_document_moves_to_its_new_address(world: _World, tracker: _Tracker) -> None:
     tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
     _sync()
@@ -255,16 +281,21 @@ def test_a_document_missing_from_a_complete_list_is_retired_only_once_the_lookup
 
 
 def test_a_project_the_key_cannot_see_retires_nothing(world: _World, tracker: _Tracker) -> None:
+    """Fails when a project whose list was refused retires a document or counts as one
+    the turn listed whole (`listed_items`, the listing's progress)."""
     tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
     tracker.projects[OTHER] = [_node(2, "2026-01-02T00:00:00.000Z")]
     _sync()
     stamp = world.states["decks"]["state_value"]
+    assert _detail(world)[LISTED_ITEMS] == [f"project:{PROJECT}", f"project:{OTHER}"]
     del tracker.projects[OTHER]  # the key lost the project: its list is refused
     tracker.projects[PROJECT].append(_node(3, "2026-01-03T00:00:00.000Z"))
     result = _sync()
     assert result.removed == 0 and result.changed == 1 and len(world.docs) == 3
     detail = _detail(world)
     assert detail["status"] == "failed" and detail["error"] == f"project {OTHER}: not_found"
+    assert detail[LISTED_ITEMS] == [f"project:{PROJECT}"]
+    assert kind_progress(world.sources[0], detail) == KindProgress(1, 2)
     assert world.states["decks"]["state_value"] == stamp
     assert not [r for r in tracker.requests if r["op"] == "DocumentState"]
 
@@ -608,16 +639,6 @@ def test_an_untyped_403_on_a_fetch_is_given_up_at_once(world: _World, tracker: _
     assert tracker.fetches(_doc_id(1)) == 0
 
 
-def test_a_project_s_documents_are_mined_by_the_same_leg(world: _World, tracker: _Tracker) -> None:
-    tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
-    result = _sync()
-    uri = "https://tracker.example.com/acme/document/design-1-1"
-    assert [u for u, actor, _ in world.mined] == [uri] and result.extracted == 1
-    assert _detail(world)["mined"] == {uri: "2026-01-01T00:00:00.000Z"}
-    _sync()
-    assert len(world.mined) == 1
-
-
 def test_an_address_taken_during_the_fetch_is_counted_skipped(
     world: _World, tracker: _Tracker
 ) -> None:
@@ -649,6 +670,9 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World, tracker
     tracker.projects[OTHER] = [_node(2, "2026-01-02T00:00:00.000Z")]
     first = _sync()
     assert (first.changed, _detail(world)["status"]) == (2, "ok")
+    # As a turn that ends ok leaves it where the upstream names its organization
+    # (`overlap.after_turn`), which this fake does not: a quiet turn asks for none.
+    world.sources = [dataclasses.replace(world.sources[0], tenant_key="linear:org-1")]
     tracker.requests.clear()
     world.upserts.clear()
     quiet = _sync()
@@ -668,3 +692,25 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     detail = _detail(world)
     assert (detail["status"], detail["paused_until"]) == (BUDGET_UNAVAILABLE, "")
     assert detail["status"] in source_store.PASSED_STATUSES  # the failing-sources read skips it
+
+
+def test_a_write_that_meets_mirror_readiness_not_green_waits_unrecorded(
+    world: _World, tracker: _Tracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readiness that turns not green in a connected source's commit guard
+    (`connected_accounts.NotServing`, a ValidationError) is a wait, never the write's
+    refusal: the turn ends with its sync state as it was, nothing given up, and the next
+    pass writes the document."""
+    from server.knowledge.app import connected_accounts
+
+    real = source_sync.write_document
+
+    async def _not_serving(*a: Any, **kw: Any) -> bool:
+        raise connected_accounts.NotServing()
+
+    tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
+    monkeypatch.setattr(source_sync, "write_document", _not_serving)
+    result = _sync()
+    assert result.unconverted == 0 and world.states == {} and not world.docs
+    monkeypatch.setattr(source_sync, "write_document", real)
+    assert _sync().changed == 1 and len(world.docs) == 1

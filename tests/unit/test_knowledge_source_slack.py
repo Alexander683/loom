@@ -33,6 +33,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     archive_import,
+    screening,
     slack_sources,
     source_controls,
     source_draw,
@@ -57,6 +58,14 @@ from tests.unit.slack_fake import OTHER_TOKEN, SCOPES, TEAM, TOKEN, FakeSlack, r
 from tests.unit.test_knowledge_sources import NS, ORG, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
+
+
+@pytest.fixture(autouse=True)
+def _chat_mined_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment whose chat origin passed its decision quality check: a new slack source
+    mines unless its add says otherwise, so the notices these cases hold name mining."""
+    monkeypatch.setattr(settings, "knowledge_mine_decisions_default_origins", "chat")
+
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 DESIGN, LEADERSHIP, RANDOM = "C0123ABCD", "C0123ABCE", "C0123ABCF"
@@ -108,6 +117,11 @@ class _World(SimpleNamespace):
             "secret_policy": "",
             "secret_allow_patterns": [],
             "exclude_authors": ["answer_app"],
+            "bot_threads_exclude": 0,
+            "bot_threads_keep_channels": [],
+            "bot_threads_keep_authors": [],
+            "backfill_days": None,
+            "disclosure": "",
             "version": 1,
         }
 
@@ -601,8 +615,9 @@ def test_an_add_stamps_each_channel_and_starts_its_entries(world: _World) -> Non
     assert src.config == {"backfill_days": 7, "team_id": TEAM} and src.items == out.items
     detail = _detail(world)
     assert detail["slack_config"] == {"team_id": TEAM, "backfill_days": 7}
+    # The add's notice named mining, as the source mines.
     assert detail["slack_channels"][DESIGN] == slack_domain.stored_entry(
-        slack_domain.channel_entry(read_from=stamp, name="design")
+        slack_domain.channel_entry(read_from=stamp, name="design", mining_notice="named")
     )
     assert "follow" not in detail["slack_channels"][DESIGN]  # a channel item stores none
     assert detail["slack_channels"][DESIGN]["status"] == "ok"
@@ -881,7 +896,9 @@ def test_read_again_restarts_the_channel_from_now_keeping_when_it_stopped(
     assert out.added == [] and [(c.id, c.status) for c in out.channels] == [(DESIGN, "ok")]
     stored = _detail(world)
     assert stored["slack_channels"][DESIGN] == slack_domain.stored_entry(
-        slack_domain.channel_entry(read_from=later.isoformat(), name="design", stopped_at=stopped)
+        slack_domain.channel_entry(
+            read_from=later.isoformat(), name="design", stopped_at=stopped, mining_notice="named"
+        )
     )
     assert stored["requested_at"] and not stored.get("full")
     subject = app.source_update_audit_subject(body, out.model_dump())
@@ -1059,6 +1076,36 @@ def _listed(world: _World) -> Any:
         )
     )
     return listed.sources[0], seen
+
+
+@pytest.mark.parametrize("listed", ["", "chat"])
+def test_the_add_after_the_notice_keeps_the_reason_of_the_default_it_sends(
+    world: _World, monkeypatch: pytest.MonkeyPatch, listed: str
+) -> None:
+    """Fails when the add that confirms a Slack notice, sending the switch its dry run's
+    default took as the printed command and the dashboard's Add after its Check do, is
+    stored or answered as an admin's choice: the card would then say "Set by an admin."
+    for a switch nobody chose."""
+    monkeypatch.setattr(settings, "knowledge_mine_decisions_default_origins", listed)
+    fleet = [True]
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return fleet[0]
+
+    monkeypatch.setattr(app.instances, "fleet_at_cached", fleet_at_cached)
+    checked = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
+    [default] = checked.applied
+    on = default.served
+    assert on is bool(listed) and checked.notice == _notice(mining=on)
+    out = asyncio.run(app.handle_knowledge_source_add(_add(mine_decisions=on)))
+    assert [(a.requested, a.served, a.reason) for a in out.applied] == [(on, on, "default")]
+    reason = "origin_listed" if on else "origin_not_listed"
+    assert json.loads(world.controls["eng-slack"]["mining_json"]) == {"default_reason": reason}
+    # Before the fleet mark the view reads no figures: only the reason is asked of it.
+    fleet[0] = False
+    for entry in _listed(world):
+        assert entry.mining is not None
+        assert (entry.mining.mine_decisions, entry.mining.default_reason) == (on, reason)
 
 
 def test_the_read_floor_is_the_window_or_a_shorter_retention() -> None:
@@ -1313,9 +1360,10 @@ def _ran(
     world.slack.requests.clear()
     run = _pass(left)
     gate = _gate(world, src)
-    # The scope `_sync_turn` opens, and what it records of the draws.
+    # The scopes `_sync_turn` opens: the gate, the screen policy and the draws it records.
     with (
         source_gate.bound(gate),
+        screening.sync_turn(screening.policy_for(gate.controls, source_name=src.name)),
         source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as d,
     ):
         result = asyncio.run(source_sync_slack.turn(src, state, run))

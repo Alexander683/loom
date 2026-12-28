@@ -393,6 +393,206 @@ def test_an_assistant_op_records_how_many_rows_it_found() -> None:
     assert miss["out_found"] == "false" and "out_hits" not in miss
 
 
+def test_code_rank_keeps_the_requested_method_separate_from_observed_work() -> None:
+    from server.code.api.models_search import CodeSearchInput
+    from server.observability.event_args import _CODE_RANK_COUNTS, _SESSION_RANK_COUNTS
+
+    def requested(method: Any) -> str | None:
+        return project_args({"connectivity": method}, CodeSearchInput).get("connectivity")
+
+    assert requested("weighted") == "weighted"
+    assert requested("src/private") is None and requested({"path": "secret"}) is None
+    assert "connectivity" not in project_args({"connectivity": "support"}, None)
+    work = {
+        "connectivity_support": 1,
+        "connectivity_candidates": 3,
+        "focus_paths": 0,
+        "delivered_ranges": 2,
+        "overlap_swaps": 0,
+        "connectivity_secret": 8,
+        "path": "secret",
+    }
+    answer = {"retrieval_work": work}
+    projected = project_result(answer, op_name="code.search", names=False)
+    assert projected["out_code_rank"] == (
+        "connectivity_candidates=3,connectivity_support=1,observed=1"
+    )
+    assert projected["out_session_rank"] == ("delivered_ranges=2,focus_paths=0,overlap_swaps=0")
+    assert "out_code_rank" not in project_result(answer, op_name="memory.search")
+    all_counts = dict.fromkeys((*_CODE_RANK_COUNTS, *_SESSION_RANK_COUNTS), 2**32 - 1)
+    packed = project_result({"retrieval_work": all_counts}, op_name="code.search")
+    assert len(packed["out_code_rank"].split(",")) == len(_CODE_RANK_COUNTS) + 1
+    assert len(packed["out_session_rank"].split(",")) == len(_SESSION_RANK_COUNTS)
+
+
+def test_code_rank_never_turns_missing_or_malformed_work_into_a_skip() -> None:
+    def packed(work: Any) -> str | None:
+        return project_result({"retrieval_work": work}, op_name="code.search").get("out_code_rank")
+
+    assert packed({}) == "observed=1"
+    assert packed(None) is None
+    assert packed({"connectivity_partial": 1}) == "connectivity_partial=1,observed=1"
+    for value in (True, 1.2, -1, 2**32, "path", ["file"]):
+        assert packed({"connectivity_edges": value, "connectivity_support": 1}) is None
+
+
+def test_a_read_records_what_it_served_whatever_it_abstained_on() -> None:
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.observability.event_args import project_result
+    from tests.unit._search_plan import SEARCHED
+
+    # An abstention keeps its hits in the answer: none found, two served.
+    abstained = project_result(
+        {"abstain": True, "results": [{"memory_key": "a"}, {"memory_key": "b"}]},
+        op_name="memory.search",
+    )
+    assert (abstained["out_hits"], abstained["out_served_n"]) == ("0", "2")
+    for op in ("memory.ask", "knowledge.search", "code.search"):
+        served = project_result({"abstain": True, "results": [{}, {}, {}]}, op_name=op)
+        assert served["out_served_n"] == "3", op
+    listed = project_result({"entries": []}, op_name="memory.list")
+    assert listed["out_served_n"] == "0"
+    # A sectioned search serves every section's hits, each abstaining or not, its profile
+    # sections among them, where `out_section_hits` counts the recall sections that answered.
+    sectioned = SearchOutput(
+        memory={"abstain": True, "results": [{"memory_key": "a"}]},
+        knowledge={"abstain": True, "results": [{"source_uri": "doc.md"}]},
+        profile={"results": [{"label": "role"}]},
+        conversations={"results": []},
+        coverage=SEARCHED,
+    )
+    projected = project_result(sectioned, op_name="search.query")
+    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "3")
+    # A read of several documents serves those it found; one of a document keeps its flag.
+    items = [{"found": True}, {"found": False}, {"found": None, "deferred": True}]
+    several = project_result({"found": True, "items": items}, op_name="knowledge.get")
+    assert (several["out_found"], several["out_served_n"]) == ("true", "1")
+    assert "out_served_n" not in project_result({"found": True}, op_name="knowledge.get")
+    # A count only; an op that serves no such list, or a write's `found`, records none.
+    assert abstained["out_served_n"].isdigit()
+    assert "out_served_n" not in project_result({"found": True}, op_name="memory.delete")
+    assert "out_served_n" not in project_result({"results": [{}]}, op_name="memory.bulk_get")
+
+
+def test_a_read_counts_the_items_its_reply_carried() -> None:
+    from server.observability.event_args import project_result
+
+    # `carried` names the answer's items a cut reply, or a continued page, carried.
+    entries = {"entries": [{"memory_key": f"k{i}"} for i in range(200)]}
+    cut = project_result(entries, op_name="memory.list", carried={"entries": (0, 60, 200)})
+    page = project_result(entries, op_name="memory.list", carried={"entries": (60, 120, 200)})
+    assert (cut["out_served_n"], page["out_served_n"]) == ("60", "60")
+    # `out_hits` counts the handler's answer either way.
+    assert cut["out_hits"] == page["out_hits"] == "200"
+    sections = {
+        "memory": {"results": [{}, {}, {}], "abstain": False},
+        "knowledge": {"results": [{}, {}], "abstain": True},
+        "conversations": {"results": [{}]},
+    }
+    carried = {"memory.results": (0, 3, 3), "knowledge.results": (0, 1, 2)}
+    sectioned = project_result(sections, op_name="search.query", carried=carried)
+    # A list the page served nothing of counts 0.
+    later = project_result(
+        sections,
+        op_name="search.query",
+        carried={"memory.results": (3, 3, 3), "knowledge.results": (1, 2, 2)},
+    )
+    assert (sectioned["out_served_n"], later["out_served_n"]) == ("5", "2")
+    items = {"found": True, "items": [{"found": True}, {"found": False}, {"found": True}]}
+    several = project_result(items, op_name="knowledge.get", carried={"items": (0, 2, 3)})
+    assert several["out_served_n"] == "1"
+    # A search whose recall sections are empty still carried its live sources' rows, its
+    # tracker's records and its profile sections: a count, never a 0 that reads as an
+    # empty read.
+    elsewhere = {
+        "memory": {"results": []},
+        "knowledge": {"results": []},
+        "profile": {"results": [{}]},
+        "tracker": {"results": [{}], "closest": [{}], "nearest": [{}, {}], "signals": ["s"]},
+        "live": {"live": True, "results": [], "op_results": [{}, {}]},
+    }
+    projected = project_result(elsewhere, op_name="search.query")
+    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "7")
+    # An empty index, and three hits of the asker's live sources.
+    live = {"results": [], "live": {"results": [{}, {}, {}], "sources": [{}]}}
+    knowledge = project_result(live, op_name="knowledge.search")
+    assert (knowledge["out_hits"], knowledge["out_served_n"]) == ("0", "3")
+    cut = project_result(live, op_name="knowledge.search", carried={"live.results": (0, 2, 3)})
+    assert cut["out_served_n"] == "2"
+
+
+def test_a_memory_search_counts_the_hits_of_the_namespaces_its_caller_took_up() -> None:
+    from server.observability.event_args import project_result
+
+    # Under `namespace_scope: "taken_up"` the home namespace can answer nothing while the
+    # taken-up namespaces answer: the reply carried those hits.
+    hit = {"memory_key": "a", "namespace": "other", "author": "b"}
+    taken_up = {"results": [], "taken_up_results": [hit, {**hit, "memory_key": "b"}]}
+    assert project_result(taken_up, op_name="memory.search")["out_served_n"] == "2"
+    both = {"results": [{"memory_key": "c"}], "taken_up_results": [{"memory_key": "a"}]}
+    assert project_result(both, op_name="memory.search")["out_served_n"] == "2"
+    # The fit cuts `results` alone, so a cut reply carries every taken-up hit.
+    cut = project_result(both, op_name="memory.search", carried={"results": (0, 0, 1)})
+    assert cut["out_served_n"] == "1"
+
+
+def test_a_count_of_finds_reads_0_for_an_answer_of_rows_that_are_no_find() -> None:
+    from server.observability.event_args import project_result
+
+    def served(op: str, answer: dict[str, object]) -> str:
+        return project_result(answer, op_name=op)["out_served_n"]
+
+    # Fuzzy candidates, and presence verdicts that are not `present`, are no find.
+    assert served("code.symbol", {"definitions": [], "candidates": [{"name": "f"}]}) == "0"
+    assert served("code.symbol", {"presence": [{"verdict": "absent"}]}) == "0"
+    assert served("code.symbol", {"presence": [{"verdict": "present"}]}) == "1"
+    # A report's clean check, a finding that flagged no row, is no find.
+    clean = {"healthy": True, "findings": [{"code": "a", "count": 0}, {"code": "b", "count": 0}]}
+    for op in ("namespace.validate", "namespace.audit"):
+        assert served(op, clean) == "0", op
+        flagged = {"findings": [{"code": "a", "count": 0}, {"code": "b", "count": 4}]}
+        assert served(op, flagged) == "1", op
+        # `out_hits`, which the support label reads, still counts every finding.
+        assert project_result(clean, op_name=op)["out_hits"] == "2", op
+
+
+def test_a_worklist_counts_the_rows_it_listed_and_a_taxonomy_its_tags_and_entities() -> None:
+    from server.observability.event_args import project_result
+
+    def read(op: str, answer: dict[str, object]) -> dict[str, str]:
+        return project_result(answer, op_name=op)
+
+    # The rows a worklist lists count, memory rows and other things alike, never its kinds.
+    kinds = [{"kind": "stale", "total": 30}, {"kind": "upstream_changed", "total": 3}]
+    listed = {"kinds": kinds, "items": [{"memory_key": "a"}] * 30, "entries": [{}] * 3}
+    assert read("namespace.worklist", listed)["out_served_n"] == "33"
+    # A call that names no kind, or asks for counts alone, lists no row: 0, whatever waits.
+    totals = read("namespace.worklist", {"kinds": kinds, "items": [], "entries": []})
+    assert (totals["out_hits"], totals["out_served_n"]) == ("2", "0")
+    # A worklist's `items` are rows, not documents a read found.
+    assert read("namespace.worklist", {"items": [{"found": False}]})["out_served_n"] == "1"
+    taxonomy = {"tags": [{}, {}], "entities": [{}], "memory_types": [{}], "communities": [{}]}
+    assert read("namespace.taxonomy", taxonomy)["out_served_n"] == "3"
+    # A summary is counts: it records none, and its row reads NULL.
+    summary = {"type_counts": [{"memory_type": "fact", "count": 4}], "top_entities": [{}]}
+    assert "out_served_n" not in read("namespace.summary", summary)
+
+
+def test_a_live_request_finds_only_the_calls_that_answered_rows() -> None:
+    from server.observability.event_args import project_result
+
+    calls = [
+        {"status": "ok", "row_count": 3},
+        {"status": "partial", "row_count": 1},
+        {"status": "ok", "row_count": 0},
+        {"status": "rate_limited", "row_count": 2},
+    ]
+    projected = project_result({"calls": calls}, op_name="live.query")
+    assert projected["out_hits"] == projected["out_served_n"] == "2"
+    refused = {"calls": [{"status": "refused", "row_count": None}]}
+    assert project_result(refused, op_name="live.query")["out_hits"] == "0"
+
+
 def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
     from server.observability.event_args import project_result
 
@@ -446,13 +646,45 @@ def test_a_citation_check_records_its_verdict_and_reason_counts() -> None:
         verdict_counts={"found": 1, "not_in_cited_revision": 0, "unchecked": 3},
         reason_counts={"superseded": 2, "missing": 1},
         note="n",
+        state_counts={"resolved": 1, "unresolved": 1, "stale": 2, "quote_not_found": 0},
     )
     assert project_result(out, op_name="knowledge.citations.check") == {
         "out_verdict_counts": "unchecked=3,found=1,not_in_cited_revision=0",
         "out_reason_counts": "superseded=2,missing=1",
+        "out_state_counts": "stale=2,resolved=1,unresolved=1,quote_not_found=0",
     }
     all_found = out.model_copy(update={"reason_counts": {}})
     assert "out_reason_counts" not in project_result(all_found)
+    # The counts are kept on a row no check placed in a namespace too.
+    assert "out_state_counts" in project_result(out, names=False)
+
+
+def test_a_draft_check_keeps_its_counts_and_no_address() -> None:
+    """A draft is digested, and the citations found in it are not on the row: only the
+    counts of their states and reasons are."""
+    from server.knowledge.api.models_citations import (
+        KnowledgeCitationsCheckInput,
+        KnowledgeCitationsCheckOutput,
+        TextCitation,
+    )
+    from server.observability.event_args import project_result
+
+    raw = {"org": "acme", "namespace": "kb", "text": "See https://example.com/secret-page"}
+    row = project_args(raw, KnowledgeCitationsCheckInput)
+    assert row["text"].startswith("sha256:") and "secret" not in json.dumps(row)
+    cited = TextCitation(
+        kind="link", start=4, end=35, ref="https://example.com/secret-page", state="resolved"
+    )
+    out = KnowledgeCitationsCheckOutput(
+        citations=[],
+        verdict_counts={"found": 0, "not_in_cited_revision": 0, "unchecked": 0},
+        note="n",
+        state_counts={"resolved": 1, "unresolved": 0, "stale": 0, "quote_not_found": 0},
+        text_citations=[cited],
+    )
+    projected = project_result(out, op_name="knowledge.citations.check")
+    assert projected["out_state_counts"] == "resolved=1,quote_not_found=0,stale=0,unresolved=0"
+    assert "secret" not in json.dumps(projected)
 
 
 def test_instructions_plan_offer_args_kept() -> None:
@@ -548,14 +780,13 @@ def test_a_pack_result_projects_its_tokens_and_sections() -> None:
 
 def test_sections_are_packed_largest_first_and_bounded() -> None:
     """Fails when the sections are not ordered by size and then by name, or the packed
-    text of sixteen sections of five digits each passes 400 characters."""
+    text of every default section at five digits each is cut at 400 characters."""
     from server.memory.domain.context_layout import _DEFAULT_SECTION_ORDER
     from server.observability.event_args import project_result
 
     sizes = {name: 10_000 + (n % 3) for n, name in enumerate(_DEFAULT_SECTION_ORDER)}
-    assert len(sizes) == 16
     packed = project_result(_pack(99_999, sizes), op_name="context.pack")["out_pack_sections"]
-    assert len(packed) <= 400
+    assert not packed.endswith("…")
     ordered = sorted(sizes.items(), key=lambda kv: (-kv[1], kv[0]))
     assert packed == ",".join(f"{name}={size}" for name, size in ordered)
 
@@ -566,6 +797,54 @@ def test_a_marked_row_keeps_neither_key() -> None:
 
     args = {"out_pack_tokens": "910", "out_pack_sections": "memories=310", "out_ch_statements": "4"}
     assert marked_request_args(args) == {"out_ch_statements": "4"}
+
+
+def test_a_locate_answer_projects_its_entry_count_and_states() -> None:
+    """Fails when `out_entries` is not the number of entries answered, when `out_states`
+    leaves out a match's state, a match answered by its listing state alone (`listing`) or
+    an entry that names nothing (`unrecognised`), or when the row holds a link, an address
+    or a keep-out entry's id."""
+    from server.knowledge.api.models_source_locate import (
+        KnowledgeSourceLocateEntry,
+        KnowledgeSourceLocateHolder,
+        KnowledgeSourceLocateMatch,
+        KnowledgeSourceLocateOutput,
+        KnowledgeSourceLocateUnrecognised,
+    )
+    from server.observability.event_args import project_result
+
+    held = KnowledgeSourceLocateHolder(entry_id="sx_1", created_at="2026-03-04", whole=True)
+    answer = KnowledgeSourceLocateOutput(
+        entries=[
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/a",
+                matches=[
+                    KnowledgeSourceLocateMatch(state="indexed", address="notion:a"),
+                    KnowledgeSourceLocateMatch(
+                        state="excluded", address="notion:b", reason="person", holders=[held]
+                    ),
+                    KnowledgeSourceLocateMatch(source="drive", listing_state="fresh"),
+                ],
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/b",
+                matches=[],
+                unrecognised=KnowledgeSourceLocateUnrecognised(
+                    message="link not recognised", kinds_not_reading=[]
+                ),
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="notion:c", matches=[KnowledgeSourceLocateMatch(state="indexed")]
+            ),
+        ]
+    )
+    out = project_result(answer, op_name="knowledge.source.locate")
+    assert out["out_entries"] == "3"
+    assert out["out_states"] == "indexed=2,excluded=1,listing=1,unrecognised=1"
+    stored = json.dumps(out)
+    for trace in ("example.com", "notion:", "sx_1", "drive"):
+        assert trace not in stored, trace
+    assert "out_states" not in project_result(answer, op_name="knowledge.source.list")
 
 
 def test_another_ops_result_is_unchanged() -> None:
@@ -668,6 +947,20 @@ def test_only_the_hits_a_reply_serves_reach_the_ledger() -> None:
     assert "out_marked_sections" not in request_work_columns(bag)
 
 
+def test_a_vector_leg_that_read_a_scan_for_a_cold_graph_reaches_the_ledger() -> None:
+    """Each reason once, comma-joined; a request with none names nothing, and a note
+    outside a request is dropped."""
+    bag = rw.begin()
+    assert "out_vector_fallback" not in request_work_columns(bag)
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("")
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold"
+    for reason in ("a", "b", "c", "d"):
+        rw.note_vector_fallback(reason)
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold,a,b,c"
+
+
 def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
     from server.core import idempotency
 
@@ -677,6 +970,86 @@ def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
     assert "out_idempotent_replay" not in request_work_columns(bag)
     idempotency.note("memory.update", "committed")
     assert request_work_columns(bag)["out_idempotent_replay"] == "committed"
+
+
+def test_the_vector_legs_reach_the_ledger_whole_and_bounded() -> None:
+    """At most 32 legs a row, each with its would-skip reason, the legs past the
+    character bound left out whole, and never a mirror's."""
+    bag = rw.begin()
+    assert "out_vector_legs" not in request_work_columns(bag)
+    rw.note_vector_leg("acl-0123456789abcdef01234567", "documents", "", "codes_first", None, None)
+    rw.note_vector_leg("docs", "documents", "", "codes_first", None, "filtered")
+    rw.note_vector_leg("team", "memory", "private", "hnsw", None, None, stage="conflict")
+    legs = json.loads(request_work_columns(bag)["out_vector_legs"])
+    assert legs == [
+        "docs|documents||codes_first|-|filtered|search",
+        "team|memory|private|hnsw|-|-|conflict",
+    ]
+    bag = rw.begin()
+    for i in range(40):
+        rw.note_vector_leg(f"ns-{i}", "documents", "", "exact", "filtered", "filtered")
+    legs = json.loads(request_work_columns(bag)["out_vector_legs"])
+    assert len(bag.vector_legs) == 32 and legs == bag.vector_legs[: len(legs)]
+    bag = rw.begin()
+    for i in range(32):
+        rw.note_vector_leg("n" * 100 + str(i), "documents", "", "exact", None, None)
+    packed = request_work_columns(bag)["out_vector_legs"]
+    assert len(packed) <= 2048 and 0 < len(json.loads(packed)) < 32
+
+
+def test_a_withheld_or_mirror_marked_row_keeps_its_vector_legs() -> None:
+    """The threshold watch counts the reads of a request that touched a labelled row or
+    read a mirror: a shadow's leg is named by its target's `derived` scope, and the
+    private projections keep each leg of the noted shape and none naming a reserved
+    namespace."""
+    from server.observability import ledger
+    from server.observability.event_args import marked_request_args, private_work_columns
+
+    bag = rw.begin()
+    rw.note_vector_leg("docs", "documents", "", "hnsw", None, "permission")
+    rw.note_vector_leg("docs~derived", "documents", "", "codes_first", None, None)
+    rw.note_vector_leg("team", "memory", "private", "hnsw", None, None, stage="conflict")
+    legs = [
+        "docs|documents||hnsw|-|permission|search",
+        "docs|documents|derived|codes_first|-|-|search",
+        "team|memory|private|hnsw|-|-|conflict",
+    ]
+    assert bag.vector_legs == legs
+    withheld: dict[str, str] = {}
+    ledger._add_request_work(withheld, withheld=True)
+    assert json.loads(withheld["out_vector_legs"]) == legs
+    assert json.loads(marked_request_args(withheld)["out_vector_legs"]) == legs
+    odd = [
+        "acl-0123456789abcdef01234567|documents||codes_first|-|-|search",
+        "crs-0123456789abcdef01234567|code||codes_first|-|-|search",
+        "docs~derived|documents||codes_first|-|-|search",
+        "docs|documents|doc://a#1|codes_first|-|-|search",
+        "docs|documents||codes_first|-|-",
+    ]
+    columns = {"out_vector_legs": json.dumps([*odd, legs[0]])}
+    assert json.loads(private_work_columns(columns)["out_vector_legs"]) == [legs[0]]
+    assert "out_vector_legs" not in marked_request_args({"out_vector_legs": json.dumps(odd)})
+    assert "out_vector_legs" not in marked_request_args({"out_vector_legs": "not json"})
+
+
+def test_a_withheld_or_mirror_marked_row_keeps_its_stage_timings() -> None:
+    """The threshold watch reads the `conflict` stage of a memory.set that touched a
+    labelled row: a withheld row keeps the stages its handler marked, and the private
+    projections keep each stage of the packed shape and drop any other."""
+    from server.observability import ledger
+    from server.observability.event_args import marked_request_args
+
+    bag = rw.begin()
+    bag.stage_ms.update(embed=40.2, conflict=250.0)
+    withheld: dict[str, str] = {}
+    ledger._add_request_work(withheld, withheld=True)
+    assert withheld["out_stage_ms"] == "conflict=250,embed=40"
+    assert "out_stage_top" not in withheld and "out_stage_total_ms" not in withheld
+    packed = "conflict=250,Doc://a=9,embed=40,lexical=x,=3,vector=12"
+    assert marked_request_args({"out_stage_ms": packed}) == {
+        "out_stage_ms": "conflict=250,embed=40,vector=12"
+    }
+    assert "out_stage_ms" not in marked_request_args({"out_stage_ms": "doc://a#1=5"})
 
 
 def test_a_search_answer_puts_its_coverage_on_the_ledger() -> None:
@@ -772,3 +1145,24 @@ def test_the_live_sources_a_document_search_asks_are_stored_as_their_count():
     sources = [{"namespace": "acme", "name": "tickets"}, {"namespace": "acme", "name": "wiki"}]
     out = project_args({"query": "export owner", "live_sources": sources}, None)
     assert out["live_sources"] == "2" and "tickets" not in json.dumps(out)
+
+
+def test_a_facet_search_names_its_counted_fields_and_never_the_values() -> None:
+    args = project_args(
+        {"query": "q", "facet_counts": ["component", "severity"],
+         "facets": {"assignee": "a@example.com"}},
+        None,
+    )  # fmt: skip
+    assert args["facet_counts"] == "component,severity"
+    assert "facets" not in args and "a@example.com" not in json.dumps(args)
+    answer = {
+        "facet_counts": {
+            "component": {
+                "values": [{"value": "billing", "count": 3}],
+                "other_count": 0,
+                "missing": 1,
+            }
+        }
+    }
+    out = project_result(answer, op_name="knowledge.search")
+    assert not any("facet" in key for key in out) and "billing" not in json.dumps(out)
