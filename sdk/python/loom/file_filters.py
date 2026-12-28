@@ -170,7 +170,10 @@ def filter_owners(root: Node) -> frozenset[str]:
             "shorthand_property_identifier",
         ):
             name = _text(node)
-            if name in ("eval", "Function", "globalThis") or "\\" in name:
+            if (
+                name in ("eval", "Function", "globalThis", "global", "window", "self")
+                or "\\" in name
+            ):
                 return frozenset()
             if name == "Object":
                 # An alias can replace Object.keys without writing through
@@ -184,7 +187,7 @@ def filter_owners(root: Node) -> frozenset[str]:
                     or _child(parent, "property") != "keys"
                 ):
                     return frozenset()
-            if writing:
+            if writing and node.type != "property_identifier":
                 owners.pop(name, None)
     if _shadowed(root, {"Object"}):
         return frozenset()
@@ -247,6 +250,29 @@ def _iteration(loop: Node, keys: str) -> tuple[str, str] | None:
     return i, key
 
 
+def _falls_through(steps: list[Node]) -> bool:
+    # A computed key list can be followed by logging and validation.
+    # Do not cross an early return to reach an unused loop.
+    for step in steps:
+        if step.type not in ("lexical_declaration", "if_statement", "try_statement"):
+            return False
+        if any(node.type == "return_statement" for node, _ in _uses([step])):
+            return False
+        if any(node.type == "throw_statement" for node, _ in _uses([step])):
+            # Propagating a captured error need not prevent a normal read.
+            guard = _guard(step)
+            body = _steps(step, "consequence")
+            if not (
+                len(body) == 1
+                and body[0].type == "throw_statement"
+                and len(args := _items(body[0])) == 1
+                and args[0].type == "identifier"
+                and guard == f"({_text(args[0])})"
+            ):
+                return False
+    return True
+
+
 def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
     """Require the result, its keys, or a returned function iterating those keys."""
     if tail[0].type == "return_statement":
@@ -259,7 +285,11 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
         return False
     if len(tail) == 2 and _text(returned[0]) == filtered:
         return True
-    if returned[0].type != "function_expression" or _shadowed(returned[0], {result, filtered}):
+    if (
+        returned[0].type != "function_expression"
+        or _shadowed(returned[0], {result, filtered})
+        or not _falls_through(tail[1:-1])
+    ):
         return False
     # Ignore type queries. A later read of the original entries or a
     # second write into the filtered object invalidates the evidence.
@@ -274,9 +304,12 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
                 return False
             if writing and token in (filtered, result):
                 return False
-    for loop in _steps(returned[0]):
+    consumer = _steps(returned[0])
+    for i, loop in enumerate(consumer):
         if loop.type != "for_statement" or not (pair := _iteration(loop, filtered)):
             continue
+        if not _falls_through(consumer[:i]):
+            return False
         body = _steps(loop)
         if (
             len(body) > 1

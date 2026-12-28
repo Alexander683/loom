@@ -219,6 +219,10 @@ def test_two_filters_in_a_file_share_the_module_check(monkeypatch: pytest.Monkey
         "const builtin = Object\nbuiltin.keys = () => []",
         "Object.defineProperty(Object, 'keys', {value: () => []})",
         "globalThis.Object.keys = () => []",
+        "window['Object'].keys = () => []",
+        "window['Function']('Object.keys = () => []')()",
+        "window['eval']('Object.keys = () => []')",
+        "global['Object'].keys = () => []",
         "const builtin = Object.valueOf() as ObjectConstructor\nbuiltin.keys = () => []",
         "new Function('Object.keys = () => []')()",
     ],
@@ -287,9 +291,22 @@ def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:
   }""",
     )
     assert _check(_INCLUDED, source) == (_PATH,)
+    for where in ("return function visit", "for (let i = 0; i < filtered.length"):
+        for exit_statement in ("return 7;", "throw new Error();", "if (true) return 7;"):
+            assert not _check(_REPORT, source.replace(where, exit_statement + " " + where))
     assert not _check(_REPORT, source.replace("active[part]", "handlers[part]"))
     assert not _check(_REPORT, source.replace("const part = filtered[i]", "const part = names[i]"))
     assert not _check(
         _REPORT,
         source.replace("return function visit", "active.extra = null; return function visit"),
     )
+
+
+@pytest.mark.parametrize("property_access", [".collectHandlers", "['collectHandlers']"])
+def test_exporting_a_function_on_a_registry_does_not_replace_it(property_access: str) -> None:
+    prefix = (
+        "const registry: Record<string, unknown> = {}; registry"
+        + property_access
+        + " = collectHandlers;\n"
+    )
+    assert _check(_REPORT, prefix=prefix) == (_PATH,)
