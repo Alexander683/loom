@@ -1186,7 +1186,9 @@ def source_catalog(
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _fallbacks=java_fallbacks(catalog, java, _digest),
         _constructions=MappingProxyType(construction_sites(catalog, java, _digest)),
-        _java_conditions=MappingProxyType(file_java_conditions.sites(catalog, java, _digest)),
+        _java_conditions=MappingProxyType(
+            file_java_conditions.sites(catalog, java, _digest) if len(java) == len(paths) else {}
+        ),
         _writer_flags=MappingProxyType(file_writer_flags.sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
         _recoveries=recovery_sites(catalog, scripts),

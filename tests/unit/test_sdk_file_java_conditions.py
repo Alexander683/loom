@@ -396,3 +396,122 @@ public class Policy {
         local = _catalog(texts, stale).with_sources(texts, expected_commit=_HEAD)
         assert local
         assert not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("comment", ["// advance\n", "/* count */ "])
+def test_comment_before_increment_cannot_hide_a_second_walk(comment: str) -> None:
+    other = _WALK.replace("Policy", "Other").replace("depth++;", comment + "depth++;")
+    path = "src/net/Other.java"
+    for texts in ({**_SOURCES, path: other}, {path: other, **_SOURCES}):
+        local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+        assert local
+        assert not local.shortlist(_DEPTH, expected_commit=_HEAD)
+    local = _catalog({path: other}).with_sources({path: other}, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(_DEPTH, expected_commit=_HEAD) == (path,)
+
+
+@pytest.mark.parametrize("guard", [" false ", "(false)", "/* check */ false", "(!true)"])
+def test_parentheses_and_comments_do_not_activate_dead_branches(guard: str) -> None:
+    texts = {**_SOURCES, _ROUTES: _PICK.replace("group.enabled()", guard)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_DEFAULT, expected_commit=_HEAD)
+
+
+_BASE = """package net;
+public class Base { boolean allowsAccess(Object input) { return false; } }"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        """class Local {
+          boolean allowsAccess(Object src) { return true; }
+          boolean check() { return allowsAccess(invoice.parentFolder); }
+        }
+        return new Local().check();""",
+        """return new Base() {
+          boolean check() { return allowsAccess(invoice.parentFolder); }
+        }.check();""",
+    ],
+)
+def test_a_nested_class_does_not_bind_a_sibling_call(body: str) -> None:
+    source = _WALK.replace(
+        "Policy {", "Policy {\n  boolean visible(Invoice invoice) {" + body + "}"
+    )
+    texts = {
+        "src/net/Base.java": _BASE,
+        _RULES: source,
+    }
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_DEPTH.replace("folder", "invoice"), expected_commit=_HEAD)
+    assert local.shortlist(_DEPTH, expected_commit=_HEAD) == (_RULES,)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("Object source", "Object source, int flags"),
+        ("Object source", "Object source, Object... options"),
+        ("(Folder) source", "(Folder) cached"),
+        ("source instanceof", "cached instanceof"),
+        ("if (source instanceof", "source = cached; if (source instanceof"),
+    ],
+)
+def test_the_single_argument_must_seed_the_checked_walk(before: str, after: str) -> None:
+    source = _WALK.replace(
+        "Policy {",
+        """Policy extends Base {
+      Object cached;
+      boolean visible(Invoice invoice) { return allowsAccess(invoice.parentFolder); }""",
+    )
+    texts = {
+        "src/net/Base.java": _BASE,
+        _RULES: source.replace(before, after),
+    }
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_DEPTH.replace("folder", "invoice"), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(("path", "query"), [(_RULES, _DEPTH), (_ROUTES, _DEFAULT)])
+def test_same_sized_nonclass_metadata_cannot_prove_a_class(path: str, query: str) -> None:
+    indexed = {**_SOURCES, path: _SOURCES[path].replace("public class", "   interface")}
+    local = _catalog(indexed).with_sources(_SOURCES, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(query, expected_commit=_HEAD)
+
+
+def test_mixed_catalog_skips_java_condition_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    texts = {**_SOURCES, "src/net/log.ts": "// unrelated module\n"}
+    monkeypatch.setattr("loom.file_java_conditions.sites", lambda *_: pytest.fail("unused scan"))
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+
+
+def test_direct_cursor_from_a_sibling_conditional_call() -> None:
+    source = """package net;
+public class Policy {
+  static boolean visible(boolean bypass, Invoice invoice) {
+    if (allowsAccess(invoice.getParent()) || bypass) return true;
+    return false;
+  }
+  static boolean allowsAccess(@Checked Folder folder) {
+    int depth = 0;
+    while (depth < 12 && folder != null) {
+      if (folder.rules.allowsAccess()) return true;
+      folder = folder.getParent();
+      ++depth;
+    }
+    return false;
+  }
+}
+"""
+    texts = {_RULES: source}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    for subject in ("folder", "invoice"):
+        query = _DEPTH.replace("folder", subject)
+        assert local.shortlist(query, expected_commit=_HEAD) == (_RULES,)

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_construction import _Unit
-from loom.file_endpoints import _BUDGET, _matches_span, _parser, _statements, _text, _type, _walk
+from loom.file_endpoints import _BUDGET, _matches_span, _parser, _statements, _text, _type
 from loom.file_fallbacks import _body, _name
 from loom.file_intent import sentences, simple_report
 from loom.file_selection import _OTHER_INTENT, _ordered_anchors, _root, _spelling
@@ -139,47 +139,74 @@ def _guard(node: Node, condition: str) -> list[Node]:
     return _statements(arm) if arm.type == "block" else [arm]
 
 
-def _parent(method: Node) -> Condition | None:
+_ADVANCE = re.compile(r"\b(\w+) = \1\.(?:parent|getParent)\(\);")
+_BOUND = re.compile(r"\((\w+) < [1-9]\d{0,8} && (\w+) != null\)")
+
+
+def _walk_input(method: Node) -> tuple[str, str, list[Node]] | None:
+    """A sibling call can supply the subject only through this method's argument."""
+    params = _statements(method.child_by_field_name("parameters"))
     steps = _body(method)
     if (
-        _text(method.child_by_field_name("type")) != "boolean"
+        len(params) != 1
+        or params[0].type != "formal_parameter"
+        or _text(method.child_by_field_name("type")) != "boolean"
         or len(steps) < 2
         or _text(steps.pop()) != "return false;"
     ):
         return None
+    source = _name(params[0])
+    guard = None
     if len(steps) == 1 and steps[0].type == "if_statement":
         branch = steps[0]
-        if branch.child_by_field_name("alternative") or not re.fullmatch(
-            r"\(\w+ instanceof \w+\)", _text(branch.child_by_field_name("condition"))
-        ):
+        guard = re.fullmatch(
+            rf"\({re.escape(source)} instanceof (\w+)\)",
+            _text(branch.child_by_field_name("condition")),
+        )
+        if branch.child_by_field_name("alternative") or not guard:
             return None
         steps = _statements(branch.child_by_field_name("consequence"))
+    if len(steps) == 2:
+        return source, _text(params[0].child_by_field_name("type")), steps
     if (
-        len(steps) < 2
-        or steps[-1].type not in ("while_statement", "do_statement")
-        or not (counter := re.fullmatch(r"int (\w+) = 0;", _text(steps[-2])))
-        or len(body := _body(steps[-1])) != 3
-        or not (step := re.fullmatch(r"(\w+) = \1\.(?:parent|getParent)\(\);", _text(body[1])))
+        len(steps) == 3
+        and (
+            decl := re.fullmatch(
+                rf"(\w+) (\w+) = (?:\(\1\) )?{re.escape(source)};", _text(steps[0])
+            )
+        )
+        and (not guard or guard[1] == decl[1])
+    ):
+        return decl[2], decl[1], steps[1:]
+    return None
+
+
+def _parent(method: Node) -> Condition | None:
+    if not (start := _walk_input(method)):
+        return None
+    cursor, typ, (init, loop) = start
+    if (
+        loop.type not in ("while_statement", "do_statement")
+        or not (counter := re.fullmatch(r"int (\w+) = 0;", _text(init)))
+        or not (bound := _BOUND.fullmatch(_text(loop.child_by_field_name("condition"))))
+        or bound.groups() != (counter[1], cursor)
+        or len(body := _body(loop)) != 3
+        or not (step := _ADVANCE.fullmatch(_text(body[1])))
+        or step[1] != cursor
+        or _text(body[2]) not in (counter[1] + "++;", "++" + counter[1] + ";")
     ):
         return None
-    cursor, index = step[1], counter[1]
-    condition = _text(steps[-1].child_by_field_name("condition"))
     check = _text(body[0].child_by_field_name("condition"))
     if (
-        not re.fullmatch(rf"\({index} < [1-9]\d{{0,8}} && {cursor} != null\)", condition)
-        or _text(body[2]) not in (index + "++;", "++" + index + ";")
-        or not re.fullmatch(rf"\({cursor}(?:\.\w+)*\.{re.escape(_name(method))}\(\)\)", check)
+        not re.fullmatch(
+            rf"\({re.escape(cursor)}(?:\.\w+)*\.{re.escape(_name(method))}\(\)\)", check
+        )
         or len(arm := _guard(body[0], check[1:-1])) != 1
         or _text(arm[0]) != "return true;"
     ):
         return None
-    subject = cursor
-    if len(steps) >= 3 and (
-        decl := re.fullmatch(rf"(\w+) {cursor} = (?:\(\1\) )?\w+;", _text(steps[-3]))
-    ):
-        subject += " " + decl[1]
     words = _spelling(_name(method))
-    return Condition(words[-1], subject, check) if words else None
+    return Condition(words[-1], f"{cursor} {typ}", check) if words else None
 
 
 _SELECT = re.compile(
@@ -220,6 +247,15 @@ def _fallback(steps: list[Node]) -> Condition | None:
     return Condition(f"{tag}[{attribute}]", receiver, output=getter)
 
 
+def _constant_guard(node: Node | None) -> bool:
+    while node and node.type in ("parenthesized_expression", "unary_expression"):
+        children = _statements(node)
+        if len(children) != 1:
+            return True
+        node = children[0]
+    return bool(node and node.type in ("true", "false"))
+
+
 def _conditions(method: Node) -> Iterator[Condition]:
     if parent := _parent(method):
         yield parent
@@ -236,7 +272,24 @@ def _conditions(method: Node) -> Iterator[Condition]:
                     yield fallback
             pending.extend(steps)
         elif node.type in ("if_statement", "enhanced_for_statement", "for_statement"):
-            if _text(node.child_by_field_name("condition")) not in ("(false)", "(true)"):
+            if not _constant_guard(node.child_by_field_name("condition")):
+                pending.extend(_statements(node))
+
+
+def _tested_calls(caller: Node) -> Iterator[Node]:
+    """Stay inside direct returns and conditions, outside nested classes and callbacks."""
+    for step in _body(caller):
+        if step.type == "return_statement":
+            pending = _statements(step)
+        elif step.type == "if_statement":
+            pending = _statements(step.child_by_field_name("condition"))
+        else:
+            continue
+        while pending:
+            node = pending.pop()
+            if node.type == "method_invocation":
+                yield node
+            elif node.type in ("parenthesized_expression", "unary_expression", "binary_expression"):
                 pending.extend(_statements(node))
 
 
@@ -245,16 +298,19 @@ def _callers(unit: _Unit, catalog: FileCatalog, name: str) -> Iterator[str]:
     for caller in unit.members:
         if caller.type != "method_declaration" or caller.end_byte - caller.start_byte > 8192:
             continue
-        for call in _walk(caller):
+        for call in _tested_calls(caller):
             if (
-                call.type == "method_invocation"
-                and _name(call) == name
+                _name(call) == name
                 and not call.child_by_field_name("object")
                 and (
                     argument := re.fullmatch(
                         r"\((\w+)\.(?:parent|getParent)(?:[A-Z]\w*)?(?:\(\))?\)",
                         _text(call.child_by_field_name("arguments")),
                     )
+                )
+                and any(
+                    _name(param) == argument[1]
+                    for param in _statements(caller.child_by_field_name("parameters"))
                 )
                 and unit.method(catalog, _name(caller)) == caller
             ):
@@ -295,7 +351,8 @@ def sites(
         for path, source in sources.items()
         if re.search(r'First\("[a-z]+"\);', source)
         and re.search(r'"[a-z]+\[[a-z]+\]"', source)
-        or re.search(r"\.(?:getParent|parent)\(\);\s*(?:\w+\+\+|\+\+\w+);", source)
+        or _ADVANCE.search(source)
+        and _BOUND.search(source)
     }
     if (
         not candidates
@@ -318,6 +375,7 @@ def sites(
             unit = None
             if (
                 owner
+                and owner.kind == "class"
                 and owner.path == path
                 and _name(cls) == owner.name
                 and _matches_span(cls, owner)
