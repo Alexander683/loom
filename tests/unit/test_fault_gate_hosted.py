@@ -586,3 +586,34 @@ def test_a_bounded_ledger_keeps_every_read_a_read_check_faults(tmp_path: Path) -
     oracle.during_reads([r for r in reads if wl._judgeable(r)], [w, x], [e], kept)
     assert "I2" in {v.invariant for v in every.violations}
     assert kept.violations == every.violations
+
+
+def test_the_runs_orgs_wait_out_a_placement_rate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The router's 503 and the cell's 429 are asked again; any other refusal of the admin
+    org stops the run, with what it said."""
+    wl = Workload(7, {"A": "http://a"}, tmp_path, orgs=("fg-a", "fg-b"))
+    sent: list[tuple[str, str]] = []
+    refusals = [Answer(503), Answer(200), Answer(429)]
+
+    async def call(url: str, op: str, body: dict[str, Any], *, org: str, **_: Any) -> Answer:
+        sent.append((op, str(body.get("name") or org)))
+        return refusals.pop(0) if refusals else Answer(200)
+
+    async def now(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(wl.client, "call", call)
+    monkeypatch.setattr(asyncio, "sleep", now)
+    asyncio.run(hosted.create_orgs(wl, "http://a", "fg-admin"))
+    assert sent[:5] == [
+        ("namespace.list", "fg-admin"),
+        ("namespace.list", "fg-admin"),
+        ("org.create", "fg-a"),
+        ("org.create", "fg-a"),
+        ("org.create", "fg-b"),
+    ]
+    refusals = [Answer(404, code="ORG_NOT_FOUND", error="no such org")]
+    with pytest.raises(GateError, match="first request of fg-admin.*ORG_NOT_FOUND"):
+        asyncio.run(hosted.create_orgs(wl, "http://a", "fg-admin"))

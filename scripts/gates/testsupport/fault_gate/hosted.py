@@ -28,7 +28,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +46,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
 )
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from scripts.gates.testsupport.fault_gate.faults import GUARDED, Runner
-from scripts.gates.testsupport.fault_gate.workload import Workload
+from scripts.gates.testsupport.fault_gate.workload import Answer, Workload
 from server.core.election_fence import ELECTION
 
 # What the gate's Job needs, each refused by name when unset.
@@ -956,21 +956,33 @@ class HostedRunner(Runner):
         )
 
 
+async def _placed(send: Callable[[], Awaitable[Answer]]) -> Answer:
+    """The answer to a request that places an org, sent again while a placement rate refuses
+    it: the cell's 429 or the router's 503."""
+    for _ in range(60):
+        a = await send()
+        if a.status not in (429, 503):
+            break
+        await asyncio.sleep(5)
+    return a
+
+
 async def create_orgs(wl: Workload, url: str, admin: str) -> None:
     """The run's admin org, placed by its first request, then its workload orgs, each new:
     rungs.org_names names them per run, since an org left from an earlier run holds
     sentinels the oracle would misread, so a name taken is refused. A refusal for the
-    placement rate waits. Each workload org then records the conversations of every
-    namespace its writers write into, as locally."""
-    a = await wl.client.place(url, admin)
+    placement rate waits, the router's 503 included. A cell whose org registry is required
+    places no org without a row, so its answer to the admin org stops the run. Each
+    workload org then records the conversations of every namespace its writers write into,
+    as locally."""
+    a = await _placed(lambda: wl.client.place(url, admin))
     if a.status != 200:
         raise GateError(f"the first request of {admin} answered {a}")
     for org in wl.orgs:
-        for _ in range(60):
-            a = await wl.client.call(url, "org.create", {"name": org}, org=admin, admin=True)
-            if a.status != 429:
-                break
-            await asyncio.sleep(5)
+        create = functools.partial(
+            wl.client.call, url, "org.create", {"name": org}, org=admin, admin=True
+        )
+        a = await _placed(create)
         if a.status == 409:
             raise GateError(f"org {org} exists: this run's org names are taken")
         if a.status != 200:
