@@ -257,6 +257,11 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
     for bearer in (leaver, reader, admin):
         assert ok(post(stack.url, bearer, "memory.get", memory))["found"] is True
 
+    # A missing key on the survivor would make a lost write look like a deletion.
+    in_postgres = "LOOM_PG_DSN" in stack.env
+    if not in_postgres:
+        stack.command(1, f"SYSTEM SYNC REPLICA {stack.database}.memory")
+
     # 1. ch-2 stops; the point is a little before, as the runbook takes it.
     point = datetime.now(UTC) - timedelta(seconds=5)
     stack.stop(1)
@@ -264,7 +269,7 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
 
     # 2-3. On ch-1, a token revocation and a memory deletion, then both in the journal.
     _revoke_token(stack.url, leaver)
-    ok(post(stack.url, admin, "memory.delete", memory))
+    assert ok(post(stack.url, admin, "memory.delete", memory))["tombstoned"] is True
     made = _journalled(stack, point)
     assert {r.kind for r in made.values()} >= {"revoked_tokens", "memory.delete"}, made
 
@@ -288,7 +293,6 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
     last = report["journal"]["last_record_committed_at"]
     for record_id in made:
         assert records[record_id]["status"] in _KEPT, records
-    in_postgres = "LOOM_PG_DSN" in stack.env
     for r in late:
         if r.record_id in records:
             assert records[r.record_id]["status"] in _KEPT, records
@@ -316,7 +320,9 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
             if kind == "revoked_tokens":
                 _revoke_token(url_b, leaver)
             elif kind == "memory.delete":
-                ok(post(url_b, admin, "memory.delete", memory))
+                deleted = ok(post(url_b, admin, "memory.delete", memory))
+                if not in_postgres:
+                    assert deleted["tombstoned"] is True, deleted
             else:
                 assert kind == "namespace_grants", again
                 ok(post(url_b, admin, "grants.revoke", grant))
