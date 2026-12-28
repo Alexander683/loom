@@ -27,10 +27,12 @@ from bench import documents_scale_class as dsc
 from bench import documents_scale_governance as gov
 from server.core import naming, replicas, set_ids
 from server.core.label_scope import AdmitContext, entry_parts, set_admitted
+from server.core.principals import COLLECTION_PREFIX
 from server.core.set_ids import set_id
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app.speaker_preview import MAX_DECISIONS_LISTED
 from server.erasure.domain.speaker_match import QUOTE_RUN, quote_runs, quoted_runs
+from server.identity.app.grants import enforce_principal_target
 from server.knowledge.api.models_vector_search import (
     ClassStatus,
     ScopeStatus,
@@ -39,7 +41,7 @@ from server.knowledge.api.models_vector_search import (
 from server.knowledge.domain.chunk_terms import VERSION_ID_SQL
 from server.memory.app import decision_cascade
 from server.memory.app.decisions import decision_key
-from server.memory.domain import lineage, run_reads
+from server.memory.domain import lineage, refusals, run_reads
 from server.memory.store import label_sets_pg
 from server.observability import otel_probes
 from server.operations.arguments import CARRIED_KEYS
@@ -543,6 +545,48 @@ def test_only_the_two_consistent_zone_loss_outcomes_pass() -> None:
     assert passing == {(True, True, True, True), (True, True, True, False), (False,) * 4}
     assert "half-present" in gov.zone_loss_outcome(True, False, True, False)
     assert "half-present" in gov.zone_loss_outcome(False, False, False, True)
+    # With no journal store no change writes a record: the other three judge the grant.
+    unjournaled = {
+        (listed, row, hit)
+        for listed, row, hit in itertools.product([True, False], repeat=3)
+        if gov.zone_loss_outcome(listed, row, None, hit) == ""
+    }
+    assert unjournaled == {(True, True, True), (True, True, False), (False, False, False)}
+
+
+def test_with_no_journal_store_the_trial_reads_no_outbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[str] = []
+
+    def query(_replica: Any, sql: str, *_a: Any, **_k: Any) -> list[list[Any]]:
+        read.append(sql)
+        return [[1]]
+
+    monkeypatch.setattr(gov, "replica_query", query)
+    shape = gov.parse_shape(_shape("two_replica"))
+    run = type("Run", (), {"env": {}})()
+    args = (run, shape, shape.replicas[1], "col-x", "rid", "zone-loss-0")
+    assert gov.grant_state(*args, False) == (True, None)  # type: ignore[arg-type]
+    assert not any("governance_outbox" in sql for sql in read)
+    assert gov.grant_state(*args, True) == (True, True)  # type: ignore[arg-type]
+    assert "governance_outbox" in read[-1]
+
+
+@pytest.mark.parametrize(("stdout", "configured"), [("{}\n", True), ("null\n", False)])
+def test_the_journal_store_is_probed_once_through_an_empty_landing_read(
+    monkeypatch: pytest.MonkeyPatch, stdout: str, configured: bool
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **_k: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(gov.subprocess, "run", run)
+    assert gov.journal_configured(type("Run", (), {"env": {}})()) is configured  # type: ignore[arg-type]
+    # No record id, no wait: the read answers at once whether a store is configured.
+    assert len(calls) == 1 and calls[0][-1] == "0.0"
 
 
 def test_the_confirm_carries_the_dry_runs_hash_as_preview_sha256() -> None:
@@ -589,7 +633,7 @@ def test_a_grant_not_applied_fails_the_trial_before_the_zone_stops(
     shape = gov.parse_shape(_shape("three_zone"))
     run = type("Run", (), {"base_url": "https://loom.example.com"})()
     leg = gov.Leg("failover", run)  # type: ignore[arg-type]
-    trial = gov.zone_trial(leg, shape, 0)
+    trial = gov.zone_trial(leg, shape, 0, True)
     assert trial["miss"] == "public grant not applied"
     assert acted == []
     confirm = [b for op, b in api.sent if op == "grants.create"][-1]
@@ -616,7 +660,7 @@ def test_a_token_refused_before_its_revocation_ends_the_trial_unproven(
     monkeypatch.setattr(gov, "act", lambda *a: acted.append(a))
     run = type("Run", (), {"base_url": "https://loom.example.com"})()
     leg = gov.Leg("failover", run)  # type: ignore[arg-type]
-    trial = gov.zone_trial(leg, gov.parse_shape(_shape("three_zone")), 0)
+    trial = gov.zone_trial(leg, gov.parse_shape(_shape("three_zone")), 0, True)
     assert trial["miss"] == "the token answered 401 before its revocation"
     assert revoked == [] and acted == []
     assert gov.token_read_miss(200) == ""
@@ -697,12 +741,12 @@ def test_a_server_without_grant_previews_withholds_the_zone_loss_trials_alone(
     monkeypatch.setattr(gov, "need_ops", lacking)
     monkeypatch.setattr(gov, "zone_trial", lambda *a: pytest.fail("no trial runs"))
     leg = _leg()
-    gov.zone_loss(leg, gov.parse_shape(_shape("two_replica")))
+    gov.zone_loss(leg, gov.parse_shape(_shape("two_replica")), True)
     assert leg.parts_withheld == ["zone-loss trials: not built: the server lacks grants.create"]
     assert leg.measured["zone_loss"] == {"withheld": "not built: the server lacks grants.create"}
     assert leg.misses == [] and leg.row()["verdict"] == "withheld"
     shared = _leg()
-    gov.zone_loss(shared, gov.parse_shape(_shape("shared")))
+    gov.zone_loss(shared, gov.parse_shape(_shape("shared")), True)
     assert shared.parts_withheld == []
 
 
@@ -720,13 +764,29 @@ def test_a_shape_file_naming_another_memory_authority_withholds_the_leg(
     )
     assert leg.row()["verdict"] == "withheld"
     parts = ["stops", "zone_loss", "required_receipts", "restrictive_changes"]
-    ran: list[str] = []
+    ran: list[tuple[str, ...]] = []
     monkeypatch.setattr(gov, "wait_caught_up", lambda _shape: 0.0)
     for name in parts:
-        monkeypatch.setattr(gov, name, lambda _leg, _shape, n=name: ran.append(n))
+        monkeypatch.setattr(gov, name, lambda _leg, _shape, *a, n=name: ran.append((n, *a)))
+    # A shared shape judges no journal record, so the store is never probed.
+    monkeypatch.setattr(gov, "journal_configured", lambda _run: pytest.fail("not probed"))
     same = _leg()
     gov.failover_parts(same, gov.parse_shape(_shape("shared", authority="postgres")))
-    assert same.withheld == "" and ran == parts
+    assert same.withheld == ""
+    assert ran == [
+        ("stops",),
+        ("zone_loss", False),
+        ("required_receipts",),
+        ("restrictive_changes", False),
+    ]
+    # An asynchronous shape's parts are told once whether the deployment has a store.
+    probed: list[Any] = []
+    monkeypatch.setattr(gov, "journal_configured", lambda run: probed.append(run) or False)
+    ran.clear()
+    two = _leg()
+    gov.failover_parts(two, gov.parse_shape(_shape("two_replica", authority="postgres")))
+    assert probed == [two.run]
+    assert [r for r in ran if len(r) > 1] == [("zone_loss", False), ("restrictive_changes", False)]
 
 
 def test_a_trial_misses_a_revoked_token_that_still_reads_or_a_public_search_that_fails() -> None:
@@ -1357,7 +1417,7 @@ def test_a_revoke_that_moves_a_row_or_fails_a_write_misses() -> None:
     assert gov.revoke_misses(gov.RevokeStream(public_ms=[100.0]), 0, (5, 1), (5, 1)) == []
 
 
-REMOVAL = "lab-rev#2:everyone"
+REMOVAL = "col-lab-rev#2:everyone"
 
 
 def test_the_sample_writes_must_carry_the_revoked_inputs_entry_in_every_shadow() -> None:
@@ -1625,7 +1685,7 @@ def test_a_revoke_copy_is_kept_under_the_label_and_removal_it_carries() -> None:
     assert prefix.startswith(gov.LAB_REVOKE_PREFIX)
     assert gov.copy_prefix(7, [REMOVAL]) == prefix
     # An input erased since its copy was made gives a new removal entry, and a new copy.
-    assert gov.copy_prefix(7, ["lab-rev#3:everyone"]) != prefix
+    assert gov.copy_prefix(7, ["col-lab-rev#3:everyone"]) != prefix
     assert gov.copy_prefix(8, [REMOVAL]) != prefix
 
 
@@ -1645,7 +1705,8 @@ def test_the_revoke_holder_reads_the_sample_label_and_both_revokes_share_one_cop
         got.sent["t1"] = 1
         return gov.Window(step, {}), got
 
-    monkeypatch.setattr(gov, "admin_api", lambda _run: _FakeApi())
+    api = _FakeApi()
+    monkeypatch.setattr(gov, "admin_api", lambda _run: api)
     monkeypatch.setattr(gov.dsc, "set_methods", lambda *_a: {})
     monkeypatch.setattr(gov, "new_collection", lambda *_a: ("col-public", "term"))
     monkeypatch.setattr(gov, "grant_public", lambda *_a: {"granted": True})
@@ -1672,6 +1733,20 @@ def test_the_revoke_holder_reads_the_sample_label_and_both_revokes_share_one_cop
         assert {gov.LAB_KEPT, gov.LAB_REVOKE} <= set(minted[f"bench-holder-{method}"])
         outsider = minted[f"bench-outsider-{method}"]
         assert gov.LAB_KEPT in outsider and gov.LAB_REVOKE not in outsider
+    # Every grant the parts write and revoke is one the server takes (everyone holds grants
+    # on collections alone), and the holder reads the revoked input by a grant of its own:
+    # a token's claim opens no collection.
+    grants = [(op, b) for op, b in api.sent if op in ("grants.create", "grants.revoke")]
+    for _op, body in grants:
+        enforce_principal_target(body["namespace"], body["subject"])
+    assert [(op, b["subject"]) for op, b in grants if b["namespace"] == gov.LAB_REVOKE] == [
+        ("grants.create", "everyone"),
+        ("grants.revoke", "everyone"),
+        ("grants.create", "bench-holder-hnsw"),
+        ("grants.create", "everyone"),
+        ("grants.revoke", "everyone"),
+        ("grants.create", "bench-holder-codes_first"),
+    ]
     # Each part reports the copy it read back: a short one withholds its part, which
     # still runs, and the next part tops it up.
     held = {"hnsw": {} if short else {"t1": 5}, "codes_first": {"t1": 5}}
@@ -1690,6 +1765,22 @@ def test_the_revoke_holder_reads_the_sample_label_and_both_revokes_share_one_cop
         [7],
         [REMOVAL],
     )
+
+
+def test_the_revoked_input_is_a_collection_everyone_may_hold_a_grant_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = _FakeApi()
+    monkeypatch.setattr(gov, "incarnations", lambda _run, names: dict.fromkeys(names, 3))
+    entries = gov.ensure_inputs(object(), api)  # type: ignore[arg-type]
+    assert entries == [f"lab-in-{i}#3" for i in range(gov.LABEL_INPUTS)]
+    registered = [b["namespace"] for op, b in api.sent if op == "namespace.register"]
+    assert gov.LAB_REVOKE not in registered and len(registered) == gov.LABEL_INPUTS
+    assert [b["namespace"] for op, b in api.sent if op == "collection.create"] == [gov.LAB_REVOKE]
+    assert gov.LAB_REVOKE.startswith(COLLECTION_PREFIX)
+    enforce_principal_target(gov.LAB_REVOKE, "everyone")
+    added = [b["namespace"] for op, b in api.sent if op == "knowledge.add"]
+    assert added == [gov.LAB_REVOKE, gov.LAB_KEPT]
 
 
 def test_the_outsiders_search_counts_only_this_steps_sample_writes(
@@ -1726,6 +1817,9 @@ def test_the_receipts_clone_gives_each_row_its_own_request_and_receipt_id() -> N
         "AS request_id" in sql
     )
     assert "generateUUIDv4() AS receipt_id" in sql
+    # Each template's copies are spread over the span.
+    assert "intDiv(n.number * {span_s:UInt64}, {per_template:UInt64})" in sql
+    assert "{total:" not in sql
     assert "user_id" not in sql
     assert "{user:String} AS user_id" in gov.receipts_clone_sql("read_receipts", user=True)
     private = gov.receipts_clone_sql("read_receipts_private", namespace=True)
@@ -1733,19 +1827,52 @@ def test_the_receipts_clone_gives_each_row_its_own_request_and_receipt_id() -> N
     assert "{ns:String} AS namespace" in private
 
 
+def test_the_largest_collections_receipts_are_seeded_over_their_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sent: list[dict[str, Any]] = []
+    ch = type("Ch", (), {"command": lambda _self, _sql, **kw: sent.append(kw["parameters"])})()
+    run = type(
+        "Run",
+        (),
+        {
+            "ch": ch,
+            "size": type("Size", (), {"largest": 100})(),
+            "result": {},
+            "out": "",
+            "scope": lambda _self, _cls, rows: f"docs-{rows}",
+            "setting": lambda _self, name: {gov.RECEIPTS_RETENTION_SETTING: 200}[name],
+        },
+    )()
+    g = gov.Gov(gov.Leg("governance", run), None, {}, tmp_path, "clickhouse")  # type: ignore[arg-type]
+    exited = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+    monkeypatch.setattr(gov.Gov, "cli", lambda _self, *_a, **_k: exited)
+    monkeypatch.setattr(gov, "erase_and_check", lambda *_a: {})
+    gov.largest_collection(g, 0.5)
+    span = 200 * 86_400 - 3_600
+    [params] = sent
+    assert (params["span_s"], params["per_template"]) == (span, int(0.5 * span) // 1000)
+    assert params["ns"] == "docs-100"
+
+
+def _misses(sections: dict[str, list[dict[str, Any]]], expected: dict[str, int]) -> list[str]:
+    return gov.export_misses(gov.tallies(sections), expected)
+
+
 @pytest.mark.parametrize("section", ["items", "derived_rows", "knowledge"])
 def test_an_export_returning_a_row_twice_or_short_misses(section: str) -> None:
     rows = [{"receipt_id": "r1"}, {"receipt_id": "r2"}]
-    assert gov.export_misses({"read_receipts": rows}, {"read_receipts": 2}) == []
-    twice = gov.export_misses({"read_receipts": [*rows, {"receipt_id": "r1"}]}, {})
+    assert _misses({"read_receipts": rows}, {"read_receipts": 2}) == []
+    twice = _misses({"read_receipts": [*rows, {"receipt_id": "r1"}]}, {})
     assert twice == ["read_receipts: 1 rows returned twice"]
     events = [{"request_id": "q1", "ts": 1}, {"request_id": "q1", "ts": 2}]
-    assert gov.export_misses({"agent_events": events}, {}) == [
-        "agent_events: 1 rows returned twice"
-    ]
+    assert _misses({"agent_events": events}, {}) == ["agent_events: 1 rows returned twice"]
     same = [{"key": "a"}, {"key": "a"}]
-    assert gov.export_misses({section: same}, {}) == [f"{section}: 1 rows returned twice"]
-    assert gov.export_misses({section: [{"key": "a"}]}, {section: 2}) == [f"{section}: 1 rows of 2"]
+    assert _misses({section: same}, {}) == [f"{section}: 1 rows returned twice"]
+    assert _misses({section: [{"key": "a"}]}, {section: 2}) == [f"{section}: 1 rows of 2"]
+    assert _misses({}, {section: 1}) == [f"{section}: 0 rows of 1"]
+    # A section's rows are kept as their keys' hashes alone.
+    assert gov.tallies({section: same})[section].seen == {hash(gov.row_key(section, same[0]))}
 
 
 def test_the_namespace_export_file_is_read_with_its_counts(tmp_path: Path) -> None:
@@ -1754,16 +1881,53 @@ def test_the_namespace_export_file_is_read_with_its_counts(tmp_path: Path) -> No
         json.dumps(
             {
                 "org": "acme",
+                "matched_ids": ["m1"],
                 "counts": {"memory": 2, "read_receipts": 1},
                 "memory": [{"memory_id": "m1"}, {"memory_id": "m2"}],
                 "read_receipts": [{"receipt_id": "r1"}],
+                "threads": [],
             }
         )
     )
     sections, counts = gov.read_export_file(path)
     assert counts == {"memory": 2, "read_receipts": 1}
+    assert sorted(sections) == ["memory", "read_receipts", "threads"]
     assert gov.export_misses(sections, {**counts, "read_receipts": 2}) == [
         "read_receipts: 1 rows of 2"
+    ]
+
+
+def test_the_export_file_streams_across_blocks_as_the_cli_writes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipts = [{"receipt_id": f"r{i}", "ts": "2026-01-01 00:00:00", "n": 12345} for i in range(50)]
+    knowledge = [{"source_uri": f"d{i}", "chunk_idx": 0, "content": "x" * i} for i in range(30)]
+    first = {
+        "org": "acme",
+        "read_receipts": {"rows": receipts[:20]},
+        "knowledge": {"rows": knowledge},
+    }
+
+    class Pages:
+        async def section(self, name: str) -> Any:
+            if name == "read_receipts":
+                # The last page serves one row of the page before again.
+                yield {"read_receipts": {"rows": [*receipts[20:], receipts[19]]}}
+
+    path = tmp_path / "largest.json"
+    with path.open("w", encoding="utf-8") as f:
+        walk = cli_erasure_export._Walk()
+        asyncio.run(cli_erasure_export.write_pages(Pages(), first, f, walk))  # type: ignore[arg-type]
+    # Blocks shorter than a row: every value is cut at a block's end at least once.
+    monkeypatch.setattr(gov, "EXPORT_BLOCK", 7)
+    sections, counts = gov.read_export_file(path)
+    assert counts == {"read_receipts": 51, "knowledge": 30}
+    assert {k: (t.rows, t.twice) for k, t in sections.items()} == {
+        "read_receipts": (51, 1),
+        "knowledge": (30, 0),
+    }
+    assert gov.export_misses(sections, {"read_receipts": 50, "knowledge": 30}) == [
+        "read_receipts: 1 rows returned twice"
     ]
 
 
@@ -1915,11 +2079,15 @@ def test_the_planned_rates_come_from_the_earlier_report() -> None:
 def test_a_removed_message_held_by_a_retained_revision_reads_erased() -> None:
     message = "later on item 7 i will send the revised figures with cy0 attached before friday"
     retained = "notes: i will send the revised figures with cy0 attached before friday, done"
-    assert len(gov.words_of(retained)) > QUOTE_RUN
+    assert len(refusals.tokens(retained)) > QUOTE_RUN
     assert gov.removed_status(message, [retained]) == "erased"
     short = "i will send the revised figures"  # fewer words than QUOTE_RUN in a row
     assert gov.removed_status(message, [short, "nothing of it"]) == "already_removed"
     assert gov.removed_status(message, []) == "already_removed"
+    # Words are told apart as the erasure tells them: a comma inside the run breaks it.
+    said = "i will send the revised figures with cy0 attached"
+    assert gov.holds_run(said, f"Note: {said.upper()}")
+    assert not gov.holds_run(said, "i will send the revised figures, with cy0 attached")
 
 
 def test_a_stale_or_too_large_confirmation_misses() -> None:
@@ -2359,10 +2527,13 @@ def test_a_namespace_the_server_will_not_register_halts_the_part() -> None:
 
 def test_the_pack_stays_under_the_cap_and_idle_namespaces_change_no_digest() -> None:
     files = [{"name": "audit.jsonl", "bytes": 10, "sha256": "a"}]
-    assert gov.pack_misses(files, files, 100) == []
-    assert gov.pack_misses(files, files, 5) == ["the pack is 10 bytes, over the 5 cap"]
+    assert gov.changed_files(files, files) == []
+    assert gov.pack_misses(files, [], 100) == []
+    assert gov.pack_misses(files, [], 5) == ["the pack is 10 bytes, over the 5 cap"]
     changed = [{"name": "audit.jsonl", "bytes": 10, "sha256": "b"}]
-    assert gov.pack_misses(files, changed, 100) == ["idle namespaces changed audit.jsonl"]
+    assert gov.changed_files(files, changed) == ["audit.jsonl"]
+    assert gov.changed_files(files, [*files, {"name": "x.jsonl", "sha256": "c"}]) == ["x.jsonl"]
+    assert gov.pack_misses(files, ["audit.jsonl"], 100) == ["idle namespaces changed audit.jsonl"]
 
 
 def test_the_person_items_carry_the_canary_and_shared_ones_another_author() -> None:

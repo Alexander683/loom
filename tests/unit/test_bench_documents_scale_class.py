@@ -2997,9 +2997,11 @@ def test_a_refused_scan_set_at_the_back_fills_end_is_printed(
 
 
 def _legs(verdict: str) -> dict[str, dict[str, Any]]:
-    """Every leg passing, beside the rows the legs put that do not count: the comparison
-    with the scan at class 10m and the copy back-fill row."""
+    """Every leg passing, the extra legs' one row each included, beside the rows the legs
+    put that do not count: the comparison with the scan at class 10m and the copy
+    back-fill row."""
     legs = {leg: {"documents": dsc.row("pass", "measured")} for leg in dsc.LEGS}
+    legs.update({leg: {"leg": dsc.row("pass", "measured")} for leg in dsc.EXTRA_LEGS})
     comparison: dict[str, Any] = {}
     dsc.ivf_vs_scan(_run(cls="10m"), comparison.__setitem__)
     legs["ivf-vs-scan"] = comparison
@@ -3039,3 +3041,12 @@ def test_a_class_run_short_of_a_leg_or_of_an_admitting_corpus_admits_nothing() -
     got = dsc.roll_up(legs, admitted=True)
     assert got["admits_class"] is False
     assert got["not_run"] == ["backfill"]
+
+
+@pytest.mark.parametrize("extra", dsc.EXTRA_LEGS)
+def test_a_class_run_without_an_extra_leg_admits_nothing(extra: str) -> None:
+    legs = _legs("pass")
+    del legs[extra]
+    got = dsc.roll_up(legs, admitted=True)
+    assert got["admits_class"] is False
+    assert got["not_run"] == [extra]

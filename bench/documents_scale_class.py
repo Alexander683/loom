@@ -129,6 +129,10 @@ Three more legs run only when `--leg` names them (`EXTRA_LEGS`, in
 - `governance` (`--plan-rates`): the erasures, exports, evidence pack and audit chain at
   the class's size. It erases the largest collection, so it runs last.
 
+A run without them admits no class. The failover leg proves the memory authority of the
+deployment it runs against, so a class is admitted by two runs, one against a deployment
+of each authority.
+
 Settings. Each leg's measured values form a plan (`plan`). A live setting is written
 through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
 made during the run is never overwritten and every write shows in the settings history.
@@ -165,10 +169,10 @@ server's cluster (`ch_cluster`), since a statement or a merge is logged on the r
 that ran it; with no cluster the bench's ClickHouse knows, the connected server's alone.
 
 After the legs, the report's `admission` lists every row's verdict and the settings a
-sweep left moved; `admits_class` is true only when every leg ran on an admitting corpus,
-every row that counts passed and no setting was left moved. A row that does not count
-says `applies: false`: it runs at another class, has nothing to measure in this build,
-or compares with no bar.
+sweep left moved; `admits_class` is true only when every leg, the extra ones included,
+ran on an admitting corpus, every row that counts passed and no setting was left moved.
+A row that does not count says `applies: false`: it runs at another class, has nothing
+to measure in this build, or compares with no bar.
 
 Exit 0 when every row that counts passes, 1 on a failed or unresolved row or a setting
 left moved, 2 when the server, a token or the store refuses the setup, 3 for a refused
@@ -5080,13 +5084,13 @@ def roll_up(
     """The admission summary: every row's verdict by `leg.row`, the rows that do not count
     (`applies: false`), the legs that did not run, the settings a sweep left moved
     (`unrestored`), and whether the run admits its class: every leg ran on an admitting
-    corpus, every row that counts passed, and no setting was left moved, which fails the
-    run whatever its rows say (`run_verdict`). A row withheld for any other reason, a
-    build that lacks what it measures among them, counts: the class is not admitted on
-    a measurement not made."""
+    corpus, the extra legs (`EXTRA_LEGS`) included, every row that counts passed, and no
+    setting was left moved, which fails the run whatever its rows say (`run_verdict`). A
+    row withheld for any other reason, a build that lacks what it measures among them,
+    counts: the class is not admitted on a measurement not made."""
     rows = {f"{leg}.{name}": r for leg, named in legs.items() for name, r in named.items()}
     counted = [r["verdict"] for r in rows.values() if r.get("applies", True)]
-    not_run = [leg for leg in LEGS if leg not in legs]
+    not_run = [leg for leg in ALL_LEGS if leg not in legs]
     moved = sorted(unrestored)
     return {
         "rows": {name: r["verdict"] for name, r in rows.items()},

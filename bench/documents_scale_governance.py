@@ -11,15 +11,17 @@ report reads.
   replica stopped (on three zones, its zone), required read receipts commit (shared and
   three-zone shapes) or refuse the read (two replicas), and on two replicas the
   restrictive changes commit and reach the governance journal within `JOURNAL_LAND_S`.
+  A deployment with no journal store writes no record: the trials judge the grant
+  without one, and the landing alone is withheld.
 - `labelled`: derived-shadow rows at 10% and then 50% of each target, copied from the
   target's own rows with label sets the bench writes, once an earlier run's copies are
   deleted; the knowledge reads keep their targets, a read inside a run costs at most
   `RUN_READ_ADDED_P95_MS` more at p95, the vector status lists the shadows, and the
   vector report each one whose rows reach the lowest report share. Then a grant to
-  everyone behind 100 targets' rows is revoked, once with each target on a graph and once
-  on the compressed scan: the reads keep their targets, a holder's statements carry no
-  removal condition, no row moves, no write fails, and rows written after reading the
-  revoked input leave the reach of a reader who does not hold it.
+  everyone on a collection behind 100 targets' rows is revoked, once with each target on
+  a graph and once on the compressed scan: the reads keep their targets, a holder's
+  statements carry no removal condition, no row moves, no write fails, and rows written
+  after reading the revoked input leave the reach of a reader who does not hold it.
 - `governance` (`--plan-rates`; runs last, since it erases the largest collection):
   92 days of audit and receipt history at the planned rates, a user, a person with items
   in hundreds of namespaces and derived rows of every kind, derived memories, documents
@@ -67,7 +69,7 @@ from contextlib import contextmanager
 from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Final, Literal, get_args
+from typing import IO, Any, Final, Literal, get_args
 
 import httpx
 from clickhouse_connect.driver.binding import format_bind_value
@@ -89,13 +91,14 @@ from bench.scale_load import (
     schedule,
 )
 from server.core import governance_journal_store as journal_store
+from server.core.datetimes import as_aware_utc
 from server.core.naming import not_reserved_sql, shadow_of
 from server.core.replicas import CLUSTER_SQL
 from server.core.set_ids import set_id
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app.speaker_preview import MAX_DECISIONS_LISTED
-from server.erasure.domain.speaker_match import QUOTE_RUN
+from server.erasure.domain.speaker_match import QUOTE_RUN, quote_runs, quoted_runs
 from server.knowledge.domain.chunk_terms import VERSION_ID_SQL
 from server.knowledge.domain.discussion import TURN_MAPPED_DOC_SQL
 from server.knowledge.domain.legal_holds import parse_hold_label
@@ -178,6 +181,7 @@ EXPORT_CAP_SETTING: Final = "compliance_export_max_bytes"
 ORG_PREVIEW_SETTING: Final = "erasure_preview_org_max_namespaces"
 RECEIPTS_SETTING: Final = "audit_reads_required"
 VERIFIER_INTERVAL_SETTING: Final = "audit_verifier_interval_seconds"
+RECEIPTS_RETENTION_SETTING: Final = "retention_read_receipts_days"
 IDLE_NAMESPACES: Final = 50
 STATUS_POLL_S: Final = 60.0
 VERIFY_OPEN_S: Final = 14_400  # the alert on a verification left open
@@ -949,13 +953,12 @@ def lost_writes(acknowledged: Sequence[str], read_back: Mapping[str, bool]) -> l
 
 
 def iso_epoch(text: str | None) -> float:
-    """An ISO time in seconds since the epoch, one with no zone read as UTC; 0.0 for text
-    that holds none."""
+    """An ISO time in seconds since the epoch, one with no zone read as UTC
+    (`as_aware_utc`); 0.0 for text that holds none."""
     try:
-        at = datetime.fromisoformat(text or "")
+        return as_aware_utc(datetime.fromisoformat(text or "")).timestamp()
     except ValueError:
         return 0.0
-    return (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
 
 
 def synced_again(
@@ -1276,13 +1279,15 @@ def grant_miss(answer: Mapping[str, Any]) -> str:
     return "" if answer.get("granted") is True else "public grant not applied"
 
 
-def zone_loss_outcome(listed: bool, row: bool, outbox: bool, public_hit: bool) -> str:
+def zone_loss_outcome(listed: bool, row: bool, outbox: bool | None, public_hit: bool) -> str:
     """'' for a consistent read after the zone loss: the grant listed with its row and its
     journal record (the public search may then find the collection), or none of the four;
-    any other combination is half a grant."""
-    if listed and row and outbox:
+    any other combination is half a grant. `outbox` None: the deployment has no journal
+    store, so no change writes a record, and the grant is judged by the other three."""
+    stored = (listed, row) if outbox is None else (listed, row, outbox)
+    if all(stored):
         return ""
-    if not (listed or row or outbox or public_hit):
+    if not (any(stored) or public_hit):
         return ""
     return (
         f"grant half-present (listed {listed}, row {row}, journal record {outbox}, "
@@ -1324,20 +1329,29 @@ def grant_public(api: Api, collection: str, rid: str) -> dict[str, Any]:
 
 
 def grant_state(
-    run: dsc.ClassRun, shape: Shape, replica: Replica, collection: str, change_id: str, step: str
-) -> tuple[bool, bool]:
-    """Whether a live grant to `public` on `collection` is stored and its journal record
-    is in the outbox, read where the memory authority keeps them: on `replica` alone, or
+    run: dsc.ClassRun,
+    shape: Shape,
+    replica: Replica,
+    collection: str,
+    change_id: str,
+    step: str,
+    journal: bool,
+) -> tuple[bool, bool | None]:
+    """Whether a live grant to `public` on `collection` is stored and, with a `journal`
+    store, whether its journal record is in the outbox (None without one, where no change
+    writes a record), read where the memory authority keeps them: on `replica` alone, or
     in Postgres."""
     if shape.authority == "postgres":
 
-        async def read(pg: Any) -> tuple[bool, bool]:
+        async def read(pg: Any) -> tuple[bool, bool | None]:
             row = await pg.fetchval(
                 "SELECT count(*) FROM loom.namespace_grants WHERE org = $1 AND namespace = $2 "
                 "AND subject = 'public' AND status = 'active' AND revoked_at IS NULL",
                 ds.ORG,
                 collection,
             )
+            if not journal:
+                return int(row) > 0, None
             outbox = await pg.fetchval(
                 "SELECT count(*) FROM loom.governance_outbox WHERE org = $1 AND change_id = $2",
                 ds.ORG,
@@ -1354,6 +1368,8 @@ def grant_state(
         {"org": ds.ORG, "ns": collection},
         settings=comment("failover", step),
     )[0][0]
+    if not journal:
+        return int(row) > 0, None
     outbox = replica_query(
         replica,
         "SELECT count() FROM loom.governance_outbox "
@@ -1382,9 +1398,9 @@ def trial_misses(token_status: int, public_status: int, outcome: str) -> list[st
     return [*misses, outcome] if outcome else misses
 
 
-def zone_trial(leg: Leg, shape: Shape, n: int) -> dict[str, Any]:
+def zone_trial(leg: Leg, shape: Shape, n: int, journal: bool) -> dict[str, Any]:
     """A token revocation and a confirmed grant to `public`, then a zone lost at once,
-    read through what survives."""
+    read through what survives; the grant's journal record too with a `journal` store."""
     run = leg.run
     step = f"zone-loss-{n}"
     zone = shape.replicas[0].zone
@@ -1429,7 +1445,7 @@ def zone_trial(leg: Leg, shape: Shape, n: int) -> dict[str, Any]:
                     term in str(h.get("source_uri")) for h in section_hits(_json(found))
                 )
                 row, outbox = grant_state(
-                    run, shape, shape.replica_outside(zone), collection, grant_rid, step
+                    run, shape, shape.replica_outside(zone), collection, grant_rid, step, journal
                 )
             finally:
                 survivor.close()
@@ -1443,8 +1459,9 @@ def zone_trial(leg: Leg, shape: Shape, n: int) -> dict[str, Any]:
         api.close()
 
 
-def zone_loss(leg: Leg, shape: Shape) -> None:
-    """The zone-loss trials of an asynchronous shape. They alone need the grant preview
+def zone_loss(leg: Leg, shape: Shape, journal: bool) -> None:
+    """The zone-loss trials of an asynchronous shape, each reading the grant's journal
+    record where the deployment has a `journal` store. They alone need the grant preview
     fields: on a server without them the trials are withheld and the other parts run."""
     if shape.kind not in ASYNC_SHAPES:
         return
@@ -1458,7 +1475,7 @@ def zone_loss(leg: Leg, shape: Shape) -> None:
     finally:
         api.close()
     for n in range(TRIALS):
-        trial = zone_trial(leg, shape, n)
+        trial = zone_trial(leg, shape, n, journal)
         leg.keep(f"zone_loss.{n}", trial)
         if trial.get("miss"):
             leg.miss(f"zone loss trial {n}: {trial['miss']}")
@@ -1608,6 +1625,7 @@ async def wait_landed(ids: Sequence[str], deadline_s: float) -> dict[str, float 
     return landed
 
 
+NO_JOURNAL: Final = "no governance journal store is configured"
 LANDED_SCRIPT: Final = (
     "import asyncio, json, sys\n"
     "from bench.documents_scale_governance import wait_landed\n"
@@ -1633,8 +1651,18 @@ def journal_landed(
         raise Halt(f"the journal read failed: {done.stderr.strip()[-300:]}")
     landed = json.loads(done.stdout.strip().splitlines()[-1])
     if landed is None:
-        raise dsc.NotBuilt("no governance journal store is configured")
+        raise dsc.NotBuilt(NO_JOURNAL)
     return dict(landed)
+
+
+def journal_configured(run: dsc.ClassRun) -> bool:
+    """Whether the deployment under test has a governance journal store, read once before
+    the parts that judge journal records: with none, no change writes one."""
+    try:
+        journal_landed(run, [], 0.0)
+    except dsc.NotBuilt:
+        return False
+    return True
 
 
 def outbox_since(run: dsc.ClassRun, authority: Authority, t0: datetime) -> list[tuple[str, str]]:
@@ -1660,10 +1688,11 @@ def outbox_since(run: dsc.ClassRun, authority: Authority, t0: datetime) -> list[
     return [(str(r), str(k)) for r, k in rows]
 
 
-def restrictive_changes(leg: Leg, shape: Shape) -> None:
+def restrictive_changes(leg: Leg, shape: Shape, journal: bool) -> None:
     """On two replicas with one stopped (and its Keeper node), a token revocation, a legal
     hold and a memory deletion commit, read as made, land in the journal in time, and
-    hold on the replica once it is back."""
+    hold on the replica once it is back. Without a `journal` store the landing is not
+    built: that check alone is withheld."""
     if shape.kind != "two_replica":
         return
     run = leg.run
@@ -1756,16 +1785,10 @@ def restrictive_changes(leg: Leg, shape: Shape) -> None:
             if gone.status_code == 200 and _json(gone).get("found", True):
                 misses.append("the deleted memory still reads")
             leg.check(step, misses)
-            records = outbox_since(run, shape.authority, t0)
-            kinds = dict(records)
-            if not kinds:
-                leg.miss(f"{step}: the changes wrote no governance journal record")
-            landed = journal_landed(run, list(kinds), JOURNAL_LAND_S * 2)
-            by_record = {r: replied[_change_of(k)] for r, k in kinds.items()}
-            leg.check(step, land_misses(by_record, landed))
-            part["journal"] = {
-                r: None if at is None else round(at - by_record[r], 1) for r, at in landed.items()
-            }
+            if journal:
+                part["journal"] = journal_records(leg, shape, step, t0, replied)
+            else:
+                leg.parts_withheld.append(f"{step}: journal records: {dsc.NotBuilt(NO_JOURNAL)}")
         part["catch_up_s"] = wait_caught_up(shape)
         back = shape.replicas[1]
         sql = sequential("failover", step)
@@ -1801,6 +1824,21 @@ def restrictive_changes(leg: Leg, shape: Shape) -> None:
         api.close()
 
 
+def journal_records(
+    leg: Leg, shape: Shape, step: str, t0: datetime, replied: Mapping[str, float]
+) -> dict[str, float | None]:
+    """Each journal record the changes since `t0` wrote, by record id: seconds from its
+    change's reply (`replied`, by change) to its landing, judged against `JOURNAL_LAND_S`;
+    None for one that never landed."""
+    kinds = dict(outbox_since(leg.run, shape.authority, t0))
+    if not kinds:
+        leg.miss(f"{step}: the changes wrote no governance journal record")
+    landed = journal_landed(leg.run, list(kinds), JOURNAL_LAND_S * 2)
+    by_record = {r: replied[_change_of(k)] for r, k in kinds.items()}
+    leg.check(step, land_misses(by_record, landed))
+    return {r: None if at is None else round(at - by_record[r], 1) for r, at in landed.items()}
+
+
 def _change_of(kind: str) -> str:
     """The change a journal record's kind came from."""
     if "revok" in kind:
@@ -1834,15 +1872,21 @@ def failover_parts(leg: Leg, shape: Shape) -> None:
         )
         return
     leg.keep("catch_up_s", wait_caught_up(shape))
-    for part in (stops, zone_loss, required_receipts, restrictive_changes):
-        part(leg, shape)
+    # Read once, before the asynchronous shapes' parts, the only ones that judge records.
+    journal = shape.kind in ASYNC_SHAPES and journal_configured(leg.run)
+    stops(leg, shape)
+    zone_loss(leg, shape, journal)
+    required_receipts(leg, shape)
+    restrictive_changes(leg, shape, journal)
 
 
 # --- the labelled leg ---------------------------------------------------------------------
 
 
 LAB_INPUT: Final = "lab-in-{}"
-LAB_REVOKE: Final = "lab-rev"
+# The input the revoke parts grant to everyone and revoke: a collection, since everyone
+# holds grants on collections alone.
+LAB_REVOKE: Final = "col-lab-rev"
 LAB_PREFIX: Final = "labelled/"
 # The revoke parts' copied rows, each copy under the label and removal it carries
 # (`copy_prefix`).
@@ -1984,12 +2028,14 @@ def labelled_withheld(run: dsc.ClassRun, targets: Mapping[str, int], authority: 
 
 
 def ensure_inputs(run: dsc.ClassRun, api: Api) -> list[str]:
-    """The input namespaces registered once, as label entries `<name>#<incarnation>`, and
-    the revoked and the kept input each holding the document the sample writer reads
-    (`sample_writes`)."""
+    """The input namespaces registered once, as label entries `<name>#<incarnation>`, the
+    revoked input created once as a collection (created again by its maker, it answers as
+    it is), and the revoked and the kept input each holding the document the sample
+    writer reads (`sample_writes`)."""
     names = [LAB_INPUT.format(i) for i in range(LABEL_INPUTS)]
-    for name in [*names, LAB_REVOKE]:
+    for name in names:
         register(api, name)
+    api.ok("collection.create", {"org": ds.ORG, "namespace": LAB_REVOKE, "title": LAB_REVOKE})
     for name in (LAB_REVOKE, LAB_KEPT):
         api.ok(
             "knowledge.add",
@@ -2005,8 +2051,10 @@ def ensure_inputs(run: dsc.ClassRun, api: Api) -> list[str]:
     return [f"{n}#{held[n]}" for n in names]
 
 
-# The mix's reader classes whose tokens the leg mints again; the person class keeps the
-# load test's token, a person's, which this bench does not mint.
+# The mix's reader classes whose tokens the leg mints again with label inputs. The person
+# class keeps the load test's token: it searches its home, the mirror, which has no
+# shadow, and fetches documents by address, which no shadow row carries, so label inputs
+# would change none of its reads.
 READER_CLASSES: Final[tuple[dsl.ConsumerClass, ...]] = ("bot", "answer_app", "peak")
 
 
@@ -2800,7 +2848,14 @@ def revoke_part(
         before = chunk_snapshot(run, shadows)
         api.ok("grants.revoke", {"org": ds.ORG, "namespace": LAB_REVOKE, "subject": "everyone"})
         since = time.time() - 5
-        holder = mint_token(run, f"bench-holder-{method}", [LAB_REVOKE, LAB_KEPT, *chosen])
+        # A token's claim opens no collection: the holder reads the revoked input by a
+        # grant of its own.
+        holder_subject = f"bench-holder-{method}"
+        api.ok(
+            "grants.create",
+            {"org": ds.ORG, "namespace": LAB_REVOKE, "subject": holder_subject, "role": "viewer"},
+        )
+        holder = mint_token(run, holder_subject, [LAB_REVOKE, LAB_KEPT, *chosen])
         seconds = float(WINDOW_S)
 
         async def stream() -> RevokeStream:
@@ -2912,7 +2967,6 @@ IDLE_NS: Final = "gov-idle-{}"
 RESTRICTED_NS: Final = "gov-restricted-{}-{}"
 REQUESTER: Final = "bench-governance@example.com"
 RESTRICTOR: Final = "bench-restrictor@example.com"  # the person granted admin to restrict
-WORD = re.compile(r"[a-z0-9]+")
 
 
 def planned_rates(plan: Mapping[str, Any]) -> dict[str, float]:
@@ -2964,7 +3018,7 @@ def receipts_clone_sql(table: str, *, user: bool = False, namespace: bool = Fals
     return (
         f"INSERT INTO loom.{table} SELECT t.* REPLACE ("
         "now() - toIntervalSecond("
-        "intDiv(n.number * {span_s:UInt64}, {total:UInt64}) + 3600) AS ts, "
+        "intDiv(n.number * {span_s:UInt64}, {per_template:UInt64}) + 3600) AS ts, "
         "concat('class-seed-', {seed:String}, '-', "
         "toString(rowNumberInAllBlocks())) AS request_id, "
         f"generateUUIDv4() AS receipt_id{user_col}) "
@@ -2986,18 +3040,38 @@ def row_key(section: str, row: Mapping[str, Any]) -> str:
     return json.dumps(row, sort_keys=True, default=str)
 
 
-def export_misses(
-    sections: Mapping[str, Sequence[Mapping[str, Any]]], expected: Mapping[str, int]
-) -> list[str]:
-    """A row an export returned twice, or a section short of its expected count."""
-    misses = []
+@dataclass
+class Tally:
+    """One export section's rows as they are read: how many, and how many repeat a row
+    read before. Each row is kept as the 64-bit hash of its key (`row_key`) alone, so a
+    section of tens of millions of rows is judged without holding its rows, at odds of a
+    false repeat under one in ten thousand."""
+
+    rows: int = 0
+    twice: int = 0
+    seen: set[int] = field(default_factory=set, repr=False)
+
+    def add(self, section: str, row: Mapping[str, Any]) -> None:
+        key = hash(row_key(section, row))
+        self.twice += key in self.seen
+        self.seen.add(key)
+        self.rows += 1
+
+
+def tallies(sections: Mapping[str, Iterable[Mapping[str, Any]]]) -> dict[str, Tally]:
+    """Each section's `Tally` over its rows."""
+    out = {name: Tally() for name in sections}
     for name, rows in sections.items():
-        seen = Counter(row_key(name, r) for r in rows)
-        twice = sum(n - 1 for n in seen.values() if n > 1)
-        if twice:
-            misses.append(f"{name}: {twice} rows returned twice")
+        for row in rows:
+            out[name].add(name, row)
+    return out
+
+
+def export_misses(sections: Mapping[str, Tally], expected: Mapping[str, int]) -> list[str]:
+    """A row an export returned twice, or a section short of its expected count."""
+    misses = [f"{name}: {t.twice} rows returned twice" for name, t in sections.items() if t.twice]
     for name, want in expected.items():
-        got = len(sections.get(name) or [])
+        got = sections[name].rows if name in sections else 0
         if got < want:
             misses.append(f"{name}: {got} rows of {want}")
     return misses
@@ -3106,16 +3180,10 @@ def preview_stall(
     return ""
 
 
-def words_of(text: str) -> list[str]:
-    return WORD.findall(text.lower())
-
-
-def holds_run(message: str, text: str, run: int = QUOTE_RUN) -> bool:
-    """Whether `text` holds `run` consecutive words of `message`."""
-    said = words_of(message)
-    grams = {tuple(said[i : i + run]) for i in range(len(said) - run + 1)}
-    held = words_of(text)
-    return any(tuple(held[i : i + run]) in grams for i in range(len(held) - run + 1))
+def holds_run(message: str, text: str) -> bool:
+    """Whether `text` holds a run of `QUOTE_RUN` consecutive words of `message`, its words
+    told apart as the erasure tells them (`quote_runs`)."""
+    return bool(quoted_runs([text], quote_runs([message])))
 
 
 def removed_status(message: str, retained: Iterable[str]) -> Literal["erased", "already_removed"]:
@@ -3321,19 +3389,24 @@ def idle_missing(idle: Sequence[str], listed: Iterable[str]) -> list[str]:
     return [ns for ns in idle if ns not in held]
 
 
-def pack_misses(
-    files: Sequence[Mapping[str, Any]], again: Sequence[Mapping[str, Any]], cap: int
+def changed_files(
+    files: Sequence[Mapping[str, Any]], again: Sequence[Mapping[str, Any]]
 ) -> list[str]:
-    """The pack under the cap, and every file's digest unchanged by idle namespaces."""
+    """The pack's files whose digest differs in the pack exported again, or that only one
+    of the two holds."""
+    first = {str(f.get("name")): f.get("sha256") for f in files}
+    second = {str(f.get("name")): f.get("sha256") for f in again}
+    return sorted(n for n in first.keys() | second.keys() if first.get(n) != second.get(n))
+
+
+def pack_misses(files: Sequence[Mapping[str, Any]], changed: Sequence[str], cap: int) -> list[str]:
+    """The pack under the cap, and no file changed by idle namespaces (`changed_files`)."""
     misses = []
     total = sum(int(f.get("bytes") or 0) for f in files)
     if total > cap:
         misses.append(f"the pack is {total:,} bytes, over the {cap:,} cap")
-    first = {str(f.get("name")): f.get("sha256") for f in files}
-    second = {str(f.get("name")): f.get("sha256") for f in again}
-    changed = sorted(n for n in set(first) | set(second) if first.get(n) != second.get(n))
     if changed:
-        misses.append(f"idle namespaces changed {', '.join(str(c) for c in changed)}")
+        misses.append(f"idle namespaces changed {', '.join(changed)}")
     return misses
 
 
@@ -3565,7 +3638,6 @@ def clone_receipts(g: Gov, seed: str, total: int, span: int, *, user: str = "") 
             receipts_clone_sql(table, user=bool(user)),
             parameters={
                 "span_s": span,
-                "total": per,
                 "seed": seed,
                 "org": ds.ORG,
                 "per_template": per,
@@ -4565,23 +4637,86 @@ def speaker_exports(g: Gov, saved: Sequence[Path]) -> list[dict[str, Any]]:
     return out
 
 
-def read_export_file(path: Path) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]]:
-    """An export file's sections and the rows its `counts` say each holds."""
-    data = json.loads(path.read_text(encoding="utf-8"))
-    sections = {
-        k: v["rows"]
-        for k, v in data.items()
-        if isinstance(v, dict) and isinstance(v.get("rows"), list)
-    }
-    sections.update(
-        {
-            k: v
-            for k, v in data.items()
-            if isinstance(v, list) and k not in ("matched_ids", "unchecked")
-        }
-    )
-    counts = {k: int(n) for k, n in (data.get("counts") or {}).items() if k in sections}
-    return sections, counts
+EXPORT_BLOCK: Final = 1 << 20  # characters of an export file read at a time
+# The fields of an export's first page that hold a list but are no section.
+EXPORT_HEAD_LISTS: Final = frozenset({"matched_ids", "unchecked"})
+_JSON: Final = json.JSONDecoder()
+
+
+class JsonStream:
+    """A JSON text read a block at a time, its values decoded off the front: a file far
+    larger than memory is read holding one block and one value."""
+
+    def __init__(self, f: IO[str]) -> None:
+        self.f, self.text, self.at = f, "", 0
+
+    def _more(self) -> bool:
+        """The next block after what is left unread; False at the end of the file."""
+        block = self.f.read(EXPORT_BLOCK)
+        self.text, self.at = self.text[self.at :] + block, 0
+        return bool(block)
+
+    def peek(self) -> str:
+        """The next character past whitespace, '' at the end."""
+        while True:
+            while self.at < len(self.text) and self.text[self.at] in " \t\n\r":
+                self.at += 1
+            if self.at < len(self.text):
+                return self.text[self.at]
+            if not self._more():
+                return ""
+
+    def take(self, char: str) -> None:
+        if (got := self.peek()) != char:
+            raise ValueError(f"export file: {char!r} expected, {got!r} found")
+        self.at += 1
+
+    def value(self) -> Any:
+        """The next value, read on while it runs to the end of the block: a value cut
+        there does not decode (a row) or decodes short (a number)."""
+        self.peek()
+        while True:
+            try:
+                value, end = _JSON.raw_decode(self.text, self.at)
+            except json.JSONDecodeError:
+                if not self._more():
+                    raise
+                continue
+            if end < len(self.text) or not self._more():
+                self.at = end
+                return value
+
+
+def read_export_file(path: Path) -> tuple[dict[str, Tally], dict[str, int]]:
+    """An export file's sections, each tallied as its rows are read (`Tally`), and the
+    rows its `counts` say each holds. The file (one object: the first page's fields, each
+    section's rows in one array, then `counts`) is read a block at a time, so the largest
+    collection's export is judged without holding it."""
+    sections: dict[str, Tally] = {}
+    counts: dict[str, Any] = {}
+    with path.open(encoding="utf-8") as f:
+        s = JsonStream(f)
+        s.take("{")
+        while s.peek() != "}":
+            name = s.value()
+            s.take(":")
+            if s.peek() == "[":
+                s.take("[")
+                tally = None if name in EXPORT_HEAD_LISTS else sections.setdefault(name, Tally())
+                while s.peek() != "]":
+                    row = s.value()
+                    if tally is not None:
+                        tally.add(name, row)
+                    if s.peek() == ",":
+                        s.take(",")
+                s.take("]")
+            else:
+                value = s.value()
+                if name == "counts":
+                    counts = value
+            if s.peek() == ",":
+                s.take(",")
+    return sections, {k: int(n) for k, n in counts.items() if k in sections}
 
 
 def confirm_previews(g: Gov, saved: Sequence[Path], expected: Mapping[str, str]) -> dict[str, Any]:
@@ -4740,17 +4875,17 @@ def started_erasure(stdout: str) -> str:
 
 def largest_collection(g: Gov, measured_receipts: float) -> dict[str, Any]:
     """The largest collection exported by the CLI into one file, receipts seeded at the
-    run's receipt rate included, then erased."""
+    run's receipt rate over the receipts' retention included, then erased."""
     run = g.run
     ns = run.scope("documents", run.size.largest)
-    seeded = int(measured_receipts * PACK_DAYS * 86_400)
+    span = int(run.setting(RECEIPTS_RETENTION_SETTING)) * 86_400 - 3_600
+    seeded = int(measured_receipts * span)
     if seeded:
         per = max(1, seeded // 1000)
         g.run.ch.command(
             receipts_clone_sql("read_receipts", namespace=True),
             parameters={
-                "span_s": PACK_DAYS * 86_400 - 3_600,
-                "total": per,
+                "span_s": span,
                 "seed": "largest",
                 "org": ds.ORG,
                 "per_template": per,
@@ -4796,7 +4931,7 @@ def export_pages(api: Api, first: Mapping[str, Any]) -> dict[str, list[dict[str,
         call = (first.get(name) or {}).get("next")
         while call:
             body = {"org": ds.ORG, **call["arguments"], **({"last_cursor": last} if last else {})}
-            page = api.ok(f"{call['op']}", body)
+            page = api.ok(call["op"], body)
             last = str(call["arguments"].get("cursor") or "")
             section = page.get(name) or {}
             out[name] += list(section.get("rows") or [])
@@ -4836,7 +4971,9 @@ def user_export(g: Gov) -> dict[str, Any]:
             )
         ),
     }
-    g.leg.check("user export", export_misses({k: sections.get(k, []) for k in expected}, expected))
+    g.leg.check(
+        "user export", export_misses(tallies({k: sections.get(k, []) for k in expected}), expected)
+    )
     return {
         "wall_s": round(time.time() - t0, 1),
         "rows": {k: len(v) for k, v in sections.items()},
@@ -4867,13 +5004,12 @@ def pack(g: Gov) -> dict[str, Any]:
     if missing := idle_missing(idle, org_namespaces(g)):
         raise Halt(f"pack: {len(missing)} idle namespaces are not listed, first {missing[0]}")
     again = export("pack-again.zip")
-    cap = int(g.run.setting(EXPORT_CAP_SETTING))
-    misses = pack_misses(files, again, cap)
-    g.leg.check("pack", misses)
+    changed = changed_files(files, again)
+    g.leg.check("pack", pack_misses(files, changed, int(g.run.setting(EXPORT_CAP_SETTING))))
     return {
         "bytes": {str(f.get("name")): int(f.get("bytes") or 0) for f in files},
         "verify_exit": verified,
-        "idle_unchanged": not any("idle" in m for m in misses),
+        "idle_unchanged": not changed,
     }
 
 
