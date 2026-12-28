@@ -66,6 +66,7 @@ from loom.file_intent import (
     _COMMAND,
     _SEPARATOR,
     _TEMPORAL,
+    IDENTIFIER_PART,
     Sentence,
     paired_locations,
     sentences,
@@ -140,7 +141,6 @@ _WINDOW = 48
 _LEAD = 4 / 3
 _MAX_PARTS = 4  # Each part can require a pass over the matching positions.
 _MIN_SOURCE_TERMS = 3
-_WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
 _IDENTIFIER = re.compile(r"\w+")
 _SPELLED = re.compile(r"_|[a-z0-9][A-Z]|[A-Z][A-Z][a-z]|[a-zA-Z][0-9]|^[A-Z]+$")
 _COMMON = frozenset(
@@ -205,7 +205,7 @@ def _digest(term: str) -> bytes:
 
 
 def _terms(text: str, *, keep_common: bool = False) -> Iterator[bytes]:
-    for match in _WORD.finditer(text):
+    for match in IDENTIFIER_PART.finditer(text):
         word = match[0].lower()
         if not keep_common and (len(word) < 2 or word in _COMMON):
             continue
@@ -651,7 +651,7 @@ def _trace_agrees(trace: str, argument: tuple[bytes, ...]) -> bool:
         r"\1 ",
         trace,
     )
-    for word in _WORD.findall(trace):
+    for word in IDENTIFIER_PART.findall(trace):
         if word in ("a", "an", "the", "from", "when", "while", "to"):
             phrase.clear()
             continue
@@ -716,7 +716,10 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
     if len(set(bound)) < 2:
         return None
     context = {
-        t for w in _WORD.findall(detail + " " + trace) if _root(w) not in _COMMON for t in _terms(w)
+        t
+        for w in IDENTIFIER_PART.findall(detail + " " + trace)
+        if _root(w) not in _COMMON
+        for t in _terms(w)
     }
     words = tuple(_terms(trace or detail))
     terms = set(words).difference(_terms(name)).difference(bound)

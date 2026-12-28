@@ -911,6 +911,9 @@ def test_a_formatted_argument_carries_a_reported_name() -> None:
         ("message.append(names)", False),
         ("self.other.message.append(names)", False),
         ('items.append(names)\n        self.msg_archive = "".join(items)', False),
+        ("self.message.append_names(names)", True),
+        ("self.message.append_name_count(names)", False),
+        ("self.message.add_checksum(names)", False),
         ("self.message.append(envelope.names)", True),
         ("self.message.append(names.id)", False),
         ("self.archive.append(names)\n            self.message.append(envelope.id)", False),
@@ -976,3 +979,21 @@ async def test_a_checkout_change_skips_the_read() -> None:
     question = "I checked out an older snapshot and " + _REPORT + _DECISION
     assert not await local._check_preview(question, "org", "code-a", preview)
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("statement", "ok"), [("self.region: str", False), ('self.region: str = ""', True)]
+)
+def test_an_annotation_needs_a_value_to_support_the_assignment(statement: str, ok: bool) -> None:
+    src = {
+        **_OBSERVED,
+        _ONE: _OBSERVED[_ONE].replace(
+            "self.region = stamp[2] if len(stamp) > 2 else None", statement
+        ),
+    }
+    rows, preview = _evidence(src)
+    local = _catalog(rows).with_sources(src, expected_commit=_PIN)
+    assert local
+    assert local._check_preview(_REPORT + _DECISION, "org", "code-a", preview) == (
+        (_ONE,) if ok else ()
+    )

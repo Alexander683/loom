@@ -7,7 +7,14 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom.file_intent import ClassRole, class_role, class_roles, sentences, simple_report
+from loom.file_intent import (
+    IDENTIFIER_PART,
+    ClassRole,
+    class_role,
+    class_roles,
+    sentences,
+    simple_report,
+)
 from loom.file_scoped_pairs import (
     OTHER_CLASS_TARGET,
     ObservationSite,
@@ -222,9 +229,10 @@ _Call = tuple[_Words, tuple[_Words, ...]]
 
 def _noun(name: bytes, words: Callable[[str], _Words]) -> _Words:
     # customer_names can carry names. name_count carries a count.
-    parts = re.findall(rb"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+", name)
-    if parts and name.endswith(parts[-1]):
-        return words(parts[-1].decode())
+    text = name.decode()
+    parts = IDENTIFIER_PART.findall(text)
+    if parts and text.endswith(parts[-1]):
+        return words(parts[-1])
     return frozenset()
 
 
@@ -315,6 +323,7 @@ def observation_sites(
             target = expr.child_by_field_name("left")
             if (
                 target
+                and expr.child_by_field_name("right")
                 and target.type == "attribute"
                 and (obj := target.child_by_field_name("object"))
                 and obj.text == b"self"
@@ -359,6 +368,8 @@ class _Observation(NamedTuple):
             # Name an option in the call itself or pass a reported object
             # to the operation. A different call cannot supply the object.
             if self.argument:
+                if call.operation != call.verb and call.operation != self.action:
+                    continue
                 if self.destination and self.destination.isdisjoint(call.receiver):
                     continue
                 if any(self.action <= arg for arg in call.arguments):
