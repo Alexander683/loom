@@ -181,6 +181,14 @@ def _field(unit: _Unit, name: str) -> str:
     return matches[0] if len(matches) == 1 else ""
 
 
+def _simple_type(node: Node) -> str:
+    """A qualified spelling can still name a competing factory or writer."""
+    type_node = node.child_by_field_name("type")
+    if type_node and type_node.type == "scoped_type_identifier":
+        return _text(_statements(type_node)[-1])
+    return _text(type_node)
+
+
 def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) -> str:
     initial = re.fullmatch(rf"boolean {field}(?: = (\w+))?;", _field(builder, field))
     if not initial or (
@@ -195,7 +203,7 @@ def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) ->
         if method.type != "method_declaration":
             continue
         result = _text(method.child_by_field_name("type"))
-        if result == product.owner.name or _created(method, result) == ["this"]:
+        if _simple_type(method) == product.owner.name or _created(method, result) == ["this"]:
             factories.append(method)
         if (
             result == builder.owner.name
@@ -221,7 +229,22 @@ def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) ->
     return name if len(catalog._owners.get(name, ())) == 1 else ""
 
 
-def _copied(catalog: FileCatalog, product: _Unit, builder: str, field: str) -> str:
+def _map_copy(builder: _Unit, product: _Unit, arg: str, step: str) -> bool:
+    # An arbitrary constructor can change the flag through an alias of the
+    # builder. Only recognize a copy of a final map initialized in place.
+    match = re.fullmatch(rf"this\.\w+ = new HashMap<>\({arg}\.(\w+)\);", step)
+    return bool(
+        match
+        and "java.util.HashMap" in product.imports
+        and "java.util.HashMap" in builder.imports
+        and re.fullmatch(
+            r"final (?:HashMap|Map)<[\w ?,<>.]+> \w+ = new HashMap<>\(\);",
+            _field(builder, match[1]),
+        )
+    )
+
+
+def _copied(catalog: FileCatalog, product: _Unit, builder: _Unit, field: str) -> str:
     if not re.fullmatch(rf"(?:private )?final boolean {field};", _field(product, field)):
         return ""
     ctors = product.declarations(catalog, product.owner.name)
@@ -229,7 +252,9 @@ def _copied(catalog: FileCatalog, product: _Unit, builder: str, field: str) -> s
     if len(choices) != 1 or len(ctors) > 2:
         return ""
     ctor = choices[0]
-    arg = re.fullmatch(rf"\({builder} (\w+)\)", _text(ctor.child_by_field_name("parameters")))
+    arg = re.fullmatch(
+        rf"\({builder.owner.name} (\w+)\)", _text(ctor.child_by_field_name("parameters"))
+    )
     if (
         not arg
         or ctor.child_by_field_name("type_parameters")
@@ -253,8 +278,8 @@ def _copied(catalog: FileCatalog, product: _Unit, builder: str, field: str) -> s
     for step in _body(ctor):
         if value := re.fullmatch(rf"this\.{field} = {arg[1]}\.(\w+);", _text(step)):
             return value[1]
-        if not re.fullmatch(
-            rf"this\.\w+ = (?:{arg[1]}\.\w+|new \w+<>\({arg[1]}\.\w+\));", _text(step)
+        if not re.fullmatch(rf"this\.\w+ = {arg[1]}\.\w+;", _text(step)) and not _map_copy(
+            builder, product, arg[1], _text(step)
         ):
             break
     return ""
@@ -268,8 +293,7 @@ def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
         for m in product.members
         if m.type == "method_declaration"
         and any(
-            _text(p.child_by_field_name("type")) == "Writer"
-            for p in _statements(m.child_by_field_name("parameters"))
+            _simple_type(p) == "Writer" for p in _statements(m.child_by_field_name("parameters"))
         )
     ]
     if len(writers) != 1:
@@ -282,7 +306,7 @@ def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
         not arg
         or not re.fullmatch(r"[A-Z]\w+Writer", result)
         or any(
-            n != method and (_name(n) == result or _text(n.child_by_field_name("type")) == result)
+            n != method and (_name(n) == result or _simple_type(n) == result)
             for n in product.members
         )
         or not _instance(method, result)
@@ -361,9 +385,9 @@ def sites(
             and (builder := _unit(roots[owner.path], owner, target.name))
             and _text(_statements(product.root)[0]) == _text(_statements(builder.root)[0])
             and (writer := _writer(catalog, product))
-            and (field := _copied(catalog, product, owner.name, writer[0]))
+            and (field := _copied(catalog, product, builder, writer[0]))
             and (option := _setter(catalog, builder, product, field))
         ):
             key = digest(option + ":" + writer[1])
-            found[key] = (owner.path, target.path) if key not in found else ()
+            found[key] = (owner.path, target.path)
     return found

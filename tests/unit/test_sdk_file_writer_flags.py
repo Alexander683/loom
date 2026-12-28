@@ -188,6 +188,10 @@ def test_renamed_fields_and_a_report_after_the_request() -> None:
         ("new Emitter(this)", "new Emitter(new Plan())"),
         ("return new Emitter(this);", "mark = false; return new Emitter(this);"),
         ("public Emitter finish()", "public static Emitter finish()"),
+        (
+            "public Emitter finish()",
+            "public packet.Emitter other() { mark = false; return new packet.Emitter(this); }\n  public Emitter finish()",
+        ),
         ("public Emitter finish()", "public <Emitter> Emitter finish()"),
         (
             "public Emitter finish()",
@@ -249,6 +253,14 @@ def test_the_setting_and_factory_must_act_on_the_same_instance(old: str, replace
         ("return target;", "return new CsvWriter(stream);"),
         ("target.setCompact(compact);", "target.redirect(stream);"),
         ("public CsvWriter open", "public <Writer> CsvWriter open"),
+        (
+            "public CsvWriter open",
+            "public stream.CsvWriter create() { return null; }\n  public CsvWriter open",
+        ),
+        (
+            "public CsvWriter open",
+            "public void other(java.io.Writer out) throws IOException { if (compact) { out.write(MARK); } }\n  public CsvWriter open",
+        ),
         (
             "public CsvWriter open",
             "public CsvWriter create() { return null; }\n  public CsvWriter open",
@@ -357,3 +369,45 @@ def test_a_reverse_constructor_edge_alone_is_not_a_candidate(
     monkeypatch.setattr("loom.file_writer_flags._parser", lambda: pytest.fail("wrong direction"))
     local = catalog.with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_COPY, expected_commit=_HEAD)
+
+
+def test_a_constructor_can_change_the_builder_before_the_field_is_copied() -> None:
+    plan = _PLAN.replace("boolean compact;", "boolean compact; Plan self = this;")
+    emitter = _EMITTER.replace(
+        "final boolean tagged;",
+        """final boolean tagged;
+  final Reset<Plan> misc;
+  static class Reset<T> { Reset(Plan plan) { plan.mark = false; } }""",
+    ).replace("this.tagged =", "this.misc = new Reset<>(config.self); this.tagged =")
+    texts = {_BUILDER: plan, _PRODUCT: emitter}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)
+
+
+def test_only_an_imported_map_copy_may_precede_the_flag() -> None:
+    def with_map(source: str) -> str:
+        return source.replace("package packet;", "package packet;\nimport java.util.HashMap;")
+
+    plan = with_map(_PLAN).replace(
+        "boolean compact;",
+        "boolean compact; final HashMap<String, Integer> settings = new HashMap<>();",
+    )
+    emitter = (
+        with_map(_EMITTER)
+        .replace(
+            "final boolean tagged;", "final boolean tagged; final HashMap<String, Integer> options;"
+        )
+        .replace("this.tagged =", "this.options = new HashMap<>(config.settings); this.tagged =")
+    )
+    texts = {_BUILDER: plan, _PRODUCT: emitter}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and local.shortlist(_ORDER, expected_commit=_HEAD) == tuple(texts)
+    for path, old, new in [
+        (_PRODUCT, "java.util.HashMap", "custom.HashMap"),
+        (_BUILDER, "java.util.HashMap", "custom.HashMap"),
+        (_BUILDER, "final HashMap", "HashMap"),
+        (_PRODUCT, "config.settings", "config.self"),
+    ]:
+        wrong = {**texts, path: texts[path].replace(old, new)}
+        local = _catalog(wrong).with_sources(wrong, expected_commit=_HEAD)
+        assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)
