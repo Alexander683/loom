@@ -310,6 +310,7 @@ def test_the_observation_must_identify_the_matching_fallback() -> None:
         "if True:\n            return",
         "if 1 == 1:\n            raise ValueError",
         "if ready:\n            return\n        else:\n            raise LookupError",
+        "if self.ready:\n            return\n        elif self.done:\n            return\n        else:\n            raise LookupError",
     ],
 )
 def test_the_operation_cannot_follow_an_unconditional_exit(guard: str) -> None:

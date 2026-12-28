@@ -364,7 +364,9 @@ fall back to the local copy when no mirror matches?” The SDK checks that
 the constructor stores multiple converted arguments and that the second
 class returns or yields the fallback after a failed search. For a prefix
 and a routing question, it checks the characters removed from the input
-and the value returned for a matching key.
+and the value returned for a matching key. These two constructor checks
+require a Python-only catalog with at least two files and at most 1 MiB
+of source in total.
 
 A question can also name the class that creates an object and ask
 about the resulting class. For example, “Where does Shipment create
