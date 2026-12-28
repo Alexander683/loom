@@ -650,9 +650,7 @@ def class_report(text: str) -> bool:
             r"(?:classes )?(?:disagree|agree|differ|conflict|match|diverge)", rest
         )
     else:
-        # A relative clause such as "the method that returns the
-        # value" still describes a target. Keep the predicate at the
-        # start, after at most one property or an explicit class scope.
+        # A relative clause can describe a target without reporting a problem.
         predicate = re.match(
             r"(?:(?!(?:that|which|where|whose|who)\b)[a-z]+ |"
             r"class (?:in|under) (?:the )?[a-z]+ (?:module |package )?)?"
