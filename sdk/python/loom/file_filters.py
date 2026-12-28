@@ -184,12 +184,18 @@ def _uses(roots: list[Node]) -> Iterator[tuple[Node, _Write]]:
 def filter_owners(root: Node) -> frozenset[str]:
     # A signature can describe a function but only one declaration can implement it.
     owners: Counter[str] = Counter()
+    module = False
     for item in _items(root):
+        if item.type in ("import_statement", "export_statement"):
+            module = True
         if item.type == "export_statement":
             item = item.child_by_field_name("declaration") or item
         if item.type == "function_declaration":
             owners[_child(item, "name")] += 1
     for node, writing in _uses([root]):
+        # In a script, this can be the global object or an alias for it.
+        if not module and node.type == "this":
+            return frozenset()
         if node.type in (
             "identifier",
             "shorthand_property_identifier_pattern",

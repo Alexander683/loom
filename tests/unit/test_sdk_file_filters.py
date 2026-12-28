@@ -170,6 +170,25 @@ def test_a_script_initializer_can_replace_a_hoisted_function(statement: str) -> 
     assert _check(_REPORT, source, prefix="var snapshot = collectHandlers;\n") == (_PATH,)
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "this.collectHandlers = x => x;",
+        'this["Object"].keys = () => [];',
+        "const target = this; target.collectHandlers = x => x;",
+        "(() => { this.collectHandlers = x => x; })();",
+    ],
+)
+def test_script_globals_can_be_replaced_through_this(statement: str) -> None:
+    source = _SOURCE.removeprefix("export ")
+    assert not _check(_REPORT, source, prefix=statement + "\n")
+
+
+def test_a_class_can_still_use_this_in_a_module() -> None:
+    prefix = "class Box { get current() { return this } }\n"
+    assert _check(_REPORT, prefix=prefix) == (_PATH,)
+
+
 def test_a_direct_request_can_name_the_rejected_type() -> None:
     assert _check("Where does collectHandlers exclude non-function entries from its handlers?") == (
         _PATH,
