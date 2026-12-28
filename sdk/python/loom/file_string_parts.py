@@ -226,13 +226,22 @@ def _requests(prose: str) -> Iterator[str]:
 
 
 def _reports_order(query: str, prose: str, *, named: bool) -> bool:
+    if "str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)):
+        return True
+    if not _FORMAT_HINT.search(prose):
+        return False
+    # Two class names can be ordinary words. The source check for a pair
+    # needs the same distinction as the lookup by declaration name.
+    steps = tuple(_requests(query))
+    check_input = named or len(steps) > 1
+
     def claim(text: str) -> bool:
         if not (formatter := _FORMAT_HINT.search(text)):
             return False
         before = text[: formatter.start()]
         tail = text[formatter.end() :]
         if (
-            named
+            check_input
             and (
                 _SELECT_FORMATTER.search(before)
                 or (_PASSIVE_FORMATTER.search(before) and _FORMATTER_SELECTED.search(tail))
@@ -247,9 +256,7 @@ def _reports_order(query: str, prose: str, *, named: bool) -> bool:
             or re.search(r"\borders?\b", tail)
         )
 
-    if "str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)):
-        return True
-    return claim(prose) and any(claim(step.lower()) for step in _requests(query))
+    return any(claim(step.lower()) for step in steps)
 
 
 def _reports_split(text: str, *, named: bool) -> bool:
