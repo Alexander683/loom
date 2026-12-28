@@ -21,16 +21,18 @@ copies it reads whole (`vector_index_read`).
   `WRITES_AT_ONCE` rows at a time, a namespace with no `ready` row of the model before
   one whose total changed. The read and the writes keep inside the pass's budget but for
   the end the upkeep of the clustered copies takes
-  (`vector_ivf_maintenance.upkeep_deadline`). Every other key of the row is kept: a
-  generation an earlier build's back-fill trained stays for the erasure
-  (`trained_namespaces`). An org that takes no work is skipped. A count that could not be
-  read in that time, one with a failed write and one the deadline cut short are taken
-  again after `COUNT_RETRY_SECONDS`: the rows it wrote say their count, so the next one
-  writes the rows left and those whose total changed since. The pass runs at the
-  background traffic class the worker's task is bound to. An embedding rebuild's
-  publication counts the new model's rows at once (`recount`), for at most
-  `provider_rebuild_backend.RECOUNT_SECONDS` while writers are drained; the daily count
-  writes any row it left.
+  (`vector_ivf_maintenance.upkeep_deadline`). A pass that leaves less time than this
+  process's last read took, or than `READ_FLOOR_SECONDS` before its first, begins no read
+  and leaves the count due. Every other key of the row is kept: a generation an earlier
+  build's back-fill trained stays for the erasure (`trained_namespaces`). An org that
+  takes no work is skipped. A count whose read failed or reached the deadline, one with
+  a failed write and one the deadline cut short are taken again after
+  `COUNT_RETRY_SECONDS`: the rows it wrote say their count, so the next one writes the
+  rows left and those whose total changed since. Only a failed read is noted as the
+  pass's failure. The pass runs at the background traffic class the worker's task is
+  bound to. An embedding rebuild's publication counts the new model's rows at once
+  (`recount`), for at most `provider_rebuild_backend.RECOUNT_SECONDS` while writers are
+  drained; the daily count writes any row it left.
 - **Upgrade.** Before that migration, `loom doctor` counts the namespaces whose row
   says `ready` (`census`), the copies a previous build's back-fill completed, until the
   ledger records the migration (`copies_whole`). The migration's runner completes the
@@ -45,6 +47,7 @@ copies it reads whole (`vector_index_read`).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -56,6 +59,7 @@ from typing import Any, Final
 from server.core import org_registry
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client, own_write_reads, set_query_tag
+from server.core.ch_errors import timed_out
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.vectors.index import build, methods
@@ -81,6 +85,10 @@ COUNT_SECONDS: Final = 86_400.0
 # write or one the pass's deadline cut short.
 # not a setting: an aggregate over the deployment is not run again every pass
 COUNT_RETRY_SECONDS: Final = 900.0
+# The least time before the pass's deadline a count's read is begun in while this process
+# has finished none; after one, the time the last one took.
+# not a setting: a read begun with less would most likely be cut at the deadline
+READ_FLOOR_SECONDS: Final = 10.0
 # The `ready` rows one count writes at once.
 # not a setting: each is one small statement, and the stores' pools bound them all
 WRITES_AT_ONCE: Final = 8
@@ -107,12 +115,15 @@ _CLUSTERS: Final = (
 
 # When this process's next count is due (`time.monotonic()`).
 _due = -math.inf
+# How long this process's last finished count read took, in seconds; None before one.
+_read_seconds: float | None = None
 
 
 def reset() -> None:
     """Tests only."""
-    global _due
+    global _due, _read_seconds
     _due = -math.inf
+    _read_seconds = None
 
 
 async def write_ready(
@@ -153,23 +164,33 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     """The count, when it is due, after the `hnsw` and `ivf` turns, for the orgs that take
     work (`build.AfterPass`), its read and its writes inside the pass's budget but for the
     end the upkeep takes.
-    Its outcomes are named `copy.<outcome>`: the rows written (`copy.counted`), those whose
-    write failed (`copy.failed`) and those left for the next count (`copy.deferred`)."""
-    global _due
+    Its outcomes are named `copy.<outcome>`: a read not begun or cut at the deadline
+    (`copy.read_deferred`), a read that failed (`copy.read_failed`), the rows written
+    (`copy.counted`), those whose write failed (`copy.failed`) and those left for the next
+    count (`copy.deferred`)."""
+    global _due, _read_seconds
     refused = after.refused
     deadline = vector_ivf_maintenance.upkeep_deadline(after.started)
     now = time.monotonic()
-    if refused is None or now < _due or now >= deadline:
+    if refused is None or now < _due:
         return {}
+    left = deadline - now
+    if left <= 0 or left < (READ_FLOOR_SECONDS if _read_seconds is None else _read_seconds):
+        # Still due: no read was begun, and a later pass may leave it the time.
+        return {"copy.read_deferred": 1}
     set_query_tag(QUERY_TAG)
     model = get_embedder().model_name
     try:
-        rows, held = await _read(model, seconds=deadline - now)
+        rows, held = await _read(model, seconds=left)
     except Exception as e:  # noqa: BLE001 — an unread count must not fail the worker's pass
         _due = time.monotonic() + COUNT_RETRY_SECONDS
+        if (isinstance(e, TimeoutError) or timed_out(e)) and time.monotonic() >= deadline:
+            log.info("copy count: deferred, not read in the %.0f s the pass left it", left)
+            return {"copy.read_deferred": 1}
         pass_context.note_failure(e, "copy count")
         log.warning("copy count: not read: %s", error_summary(e))
-        return {}
+        return {"copy.read_failed": 1}
+    _read_seconds = time.monotonic() - now
     outcome = await _write(model, rows, held, refused, deadline=deadline)
     whole = not (outcome["copy.failed"] or outcome["copy.deferred"])
     _due = time.monotonic() + (COUNT_SECONDS if whole else COUNT_RETRY_SECONDS)
@@ -186,10 +207,14 @@ async def recount(model: str) -> dict[str, int]:
 async def _read(
     model: str, *, seconds: float = copy_repo.FILL_SECONDS
 ) -> tuple[dict[tuple[str, str], int], dict[tuple[str, str], Any]]:
-    """The namespaces' rows that carry a vector of `model`, read in at most `seconds`, and
-    their copy rows."""
-    rows = await copy_repo.copy_namespaces(model=model, seconds=seconds)
-    slots = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT])
+    """The namespaces' rows that carry a vector of `model`, and their copy rows, both read
+    in at most `seconds`, past which it raises TimeoutError. The count's statement also
+    takes `seconds` as its ClickHouse limit, so ClickHouse stops it there too. The bound
+    here covers the copy rows' read as well, which Postgres answers under the Postgres
+    authority, where no ClickHouse limit reaches it."""
+    async with asyncio.timeout(seconds):
+        rows = await copy_repo.copy_namespaces(model=model, seconds=seconds)
+        slots = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT])
     return rows, {(str(r["org"]), str(r["namespace"])): r for r in slots}
 
 

@@ -15,6 +15,7 @@ again.
 from __future__ import annotations
 
 import ast
+import functools
 import logging
 from collections.abc import Iterator
 from pathlib import Path
@@ -189,60 +190,133 @@ def test_the_gap_between_two_clears_outlasts_each_purge_that_yields_to_one() -> 
     assert gap == max(intervals) and gap >= 3600
 
 
-# The modules whose `unfinished_mutations` is a purge's check of an unfinished mutation
-# of loom.chunks.
+# A purge's check for an unfinished mutation of loom.chunks, as (module, function).
 _CHUNK_MUTATION_CHECKS = frozenset(
-    {"server.knowledge.store.document_purge", "server.knowledge.store.retired_purge"}
+    {
+        ("server.knowledge.store.document_purge", "unfinished_mutations"),
+        ("server.knowledge.store.retired_purge", "unfinished_mutations"),
+    }
 )
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
-def _module_tree(module: str) -> ast.Module | None:
-    """The syntax tree of `module`'s source file; None for a package or a missing file."""
-    path = Path(__file__).resolve().parents[2].joinpath(*module.split(".")).with_suffix(".py")
-    return ast.parse(path.read_text()) if path.is_file() else None
-
-
-def _imported(tree: ast.Module) -> dict[str, str]:
-    """Each name a `from x import y` of `tree` binds, to the module path `x.y`."""
+@functools.cache
+def _sources() -> dict[str, str]:
+    """The text of each module of the server, by its dotted name."""
+    root = Path(__file__).resolve().parents[2]
     return {
-        alias.asname or alias.name: f"{node.module}.{alias.name}"
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module
-        for alias in node.names
+        ".".join(p.relative_to(root).with_suffix("").parts).removesuffix(".__init__"): p.read_text()
+        for p in (root / "server").rglob("*.py")
     }
 
 
-def _checks_chunk_mutations(tree: ast.Module) -> bool:
-    """Whether `tree` calls a purge's check of an unfinished mutation of loom.chunks."""
-    names = _imported(tree)
-    return any(
-        isinstance(node, ast.Attribute)
-        and node.attr == "unfinished_mutations"
-        and isinstance(node.value, ast.Name)
-        and names.get(node.value.id) in _CHUNK_MUTATION_CHECKS
-        for node in ast.walk(tree)
-    )
+@functools.cache
+def _tree(module: str) -> ast.Module:
+    return ast.parse(_sources()[module])
 
 
-def _stops_at_a_chunk_mutation(module: str) -> bool:
-    """Whether `module`, or a module of the knowledge plane's `app` it imports, calls such a
-    check."""
-    tree = _module_tree(module)
-    if tree is None:
-        return False
-    names = _imported(tree).values()
-    apps = (_module_tree(m) for m in names if m.startswith("server.knowledge.app."))
-    return any(t is not None and _checks_chunk_mutations(t) for t in (tree, *apps))
+@functools.cache
+def _units(module: str) -> dict[str, list[ast.stmt]]:
+    """The statements of each top-level function and class of `module`, by its name, and
+    the rest of the module's body under ''."""
+    body = _tree(module).body
+    rest: dict[str, list[ast.stmt]] = {"": [s for s in body if not isinstance(s, _DEFS)]}
+    return rest | {s.name: [s] for s in body if isinstance(s, _DEFS)}
+
+
+@functools.cache
+def _bound(module: str) -> dict[str, tuple[str, str | None]]:
+    """Each name an import anywhere in `module` binds: to (a module, None), or to (a
+    module, one of its names)."""
+    out: dict[str, tuple[str, str | None]] = {}
+    for node in ast.walk(_tree(module)):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                full = f"{node.module}.{alias.name}"
+                bound = (full, None) if full in _sources() else (node.module, alias.name)
+                out[alias.asname or alias.name] = bound
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.name if alias.asname else alias.name.partition(".")[0]
+                out[alias.asname or name] = (name, None)
+    return out
+
+
+def _named(module: str, node: ast.expr) -> tuple[str, str] | None:
+    """The (module, name) a name or an attribute chain in `module` refers to through the
+    module's imports, or one of its own top-level functions and classes; None for others."""
+    attrs: list[str] = []
+    while isinstance(node, ast.Attribute):
+        attrs.insert(0, node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    if node.id in _units(module):
+        return module, node.id
+    if node.id not in _bound(module):
+        return None
+    target, name = _bound(module)[node.id]
+    if name is not None:
+        return target, name
+    for attr in attrs:
+        if f"{target}.{attr}" not in _sources():
+            return target, attr
+        target = f"{target}.{attr}"
+    return None
+
+
+@functools.cache
+def _references(module: str) -> dict[tuple[str, str], set[str]]:
+    """Each (module, name) `module` refers to, with the units of it that do (`_units`)."""
+    out: dict[tuple[str, str], set[str]] = {}
+    for unit, stmts in _units(module).items():
+        for node in (n for s in stmts for n in ast.walk(s)):
+            if isinstance(node, ast.Name | ast.Attribute) and (named := _named(module, node)):
+                out.setdefault(named, set()).add(unit)
+    return out
+
+
+def _referrers(module: str, name: str) -> set[tuple[str, str]]:
+    """The top-level functions and classes of the server, and module bodies (''), that
+    refer to `name` of `module`."""
+    leaf = module.rpartition(".")[2]
+    return {
+        (other, unit)
+        for other, text in _sources().items()
+        # Another module imports `module`, or `name` from it, by its last name.
+        if other == module or (name in text and leaf in text)
+        for unit in _references(other).get((module, name), ())
+    }
+
+
+@functools.cache
+def _modules_reaching_a_chunk_mutation_check() -> frozenset[str]:
+    """The server's modules with a top-level function, class or body that refers to a
+    check of `_CHUNK_MUTATION_CHECKS`, or to a function or class that does, through any
+    number of them across modules. A call through a value handed in, such as a callback,
+    is not followed. The search reads backwards from the checks, through the few modules
+    that name each step: `_call_graph.paths_to` reads forwards from every worker, through
+    most of the server, which takes far longer."""
+    reached: set[tuple[str, str]] = set()
+    todo = list(_CHUNK_MUTATION_CHECKS)
+    while todo:
+        for unit in _referrers(*todo.pop()) - reached:
+            reached.add(unit)
+            if unit[1]:  # a module's body runs at its import, which is not followed
+                todo.append(unit)
+    return frozenset(module for module, _ in reached)
 
 
 def test_every_worker_whose_purge_stops_at_a_mutation_of_the_chunks_is_yielded_to() -> None:
-    """The gap between two clears waits for each worker whose pass checks for an
-    unfinished mutation of loom.chunks, and for no other."""
+    """The gap between two clears waits for each worker whose pass reaches a check for an
+    unfinished mutation of loom.chunks, directly or through other functions and classes
+    of the server, and for no other. The source governance worker reaches it only through
+    the revocation purge (`revocation_purge._PassPurges.purge`)."""
     from server.workers.registry import _WORKERS
 
-    assert {w.name for w in _WORKERS if _stops_at_a_chunk_mutation(w.module)} == set(
-        worker.YIELDS_TO
-    )
+    reaching = _modules_reaching_a_chunk_mutation_check()
+    assert "server.knowledge.app.revocation_purge" in reaching
+    assert {w.name for w in _WORKERS if w.module in reaching} == set(worker.YIELDS_TO)
 
 
 async def test_the_next_clear_waits_a_purge_interval_after_the_last_finished(

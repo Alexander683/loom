@@ -9,7 +9,8 @@ written one after another, or all at once; a count read every pass, or a failed 
 retried every pass or failing the worker's pass; a count begun, read or written on past
 the end of the pass's budget the upkeep takes, one cut short or with a failed write that
 waits a day for the rest, or one cut short that leaves a namespace with no `ready` row
-behind one whose total changed.
+behind one whose total changed; a read begun in less time than the last one took, its
+copy rows read past the deadline, or one the deadline cut noted as a failure.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from typing import Any
 import pytest
 
 from server.core import org_registry
+from server.core.errors import BackendTimeoutError
 from server.core.naming import shadow_of
 from server.core.vectors.index import build
 from server.core.vectors.index import domain as vi
@@ -42,6 +44,11 @@ class _World:
         self.seconds: list[float] = []
         self.fail_read: Exception | None = None
         self.fail_write: set[str] = set()
+        # The clock a read moves on to before it answers or fails, and by how long.
+        self.clock: list[float] | None = None
+        self.read_until: float | None = None
+        self.read_takes = 0.0
+        self.failures: list[str] = []
 
 
 @pytest.fixture
@@ -54,6 +61,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert model == MODEL
         w.reads += 1
         w.seconds.append(seconds)
+        if w.clock is not None:
+            w.clock[0] = w.read_until if w.read_until is not None else w.clock[0] + w.read_takes
         if w.fail_read:
             raise w.fail_read
         return dict(w.counts)
@@ -75,6 +84,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def nothing_refused() -> list[str]:
         return []
 
+    monkeypatch.setattr(
+        copy_state.pass_context, "note_failure", lambda e, what="": w.failures.append(what)
+    )
     monkeypatch.setattr(copy_state.copy_repo, "copy_namespaces", copy_namespaces)
     monkeypatch.setattr(copy_state.index_state, "read_slots", read_slots)
     monkeypatch.setattr(copy_state, "write_ready", write_ready)
@@ -89,6 +101,13 @@ def _after(refused: list[str] | None = None, *, started: float | None = None) ->
     """A pass that began now, or at `started` (`time.monotonic()`)."""
     began = time.monotonic() if started is None else started
     return build.AfterPass(states=[], started=began, refused=refused, flights=None)  # type: ignore[arg-type]
+
+
+def _leaving(seconds: float) -> build.AfterPass:
+    """A pass that leaves `seconds` before its deadline now."""
+    return _after(
+        [], started=time.monotonic() + seconds - vector_ivf_maintenance.upkeep_deadline(0)
+    )
 
 
 def test_a_count_keeps_every_key_but_a_walks_and_is_none_when_the_row_says_it() -> None:
@@ -171,10 +190,104 @@ async def test_a_failed_write_is_tried_again_after_the_retry_wait(
 async def test_a_pass_whose_budget_is_spent_reads_no_count(world: _World) -> None:
     """The `ivf` builds took the budget up to the end the upkeep keeps: the count waits
     for the next pass, still due."""
-    spent = time.monotonic() - vector_ivf_maintenance.upkeep_deadline(0.0)
-    assert await copy_state.run_once(_after([], started=spent)) == {}
-    assert world.reads == 0 and world.written == []
+    assert await copy_state.run_once(_leaving(0)) == {"copy.read_deferred": 1}
+    assert world.reads == 0 and world.written == [] and world.failures == []
     assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
+
+
+async def test_a_pass_that_leaves_less_than_a_read_takes_defers_the_count_unread(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before this process read a count, a pass that leaves less than the floor begins no
+    read; after one, a pass that leaves less than that read took. The count stays due for
+    the next pass, and nothing is noted as a failure."""
+    now = [100.0]
+    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
+    world.clock, world.read_takes = now, 30.0
+    assert await copy_state.run_once(_leaving(copy_state.READ_FLOOR_SECONDS - 1)) == {
+        "copy.read_deferred": 1
+    }
+    assert world.reads == 0 and world.failures == []
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
+    now[0] += copy_state.COUNT_SECONDS
+    assert await copy_state.run_once(_leaving(29)) == {"copy.read_deferred": 1}
+    assert world.reads == 1 and world.failures == []
+    world.read_takes = 0.0
+    assert await copy_state.run_once(_leaving(30)) == {"copy.counted": 2}
+    assert world.reads == 2
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        BackendTimeoutError("ClickHouse read statement exceeded 79 s", statement_class="read"),
+        RuntimeError("Code: 159. DB::Exception: Timeout exceeded: elapsed 79.1 seconds"),
+        TimeoutError(),
+    ],
+    ids=["client", "server", "copy-rows"],
+)
+async def test_a_read_the_deadline_cuts_is_deferred_not_failed(
+    world: _World, monkeypatch: pytest.MonkeyPatch, cut: Exception
+) -> None:
+    """A read cut at the pass's deadline, by this process, by ClickHouse or by the bound
+    on the copy rows' read, is deferred: no failure is noted, and the next count is due
+    after the retry wait."""
+    now = [100.0]
+    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
+    after = _after([])
+    world.clock, world.read_until = now, vector_ivf_maintenance.upkeep_deadline(after.started)
+    world.fail_read = cut
+    assert await copy_state.run_once(after) == {"copy.read_deferred": 1}
+    assert world.failures == [] and world.written == []
+    world.fail_read, world.clock = None, None
+    now[0] += copy_state.COUNT_RETRY_SECONDS - 1
+    assert await copy_state.run_once(_after([])) == {} and world.reads == 1
+    now[0] += 1
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("Code: 210. DB::NetException: Connection refused"),
+        BackendTimeoutError("ClickHouse read statement exceeded 30 s", statement_class="read"),
+    ],
+    ids=["refused", "cut-before-the-deadline"],
+)
+async def test_a_read_that_fails_before_the_deadline_is_a_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A read that fails, or a time limit other than the deadline cuts, is noted as the
+    pass's failure and counted as one, and the next count is due after the retry wait."""
+    now = [100.0]
+    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
+    after = _after([])
+    world.clock, world.read_until = now, vector_ivf_maintenance.upkeep_deadline(after.started) - 1
+    world.fail_read = error
+    assert await copy_state.run_once(after) == {"copy.read_failed": 1}
+    assert world.failures == ["copy count"] and world.written == []
+    world.fail_read, world.clock = None, None
+    now[0] += copy_state.COUNT_RETRY_SECONDS - 1
+    assert await copy_state.run_once(_after([])) == {} and world.reads == 1
+    now[0] += 1
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
+
+
+async def test_the_copy_rows_are_read_by_the_same_deadline(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read of the copy rows, which a ClickHouse limit does not reach under the
+    Postgres authority, stops at the deadline as the count's read does: the count is
+    deferred, and no row is written from a read that ended past it."""
+    monkeypatch.setattr(copy_state, "READ_FLOOR_SECONDS", 0.1)
+
+    async def slow_slots(spec: Any, slots: list[str], **kw: Any) -> list[dict[str, Any]]:
+        await asyncio.sleep(2)
+        return []
+
+    monkeypatch.setattr(copy_state.index_state, "read_slots", slow_slots)
+    assert await copy_state.run_once(_leaving(0.3)) == {"copy.read_deferred": 1}
+    assert world.reads == 1 and world.written == [] and world.failures == []
 
 
 async def test_the_count_reads_for_no_longer_than_the_pass_leaves_it(
@@ -254,8 +367,8 @@ async def test_an_unread_count_is_tried_again_after_its_retry_wait(
 ) -> None:
     now = [100.0]
     monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
-    world.fail_read = RuntimeError("timeout")
-    assert await copy_state.run_once(_after([])) == {}
+    world.fail_read = RuntimeError("refused")
+    assert await copy_state.run_once(_after([])) == {"copy.read_failed": 1}
     now[0] += copy_state.COUNT_RETRY_SECONDS - 1
     assert await copy_state.run_once(_after([])) == {} and world.reads == 1
     world.fail_read = None

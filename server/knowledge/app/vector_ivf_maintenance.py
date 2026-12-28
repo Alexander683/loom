@@ -166,9 +166,10 @@ SERVE_WAIT_SECONDS: Final = 30.0
 # How often a clustered namespace's clusters are counted.
 # not a setting: it paces a background count, and bounds no resource
 MAINTENANCE_INTERVAL_SECONDS: Final = 3_600
-# The end of the worker's pass kept for the upkeep: the `ivf` builds and the copy count
-# (`vector_copy_state`), which run before it, stop this long before the pass's budget
-# ends (`upkeep_deadline`), so a build or a count under way never leaves a split waiting.
+# The end of the worker's pass kept for the upkeep: the method-move checks
+# (`vector_method_move`), the `ivf` builds and the copy count (`vector_copy_state`), which
+# run before it, stop this long before the pass's budget ends (`upkeep_deadline`), so a
+# check, a build or a count under way never leaves a split waiting.
 # not a setting: a share of the pass's own budget
 UPKEEP_SECONDS: Final = 20.0
 # not a setting: clusters split in one generation, which bounds a split's statements
