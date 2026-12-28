@@ -11681,7 +11681,7 @@ export interface LabelView {
   can_disclose?: boolean;
   /** The namespace this row is published to, set exactly when `can_disclose` is true: where the row is written, never one a call picks. */
   disclosure_target?: string | null;
-  /** This row is kept for you and you may share it with the readers of its target whom its items' lists admit (`memory.update_by_id` with `per_item_outcome: labelled */
+  /** This row is kept for you and you may share it with the readers of its target whom its items' lists admit: `memory.update_by_id` with `per_item_outcome: labelled */
   can_share?: boolean;
 }
 

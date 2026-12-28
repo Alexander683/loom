@@ -42,6 +42,10 @@ NOT_DECISION_ROWS: dict[str, str] = {
         "stored columns exported for namespace.restore; trust fields are computed at read "
         "and are never stored or restored"
     ),
+    "server.identity.api.models._SnapshotLabelledRow": (
+        "a snapshot row with its item entries, exported for namespace.restore; trust fields "
+        "are computed at read and are never stored or restored"
+    ),
     "server.identity.api.models_findings.FindingEvidence": (
         "identifiers of a report's sample, no content served; the row is read through "
         "memory.get_by_id"
