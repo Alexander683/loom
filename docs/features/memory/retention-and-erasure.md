@@ -1216,9 +1216,10 @@ if its checkpoint says it finished, and always counts again; a resumed user eras
 always runs `document_people.scrub` again, its rewrite of the user's name on other
 writers' documents.
 
-The record of which runs read the scope (`loom.run_reads`, and `loom.run_read_items` under
-the Postgres authority) is counted up to the second of the request. A read made after that
-leaves a row that holds names and no content, and expires after `run_reads_retention_days`.
+The record of what runs read in a namespace, in a session, or as or for a user
+(`loom.run_reads`, and `loom.run_read_items` under the Postgres authority) is counted up to
+the second of the request. A later read leaves a row that holds names and document
+addresses, no content, and expires after `run_reads_retention_days`.
 
 ### The receipt
 

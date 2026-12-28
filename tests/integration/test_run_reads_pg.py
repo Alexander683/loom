@@ -3,8 +3,9 @@ duplicate row adds nothing, another reader's read of the same namespace is a row
 own that erasing the first reader leaves, a run keeps the first begin row stored, a run
 begun again over its expired rows is recorded anew before the sweep reaches them, a
 retention pass deletes the rows past their expiry and keeps a fresh one, the erasure
-steps leave none of their scope's rows, and an org's deletion pages through its rows on the
-whole key, the readers' array included. Runs in a database of its own; needs only
+steps leave none of their scope's rows, a read recorded after an erasure was asked for is
+not its residue, and an org's deletion pages through its rows on the whole key, the
+readers' array included. Runs in a database of its own; needs only
 LOOM_PG_DSN."""
 
 from __future__ import annotations

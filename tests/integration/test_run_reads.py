@@ -1,7 +1,8 @@
 """A run's record of the namespaces it read against a real ClickHouse
 (`server.memory.store.run_reads`): a record reads back through its chain, a run of
 another org is no run, rows past their expiry are not read, and each erasure step's
-statement is pruned by its skip index and leaves none of its scope's rows. Over HTTP, in
+statement is pruned by its skip index and leaves none of its scope's rows, and a read
+recorded after an erasure was asked for is not its residue. Over HTTP, in
 `label_world`: a bot's read under its run goes under the run and its token, and so does
 its read as a person, whose erasure leaves the bot's own; a header naming a run another
 family or another org began adds nothing to it; and of the world's callers reading under

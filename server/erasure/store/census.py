@@ -2950,11 +2950,7 @@ async def table_residue(
     if scope_type == "speaker":
         raise TypeError("a speaker census is speaker_saga.speaker_residue")
     ch = ch or _default_client()
-    # Where the count of a scope's run reads stops (`RUN_READ_NS_UP_TO`) and, in a user's,
-    # that of their read receipts, citation credits, code calls, answer feedback and
-    # decision stratum rows (`RECEIPT_READER_UP_TO`, `CREDIT_CITER_UP_TO`,
-    # `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`, `FEEDBACK_PERSON_UP_TO`,
-    # `STRATA_PERSON_UP_TO`).
+    # `recorded_at` is where the counts bounded in time stop (the `*_UP_TO` predicates).
     params: dict[str, Any] = {"org": org, "recorded_at": recorded_at()}
     ns_list = isinstance(scope_value, (list, tuple))
     if scope_type == "namespace":
