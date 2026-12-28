@@ -450,7 +450,14 @@ _MORE_ACTIONS = re.compile(
 _SEPARATE = re.compile(
     r"\b(?:files?|paths?|modules?|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies)|trees?)|"
     r"repos?|repositor(?:y|ies)|locations?|separate|different|distinct|other|elsewhere|"
-    r"additional|alternate|unrelated|second|third)\b",
+    r"additional|alternate|unrelated|second|third|only|exclusively)\b",
+    re.I,
+)
+# The listing can cover just one subtree. An absent directory name is
+# no evidence that a location constraint can be ignored.
+_SCOPE = re.compile(
+    r"\b(?:under|within|inside|outside|below|beneath|underneath|above|over|at|near|"
+    r"in(?! (?:the )?(?:absence|case|event) of)|from(?! (?:an?|the) ))\b",
     re.I,
 )
 _QUALIFIER = re.compile(
@@ -513,7 +520,8 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or OTHER_CLASS_TARGET.search(query)
         or _SEPARATE.search(query)
         or not simple_report(pair.report)
-        or any(_MORE_ACTIONS.search(v.action) for v in roles)
+        or _SCOPE.search(pair.report)
+        or any(_MORE_ACTIONS.search(v.action) or _SCOPE.search(v.action) for v in roles)
         or _requested_count(query)
         or set(_ordered_anchors(query)) - names
         or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))

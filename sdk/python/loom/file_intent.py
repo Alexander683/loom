@@ -69,7 +69,7 @@ _REPORT_REQUEST = re.compile(
     r"compare|include|look (?:up|for|into|at)|need|want|read|open|name|display|highlight|"
     r"summarize|print|get|fetch|pinpoint|track|seek|reveal|provide|browse|determine|return|extract|map|"
     r"(?:looking|searching|asking|hunting) for|would like|(?:i|we)'d like|"
-    r"report (?:each|every|all)|asking|trying to|help|asked for|requesting|"
+    r"report (?:each|every|all)|asking|trying to|help|asked for|requesting|me|us|"
     r"(?:am|are|i'm|we're) after|interested in)\b",
     re.I,
 )
@@ -93,7 +93,12 @@ def simple_report(text: str) -> bool:
     text = re.sub(r"^(?:after|before|during|since) (?:a|an|the) [a-z]+, ", "", text, flags=re.I)
     return all(
         _REPORT_START.match(part.strip())
-        for part in re.split(r", *(?:and |then )?| (?:and|or|then) ", text, flags=re.I)
+        for part in re.split(
+            r", *(?:and |then )?| (?:and|or|then|but|so|thus|now|also|next|"
+            r"plus|yet|hence|therefore) ",
+            text,
+            flags=re.I,
+        )
     )
 
 
