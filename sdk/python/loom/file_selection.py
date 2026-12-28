@@ -631,9 +631,14 @@ def class_report(text: str) -> bool:
     masked = re.sub(r"\b\w+\b", lambda m: "Identifier" if m[0] in anchors else m[0], text)
     # A bare class name or two names that share one predicate form
     # a subject. A separate following command still has to be rejected.
-    plural = re.search(r"Identifier and (?:the )?Identifier ([a-z]+)\b", masked)
-    if not plural and not re.search(
-        r"\b(?:is|are|was|were|had|has|have|(?!(?:class|classes)\b)[a-z]{2,}(?:s|ed))\b",
+    # A final plural noun ("the TicketLog fields") looks like a
+    # third-person verb. Require a complement or an explicit comparison.
+    if not re.search(
+        r"\b(?:is|are|was|were|had|has|have|"
+        r"(?!(?:class|classes|methods|fields|members|functions)\b)[a-z]{2,}(?:s|ed)) [a-zA-Z]",
+        masked,
+    ) and not re.search(
+        r"Identifier and (?:the )?Identifier (?:disagree|agree|differ|conflict|match|diverge)$",
         masked,
     ):
         return False
