@@ -643,18 +643,23 @@ def class_report(text: str) -> bool:
     shared = masked[: subject.end()] + rest
     if _SEPARATOR.search(shared) or re.search(r"\b(?:then|also|followed)\b|  ", shared, re.I):
         return False
-    # A final plural noun ("the TicketLog fields") looks like a
-    # third-person verb. Require a complement or an explicit comparison.
-    if not re.search(
-        r"\b(?:is|are|was|were|had|has|have|"
-        r"(?!(?:class|classes|methods|fields|members|functions)\b)[a-z]{2,}(?:s|ed)) [a-zA-Z]",
-        shared,
-    ) and not (
-        shared != masked
-        and re.search(r"\bIdentifier (?:disagree|agree|differ|conflict|match|diverge)$", shared)
-    ):
-        return False
-    return simple_report(shared)
+    # Require a predicate. A word ending in "s" can be part of a
+    # noun group such as "the TicketLog status fields".
+    if shared != masked:
+        predicate = re.fullmatch(
+            r"(?:classes )?(?:disagree|agree|differ|conflict|match|diverge)", rest
+        )
+    else:
+        predicate = re.search(
+            r"\b(?:"
+            r"(?:disagrees|agrees|conflicts|diverges) with |differs from |"
+            r"(?:is|was|has|had) |(?:shows|showed|returns|returned|reports|reported|"
+            r"displays|displayed|contains|contained|produces|produced|"
+            r"prints|printed|raises|raised|throws|threw) (?:a|an|the|its) )"
+            r"[a-zA-Z]",
+            rest,
+        )
+    return bool(predicate) and simple_report(shared)
 
 
 def _context_only(query: str) -> bool:
