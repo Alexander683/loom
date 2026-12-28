@@ -997,3 +997,29 @@ def test_a_delimiter_can_name_a_boundary_parameter() -> None:
         "label parameter", "boundary parameter"
     )
     _check(src, query, _ORDER, links=_LINK)
+
+
+@pytest.mark.parametrize("guard", ["alias", "stream"])
+@pytest.mark.parametrize("encoder", ["encode_body", "encode_parcel"])
+def test_a_lookup_cannot_assume_a_local_guard_is_independent(guard: str, encoder: str) -> None:
+    prefix, body = (
+        _PARAMETERS[_DEST]
+        .replace("fields, content", "fields, content, stream")
+        .replace("encode_parcel", encoder)
+        .split("        info =")
+    )
+    indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
+    code = prefix + f"        {guard} = content\n        if {guard} is None:\n" + indented + "\n"
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, (), links=_LINK)
+
+
+def test_a_lookup_can_replace_the_missing_parameter_with_the_result() -> None:
+    prefix, body = (
+        _PARAMETERS[_DEST]
+        .replace("fields, content", "fields, content, stream")
+        .split("        info =")
+    )
+    body = body.replace("self.result =", "stream =")
+    indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
+    code = prefix + "        if stream is None:\n" + indented + "\n        self.result=stream\n"
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER, links=_LINK)

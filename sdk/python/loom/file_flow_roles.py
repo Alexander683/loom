@@ -646,6 +646,7 @@ def _assigned_calls(
 
 
 class Frame(NamedTuple):
+    function: ast.FunctionDef
     calls: dict[tuple[str, str], ast.Call | None]
     forwarded: dict[ast.Call, tuple[ast.Call, str, str, _Lookup]]
     parameters: frozenset[str]
@@ -716,7 +717,21 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
                 for kw in call.keywords:
                     if kw.arg and isinstance(kw.value, ast.Call):
                         forwarded[kw.value] = (call, kw.arg, missing, lookup)
-    return Frame(calls, forwarded, parameters, attribute_writes)
+    return Frame(fn, calls, forwarded, parameters, attribute_writes)
+
+
+def _input_guard(caller: Frame, name: str, call: ast.Call) -> bool:
+    """A local can alias the body, but writing the result later is harmless."""
+    if name not in caller.parameters:
+        return False
+    body = caller.function.body
+    for index, stmt in enumerate(body):
+        if isinstance(stmt, ast.If) and stmt.lineno <= call.lineno <= (
+            stmt.end_lineno or stmt.lineno
+        ):
+            prefix = ast.Module(body=body[:index], type_ignores=[])
+            return not _bindings(prefix)[name]
+    return False
 
 
 def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int], lookup: str) -> bool:
@@ -746,6 +761,10 @@ def _lookup_terms(
 ) -> frozenset[bytes]:
     """The named input and the destination must belong to the same nested call."""
     if not lookup.source or not isinstance(expr, ast.IfExp):
+        return frozenset()
+    # A local guard can be an alias for the body. Only a distinct,
+    # unchanged parameter can be missing independently of that input.
+    if missing and not _input_guard(caller, missing, call):
         return frozenset()
     # The prior input check ties the encoding to the lookup. Exclude an
     # expression that can change the input before its bytes reach the helper.
