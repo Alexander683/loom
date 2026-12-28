@@ -2487,9 +2487,9 @@ class KnowledgeSourceAccessRule(BaseModel):
     # upstream's rights; None for a source that takes none, and from a build that does
     # not state it.
     acknowledgement: Literal["ok", "ack_due", "declaration_due"] | None = None
-    # On inspect, of a source with an `acknowledgement` and `acknowledged_at`: whether a
-    # `public` grant on its collection or one above opens it past the reader count it
-    # names. False otherwise and on a list.
+    # Of a source with an `acknowledgement` and `acknowledged_at`: whether a `public` grant
+    # on its collection or one above opens it past the reader count it names. False
+    # otherwise.
     public_grant: bool = False
 
 

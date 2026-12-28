@@ -3955,9 +3955,9 @@ and `reader_count`, and the Library's Who reads column reads "Collection-wide ·
 readers · acknowledged" with the date. `access_rule.acknowledgement` says whether a
 collection-wide source takes an acknowledgement and where it stands: `ok`, `ack_due`
 (none held, or a grant widened it since) or `declaration_due` (a worker source without
-`upstream_rights`); it is absent for a source that takes none. Inspect also says, in
-`public_grant`, whether a `public` grant on the collection or one above opens the source,
-and the card then names that grant in place of the count. The source card's Access
+`upstream_rights`); it is absent for a source that takes none. List and inspect also say,
+in `public_grant`, whether a `public` grant on the collection or one above opens the
+source, and the column and the card then name that grant in place of the count. The source card's Access
 section shows the row for a source that takes an acknowledgement and, to an admin,
 **Renew**: a dry run of `knowledge.source.update` answers the
 source's `exposure`, `reader_count` and `ack_hash` now, and an update that sends
@@ -3968,8 +3968,10 @@ widens a source. `upstream_rights` sent to a source not assigned to a worker is 
 needing no acknowledgement drops the one it held, and so does an assignment that removes
 its mail or narrows it to `mirrored`.
 
-A grant that would raise a source's readers past the count its acknowledgement names
-renews it in the same call. `grants.create`, `grants.invite` and `grants.approve` take
+A grant that adds a reader to a source and would raise its readers past the count its
+acknowledgement names renews it in the same call. The readers of an `everyone` grant and
+of a group change without a grant on the collection; such a change is counted at the next
+renewal, or at the next grant on the collection that adds a reader. `grants.create`, `grants.invite` and `grants.approve` take
 `dry_run`, which writes nothing and answers `renewal`: each source with its stored and
 new count (at most 200, `renewals_truncated` past them) and `preview_sha256`. The call
 sent with that hash, by a person, renews each source and grants, and answers `renewed`.
@@ -3992,8 +3994,11 @@ and the hash, and `--collection-wide-ack <hash>` sends it. `assign --upstream-ri
 declares the upstream (`per_item` or `none`). On a stored source,
 `loom knowledge source update --namespace <ns> --name <source> --dry-run` prints the hash
 and `--collection-wide-ack <hash>` renews it. In the dashboard, Add a source shows Who reads after **Check**, with the acknowledgement for a pick that
-needs it, and a member add, a grant or an approval that needs a renewal asks for it in
-its own confirm (**Renew and add**, **Renew and grant**, **Renew and approve**).
+needs it. Its worker-subject form, and Edit the assignment on a switch to everyone in the
+namespace, ask for the upstream's rights, and after the review for the acknowledgement
+when the declaration or the source's mail needs one. A member add, a grant or an approval
+that needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and
+grant**, **Renew and approve**).
 
 ### A shared source read per item
 

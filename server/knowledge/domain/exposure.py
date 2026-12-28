@@ -18,15 +18,18 @@ from typing import Any, Final, Literal
 
 from server.core.hashing import sha256_text
 from server.knowledge.domain.assigned_source import with_ack_options
-from server.knowledge.domain.kinds.base import Exposure, ExposureRoot, exposure_of
+from server.knowledge.domain.kinds.base import Exposure, ExposureRoot, Support, exposure_of
+from server.knowledge.domain.source_contract import Word
 from server.knowledge.domain.sources import (
     MIRROR_ACCESS,
     NAMESPACE_ACCESS,
     KnowledgeSource,
     has_private_containers,
     is_assigned,
+    json_object,
     private_access,
     served,
+    stored_items,
 )
 
 # The migration whose build first keeps a source's acknowledgement, declaration and due
@@ -45,7 +48,7 @@ RIGHTS: Final = (PER_ITEM_RIGHTS, NO_RIGHTS)
 # the rest are counted.
 SUMMARY_ROOTS: Final = 20  # not a setting: what the source card shows of a stored one
 
-# A source's acknowledgement state, from its stored options alone: `ok`, or due an
+# A source's acknowledgement state (`collection_wide_ack.card_state`): `ok`, or due an
 # acknowledgement or a declaration it lacks.
 State = Literal["ok", "ack_due", "declaration_due"]
 # The capability cell of a kind whose content is meant for the whole namespace.
@@ -65,7 +68,7 @@ def needs_declaration(src: KnowledgeSource) -> bool:
     return is_assigned(src) and src.access == NAMESPACE_ACCESS and not src.upstream_rights
 
 
-def needs_ack(src: KnowledgeSource, caps: Mapping[str, str], *, mail: bool = False) -> bool:
+def needs_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool = False) -> bool:
     """Whether `src`, as it stands, needs a person's acknowledgement before its copies are
     read collection-wide. A source read per item or observed never does, nor one read
     under its owner's account or a crawl. A source assigned to a worker does when it
@@ -84,14 +87,10 @@ def needs_ack(src: KnowledgeSource, caps: Mapping[str, str], *, mail: bool = Fal
     return True
 
 
-def state(src: KnowledgeSource, caps: Mapping[str, str], *, mail: bool = False) -> State:
-    """`src`'s acknowledgement state from its stored options: due a declaration while it
-    lacks one, due an acknowledgement while it needs one and holds none, else `ok`."""
-    if needs_declaration(src):
-        return "declaration_due"
-    if needs_ack(src, caps, mail=mail) and not src.collection_wide_ack:
-        return "ack_due"
-    return "ok"
+def names_mail(mail: Any) -> bool:
+    """Whether a source card's `mail` column, as stored or as an assignment writes it,
+    names mail."""
+    return bool(json_object(mail) if isinstance(mail, str) else mail)
 
 
 def item_roots(items: Sequence[Mapping[str, Any]]) -> list[ExposureRoot]:
@@ -104,6 +103,15 @@ def item_roots(items: Sequence[Mapping[str, Any]]) -> list[ExposureRoot]:
             title = str(item.get("name") or item.get("title") or "")
             roots[root_id] = ExposureRoot(root_id, title, "container", None)
     return list(roots.values())
+
+
+def source_roots(src: KnowledgeSource) -> list[ExposureRoot]:
+    """The roots `src`'s items name (`item_roots`): a source assigned to a worker keeps its
+    items in its history row, any other in its items."""
+    history = src.worker_history
+    if is_assigned(src) and history is not None:
+        return item_roots(stored_items(history.items_json))
+    return item_roots(src.items)
 
 
 def stored_exposure(roots: Iterable[ExposureRoot], *, counted: int) -> Exposure:
@@ -171,9 +179,10 @@ __all__ = [
     "ack_hash",
     "ack_record",
     "item_roots",
+    "names_mail",
     "needs_ack",
     "needs_declaration",
-    "state",
+    "source_roots",
     "stored_exposure",
     "summary",
     "with_ack",

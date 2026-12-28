@@ -4636,14 +4636,19 @@ takes). Any other caller's add or assignment is stored with
 `exposure.COLLECTION_WIDE_ACK_MIGRATION`, so an agent can register a source without
 standing in for the person who accepts its readers.
 
-The count stays true as grants change. Every grant write calls `renew_for_grant` or
+Every grant write that adds a person checks the count. Each calls `renew_for_grant` or
 `stamp_widened` outside the grant's claim: `stale_for_grant` reads the acknowledged
 sources at or under the namespace that still take an acknowledgement (`takes_ack`; one
 statement, `store.acknowledged_in`, sequentially, of their address and options only) and
-the readers the grant would leave, every namespace's in one read of the lineage grants
-(`collection_readers.readers_in`). It counts each subject as the handle its grant is
-written under (`aliases.canonical_subject`), so a grant to a verified address of a person
-who reads adds no one. A renewal or a stamp skips a source removed or replaced since.
+the readers before and after the grant, every namespace's in one read of the lineage
+grants (`collection_readers.widened_in`). It lists a source only when the grant adds a
+reader and the readers with it exceed the stored count. It counts each subject as the
+handle its grant is written under (`aliases.canonical_subject`), so a grant to a verified
+address of a person who reads adds no one. A renewal or a stamp skips a source removed or
+replaced since. The readers of an `everyone` grant (every person granted anywhere in the
+org) and of a group (its members) change without a grant on the collection, so such a
+change is counted only at the next renewal, or at the next grant on the collection that
+adds a reader.
 `grants.create`, `grants.invite` and `grants.approve`
 refuse 409 `acknowledgement_stale` until a person's call carries the hash of their dry
 run (`grant_hash`, over the op, the place, the subject, the role and each source's
@@ -4657,7 +4662,8 @@ reader, so it stamps nothing.
 
 `access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
 row, whether a collection-wide source takes an acknowledgement and whether it is due;
-inspect adds `public_grant` from the lineage grants (`collection_readers.opened_publicly`). `tests/unit/test_grant_writes_ack.py` walks
+list and inspect add `public_grant` from one read of the lineage grants
+(`collection_readers.opened_publicly`). `tests/unit/test_grant_writes_ack.py` walks
 the server's code for every grant insert and fails on one that is not listed with the
 class it takes.
 

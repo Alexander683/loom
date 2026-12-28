@@ -28,6 +28,7 @@ import type {
   RemovalReason,
   KnowledgeSourceRotateResult,
   KnowledgeSourceSyncNowResult,
+  PathOffer,
   PendingChange,
   RuleOut,
   RulePreview,
@@ -794,6 +795,13 @@ export interface SourceAssignment {
   mailbox_attestations?: MailboxAttestation[];
   /** A person admin's acknowledgement that the credential's reach cannot be checked. */
   mailbox_credential_ack?: boolean;
+  /** Of a source every reader of the namespace reads: whether its provider restricts items
+   *  per person (`per_item`) or not (`none`). Left out, a held source keeps its own; a
+   *  person's assignment that makes or widens such a source without one is refused. */
+  upstream_rights?: "per_item" | "none";
+  /** The review's `ack_hash`: acknowledges what the source exposes to every reader of the
+   *  namespace and how many read it. A review never sends one. */
+  collection_wide_ack?: string;
 }
 
 export type MailboxAttestation =
@@ -845,6 +853,13 @@ export interface AssignmentPreview {
    *  assignment would answer it. Absent from a server a release behind, which names the
    *  mail fields in `ignored_args`. */
   mailboxes?: MailboxVerdict[];
+  /** The Who reads offers and, when one needs the acknowledgement, what the source exposes,
+   *  its readers and the hash the save sends as `collection_wide_ack`. Absent from an
+   *  older server. */
+  paths?: PathOffer[];
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
   ignored_args?: string[];
 }
 

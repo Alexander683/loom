@@ -6912,6 +6912,9 @@ export interface AssignmentDraft {
   paused: boolean;
   /** Who reads the copies: every reader of the namespace, or each copy's own list. */
   access: "namespace" | "mirrored";
+  /** Of a source every reader of the namespace reads: whether its provider restricts items
+   *  per person; "" until chosen. */
+  upstreamRights: "" | "per_item" | "none";
   /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
   trust: string;
   trustUnit: "hours" | "minutes";
@@ -6961,6 +6964,7 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     maxDocuments: "2000",
     paused: false,
     access: "namespace",
+    upstreamRights: "",
     trust: "",
     trustUnit: "hours",
     ownerWebhook: "",
@@ -7019,6 +7023,12 @@ export const ASSIGN_WORDS = {
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
   mirroredOff: "Needs mirrored sources, which this deployment has off",
+  upstreamRights: "The provider's item permissions",
+  perItemRights: "Some items are only for some people",
+  noRights: "Every item is meant for the whole namespace",
+  upstreamRightsNote:
+    "Every reader of this namespace reads every copy. Say whether the provider lets only some people open some items.",
+  ackChanged: `What the source exposes, or who reads it, changed since the review. Review again. ${NOTHING_SAVED}`,
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

@@ -548,13 +548,15 @@ class KnowledgeSource:
     # row's options only when set.
     duplicate_reason: str = ""
     # A person's acknowledgement of what the source exposes to every reader of its
-    # collection (`COLLECTION_WIDE_ACK`): who, when, the reader count it was given for, the
-    # hash it confirmed and the exposure summary the panel showed; {} for none. Stored in
-    # the row's options, a worker row's in its history bytes, only when set.
+    # collection (`COLLECTION_WIDE_ACK`): {at, reader_count, preview_sha256, exposure},
+    # when it was given, the reader count it was given for, the hash it confirmed and the
+    # exposure summary the panel showed; {} for none. It names no person: the governance
+    # journal's record of the write names who gave it. Stored in the row's options, a
+    # worker row's in its history bytes, only when set.
     collection_wide_ack: dict[str, Any] = field(default_factory=dict)
     # A worker, push or table source's declaration of whether its upstream restricts items
-    # per reader (`UPSTREAM_RIGHTS`): {value, by, at}; {} none. Stored as the
-    # acknowledgement is.
+    # per reader (`UPSTREAM_RIGHTS`): {value, at}, naming no person as the acknowledgement
+    # names none; {} none. Stored as the acknowledgement is.
     upstream_rights: dict[str, Any] = field(default_factory=dict)
     # When the source fell due an acknowledgement or a declaration it lacks, ISO time; ''
     # for none. Stored as the acknowledgement is.

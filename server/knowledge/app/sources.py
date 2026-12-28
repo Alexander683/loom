@@ -1286,7 +1286,11 @@ def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
 
 
 def _access_rule(
-    src: KnowledgeSource, *, items_shown: bool, assignment: AssignedSourceConfig | None = None
+    src: KnowledgeSource,
+    *,
+    items_shown: bool,
+    assignment: AssignedSourceConfig | None = None,
+    mail: bool = False,
 ) -> KnowledgeSourceAccessRule:
     """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
     follows from the items, so only a caller shown them (`items_shown`) gets it. An
@@ -1297,7 +1301,7 @@ def _access_rule(
     whether its own is above the deployment's cap, which applies instead. A source that
     takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
     collection-wide source answers its acknowledgement state (`collection_wide_ack.
-    card_state`)."""
+    card_state`), a source assigned to a worker's counting the `mail` its card names."""
     from server.knowledge.app import collection_wide_ack  # it imports this module
 
     rule = domain.access_rule(
@@ -1335,23 +1339,28 @@ def _access_rule(
         acknowledged_at=parse_iso_aware(rule.acknowledged_at),
         reader_count=rule.reader_count,
         acknowledgement=(
-            collection_wide_ack.card_state(src)
+            collection_wide_ack.card_state(src, mail=mail)
             if rule.reader_policy == domain.POLICY_COLLECTION_WIDE
             else None
         ),
     )
 
 
-async def _publicly_read(
-    rule: KnowledgeSourceAccessRule, src: KnowledgeSource
-) -> KnowledgeSourceAccessRule:
-    """`rule`, of a source a person acknowledged, saying whether a `public` grant on its
-    collection's lineage opens it past the reader count it names: the source card names
-    that grant in place of the count."""
-    if rule.acknowledgement is None or rule.acknowledged_at is None:
-        return rule
-    rule.public_grant = await collection_readers.opened_publicly(src.org, src.namespace)
-    return rule
+async def _fill_public_grant(
+    org: str, namespace: str, rules: Iterable[KnowledgeSourceAccessRule | None]
+) -> None:
+    """Set `public_grant` on each of `rules`, of sources of `namespace`, of a source a
+    person acknowledged while a `public` grant on the namespace's lineage opens it past
+    the reader count it names: the Library column and the source card name that grant in
+    place of the count. One read of the lineage grants, none when no rule is of one."""
+    acked = [
+        r
+        for r in rules
+        if r is not None and r.acknowledgement is not None and r.acknowledged_at is not None
+    ]
+    if acked and await collection_readers.opened_publicly(org, namespace):
+        for rule in acked:
+            rule.public_grant = True
 
 
 def _assignment(
@@ -2155,6 +2164,7 @@ async def handle_knowledge_source_list(
                     s,
                     items_shown=details or bool(assigned),
                     assignment=assignment,
+                    mail=s.name in cards.mailed,
                 ),
                 mine_decisions=domain.mines(s),
                 discover_org_wide=s.discover_org_wide,
@@ -2169,6 +2179,7 @@ async def handle_knowledge_source_list(
                 **shown,
             )
         )
+    await _fill_public_grant(input.org, input.namespace, (e.access_rule for e in entries))
     rates = await _list_rates(input.org, rated, viewer)
     _fill_rates(found, entries, rates, sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
@@ -2755,9 +2766,11 @@ async def handle_knowledge_source_inspect(
                 details=details,
                 excluded=excluded,
             ),
-            access_rule=await _publicly_read(
-                _access_rule(src, items_shown=details or bool(assigned), assignment=assignment),
+            access_rule=_access_rule(
                 src,
+                items_shown=details or bool(assigned),
+                assignment=assignment,
+                mail=src.name in cards.mailed,
             ),
             mine_decisions=domain.mines(src),
             discover_org_wide=src.discover_org_wide,
@@ -2781,6 +2794,7 @@ async def handle_knowledge_source_inspect(
             **await _boards_shown(src, details=details),
             **shown,
         )
+        await _fill_public_grant(src.org, src.namespace, [output.access_rule])
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id

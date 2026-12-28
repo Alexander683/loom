@@ -6329,3 +6329,33 @@ def test_upstream_rights_on_a_native_source_are_refused_by_the_dry_run_too(
     for body in (_update(dry_run=True, upstream_rights="none"), _update(upstream_rights="none")):
         code, reason, _ = _refused(app.handle_knowledge_source_update(body))
         assert (code, reason) == ("BAD_CONFIG", "upstream_rights") and fake.rows == before
+
+
+def test_a_public_grant_is_named_on_the_list_and_the_card(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the Library's Who reads column, which reads the list, names the reader
+    count of an acknowledged source a `public` grant opens, or the lineage grants are read
+    more than once an answer."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
+    fake.rows[key] = dataclasses.replace(fake.rows[key], collection_wide_ack=ack, ack_due_at="")
+    reads: list[str] = []
+
+    async def opened(org: str, namespace: str) -> bool:
+        reads.append(namespace)
+        return True
+
+    monkeypatch.setattr(collection_readers, "opened_publicly", opened)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    seen = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        )
+    )
+    for rule in (listed.sources[0].access_rule, seen.access_rule):
+        assert rule is not None and (rule.acknowledgement, rule.public_grant) == ("ok", True)
+    assert reads == [NS, NS]

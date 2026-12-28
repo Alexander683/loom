@@ -22630,11 +22630,12 @@ in ClickHouse as before.
       reads none of them. Its rewrite of a source holding its own credential (a pause, an
       update) builds the options from the fields it knows and drops them, while a worker
       row keeps them in its history options. Its add, update and assignment name
-      `collection_wide_ack` and `upstream_rights` in `ignored_args`, as its grant,
-      invitation and approval name `dry_run` and `preview_sha256` outside a grant to
-      `public`. N-1 would run a grant's `dry_run` for real, so N's dashboard sends one
-      only after N answered 409 `acknowledgement_stale`, which N answers only once the
-      mark holds. Before every live process reports the migration
+      `collection_wide_ack` and `upstream_rights` in `ignored_args`. Its `grants.create`
+      refuses `dry_run` or `preview_sha256` outside a grant to `public` (422
+      `nothing_to_preview`), while its invitation and approval name both in
+      `ignored_args` and would run a dry run for real, so N's dashboard sends one only
+      after N answered 409 `acknowledgement_stale`, which N answers only once the mark
+      holds. Before every live process reports the migration
       (`instances.fleet_at_cached`), N stores an add or assignment that needs an
       acknowledgement and carries no valid hash as due (`ack_due_at`, and `applied` naming
       `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with

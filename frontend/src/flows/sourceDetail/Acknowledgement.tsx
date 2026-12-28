@@ -12,7 +12,8 @@ import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/know
  * run of `knowledge.source.update` answers what the source exposes and its readers now,
  * and the confirm sends its hash as `collection_wide_ack`, which stores the
  * acknowledgement at today's count. A worker source that has not declared its upstream's
- * rights says so, and declares them with its assignment. Any other source shows no row.
+ * rights says so, and where: its assigner's Edit assignment, which then asks for the
+ * acknowledgement the declaration needs. Any other source shows no row.
  */
 export function Acknowledgement({
   org,
@@ -68,10 +69,13 @@ export function Acknowledgement({
   );
 }
 
+// A worker source with no declaration: its assigner declares it in Edit assignment.
+export const DECLARATION_DUE = "Upstream rights not declared: declare them in Edit assignment";
+
 /** The row's words: the Library column's for a held acknowledgement, saying when a grant
  *  since makes it due. */
 function acknowledgementWords(rule: AccessRule, state: NonNullable<AccessRule["acknowledgement"]>): string {
-  if (state === "declaration_due") return "Upstream rights not declared";
+  if (state === "declaration_due") return DECLARATION_DUE;
   if (!rule.acknowledged_at) return "Not acknowledged";
   return state === "ack_due" ? `${readerPolicyShort(rule)} · renewal due` : readerPolicyShort(rule);
 }

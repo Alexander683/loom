@@ -6,7 +6,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { MetaList } from "../../components/ui";
 import { listTimeTitle } from "../../lib/format";
 import type { AccessRule } from "../../lib/knowledgeSources";
-import { Acknowledgement } from "./Acknowledgement";
+import { Acknowledgement, DECLARATION_DUE } from "./Acknowledgement";
 
 vi.mock("../../api/knowledgeSources", () => ({ updateKnowledgeSource: vi.fn() }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
@@ -66,7 +66,7 @@ describe("Acknowledgement", () => {
     ).toBeInTheDocument();
     cleanup();
     card({ ...WIDE, acknowledged_at: null, acknowledgement: "declaration_due" }, true);
-    expect(screen.getByText("Upstream rights not declared")).toBeInTheDocument();
+    expect(screen.getByText(DECLARATION_DUE)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
   });
 

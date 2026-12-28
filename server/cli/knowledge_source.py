@@ -4388,10 +4388,15 @@ def _recheck_update(args: argparse.Namespace) -> int:
 
 def _ack_update(args: argparse.Namespace) -> int:
     """`update --dry-run` alone, and `--collection-wide-ack` and `--upstream-rights`, given
-    with no other change, as the server takes them: the source card's Renew."""
-    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in _UPDATE_CHANGES):
+    with no other change, as the server takes them: the source card's Renew. Refused
+    before any call (exit 2) beside a flag that changes something else, or beside
+    `--profile-file`, `--apply` or `--json`, which a profile change takes."""
+    other = _other_changes(args)
+    other += [d for d in ("profile_file", "apply", "json") if getattr(args, d) not in (None, False)]
+    if other:
         print(
-            "--collection-wide-ack, --upstream-rights and a lone --dry-run go with no other change",
+            "--collection-wide-ack, --upstream-rights and a lone --dry-run go with no other "
+            "change: run it without " + ", ".join("--" + d.replace("_", "-") for d in other),
             file=sys.stderr,
         )
         return 2

@@ -1,11 +1,11 @@
 """Who reads what a collection holds: the people its live grants, and those of the
 collections above it, admit, each group expanded through its directory members.
 
-A collection-wide source's acknowledgement records this count, and a grant that raises it
-renews the acknowledgement first (`server.knowledge.app.collection_wide_ack`). Only people
-count: an agent, a service account and a token's own claims read no acknowledgement. A
-grant to `everyone` counts every person who holds a live grant anywhere in the org, and a
-`public` grant is reach no count states, which the answer says apart.
+A collection-wide source's acknowledgement records this count, and a grant that adds a
+person to it renews the acknowledgement first (`server.knowledge.app.collection_wide_ack`).
+Only people count: an agent, a service account and a token's own claims read no
+acknowledgement. A grant to `everyone` counts every person who holds a live grant anywhere
+in the org, and a `public` grant is reach no count states, which the answer says apart.
 """
 
 from __future__ import annotations
@@ -15,11 +15,8 @@ from dataclasses import dataclass
 
 from server.auth import sharing
 from server.auth.bot_flags import is_person_subject
-from server.core.principals import EVERYONE, GROUP, PUBLIC
+from server.core.principals import GROUP, ORG_WIDE, PUBLIC
 from server.identity.store import grants as grants_repo
-
-# The subjects that name every person of the org.
-_ORG_WIDE = frozenset({EVERYONE, "*"})
 
 
 @dataclass(frozen=True)
@@ -58,29 +55,39 @@ async def readers(org: str, namespace: str, *, adding: Sequence[str] = ()) -> Re
 async def readers_in(
     org: str, namespaces: Sequence[str], *, adding: Sequence[str] = ()
 ) -> dict[str, Readers]:
-    """`readers` of each of `namespaces`, with `adding` granted on each: one read of the
-    grants on every lineage, the org's people read once when a lineage grants `everyone`,
-    and the members of every group named once."""
+    """`readers` of each of `namespaces`, with `adding` granted on each."""
+    return {ns: after for ns, (_, after) in (await widened_in(org, namespaces, adding)).items()}
+
+
+async def widened_in(
+    org: str, namespaces: Sequence[str], adding: Sequence[str]
+) -> dict[str, tuple[Readers, Readers]]:
+    """The readers of each of `namespaces` before and after `adding` is granted there: one
+    read of the grants on every lineage, the org's people read once when either grants
+    `everyone`, and the members of every group named once."""
     lines = {ns: await lineage(org, ns) for ns in namespaces}
     places = sorted({place for line in lines.values() for place in line})
     on: dict[str, set[str]] = {}
     for place, subject, _ in await grants_repo.lineage_grants(org, places):
         on.setdefault(place, set()).add(subject.strip().lower())
     added = {s.strip().lower() for s in adding}
-    subjects = {ns: added.union(*(on.get(p, ()) for p in line)) for ns, line in lines.items()}
-    named: set[str] = set().union(*subjects.values())
-    everyone = set(await grants_repo.org_people(org)) if named & _ORG_WIDE else set()
+    held: dict[str, set[str]] = {
+        ns: set().union(*(on.get(p, ()) for p in line)) for ns, line in lines.items()
+    }
+    named = added.union(*held.values())
+    everyone = set(await grants_repo.org_people(org)) if named & ORG_WIDE else set()
     groups = {s for s in named if s.startswith(GROUP)}
     members = {g.lower(): m for g, m in (await sharing.group_members(org, groups)).items()}
-    answer = {}
-    for ns, held in subjects.items():
-        people = {s for s in held if is_person_subject(s)}
-        if held & _ORG_WIDE:
+
+    def admitted(subjects: set[str]) -> Readers:
+        people = {s for s in subjects if is_person_subject(s)}
+        if subjects & ORG_WIDE:
             people |= everyone
-        for group in held & members.keys():
+        for group in subjects & members.keys():
             people.update(m.lower() for m in members[group] if is_person_subject(m))
-        answer[ns] = Readers(frozenset(people), PUBLIC in held)
-    return answer
+        return Readers(frozenset(people), PUBLIC in subjects)
+
+    return {ns: (admitted(subjects), admitted(subjects | added)) for ns, subjects in held.items()}
 
 
 async def opened_publicly(org: str, namespace: str) -> bool:
@@ -90,4 +97,12 @@ async def opened_publicly(org: str, namespace: str) -> bool:
     return any(subject.strip().lower() == PUBLIC for _, subject, _ in granted)
 
 
-__all__ = ["Readers", "below", "lineage", "opened_publicly", "readers", "readers_in"]
+__all__ = [
+    "Readers",
+    "below",
+    "lineage",
+    "opened_publicly",
+    "readers",
+    "readers_in",
+    "widened_in",
+]

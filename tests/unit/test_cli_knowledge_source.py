@@ -871,6 +871,31 @@ def test_an_update_dry_run_alone_asks_for_the_acknowledgement(
 
 
 @pytest.mark.parametrize(
+    "other",
+    [
+        ["--description", "Team handbook"],
+        ["--tag", "policy"],
+        ["--profile-file", "profile.json"],
+        ["--apply"],
+        ["--json"],
+        ["--pause"],
+        ["--include", "docs"],
+    ],
+)
+def test_an_acknowledgement_beside_another_change_is_refused_before_any_call(
+    other: list[str], calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `update --collection-wide-ack` sends the acknowledgement alone and drops
+    a card, profile or settings flag given beside it, or a lone `--dry-run` beside a card
+    flag reaches the server."""
+    assert run_source([*UPDATE, "--collection-wide-ack", "cd" * 32, *other]) == 2
+    if other[0] not in ("--profile-file", "--apply", "--json"):
+        assert run_source([*UPDATE, "--dry-run", *other]) == 2
+    assert calls == []
+    assert "go with no other change: run it without --" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
     ("status", "answer", "code", "line"),
     [
         (404, {"detail": "Not Found"}, 2, "This server cannot preview; nothing was written."),

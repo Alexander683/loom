@@ -627,8 +627,8 @@ lists what the revoke withholds, as for `everyone`. The design is in
 A source read by every reader of its collection, whose upstream restricts items per
 person, keeps a person's acknowledgement of how many people read it
 ([acknowledging a collection-wide source](knowledge.md#acknowledging-a-collection-wide-source)).
-A grant that would add readers past that count renews it in the same call, so the count
-never grows without a person accepting it. `grants.create`, `grants.invite` and
+A grant that adds a reader past that count renews it in the same call, so no grant
+widens the source without a person accepting the new count. `grants.create`, `grants.invite` and
 `grants.approve` take the same two calls a public grant takes:
 
 - sent with `dry_run: true`, the call writes nothing and answers `renewal`: `renewals`,
