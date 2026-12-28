@@ -36,12 +36,13 @@ import secrets
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +56,7 @@ from server.cli.cell import new_credential
 from server.core.election_fence import ELECTION
 from tests.integration._fault_proxy import FaultProxy
 from tests.integration._replicated_database import BOOT_S, CREATE_DATABASE
+from tests.integration._tls_pair import tls_pair
 
 T = TypeVar("T")
 ROOT = Path(__file__).resolve().parents[4]
@@ -73,6 +75,21 @@ _LOGS = (
     "SELECT table, is_readonly OR inserts_in_queue + part_mutations_in_queue > 0,"
     " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
 )
+# The same tables for a wait under load: whether each is read-only, its log's position and
+# newest entry, the replica's clock, and the entries of its queue other than merges, each
+# with when it was logged.
+_WAITING = """
+SELECT table, is_readonly, log_pointer, log_max_index, toUnixTimestamp(now()), q.entries
+FROM system.replicas AS r
+LEFT JOIN (
+    SELECT table, groupArray((toUnixTimestamp(create_time), type, left(last_exception, 200)))
+        AS entries
+    FROM system.replication_queue
+    WHERE database = 'loom' AND type != 'MERGE_PARTS'
+    GROUP BY table
+) AS q USING (table)
+WHERE r.database = 'loom'
+"""
 # The tables whose rows for an org are work the Postgres authority still owes ClickHouse
 # once the writers stop.
 _OWED = (
@@ -108,15 +125,51 @@ def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
     )
 
 
+class CatchUp:
+    """Whether a replica holds what its tables' logs held when the wait began. Under load
+    some table always has an entry a moment old, so `behind` never reads empty: here each
+    table is held to its log's newest entry at the first reading in which it serves, and to
+    the queue entries logged by then. Later entries are the workload's own."""
+
+    def __init__(self) -> None:
+        self._marks: dict[str, tuple[int, int]] = {}  # table -> (newest entry, clock)
+
+    def left(self, rows: Sequence[tuple[Any, ...]], passed: Mapping[str, int]) -> list[str]:
+        """The tables still short of their mark, each with what it waits for, from the
+        replica's `_WAITING` rows and the other replica's log pointers, which tell an empty
+        log from one entry (`behind`)."""
+        out = []
+        for table, readonly, pointer, newest, now, entries in rows:
+            if readonly:
+                # Without a Keeper session the log's columns read 0: no mark yet.
+                out.append(f"{table} (read-only)")
+                continue
+            mark, by = self._marks.setdefault(table, (newest, now))
+            old = [e for e in entries if e[0] <= by]
+            uncopied = (mark > 0 or passed.get(table, 0) > 0) and pointer <= mark
+            if old or uncopied:
+                kinds = Counter(kind for _, kind, _ in old)
+                said = next((e for _, _, e in old if e), "")
+                out.append(
+                    f"{table} (log pointer {pointer} of {mark}, queued {dict(kinds)}"
+                    f"{', ' + said if said else ''})"
+                )
+        return out
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 
 
-def answers(port: int, path: str = "/ping") -> bool:
+def answers(port: int, path: str = "/ping", ca: Path | None = None) -> bool:
+    """Whether the listener at `port` answers `path`: over HTTPS trusting `ca`, when given."""
+    scheme = "https" if ca else "http"
+    verify = ssl.create_default_context(cafile=str(ca)) if ca else True
     try:
-        return httpx.get(f"http://127.0.0.1:{port}{path}", timeout=2.0).is_success
+        url = f"{scheme}://127.0.0.1:{port}{path}"
+        return httpx.get(url, timeout=2.0, verify=verify).is_success
     except httpx.HTTPError:
         return False
 
@@ -607,20 +660,29 @@ class ReplicatedDeployment(Deployment):
     def start_replica(self, replica: int) -> None:
         self.compose("start", f"ch-{replica}")
 
-    def caught_up(self, replica: int) -> bool:
-        """Whether `replica` serves and holds every entry of its tables' logs (`behind`).
-        The other replica's pointers only tell whether a log's entry 0 exists: one not
-        answering counts as at 0, since its own wait judges it."""
+    def catch_up(self, replica: int, timeout: float) -> None:
+        """Wait until `replica` serves and holds what its tables' logs held when it first
+        answered (`CatchUp`); GateError past `timeout` names what is left."""
+        waiting, left = CatchUp(), [""]
+
+        def done() -> bool:
+            nonlocal left
+            try:
+                rows = self.ch_query(3 - replica, _LOGS)
+                passed = {table: pointer for table, _, pointer, _ in rows}
+            except Exception:  # noqa: BLE001 — its pointers are context; its own wait judges it
+                passed = {}
+            try:
+                left = waiting.left(self.ch_query(replica, _WAITING), passed)
+            except Exception as e:  # noqa: BLE001 — a replica not answering has not caught up
+                left = [f"it does not answer: {type(e).__name__}: {str(e)[:200]}"]
+            return not left
+
         try:
-            logs = {replica: self.ch_query(replica, _LOGS)}
-        except Exception:  # noqa: BLE001 — a replica not answering yet has not caught up
-            return False
-        other = 3 - replica
-        try:
-            logs[other] = self.ch_query(other, _LOGS)
-        except Exception:  # noqa: BLE001 — its pointers are context; its own wait judges it
-            pass
-        return behind(logs, replica) == 0
+            wait_for(done, timeout, f"replica {replica} catching up")
+        except GateError as e:
+            shown = "; ".join(left[:12])
+            raise GateError(f"{e}; {len(left)} left: {shown}") from None
 
     def leakage_env(self) -> dict[str, str]:
         """The leakage file's environment: server A's, with its stores reached straight."""
@@ -730,6 +792,9 @@ class PostgresDeployment(ReplicatedDeployment):
         self.pg_ip = ""
         self.router_port = free_port()
         self.router_host = f"127.0.0.1:{self.router_port}"
+        # `loom cell attach` reads the cell's host over HTTPS only.
+        self.tls = Path(tempfile.mkdtemp(prefix=f"loom-fault-{run_id}-tls-"))
+        self.router_cert, self.router_key = tls_pair(self.tls, "router")
         self.router: Proc | None = None
         self.router_pg: FaultProxy | None = None
         self.cell_token = self.cell_sha = ""
@@ -742,10 +807,12 @@ class PostgresDeployment(ReplicatedDeployment):
         return {
             **super().base_env(),
             "LOOM_CELL": CELL,
-            "LOOM_CELL_ROUTER_URL": f"http://{self.router_host}",
+            "LOOM_CELL_ROUTER_URL": f"https://{self.router_host}",
             # The address the cell hands out: its fingerprint must name the host the cell is
             # prepared at (`--host`), the router's.
-            "LOOM_PUBLIC_BASE_URL": f"http://{self.router_host}",
+            "LOOM_PUBLIC_BASE_URL": f"https://{self.router_host}",
+            # The one certificate every process trusts: nothing else here is HTTPS.
+            "SSL_CERT_FILE": str(self.router_cert),
         }
 
     def pg_dsn(self, port: int | None = None, db: str = "loom") -> str:
@@ -954,10 +1021,11 @@ class PostgresDeployment(ReplicatedDeployment):
         )
         argv = [sys.executable, "-m", "uvicorn", "server.router.app:build_app", "--factory"]
         argv += ["--host", "127.0.0.1", "--port", str(self.router_port), "--log-level", "warning"]
+        argv += ["--ssl-certfile", str(self.router_cert), "--ssl-keyfile", str(self.router_key)]
         self.router = Proc("router", argv, env, self.logs)
         self.router.start()
         self.extras.append(self.router)
-        wait_for(lambda: answers(self.router_port, "/livez"), 120, "the router")
+        wait_for(lambda: answers(self.router_port, "/livez", self.router_cert), 120, "the router")
 
     def operator_env(self) -> dict[str, str]:
         return self.cli_env(LOOM_ROUTER_OPERATOR_TOKEN=self.operator_token)
@@ -1013,6 +1081,7 @@ class PostgresDeployment(ReplicatedDeployment):
             subprocess.run(["docker", "rm", "-f", "-v", c], capture_output=True)
         for net in (self.sql_net, self.pg_net):
             subprocess.run(["docker", "network", "rm", net], capture_output=True)
+        shutil.rmtree(self.tls, ignore_errors=True)
 
 
 class LiteDeployment(Deployment):

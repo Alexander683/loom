@@ -147,7 +147,7 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.domain.speaker_match import run_read_is_persons
 from server.erasure.store import memory_names, pg_spellings
-from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
+from server.erasure.store.mutations import current_doc_filter, doc_filter_sql, recorded
 from server.erasure.store.predicates import (
     ERASED_ANSWER,
     ERASED_RELEASED,
@@ -1756,6 +1756,10 @@ async def _erase_in_pages(
 # each read. A page names its rows themselves: another reader's row of the same read is a
 # row of its own, which the step leaves.
 _RUN_READS = "loom.run_reads"
+# What a census counts of them: the reads recorded up to the second the erasure was
+# recorded in, as ClickHouse's does (`predicates.RUN_READ_NS_UP_TO`). A reader who goes on
+# asking records more behind the step.
+_READ_BY_THEN = "first_read_at < ${}::timestamptz + interval '1 second'"
 
 
 def _delete_run_rows(table: str) -> str:
@@ -1825,16 +1829,17 @@ async def _erase_session_pages(org: str, delete: str, namespace: str, session_id
 
 async def _session_run_reads(org: str, scope_value: str, table: str = _RUN_READS) -> int:
     """The session's reads (or their item entries), of every namespace each read, as its
-    step deletes them."""
+    step deletes them, recorded by the erasure's second (`_READ_BY_THEN`)."""
     session = parse_session_scope(scope_value)
     if pg.unstorable((org, session.namespace, session.session_id)):
         return 0
     n = await pg.fetchval(
         f"SELECT count(*) FROM {table} WHERE org = $1 AND session_namespace = $2 "
-        "AND session_id = $3",
+        f"AND session_id = $3 AND {_READ_BY_THEN.format(4)}",
         org,
         session.namespace,
         session.session_id,
+        recorded(),
     )
     return int(n or 0)
 
@@ -6277,12 +6282,17 @@ async def _scope_run_reads(
     conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str], table: str
 ) -> int:
     """A namespace's reads (or their item entries), or those whose `subjects` hold one of a
-    user's spellings."""
+    user's spellings, recorded by the erasure's second (`_READ_BY_THEN`)."""
     if scope_type == "namespace":
         pred, value = "namespace = ANY($2::text[])", arg
     else:
         pred, value = "subjects && $2::text[]", _person_spellings(str(arg), spellings)
-    n = await conn.fetchval(f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, value)
+    n = await conn.fetchval(
+        f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {_READ_BY_THEN.format(3)}",
+        org,
+        value,
+        recorded(),
+    )
     return int(n or 0)
 
 

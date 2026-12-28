@@ -31,7 +31,9 @@ _IMPLIED_BY: dict[str, tuple[str, ...]] = {
     "SHOW ROW POLICIES": ("SHOW ACCESS", "ACCESS MANAGEMENT", "ALL"),
     "SHOW TABLES": ("SHOW", "ALL"),
     "SHOW COLUMNS": ("SHOW", "ALL"),
-    "REMOTE": ("SOURCES", "ALL"),
+    # `system.grants` splits a grant of every source (SOURCES) into a READ and a WRITE row
+    # with no `access_object`.
+    "REMOTE": ("READ", "SOURCES", "ALL"),
     "CLUSTER": ("ALL",),
     "SYSTEM SYNC REPLICA": ("SYSTEM", "ALL"),
     "SYSTEM FLUSH ASYNC INSERT QUEUE": ("SYSTEM FLUSH", "SYSTEM", "ALL"),

@@ -30,11 +30,27 @@ AGENT = "fg"
 PERSON = ("Ana Ruiz", "ana.ruiz@example.com")
 OTHER = ("Ben Ortiz", "ben.ortiz@example.com")
 REQUESTER = "fault-gate"
-WRITES_PER_S = 20.0
-READS_PER_S = 20.0
+# What a runner's four CPUs answer, over every org. A write of the mix below costs about 1.3
+# CPU seconds over the three servers, two replicas and Keeper, a read about 0.5, and the
+# idle deployment 0.8 CPUs. At a rate past that the servers refuse nearly every request, and
+# the run acknowledges fewer writes, not more.
+WRITES_PER_S = 1.0
+READS_PER_S = 1.0
 # Requests one org may have in flight, so a stalled store does not pile up thousands.
 IN_FLIGHT = 24
 TIMEOUT_S = 60.0
+# How long an erasure request the server refuses as busy is sent again.
+RESEND_S = 120.0
+# The preload's calls in flight, each worth a CPU of work or more.
+PRELOAD_CALLS = 4
+# Documents in one of the preload's knowledge.bulk_add calls.
+DOCS_PER_CALL = 25
+# What the preload writes in each scope a fault erases: the kinds of write it erases.
+_SEEDS = {
+    "user_id": ("memory.set", "memory.update_by_id", "memory.bulk_set", "conversation.append"),
+    "namespace": ("memory.set", "memory.bulk_set", "conversation.append", "knowledge.upsert"),
+    "session": ("conversation.append",),
+}
 _WORDS = (
     "ledger harbour copper violet signal meadow lantern quartz orbit canyon ember falcon "
     "glacier hollow island jasmine kettle lagoon marble nectar oyster pepper quiver raven "
@@ -53,7 +69,7 @@ class Answer:
     code: str = ""
     committed: bool | None = None
     unknown: bool = False
-    # The client's exception when no answer came (status 0).
+    # The client's exception when no answer came (status 0), else what a refusal said.
     error: str = ""
 
     def __str__(self) -> str:
@@ -74,15 +90,18 @@ def sign_as_the_servers(root: str = schedule.JWT_SECRET) -> None:
 
 class Tokens:
     """A JWT per org, signed under the servers' root (`sign_as_the_servers`), renewed well
-    before it ends."""
+    before it ends. The writers have a token per namespace, since the server refuses a write
+    that declares `labels: []` (content from outside Loom) with a token that read another
+    namespace, and a write's own answer can count as a read of its namespace
+    (server/memory/domain/labels.py)."""
 
     def __init__(self) -> None:
         self._cache: dict[tuple[str, str], tuple[float, str]] = {}
 
-    def get(self, org: str, admin: bool = False) -> str:
+    def get(self, org: str, admin: bool = False, writes_in: str = "") -> str:
         from server.auth.jwt import mint_token
 
-        key = (org, "admin" if admin else "org")
+        key = (org, "admin" if admin else f"writer:{writes_in}" if writes_in else "org")
         cached = self._cache.get(key)
         if cached and time.monotonic() - cached[0] < 1200:
             return cached[1]
@@ -110,9 +129,16 @@ class Client:
         self.http = httpx.AsyncClient(timeout=TIMEOUT_S, limits=limits, trust_env=False)
 
     async def call(
-        self, url: str, op: str, body: Mapping[str, Any], *, org: str, admin: bool = False
+        self,
+        url: str,
+        op: str,
+        body: Mapping[str, Any],
+        *,
+        org: str,
+        admin: bool = False,
+        writes_in: str = "",
     ) -> Answer:
-        headers = {"Authorization": f"Bearer {self.tokens.get(org, admin)}"}
+        headers = {"Authorization": f"Bearer {self.tokens.get(org, admin, writes_in)}"}
         try:
             r = await self.http.post(f"{url}/v1/{op}", json=body, headers=headers)
         except httpx.HTTPError as e:
@@ -131,7 +157,14 @@ class Client:
             str(detail.get("code", "")),
             detail.get("committed"),
             bool(detail.get("outcome_unknown")),
+            str(detail.get("message") or ""),
         )
+
+    async def place(self, url: str, org: str) -> Answer:
+        """`org`'s first request, by a member of it, which places it on a cell: a platform
+        admin's request places no org, its own included (server/auth/tenancy.py,
+        `scoped_to`), so the admin org needs this before it creates another."""
+        return await self.call(url, "namespace.list", {"org": org}, org=org)
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -256,6 +289,8 @@ class Workload:
         self._covered: dict[int, list[Write]] = {}
         # With `bounded`: each memory key's highest version an acknowledged write stored.
         self._newest: dict[Ident, int] = {}
+        # The ledger's writes `_check_preload` has passed.
+        self._checked = 0
 
     # -- requests ---------------------------------------------------------------------------
 
@@ -319,7 +354,7 @@ class Workload:
             body |= {"memory_id": self._memory_ids[ident], "value": value}
         elif op.op in ("memory.set", "memory.update_by_id"):
             name = w.op = "memory.set"
-            body |= self._ident(op) | {"memory_key": op.key, "value": value}
+            body |= self._ident(op) | {"memory_key": op.key, "value": value, "labels": []}
         elif op.op == "memory.delete":
             body |= self._ident(op) | {"memory_key": op.key}
             w.sentinel = ""
@@ -330,6 +365,7 @@ class Workload:
                 "source_uri": w.key,
                 "content": value,
                 "title": op.key,
+                "labels": [],
             }
         elif op.op == "conversation.append":
             w.key = f"turn-{w.id}"
@@ -344,7 +380,9 @@ class Workload:
         self._in_flight[w.id] = w
         w.sent = time.time()
         try:
-            a = await self.client.call(self.url(server), name, body, org=op.org)
+            a = await self.client.call(
+                self.url(server), name, body, org=op.org, writes_in=op.namespace
+            )
         finally:
             self._in_flight.pop(w.id, None)
         self._count_unanswered(op.op, a)
@@ -399,7 +437,8 @@ class Workload:
             "user_id": user_id,
             "session_id": session_id,
             "entries": [
-                {"memory_key": w.key, "value": text(self.rng, w.sentinel)} for w in entries
+                {"memory_key": w.key, "value": text(self.rng, w.sentinel), "labels": []}
+                for w in entries
             ],
         }
         sent = time.time()
@@ -407,7 +446,9 @@ class Workload:
             w.sent = sent
             self._in_flight[w.id] = w
         try:
-            a = await self.client.call(self.url(server), "memory.bulk_set", body, org=org)
+            a = await self.client.call(
+                self.url(server), "memory.bulk_set", body, org=org, writes_in=namespace
+            )
         finally:
             for w in entries:
                 self._in_flight.pop(w.id, None)
@@ -614,11 +655,29 @@ class Workload:
         }
         if scope_type == "speaker":
             body = await self._speaker_body(org, e)
-        e.t_send = time.time()
-        a = await self.client.call(self.url(server), "erasure.request", body, org=org)
-        self._seen(e, a.body if 200 <= a.status < 300 else None)
+        await self._request(e, body, server)
         await self.follow(e, server)
         return e
+
+    async def _request(self, e: Erasure, body: Mapping[str, Any], server: str | None) -> None:
+        """Send the request, and again while the server refuses it with nothing registered: a
+        busy server answers 503 before the saga's row exists, and no later poll would find
+        it. The cut is the last send's. An answer that never came is not sent again, since the
+        server may still register it."""
+        end = time.monotonic() + RESEND_S
+        while True:
+            e.t_send = time.time()
+            a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
+            if 200 <= a.status < 300:
+                self._seen(e, a.body)
+                return
+            self.ledger.other.append(
+                {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
+            )
+            busy = a.status in (429, 503) and not a.unknown
+            if not busy or time.monotonic() > end or await self.listed(e, server):
+                return
+            await asyncio.sleep(2.0)
 
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
         from loom.erasure import speaker_request_from_preview
@@ -800,8 +859,9 @@ class Workload:
         meet: Callable[[list[dict[str, Any]]], list[str]],
     ) -> dict[str, Any]:
         """`memories` through memory.bulk_set, documents until `chunks` chunks, `turns` raw
-        turns over the sessions, and two meetings an org."""
-        gate = asyncio.Semaphore(8)
+        turns over the sessions, one write of each kind in every scope a fault erases, and
+        two meetings an org."""
+        gate = asyncio.Semaphore(PRELOAD_CALLS)
         per_ns = max(1, memories // (len(self.orgs) * len(schedule.NAMESPACES)))
 
         async def bulk(org: str, ns: str, start: int) -> None:
@@ -818,32 +878,37 @@ class Workload:
                 for s in range(0, per_ns, 500)
             )
         )
-        made = 0
-        n = 0
+        self._check_preload()
+        made = documents = calls = 0
         while made < chunks:
             batch = []
             for org in self.orgs:
-                n += 1
-                batch.append(self._doc(org, schedule.NAMESPACES[n % 4], f"doc-{n}", gate))
+                calls += 1
+                keys = [f"doc-{n}" for n in range(documents, documents + DOCS_PER_CALL)]
+                documents += DOCS_PER_CALL
+                batch.append(self._docs(org, schedule.NAMESPACES[calls % 4], keys, gate))
             made += sum(await asyncio.gather(*batch))
-            if n > chunks:  # a chunker that makes none would loop for ever
+            self._check_preload()
+            if documents > chunks:  # a chunker that makes none would loop for ever
                 break
-        await asyncio.gather(
-            *(
-                self.write(
+
+        async def turn(org: str, session: str) -> None:
+            async with gate:
+                await self.write(
                     schedule.Op(
-                        "conversation.append",
-                        org,
-                        schedule.NAMESPACES[0],
-                        "-",
-                        schedule.SESSIONS[i % 4],
-                        "t",
+                        "conversation.append", org, schedule.NAMESPACES[0], "-", session, "t"
                     )
                 )
+
+        await asyncio.gather(
+            *(
+                turn(org, schedule.SESSIONS[i % 4])
                 for org in self.orgs
                 for i in range(max(1, turns // len(self.orgs)))
             )
         )
+        await self._seed_quiet(gate)
+        self._check_preload()
         plan = self._meetings()
         uris = await asyncio.to_thread(meet, plan)
         for m, uri in zip(plan, uris, strict=True):
@@ -862,26 +927,81 @@ class Workload:
                         answered=time.time(),
                     )
                 )
-        memories = per_ns * len(self.orgs) * len(schedule.NAMESPACES)
-        return {"memories": memories, "chunks": made, "documents": n, "meetings": len(uris)}
+        writes = self.ledger.writes
+        return {
+            "memories": sum(1 for w in writes if w.op == "memory.bulk_set" and w.acknowledged()),
+            "chunks": made,
+            "documents": documents,
+            "meetings": len(uris),
+            "not_acknowledged": sum(1 for w in writes if not w.acknowledged()),
+        }
 
-    async def _doc(self, org: str, ns: str, key: str, gate: asyncio.Semaphore) -> int:
-        async with gate:
-            w = self._write(
-                "knowledge.upsert", org, ns, f"https://docs.example.com/{org}/{ns}/{key}"
+    async def _seed_quiet(self, gate: asyncio.Semaphore) -> None:
+        """Each scope erased during a fault holds a write of every kind it erases, so its
+        erasure has rows to remove however few of the writers' ops fell in it."""
+
+        async def seed(scope_type: str, org: str, value: str) -> None:
+            scope = {"namespace": schedule.NAMESPACES[0], "user_id": "u-1", "session_id": "s-1"}
+            scope["session_id" if scope_type == "session" else scope_type] = value
+            for name in _SEEDS[scope_type]:
+                async with gate:
+                    key = f"{scope['session_id']}:seed-{'b' if name == 'memory.bulk_set' else 'a'}"
+                    await self.write(schedule.Op(name, self.org(org), key=key, **scope))
+
+        await asyncio.gather(
+            *(
+                seed(scope_type, org, value)
+                for fault in schedule.DURING
+                for scope_type, (org, value) in schedule.during_scopes(fault).items()
             )
-            paragraphs = "\n\n".join(text(self.rng, w.sentinel, 120) for _ in range(5))
-            body = {
-                "org": org,
-                "namespace": ns,
-                "source_uri": w.key,
-                "content": paragraphs,
-                "title": key,
-            }
-            w.sent = time.time()
-            a = await self.client.call(self.url("A"), "knowledge.upsert", body, org=org)
-            self._record(w, a)
-            return int((a.body or {}).get("chunks_created") or 0) if isinstance(a.body, dict) else 0
+        )
+
+    def _check_preload(self) -> None:
+        """Fails when the server refused a preload write for what it says, not for load: the
+        run would go on to judge a store that holds next to nothing. memory.bulk_set answers
+        200 and names a refused entry's reason in its verdict."""
+        for w in self.ledger.writes[self._checked :]:
+            refused = 400 <= w.status < 500 and w.status != 429
+            if w.op == "memory.bulk_set":
+                nowhere = not (w.version or w.lists or w.keeper)
+            else:
+                nowhere = not w.stored
+            if refused or (w.status == 200 and nowhere):
+                raise RuntimeError(
+                    f"the preload's {w.op} of {w.org}/{w.namespace}/{w.key} was refused:"
+                    f" {w.status} {w.code or w.verdict}"
+                )
+        self._checked = len(self.ledger.writes)
+
+    async def _docs(self, org: str, ns: str, keys: list[str], gate: asyncio.Semaphore) -> int:
+        """One knowledge.bulk_add, a ledger row per document: it replaces the document at
+        each address as knowledge.upsert does. The chunks it made."""
+        async with gate:
+            writes = [
+                self._write("knowledge.upsert", org, ns, f"https://docs.example.com/{org}/{ns}/{k}")
+                for k in keys
+            ]
+            entries = [
+                {
+                    "source_uri": w.key,
+                    "content": "\n\n".join(text(self.rng, w.sentinel, 120) for _ in range(5)),
+                    "title": k,
+                    "labels": [],
+                }
+                for w, k in zip(writes, keys, strict=True)
+            ]
+            body = {"org": org, "namespace": ns, "entries": entries}
+            sent = time.time()
+            a = await self.client.call(
+                self.url("A"), "knowledge.bulk_add", body, org=org, writes_in=ns
+            )
+            out = a.body if isinstance(a.body, dict) else {}
+            chunks = {r["source_uri"]: r["chunks_created"] for r in out.get("written") or ()}
+            for w in writes:
+                w.sent = sent
+                w.stored = w.key in chunks or not 200 <= a.status < 300
+                self._record(w, a)
+            return sum(chunks.values())
 
     def _meetings(self) -> list[dict[str, Any]]:
         plan = []

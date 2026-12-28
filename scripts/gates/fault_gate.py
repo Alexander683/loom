@@ -122,10 +122,14 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
 
 
 async def _orgs(runner: Runner) -> None:
-    """fg-admin, then the four workload orgs, placed on the cell by org.create, each
-    recording the conversations of every namespace its writers write into."""
+    """fg-admin placed by its first request, then the four workload orgs created by
+    org.create, each recording the conversations of every namespace its writers write
+    into."""
     url = runner.d.servers["A"].url
-    for org in (schedule.ADMIN_ORG, *schedule.ORGS):
+    a = await runner.wl.client.place(url, schedule.ADMIN_ORG)
+    if a.status != 200:
+        raise GateError(f"the first request of {schedule.ADMIN_ORG} answered {a}")
+    for org in schedule.ORGS:
         a = await runner.wl.client.call(
             url, "org.create", {"name": org}, org=schedule.ADMIN_ORG, admin=True
         )
@@ -227,8 +231,10 @@ async def _self_check(runner: Runner) -> list[str]:
         "agent": AGENT,
         "memory_key": "planted-foreign",
         "value": f"{foreign.sentinel} planted",
+        "labels": [],
     }
-    a = await wl.client.call(runner.d.servers["A"].url, "memory.set", body, org=erased.org)
+    url = runner.d.servers["A"].url
+    a = await wl.client.call(url, "memory.set", body, org=erased.org, writes_in=namespace)
     if a.status != 200:
         return [f"the cross-org plant answered {a}"]
     await wl.read(schedule.Op("memory.get", erased.org, namespace, "-", "-", "planted-foreign"))
