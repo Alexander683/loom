@@ -17,7 +17,7 @@ one load balancer the apply can still reach such a server after another answered
 run, so an apply whose answer ignored either field says where the server applied the
 method instead and exits 1. `status --class` read by a server that ignored the class
 exits 1 the same way. With `--json` each command prints the op's answer, and `report
---all` the pages as one document with every page's `degraded` entries.
+--all` the pages as one document with every page's notes.
 """
 
 from __future__ import annotations
@@ -652,17 +652,20 @@ def _report_page(
 
 def _merged(pages: list[dict[str, Any]]) -> dict[str, Any]:
     """The pages `--all` read as one document: their entries in order, the last page's
-    pass and share, and every page's `degraded` entries, sorted and once each. As in one
-    page's answer, the key is there only when a page holds an entry, so a script tests
-    for it. The op's input refuses an unknown key, so no page names an ignored one."""
+    pass and share, and every page's `degraded` and `ignored_args` entries, sorted and
+    once each. As in one page's answer, each key is there only when a page holds an
+    entry, so a script tests for it. The op's input refuses an unknown key, so a page's
+    `ignored_args` names only a request header the server did not honour, with no guess
+    in `did_you_mean`."""
     last = pages[-1]
     merged: dict[str, Any] = {
         "entries": [e for page in pages for e in page.get("entries") or []],
         "last_pass_at": last.get("last_pass_at"),
         "report_share": last.get("report_share"),
     }
-    if degraded := sorted({str(d) for page in pages for d in page.get("degraded") or []}):
-        merged["degraded"] = degraded
+    for key in ("degraded", "ignored_args"):
+        if held := sorted({str(n) for page in pages for n in page.get(key) or []}):
+            merged[key] = held
     return merged
 
 

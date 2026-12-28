@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.unmapped_person import HEADER as UNMAPPED_HEADER
 from server.cli import knowledge_source
 from server.cli import knowledge_vector_search as cli
 from server.cli._client import not_applied_line
@@ -1008,12 +1009,17 @@ def test_report_every_org_sends_a_null_org(
 def test_report_all_reads_every_page_and_prints_one_document(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The pages' `degraded` entries are merged sorted and once each, and no note is
-    printed as a line: the document holds them."""
+    """The pages' `degraded` and `ignored_args` entries are merged sorted and once each,
+    and no note is printed as a line: the document holds them. A page names in
+    `ignored_args` only a request header the server did not honour."""
     sent = _report_server(
         monkeypatch,
         _page(next_cursor="c1", degraded=["zz_part"]),
-        _page(entries=[MIRROR_ENTRY], degraded=["knowledge: watch_stale", "zz_part"]),
+        _page(
+            entries=[MIRROR_ENTRY],
+            degraded=["knowledge: watch_stale", "zz_part"],
+            ignored_args=[UNMAPPED_HEADER],
+        ),
     )
     args = _parse_report("--org", "acme", "--all", "--json")
     assert args.func(args) == 0
@@ -1024,6 +1030,7 @@ def test_report_all_reads_every_page_and_prints_one_document(
         "last_pass_at": "2026-01-01T00:05:00Z",
         "report_share": 0.8,
         "degraded": ["knowledge: watch_stale", "zz_part"],
+        "ignored_args": [UNMAPPED_HEADER],
     }
     assert printed.err == ""
 
@@ -1045,24 +1052,32 @@ def test_report_prints_the_state_line_and_a_refusal(
 def test_the_report_text_ends_with_each_pages_notes_and_its_json_holds_them(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the report's text drops a part a page could not read, notes it twice
-    when every page carries it, changes its standard output for pages that carry a part
-    it does not word, or drops the line it words for one of the report's own; when
+    """Fails when the report's text drops a note of any page it read, prints one twice
+    when two pages carry it, changes its standard output for pages that carry a part it
+    does not word, or drops the line it words for one of the report's own; when
     `--json`, whose standard output is the page itself, prints the notes as lines; and
-    when the `--all --json` document holds `degraded` while no page does."""
+    when the `--all --json` document holds a note key while no page does."""
     clean = _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY])
     _report_server(monkeypatch, *clean)
     args = _parse_report("--org", "acme", "--all", "--json")
     assert args.func(args) == 0
-    assert "degraded" not in json.loads(capsys.readouterr().out)
+    assert not {"degraded", "ignored_args"} & set(json.loads(capsys.readouterr().out))
     _report_server(monkeypatch, *clean)
     args = _parse_report("--org", "acme", "--all")
     assert args.func(args) == 0
     plain = capsys.readouterr()
     assert plain.out and plain.err == ""
-    _report_server(monkeypatch, *(page | {"degraded": ["zz_part"]} for page in clean))
+    # The first page's own note, a note both carry, and the last page's own.
+    _report_server(
+        monkeypatch,
+        clean[0] | {"degraded": ["zz_first", "zz_part"]},
+        clean[1] | {"degraded": ["zz_part"], "ignored_args": [UNMAPPED_HEADER]},
+    )
     assert args.func(args) == 0
-    assert capsys.readouterr() == (plain.out, f"{DEGRADED_NOTE}\n")
+    assert capsys.readouterr() == (
+        plain.out,
+        f"degraded: zz_first\n{DEGRADED_NOTE}\nnot applied by the server: {UNMAPPED_HEADER}\n",
+    )
     _report_server(monkeypatch, _page(degraded=["knowledge: watch_stale"]))
     args = _parse_report("--org", "acme")
     assert args.func(args) == 0
