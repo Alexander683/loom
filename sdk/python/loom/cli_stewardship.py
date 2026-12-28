@@ -64,8 +64,9 @@ print it with the text, the command computes no hash, and content that changed s
 refused. `review --apply` needs `--sha256` and sends one request.
 
 `--result` says what you found. `confirmed` verifies the content and attests a memory
-as `memory.verify` does. If a correction left the same start and end time, only the
-stored text remains to review. Check memory history for earlier dates.
+as `memory.verify` does. If the start is at or after the end, only the stored text
+remains to review. Check memory history for earlier dates. If the end is before the
+start, request a correction.
 `correction-requested` records that the content needs a correction. `needs-evidence`
 records that it needs a source. Both remove a live attestation of a memory.
 A document has no attestation. A review holds no text: what is wrong is
@@ -105,7 +106,7 @@ import json
 import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 
 from loom import cli_fields, cli_output
@@ -525,38 +526,49 @@ def _verified(read: Mapping[str, Any]) -> str:
     return "no: edited since it was verified" if verification == "stale" else "no"
 
 
+def _review_time(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
 def _period_lines(read: Mapping[str, Any]) -> list[str]:
     start = _time(read.get("valid_at"))
     end = _time(read.get("valid_to"))
+    lines = [_fact("valid from", _review_time(start))] if start else []
+    if not end:
+        return [*lines, "  No end date is set."] if start else []
+
+    ended = end.timestamp() <= time.time()
     schedule = "  Scheduled reviews continue until an admin stops them."
-    # A correction through the end leaves a stored copy that covers no dates.
-    if end and start == end:
+    # A correction through the end can leave a stored copy that covers no dates.
+    if start and start >= end:
+        if start == end:
+            lines = [
+                _fact("both dates", _review_time(end)),
+                "  This version has no remaining period. Check memory history for earlier dates.",
+            ]
+        else:
+            lines = [
+                _fact("start", _review_time(start)),
+                _fact("end", _review_time(end)),
+                "  The end is before the start. Request a correction to the dates.",
+            ]
         return [
-            _fact("start and end", end.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")),
-            "  This version has no remaining period. Check memory history for earlier dates.",
-            "  Current searches skip this memory. Confirm only the stored text.",
+            *lines,
+            "  Current searches skip this memory."
+            if ended
+            else "  Current searches may still show this memory.",
+            "  Confirm only the stored text.",
             schedule,
         ]
-    lines = []
-    if start:
-        lines.append(_fact("valid from", start.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")))
-    if end:
-        ended = end.timestamp() <= time.time()
-        stamp = end.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-        lines.append(_fact("ended" if ended else "valid until", stamp))
-        if ended:
-            lines.extend(
-                [
-                    "  Current searches skip this memory. Confirm only for the period it covered.",
-                    schedule,
-                    "  If the guidance still applies, request a correction to the end date.",
-                ]
-            )
-        else:
-            lines.append("  Confirming the memory keeps that end date.")
-    elif start:
-        lines.append("  No end date is set.")
-    return lines
+    lines.append(_fact("ended" if ended else "valid until", _review_time(end)))
+    if ended:
+        return [
+            *lines,
+            "  Current searches skip this memory. Confirm only for the period it covered.",
+            schedule,
+            "  If the guidance still applies, request a correction to the end date.",
+        ]
+    return [*lines, "  Confirming the memory keeps that end date."]
 
 
 def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
@@ -682,7 +694,7 @@ def _reviewable(args: argparse.Namespace, read: Mapping[str, Any]) -> list[str]:
     if args.kind == "memory" and (end := _time(read.get("valid_to"))):
         prompt = (
             "To confirm the stored text only, run:"
-            if _time(read.get("valid_at")) == end
+            if (start := _time(read.get("valid_at"))) and start >= end
             else "To confirm the content for the period it covers, run:"
         )
     confirm = ("--result", "confirmed", "--sha256", str(read["content_sha256"]), "--apply")

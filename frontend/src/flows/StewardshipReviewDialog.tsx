@@ -62,15 +62,19 @@ function reviewTime(at: Date): string {
 const PERIOD_CHANGED = "The review period changed or ended while you were reading. Check the dates and choose again.";
 
 function emptyPeriod({ validAt, validTo }: Shown): boolean {
-  return !!validTo && validAt?.getTime() === validTo.getTime();
+  return !!validTo && !!validAt && validAt >= validTo;
 }
 
 function periodNotice(shown: Shown): string {
   const { validAt: start, validTo: end, ended } = shown;
   if (!end) return start ? `Valid from ${reviewTime(start)}. No end date is set.` : "No end date is set.";
   const until = reviewTime(end);
-  if (emptyPeriod(shown)) {
-    return `This version has no remaining period. Its start and end are both ${until}. Current searches skip it. Check memory history for earlier dates.`;
+  if (start && emptyPeriod(shown)) {
+    const search = ended ? "Current searches skip it." : "Current searches may still show it.";
+    if (start > end) {
+      return `The end is before the start. It starts on ${reviewTime(start)} and ends on ${until}. ${search} Choose Needs a correction to fix the dates.`;
+    }
+    return `This version has no remaining period. Its start and end are both ${until}. ${search} Check memory history for earlier dates.`;
   }
   if (ended) {
     const period = start

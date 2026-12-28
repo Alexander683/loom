@@ -4187,6 +4187,9 @@ that hold more than what waits, while nothing waits in them.
   in place. When a correction covers the rest of the period, the stored version
   has the same start and end time. Choose **Confirm stored text** to verify
   the text alone. Check memory history to see what applied on earlier dates.
+  If the end precedes the start, request a correction to the dates.
+  Even when these dates cover no time, a current search may still show
+  the memory until its end date.
   If the guidance still applies, choose **Needs a correction** and
   explain what should change. An agent can read `valid_to` with `memory.get`
   for the listed key and writer before asking a person to review it.

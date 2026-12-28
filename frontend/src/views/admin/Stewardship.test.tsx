@@ -1561,6 +1561,25 @@ describe("the review", () => {
     await waitFor(() => expect(reviewStewardship).toHaveBeenCalledWith(SCOPE, TARGET, "confirmed", HASH_READ));
   });
 
+  it.each([
+    ["2020-10-25", "2020-10-24", "Oct 25, 2020", "Oct 24, 2020", true],
+    ["2090-01-01", "2090-01-01", "Jan 1, 2090", "Jan 1, 2090", false],
+    ["2091-01-01", "2090-01-01", "Jan 1, 2091", "Jan 1, 2090", false],
+  ] as const)("reviews text when the dates cover no time (%s to %s)", async (start, end, from, to, ended) => {
+    seed("writer");
+    vi.mocked(getMemory).mockResolvedValue(
+      memory("The desk plan", HASH_READ, { valid_at: start + "T00:00:00Z", valid_to: end + "T00:00:00Z" }),
+    );
+    const box = await open("The desk plan");
+    const notice = within(box).getByText(start === end ? /no remaining period/ : /end is before the start/);
+    expect(notice).toHaveTextContent(from);
+    expect(notice).toHaveTextContent(to);
+    expect(notice).toHaveTextContent(ended ? "Current searches skip it" : "Current searches may still show it");
+    expect(within(box).queryByText(/applied from|Accurate for that period|Still right/)).toBeNull();
+    await choose(box, "Confirm stored text");
+    expect(record(box)).toBeEnabled();
+  });
+
   it("distinguishes a correct historical record from current guidance", async () => {
     seed("writer");
     vi.mocked(getMemory).mockResolvedValue(

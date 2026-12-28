@@ -548,6 +548,36 @@ def test_a_correction_leaves_no_remaining_period(
         assert "To confirm the stored text only" in out
 
 
+@pytest.mark.parametrize("action", ["show", "review"])
+@pytest.mark.parametrize(
+    "start,end,ended",
+    [
+        ("2020-10-25", "2020-10-24", True),
+        ("2090-01-01", "2090-01-01", False),
+        ("2091-01-01", "2090-01-01", False),
+    ],
+)
+def test_dates_cover_no_time(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    action: str,
+    start: str,
+    end: str,
+    ended: bool,
+) -> None:
+    server.memory = _memory(valid_at=start + "T00:00:00Z", valid_to=end + "T00:00:00Z")
+    flags = ["--result", "confirmed"] if action == "review" else []
+    code, out, err = _run(capsys, action, *MEMORY, *flags)
+    assert (code, err) == (0, "")
+    assert f" {start} 00:00:00 UTC" in out and f" {end} 00:00:00 UTC" in out
+    assert ("no remaining period" if start == end else "end is before the start") in out
+    assert ("Current searches skip this memory" in out) == ended
+    assert ("Current searches may still show this memory" in out) != ended
+    assert "for the period" not in out and "still right" not in out
+    if action == "show":
+        assert "To confirm the stored text only" in out
+
+
 def test_show_of_an_open_period(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
     server.memory = _memory(valid_at="2020-10-18T01:30:00+01:30")
     code, out, err = _run(capsys, "show", *MEMORY)
