@@ -451,6 +451,11 @@ def test_a_constructor_can_share_the_only_class_name(kind: str) -> None:
         "Which file contains the AccountData import?",
         "Which file contains the AccountData call site that loads the balance?",
         "Where does AccountData get instantiated?",
+        "Where does AccountData first get imported?",
+        "Can you show me where AccountData instances are created?",
+        "Can you show me where AccountData imports occur?",
+        "Which file contains the AccountData check that the log writer performs?",
+        "Which file contains the AccountData check that the log performs?",
         "Can you show me where AccountData is imported?",
         "Can you show me where AccountData was called?",
     ],
@@ -461,6 +466,8 @@ def test_a_reference_in_the_other_file_is_not_an_operation_by_the_class(question
         _ONE: """class TicketLog:
     def store_receipt(self, receipt):
         from .west import AccountData
+        if isinstance(receipt, AccountData):
+            return receipt
         return AccountData().load_balance(receipt)
 """,
     }

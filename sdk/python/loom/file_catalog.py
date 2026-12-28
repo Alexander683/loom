@@ -175,10 +175,15 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     # Both forms bind the class as the subject of a single request.
     if role := class_role(text):
         # A passive subject can name an import or use in another file.
-        if role.name != names[1] or re.match(
-            r"(?:is|was|are|were|get|gets|got|be|being|been|has|have|had|can|could|will|"
-            r"would|should|may|might)\b",
-            role.action,
+        if (
+            role.name != names[1]
+            or re.search(r"\b(?:where|how) (?!does )", text, re.I)
+            or re.search(
+                r"\b(?:is|was|are|were|get|gets|got|be|being|been|has|have|had|can|could|will|"
+                r"would|should|may|might)\b",
+                role.action,
+                re.I,
+            )
         ):
             return False
         action = role.action
@@ -205,7 +210,8 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         if role
         else (
             r"(?:comparison|check|calculation|conversion|validation) that "
-            r"(?:can )?[a-z]+(?: [a-z]+){1,3}"
+            r"(?:can )?(?:accepts?|rejects?|flags?|treats?|marks?|reports?|compares?|"
+            r"counts?|combines?|returns?|maps?|converts?) [a-z]+(?: [a-z]+){0,2}"
         )
     )
     return (
