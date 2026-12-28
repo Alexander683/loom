@@ -476,13 +476,6 @@ live preview against the class names, files and line ranges in the catalog.
 Each method must appear in both search rankings. A matching filename
 alone can miss the second class. Two classes can also share a file.
 
-When a report precedes both questions, a local lookup can suggest
-one file that declares both classes. Each class needs a direct method
-with a condition. Both method bodies must use the same word from the
-report. Each also needs a distinct detail from its question beyond the
-opening verb. The file must rank first locally without a tie. A class
-name in a comment cannot establish a match.
-
 If the names match the actions in order and the preview shows both
 implementations in full, the check needs no local read. For a partial
 match, the client checks identifiers in a direct method with a condition.
@@ -490,6 +483,13 @@ It ranks the files for that action without the class name. The same file
 must rank first without a tie. This check uses the optional Python parser
 and the 1 MiB limit. The SDK returns the suggestions in preview order.
 Read the methods to verify what they do.
+
+When a report precedes both questions, a local lookup can suggest
+one file that declares both classes. Each class needs a direct method
+with a condition. Both method bodies must use the same word from the
+report. Each also needs a distinct detail from its question beyond the
+opening verb. The file must rank first locally without a tie. A class
+name in a comment cannot establish a match.
 
 A filename example such as “a filename ending in daily-sales.csv” can
 look like a symbol. When a hyphenated example describes the input to

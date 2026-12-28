@@ -1830,7 +1830,7 @@ class SourceCatalog:
         if (
             self._branches.scoped
             and (shared := file_scoped_pairs.shared_file(self.catalog, query, _terms))
-            and shared.supported(self._branches.scoped, _terms)
+            and shared.supported(self._branches.scoped)
             and (len(self._documents) == 1 or self._leads(shared.path, query))
         ):
             return (shared.path,)

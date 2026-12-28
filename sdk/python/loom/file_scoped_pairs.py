@@ -183,10 +183,15 @@ class Rejection(NamedTuple):
 
 class Method(NamedTuple):
     declaration: _Declaration
+    operation: _Words
     verbs: _Words
-    identifiers: _Words
+    body: _Words
     splits: tuple[Split, ...]
     rejections: tuple[Rejection, ...]
+
+    @property
+    def identifiers(self) -> _Words:
+        return self.operation | self.body
 
 
 def direct_method(catalog: FileCatalog, fn: Node, label: str, path: str) -> _Declaration | None:
@@ -408,7 +413,7 @@ class SharedFile(NamedTuple):
     right: _Words
     report: _Words
 
-    def supported(self, methods: tuple[Method, ...], terms: _Terms) -> bool:
+    def supported(self, methods: tuple[Method, ...]) -> bool:
         # Each method must connect its own detail to the same reported input.
         left: set[bytes] = set()
         right: set[bytes] = set()
@@ -416,7 +421,7 @@ class SharedFile(NamedTuple):
             owner = method.declaration.qualified.rpartition("::")[0]
             if owner not in (self.first, self.second):
                 continue
-            body = method.identifiers.difference(terms(method.declaration.name))
+            body = method.body
             if owner == self.first and body & self.left:
                 left.update(self.report & body)
             if owner == self.second and body & self.right:
@@ -424,7 +429,26 @@ class SharedFile(NamedTuple):
         return bool(left & right)
 
 
-_ORDER = re.compile(r"\b(?:before|after|until|while|during)\b", re.I)
+_MORE_ACTIONS = re.compile(
+    r"\b(?:along|together|paired|combined|coupled|joined|followed(?: up)?) with\b"
+    r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to|with (?:a |the )?second)\b"
+    r"|\b(?:methods?|functions?|handlers?|routines?|helpers?|callbacks?|classes|locations?|branches)\b"
+    r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
+    re.I,
+)
+_REPORT_REQUEST = re.compile(
+    r"\b(?:please|where|which|what|why|how|who|find|search|show|locate|point|list|trace|tell|"
+    r"explain|describe|inspect|check|identify|review|compare|include|look up|give me|need to)\b",
+    re.I,
+)
+_QUALIFIER = re.compile(
+    r"\b(?:before|after|until|while|during|when|once|if|unless|as|because|since|whenever|"
+    r"assuming|provided|given|by|upon|via|using|despite|although|instead|so that)\b",
+    re.I,
+)
+_ADVERB = re.compile(
+    r"^(?:(?:[a-z]+ly|always|already|sometimes|still|ever|again|just|first|then) +)+", re.I
+)
 
 
 def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
@@ -438,6 +462,8 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or _OTHER_OWNER.search(query)
         or _EXCLUSION.search(query)
         or OTHER_CLASS_TARGET.search(query)
+        or _REPORT_REQUEST.search(pair.report)
+        or any(_MORE_ACTIONS.search(v.action) for v in roles)
         or _requested_count(query)
         or set(_ordered_anchors(query)) - names
         or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))
@@ -458,7 +484,8 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
 
     def focus(action: str, other: _Words) -> _Words:
         # Neither a generic verb nor a later step supplies the requested object.
-        head = _ORDER.split(action, maxsplit=1)[0]
+        head = _QUALIFIER.split(action, maxsplit=1)[0]
+        head = _ADVERB.sub("", head, count=1)
         words = frozenset(terms(head))
         if len(words) < 2:
             return frozenset()

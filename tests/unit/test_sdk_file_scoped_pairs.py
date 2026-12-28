@@ -716,3 +716,54 @@ def test_different_parts_of_a_report_do_not_link_the_classes() -> None:
     assert local
     query = _SHARED.replace("damaged manifest", "damaged manifest archive")
     assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("label", ["check_receipt", "check_manifest", "manifest_receipt"])
+def test_method_names_do_not_erase_terms_used_in_the_body(label: str) -> None:
+    local = _local(first=_STORES.replace("def accept", "def " + label), second=_OTHER_FILE)
+    assert local.shortlist(_SHARED, expected_commit=_COMMIT) == (_PAIR[0],)
+    missing = _STORES.replace("def accept", "def " + label).replace("data.receipt", "data.total")
+    assert not _local(first=missing, second=_OTHER_FILE).shortlist(_SHARED, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "qualifier",
+    [
+        "when reading",
+        "once it reads",
+        "if missing",
+        "while reading",
+        "because it lost",
+        "by reading",
+        "after checking",
+    ],
+)
+def test_a_condition_cannot_supply_the_object_of_an_action(qualifier: str) -> None:
+    query = _SHARED.replace("check the receipt", f"check a parcel {qualifier} the receipt")
+    assert not _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("adverb", ["always", "still", "carefully", "already carefully"])
+def test_a_qualified_verb_alone_cannot_supply_a_detail(adverb: str) -> None:
+    query = _SHARED.replace("check the", f"{adverb} check the")
+    code = _STORES.replace("return data.receipt", "return data.check(data.total)")
+    assert not _local(first=code, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _SHARED.replace("A damaged manifest arrived.", "Search for the manifest loader."),
+        _SHARED.replace("A damaged manifest arrived.", "Please inspect the manifest."),
+        _SHARED.replace("balance?", "balance together with the method for saving a backup?"),
+        _SHARED.replace("balance?", "balance as well as the function to fetch an invoice?"),
+        _SHARED.replace("balance?", "balance with a second invoice?"),
+        _SHARED.replace("receipt and", "receipt along with the handler for a refund and"),
+    ],
+)
+def test_a_third_request_keeps_the_shared_source_unread(query: str) -> None:
+    reader = Mock(side_effect=AssertionError)
+    local = _catalog(_listing(_files())).defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()
