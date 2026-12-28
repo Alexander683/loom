@@ -443,31 +443,39 @@ def _stops(step: ast.stmt) -> bool:
     return not isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
 
 
-def _instance_field(owner: str, key: ast.expr) -> tuple[str, str]:
-    if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value != "__dict__":
-        return owner, key.value
-    return owner, ""
-
-
-def _instance_owner(value: ast.expr, receivers: set[ast.AST]) -> str:
-    """Casts preserve the same instance. A bound super call acts on its owner."""
-    while isinstance(value, ast.Call):
-        match value:
-            case ast.Call(ast.Name("cast") | ast.Attribute(_, "cast"), [_, target], _):
-                value = target
-            case ast.Call(ast.Name("super"), [], []):
-                return "self"
+def _aliases(value: ast.expr, receivers: set[ast.AST] | None = None) -> Iterator[str]:
+    """Track possible owners even in nested expressions and type casts."""
+    pending = [value]
+    while pending:
+        expr = pending.pop()
+        match expr:
+            case ast.Name(name):
+                if receivers is not None:
+                    receivers.add(expr)
+                yield name
+            case ast.Tuple(items) | ast.List(items) | ast.Set(items):
+                pending.extend(items)
+            case ast.BoolOp(_, values) | ast.Dict(_, values):
+                pending.extend(values)
+            case ast.IfExp(_, yes, no):
+                pending.extend((yes, no))
+            case ast.Call(ast.Name("cast") | ast.Attribute(_, "cast"), [_, source], _):
+                pending.append(source)
             case ast.Call(ast.Name("super"), [_, target], []):
-                value = target
-            case _:
-                return ""
-    if isinstance(value, ast.Name):
-        receivers.add(value)
-    return _name(value)
+                pending.append(target)
+            case ast.Call(ast.Name("super"), [], []):
+                yield "self"
 
 
-def _instance_access(node: ast.AST, receivers: set[ast.AST]) -> tuple[str, str] | None:
+def _instance_field(key: ast.expr | None) -> str:
+    if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value != "__dict__":
+        return key.value
+    return ""
+
+
+def _instance_access(node: ast.AST, receivers: set[ast.AST]) -> tuple[tuple[str, str], ...]:
     """A field can be replaced or exposed through reflection and instance dictionaries."""
+    key: ast.expr | None
     match node:
         case ast.Call(
             ast.Attribute(
@@ -477,26 +485,27 @@ def _instance_access(node: ast.AST, receivers: set[ast.AST]) -> tuple[str, str] 
             _,
         ) if len(tail) == (1 if action == "__setattr__" else 0):
             receivers.add(setter)
-            return _instance_field(_instance_owner(owner, receivers), key)
         case ast.Call(
             ast.Name("setattr" | "delattr" | "getattr")
             | ast.Attribute(_, "__setattr__" | "__delattr__" | "__getattribute__"),
             [owner, key, *_],
             _,
         ):
-            return _instance_field(_instance_owner(owner, receivers), key)
+            pass
         case ast.Subscript(
             (ast.Attribute(owner, "__dict__") | ast.Call(ast.Name("vars"), [owner], [])) as fields,
             key,
             ast.Store() | ast.Del(),
         ):
             receivers.add(fields)
-            return _instance_field(_instance_owner(owner, receivers), key)
         case ast.Call(ast.Name("vars"), [owner], []) | ast.Attribute(
             owner, "__dict__" | "__setattr__" | "__delattr__" | "__getattribute__"
         ) if node not in receivers:
-            return _instance_owner(owner, receivers), ""
-    return None
+            key = None
+        case _:
+            return ()
+    field = _instance_field(key)
+    return tuple((name, field) for name in _aliases(owner, receivers))
 
 
 def _invalidated(
@@ -507,8 +516,9 @@ def _invalidated(
 ) -> tuple[str, str] | None:
     """Only trust a direct lookup on an input with no competing source."""
     # Parents mark safe receivers before ast.walk reaches a possible alias.
-    if (write := _instance_access(node, receivers)) and write[0] == "self":
-        return write[1], ""
+    for name, field in _instance_access(node, receivers):
+        if name == "self":
+            return field, ""
     if isinstance(node, ast.Attribute) and _name(node.value) == "self":
         receivers.add(node.value)
     match node:
@@ -531,7 +541,7 @@ def _invalidated(
         ):
             receivers.add(obj)
             if attr == "__dict__":
-                return _instance_field("self", key)[1], ""
+                return _instance_field(key), ""
             return attr, _literal(key).lower()
         case ast.Attribute(ast.Name("self"), attr, ast.Load()) if node not in receivers:
             return attr, ""
@@ -857,26 +867,6 @@ def _consumer(
     return None
 
 
-def _aliases(value: ast.expr) -> Iterator[str]:
-    """Track possible owners even in nested expressions and type casts."""
-    pending = [value]
-    while pending:
-        expr = pending.pop()
-        match expr:
-            case ast.Name(name):
-                yield name
-            case ast.Tuple(items) | ast.List(items) | ast.Set(items):
-                pending.extend(items)
-            case ast.BoolOp(_, values) | ast.Dict(_, values):
-                pending.extend(values)
-            case ast.IfExp(_, yes, no):
-                pending.extend((yes, no))
-            case ast.Call(ast.Name("cast") | ast.Attribute(_, "cast"), [_, source], _):
-                pending.append(source)
-            case ast.Call(ast.Name("super"), [], []):
-                yield "self"
-
-
 def _replace(
     fn: ast.FunctionDef,
     helper: ast.FunctionDef,
@@ -965,7 +955,7 @@ def _replace(
                 aliases.update(_aliases(node.value))
                 if origin and origin[0] in aliases:
                     return None
-            if changed := _instance_access(node, receivers):
+            for changed in _instance_access(node, receivers):
                 if origin and (changed == origin or changed == (origin[0], "")):
                     return None
                 seen.add(changed)

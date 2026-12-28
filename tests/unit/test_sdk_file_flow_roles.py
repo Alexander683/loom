@@ -462,8 +462,8 @@ def test_a_missing_or_ambiguous_input_cannot_supply_one_field(report: str) -> No
     [
         "owner = self\n        owner.callbacks.clear()",
         "owner = self or other\n        owner.callbacks.clear()",
-        "owner = typing.cast(Service, self)\n        owner.callbacks.clear()",
-        "owner = cast(Service, self)\n        owner.callbacks.clear()",
+        "owner = typing.cast(Dispatcher, self)\n        owner.callbacks.clear()",
+        "owner = cast(Dispatcher, self)\n        owner.callbacks.clear()",
         "owner = self if ready else other\n        owner.callbacks.clear()",
         "owner, = (self,)\n        owner.callbacks.clear()",
         "owner = self\n        owner.callbacks = {}",
@@ -471,13 +471,11 @@ def test_a_missing_or_ambiguous_input_cannot_supply_one_field(report: str) -> No
     ],
 )
 def test_registry_aliases_before_the_call_can_replace_the_handlers(setup: str) -> None:
-    dest = (
-        _HOOK[_DEST]
-        .replace("self, callbacks, parcel", "self, parcel")
-        .replace(
-            "parcel = run_checks",
-            "callbacks = self.callbacks\n        " + setup + "\n        parcel = run_checks",
-        )
+    dest = "import typing\nfrom typing import cast\n" + _HOOK[_DEST].replace(
+        "self, callbacks, parcel", "self, parcel, other=None, ready=True"
+    ).replace(
+        "parcel = run_checks",
+        "callbacks = self.callbacks\n        " + setup + "\n        parcel = run_checks",
     )
     _check({**_HOOK, _DEST: dest}, _REPLACE, (), links=_LINK)
 
@@ -822,12 +820,23 @@ def test_an_inherited_setter_can_replace_the_registry(parent: str) -> None:
     "expr", ["typing.cast(Dispatcher, self)", "cast(Dispatcher, self)", "(self or fallback)"]
 )
 @pytest.mark.parametrize("before", [True, False])
-def test_inline_owners_can_expose_the_captured_registry(expr: str, before: bool) -> None:
+@pytest.mark.parametrize(
+    "access_pattern",
+    [
+        "{expr}.{field}.clear()",
+        "getattr({expr}, '{field}').clear()",
+        "vars({expr})['{field}'] = {{}}",
+        "setattr({expr}, '{field}', {{}})",
+    ],
+)
+def test_inline_owners_can_expose_the_captured_registry(
+    expr: str, before: bool, access_pattern: str
+) -> None:
     for field, want in [("callbacks", ()), ("other", _ORDER)]:
-        access = f"{expr}.{field}.clear()"
+        access = access_pattern.format(expr=expr, field=field)
         steps = ["callbacks = self.callbacks", "parcel = run_checks"]
         steps.insert(0 if before else 1, access)
         dest = "import typing\nfrom typing import cast\n" + _HOOK[_DEST].replace(
-            "self, callbacks, parcel", "self, parcel"
+            "self, callbacks, parcel", "self, parcel, fallback=None"
         ).replace("parcel = run_checks", "\n        ".join(steps))
         _check({**_HOOK, _DEST: dest}, _REPLACE, want, links=_LINK)
