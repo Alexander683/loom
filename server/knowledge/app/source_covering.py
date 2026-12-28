@@ -32,10 +32,11 @@ A turn that knows its listing decides its addresses a page at a time (`prefetch`
 few statements as a parameter carries for every central copy together; an address it did
 not name is decided alone.
 
-An observed source's pass binds a cover too (`cover_for`): a collection-wide source of its
-tenant in its own collection covers its items for every presenter, since each of them
-reads that collection, so the pass stores no copy of an item that source holds and
-retires one stored before.
+An observed source's listing pass builds a cover too (`cover_for`) and hands it to
+`observed_listing.run_pass`, binding none, so a sync step that reads `current` counts no
+item twice: a collection-wide source of its tenant in its own collection covers its items
+for every presenter, since each of them reads that collection, so the pass stores no copy
+of an item that source holds and retires one stored before.
 """
 
 from __future__ import annotations
@@ -222,10 +223,10 @@ class _Central:
 
 
 class Cover:
-    """One connected turn's covering decisions: each copy address of the turn's source,
-    bound by its `mirror_uri`, covered or not, and how many items the turn skipped. Its
-    tenant's central copies are read once, at its first decision (`_load`); `tenant` is
-    '' until known."""
+    """The covering decisions of one connected turn or one observed listing pass: each
+    copy address of its source, bound by its `mirror_uri`, covered or not, and how many
+    items it skipped. Its tenant's central copies are read once, at its first decision
+    (`_load`); `tenant` is '' until known."""
 
     def __init__(self, src: KnowledgeSource, tenant: str) -> None:
         self.src = src
@@ -517,8 +518,7 @@ def bound(cover: Cover | None) -> Iterator[None]:
 
 
 def current() -> Cover | None:
-    """The cover bound for the running turn, None outside a connected turn or an observed
-    pass."""
+    """The cover bound for the running turn, None outside a connected turn."""
     return _CURRENT.get()
 
 
