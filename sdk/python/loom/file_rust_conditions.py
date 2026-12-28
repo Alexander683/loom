@@ -7,8 +7,8 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING
 
 from loom.file_intent import _COMMAND, _REPORT_REQUEST, _REPORT_START, location_request
-from loom.file_rust import _code, _may_exit, _steps, ok_value
-from loom.file_rust_reports import _INERT, _SCOPE, _library, _unary_call
+from loom.file_rust import _code, _steps, ok_value
+from loom.file_rust_reports import _INERT, _SCOPE, _arm, _library, _unary_call
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _root
 from loom.file_stage_links import (
     _BUDGET,
@@ -29,7 +29,11 @@ if TYPE_CHECKING:
 _ROLE = r"(?:which|what) (?:function|method|file|check|code)"
 _RENDERER = r"where does (?:the )?(?:formatter|renderer|printer)"
 _CALLBACK = r"(?:(?:the|my|our|this) )?(?:(?:error|failure|fault) )?(?:callback|closure|factory)"
-_SUPPLY = re.compile(rf"\b(?:i|we) (?:pass|supply|provide) (?:an? )?{_CALLBACK}\b")
+_SUPPLY = re.compile(
+    r"(?:(?:when|for|with) (?:[a-z]+ ){0,6}[a-z]+,? )?"
+    rf"(?:i|we) (?P<verb>pass|supply|provide) (?:an? )?{_CALLBACK}"
+    r"(?: (?:for|to|that|which) (?:[a-z]+ ){0,5}[a-z]+)?"
+)
 _CALL = re.compile(
     rf"(?:(?:where (?:can (?:i|we) (?:confirm|verify|check|see) (?:that )?|is )?)"
     rf"(?:it|{_CALLBACK}) (?:is )?(?:runs?|called|invoked|evaluated|executed)|"
@@ -37,7 +41,12 @@ _CALL = re.compile(
     r"only (?:if|when) (?:the |an? )?(?:optional )?(?:value|option|result|input) "
     r"(?:is )?(?:none|absent|empty|missing)$"
 )
-_SINGLE = re.compile(r"\b(?:single|lone|one) ([a-z]+) (?:is )?unnumbered\b")
+_NUMBER_REPORT = re.compile(
+    r"(?:[a-z]+ ){2,4}(?P<verb>shows?|prints?|displays?|includes?|adds?|writes?) "
+    r"(?:a |the )?number (?:for|beside|on|next to) (?:each|every) (?P<item>[a-z]+)"
+    r"(?: for [a-z]+(?: [a-z]+){0,2})?,? but (?:leaves? )?(?:a |the )?"
+    r"(?:single|lone|one) (?P=item) (?:is )?unnumbered"
+)
 _DISPLAY = re.compile(
     rf"(?:{_RENDERER}|{_ROLE}) (?:decides?|determines?|checks?) (?:when|whether) to "
     r"(?:print|display|include|add|show|emit|render|write) (?:the |those |these )?numbers?"
@@ -48,18 +57,17 @@ _PLURAL = re.compile(
 )
 
 
-def _background(report: str) -> bool:
-    if not report:
-        return True
+def _background(observation: re.Match[str]) -> bool:
+    report = observation.string
     if _SCOPE.search(report) or not _REPORT_START.match(re.sub(r"^(?:for|when|with) ", "", report)):
         return False
-    _, comma, tail = report.partition(",")
-    if comma and ("," in tail or not (tail.startswith(" but ") or _SUPPLY.match(tail.lstrip()))):
-        return False
-    # The verbs in the observation can also introduce a second command.
-    rest = _SUPPLY.sub("callback", report)
-    rest = re.sub(r"\b(?:show|print|display) (?:a |the )?number\b", "number", rest)
-    return not (_COMMAND.search(rest) or _REPORT_REQUEST.search(rest))
+    # Only the observation's own verb can double as a command.
+    rest = report[: observation.start("verb")] + report[observation.end("verb") :]
+    return not (
+        _COMMAND.search(rest)
+        or _REPORT_REQUEST.search(rest)
+        or re.search(r"\b(?:should|could|must|would|please|also|instead)\b", rest)
+    )
 
 
 def request(catalog: FileCatalog, query: str) -> str | None:
@@ -69,7 +77,6 @@ def request(catalog: FileCatalog, query: str) -> str | None:
     text = report + " " + action
     if (
         not re.fullmatch(r"[a-zA-Z ,]+", text)
-        or not _background(report)
         or _EXCLUSION.search(text)
         or _OTHER_INTENT.search(text)
         or re.search(
@@ -85,22 +92,32 @@ def request(catalog: FileCatalog, query: str) -> str | None:
         if (
             re.search(r"\boption(?:al)?\b", text)
             and re.search(r"\b(?:error|failure|fault)\b", text)
-            and ((not report and re.search(rf"\b{_CALLBACK}\b", action)) or _SUPPLY.search(report))
+            and (
+                (not report and re.search(rf"\b{_CALLBACK}\b", action))
+                or ((supply := _SUPPLY.fullmatch(report)) and _background(supply))
+            )
         ):
             return "missing"
         return None
-    if m := _SINGLE.search(report):
-        if not re.search(rf"\bnumber (?:for|beside|on|next to) (?:each|every) {m[1]}\b", report):
-            return None
-        if not _DISPLAY.fullmatch(action):
-            return None
-    elif report or not (m := _PLURAL.fullmatch(action)) or _root(m[1]) != _root(m[2]):
+    if not report:
+        m = _PLURAL.fullmatch(action)
+        return "number:" + _root(m[1]) if m and _root(m[1]) == _root(m[2]) else None
+    observation = _NUMBER_REPORT.fullmatch(report)
+    if not observation or not _background(observation) or not _DISPLAY.fullmatch(action):
         return None
-    return ("debug:" if re.search(r"\bdebug\b", text) else "number:") + _root(m[1])
+    return ("debug:" if re.search(r"\bdebug\b", report) else "number:") + _root(observation["item"])
 
 
 def can_check(catalog: FileCatalog, query: str) -> bool:
     return bool(request(catalog, query) and _parser() is not None)
+
+
+def _calls(node: Node, name: str) -> bool:
+    return (
+        node.type == "call_expression"
+        and _text(node.child_by_field_name("function")) == name
+        and not _steps(node.child_by_field_name("arguments"))
+    )
 
 
 def _lazy(fn: Node, steps: list[Node]) -> bool:
@@ -120,17 +137,17 @@ def _lazy(fn: Node, steps: list[Node]) -> bool:
         return False
     name, kind = _text(pattern), _text(ty)
     if not any(
-        re.match(rf"{kind}:FnOnce\(\)->\w+", _code(bound))
+        re.match(rf"{kind}\s*:\s*FnOnce\s*\(\s*\)\s*->\s*\w+", _text(bound))
         for clause in fn.named_children
         if clause.type in {"type_parameters", "where_clause"}
-        for bound in _steps(clause)
+        for bound in _items(clause, trusted=())
     ):
         return False
     arms = _steps(match.child_by_field_name("body"))
     # An attribute can compile out either arm. Require just a pattern and value.
     if len(arms) != 2 or any(arm.type != "match_arm" or len(_steps(arm)) != 2 for arm in arms):
         return False
-    if _code(arms[0].child_by_field_name("pattern")) == "None":
+    if _text(arms[0].child_by_field_name("pattern")) == "None":
         arms.reverse()
     success, missing = arms
     if (
@@ -142,15 +159,29 @@ def _lazy(fn: Node, steps: list[Node]) -> bool:
         )
     ):
         return False
-    if _code(missing.child_by_field_name("pattern")) != "None":
+    if _text(missing.child_by_field_name("pattern")) != "None":
         return False
     error = _unary_call(missing.child_by_field_name("value"))
     if not error or error[0] != "Err":
         return False
     # The callback must be evaluated directly or as the first constructor argument.
     value = error[1]
-    return value.type == "call_expression" and bool(
-        re.fullmatch(rf"{name}\(\)|\w+(?:::\w+)*\({name}\(\)(?:,\w+!\(\))?\)", _code(value))
+    if _calls(value, name):
+        return True
+    constructor = value.child_by_field_name("function")
+    args = _steps(value.child_by_field_name("arguments"))
+    return bool(
+        value.type == "call_expression"
+        and constructor
+        and constructor.type in {"identifier", "scoped_identifier"}
+        and re.fullmatch(r"\w+(?:::\w+)*", _text(constructor))
+        and _text(constructor) != name
+        and len(args) in (1, 2)
+        and _calls(args[0], name)
+        and (
+            len(args) == 1
+            or (args[1].type == "macro_invocation" and re.fullmatch(r"\w+!\(\)", _text(args[1])))
+        )
     )
 
 
@@ -160,7 +191,7 @@ def _writes_number(loop: Node, flag: str, stream: str) -> bool:
         return False
     index, item = parts.groups()
     steps = _steps(loop.child_by_field_name("body"))
-    if steps and _code(steps[0]) == f"writeln!({stream})?":
+    if steps and re.fullmatch(rf"writeln!\(\s*{stream}\s*\)\?", _text(steps[0])):
         steps.pop(0)
     if len(steps) != 2 or steps[0].type != "let_declaration":
         return False
@@ -172,7 +203,7 @@ def _writes_number(loop: Node, flag: str, stream: str) -> bool:
         or value.type != "struct_expression"
         or not writer.isidentifier()
         or len({flag, index, item, stream, writer}) != 5
-        or _code(write) != f'write!({writer},"{{}}",{item})?'
+        or not re.fullmatch(rf'write!\(\s*{writer}\s*,\s*"{{}}"\s*,\s*{item}\s*\)\?', _text(write))
     ):
         return False
     # A conditional field can be absent at compile time. Another initializer
@@ -192,7 +223,15 @@ def _writes_number(loop: Node, flag: str, stream: str) -> bool:
             return False
         names.add(name)
         if name in {"index", "number", "position", "ordinal"}:
-            if numbered or _code(init) != f"if{flag}{{Some({index})}}else{{None}}":
+            if (
+                numbered
+                or init.type != "if_expression"
+                or _text(init.child_by_field_name("condition")) != flag
+                or not (selected := _unary_call(_arm(init, "consequence")))
+                or selected[0] != "Some"
+                or _text(selected[1]) != index
+                or _text(_arm(init, "alternative")) != "None"
+            ):
                 return False
             numbered = True
         elif _text(init) == stream and not connected:
@@ -203,29 +242,68 @@ def _writes_number(loop: Node, flag: str, stream: str) -> bool:
 
 
 def _heading(step: Node, stream: str) -> bool:
-    return bool(re.fullmatch(rf'write!\({stream},"[^"]*"(?:,\w+)?\)\?', _code(step)))
+    return bool(
+        re.fullmatch(
+            rf'write!\(\s*{stream}\s*,\s*"[^"]*"(?:\s*,\s*(?!return\b|yield\b)\w+)?\s*\)\?',
+            _text(step),
+        )
+    )
+
+
+def _formatter(fn: Node) -> str:
+    params = _steps(fn.child_by_field_name("parameters"))
+    if len(params) != 2 or any(
+        param.type not in {"parameter", "self_parameter"}
+        or any(n.type == "attribute_item" for n in param.named_children)
+        for param in params
+    ):
+        return ""
+    receiver, output = params
+    stream = _text(output.child_by_field_name("pattern"))
+    ty = output.child_by_field_name("type")
+    if (
+        not stream.isidentifier()
+        or stream == _text(receiver.child_by_field_name("pattern"))
+        or not ty
+        or ty.type != "reference_type"
+        or not any(n.type == "mutable_specifier" for n in ty.named_children)
+        or not re.fullmatch(
+            r"(?:fmt::)?Formatter(?:<'\w+>)?", _text(ty.child_by_field_name("type"))
+        )
+    ):
+        return ""
+    return stream
+
+
+def _direct_binding(step: Node, stream: str) -> bool:
+    # Only a direct conversion can precede the loop. A nested try can exit first.
+    binding = _text(step.child_by_field_name("pattern"))
+    value = step.child_by_field_name("value")
+    if (
+        step.type != "let_declaration"
+        or not value
+        or not binding.isidentifier()
+        or binding == stream
+    ):
+        return False
+    if value.type == "unsafe_block":
+        blocks = _steps(value)
+        if len(blocks) != 1 or blocks[0].type != "block":
+            return False
+        body = _steps(blocks[0])
+        if len(body) != 1:
+            return False
+        value = body[0]
+    call = _unary_call(value)
+    return bool(call and call[1].type in {"identifier", "self"})
 
 
 def _numbered(fn: Node, steps: list[Node]) -> str:
-    params = _steps(fn.child_by_field_name("parameters"))
-    if not params or not re.fullmatch(
-        r"&mut(?:fmt::)?Formatter(?:<[^>]+>)?", _code(params[-1].child_by_field_name("type"))
-    ):
-        return ""
-    stream = _text(params[-1].child_by_field_name("pattern"))
-    if not stream.isidentifier():
+    if not (stream := _formatter(fn)):
         return ""
     for step in steps:
         if step.type != "if_expression":
-            if _heading(step, stream):
-                continue
-            binding = _text(step.child_by_field_name("pattern"))
-            if (
-                step.type != "let_declaration"
-                or not binding.isidentifier()
-                or binding == stream
-                or _may_exit(step)
-            ):
+            if not (_heading(step, stream) or _direct_binding(step, stream)):
                 return ""
             continue
         cond = _text(step.child_by_field_name("condition"))
@@ -246,9 +324,10 @@ def _numbered(fn: Node, steps: list[Node]) -> str:
         if (
             flag.isidentifier()
             and item not in {flag, stream}
-            and _code(guard.child_by_field_name("value")) == f"{item}.{next_method}().is_some()"
+            and _text(guard.child_by_field_name("value")) == f"{item}.{next_method}().is_some()"
             and re.fullmatch(
-                rf"\w+(?:::\w+)*\({item}\)\.enumerate\(\)", _code(loop.child_by_field_name("value"))
+                rf"\w+(?:::\w+)*\(\s*{item}\s*\)\.enumerate\(\)",
+                _text(loop.child_by_field_name("value")),
             )
             and _writes_number(loop, flag, stream)
         ):

@@ -55,6 +55,10 @@ _FILES = {
     ("query", "path"),
     [
         (_LAZY, _BIND),
+        (
+            "When a scan yields an optional token, I pass a callback that constructs a failure reason. Where can I confirm it runs only if the value is empty?",
+            _BIND,
+        ),
         ("Where is the failure callback invoked only if the optional value is missing?", _BIND),
         ("Which function invokes the error closure only when the option is empty?", _BIND),
         (
@@ -63,6 +67,7 @@ _FILES = {
         ),
         (_ROWS, _DRAW),
         (_ROWS.replace("output prints", "summaries show"), _DRAW),
+        (_ROWS.replace(" but leaves", " for large queues, but leaves"), _DRAW),
         ("Which method numbers tickets only when there are multiple tickets in the output?", _DRAW),
         ("Where does the formatter number tickets only if there is more than one ticket?", _DRAW),
     ],
@@ -117,6 +122,8 @@ def test_formatter_can_emit_a_heading_before_the_conditional_number() -> None:
         ("Option<T>", "Result<T, Fault>"),
         ("FnOnce()", "Clone"),
         ("explain: F", "explain: G"),
+        ("explain: F", "#[cfg(any())] explain: F"),
+        ("F: FnOnce", "#[cfg(any())] F: FnOnce"),
         ("match self", "explain(); match self"),
         ("match self", "match unrelated"),
         ("Ok(pass)", "Ok(explain())"),
@@ -141,6 +148,98 @@ def test_a_parameter_modifier_is_not_part_of_the_callback_name() -> None:
         files = _FILES | {_BIND: source.replace("explain()", call)}
         local = _catalog(files).with_sources(files, expected_commit=_HEAD)
         assert local and local.shortlist(_LAZY, expected_commit=_HEAD) == expected
+
+
+def test_a_conditional_generic_bound_cannot_supply_the_callback_type() -> None:
+    source = _OPTION.replace("admit<M, F>", "admit<M, #[cfg(any())] F: FnOnce() -> M>")
+    source = source.replace("F: FnOnce() -> M,", "")
+    files = _FILES | {_BIND: source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(_LAZY, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("name", "invocation"),
+    [
+        ("return_error", "return _error()"),
+        ("returnfailure", "return failure()"),
+        ("yield_value", "yield _value()"),
+        ("explain", "fallback::explain()"),
+        ("explain", "explain(fallback())"),
+    ],
+)
+def test_constructor_argument_must_be_a_direct_callback_call(name: str, invocation: str) -> None:
+    source = _OPTION.replace("explain: F", name + ": F").replace("explain()", invocation)
+    files = _FILES | {_BIND: source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(_LAZY, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        "out: &mut String, #[cfg(any())] out: &mut fmt::Formatter",
+        "#[cfg(any())] out: &mut fmt::Formatter",
+        "#[cfg_attr(any(), cfg(test))] out: &mut fmt::Formatter",
+        "out: &mutfmt::Formatter",
+        "out: &mutFormatter",
+        "out: &fmt::Formatter",
+        "out: &mut String, out: &mut fmt::Formatter",
+    ],
+)
+def test_formatter_parameter_must_be_an_unconditional_mutable_reference(parameter: str) -> None:
+    source = _RENDER.replace("out: &mut fmt::Formatter", parameter)
+    files = _FILES | {_DRAW: source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ROWS, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "let a: () = Err(fmt::Error)?;",
+        "let prior = check_state()?;",
+        "let prior = { check_state()?; 42 };",
+        "let prior = other(check_state()?);",
+        "let prior = if flag { Err(fmt::Error)? } else { 0 };",
+        'write!(out, "{}", return prior)?;',
+    ],
+)
+def test_a_fallible_prefix_cannot_establish_reachability(prefix: str) -> None:
+    files = _FILES | {_DRAW: _RENDER.replace("if let", prefix + "\n        if let")}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ROWS, expected_commit=_HEAD)
+
+
+def test_a_direct_initializer_and_formatter_lifetime_can_precede_the_loop() -> None:
+    source = _RENDER.replace("fmt::Formatter", "fmt::Formatter<'_>").replace(
+        "if let Some(ticket) = self.next()",
+        "let first = unsafe { Self::head(self) };\n"
+        "        if out.alternate() { return Debug::fmt(first, out); }\n"
+        '        write!(out, "{}", first)?;\n'
+        "        if let Some(ticket) = first.next()",
+    )
+    files = _FILES | {_DRAW: source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and local.shortlist(_ROWS, expected_commit=_HEAD) == (_DRAW,)
+
+
+@pytest.mark.parametrize(
+    ("name", "use"),
+    [
+        ("out", "writeln!(out)"),
+        ("slot", "Some(slot)"),
+        ("entry", 'write!(prefix, "{}", entry)'),
+    ],
+)
+def test_an_exit_within_the_loop_cannot_resemble_a_local_name(name: str, use: str) -> None:
+    source = _RENDER.replace(name, "return_" + name)
+    source = source.replace(
+        use.replace(name, "return_" + name), use.replace(name, "return _" + name)
+    )
+    files = _FILES | {_DRAW: source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ROWS, expected_commit=_HEAD)
 
 
 @pytest.mark.parametrize(
@@ -255,6 +354,13 @@ def test_require_one_available_indexed_branch(
         _ROWS.replace("unnumbered.", "unnumbered, give me the caller."),
         _ROWS.replace("unnumbered.", "unnumbered, show a number on the receipt."),
         _LAZY.replace("a failure.", "a failure, is the cache full."),
+        _LAZY.replace("a failure.", "a failure, but show the number of retries."),
+        _LAZY.replace("a failure.", "a failure but print a number on the receipt."),
+        _LAZY.replace("a failure.", "a failure, but display the number beside each ticket."),
+        _ROWS.replace("unnumbered.", "unnumbered, but show the number of payments."),
+        _ROWS.replace("unnumbered.", "unnumbered but display a number for each receipt."),
+        _ROWS.replace("but leaves", "but show a number on the receipt but leaves"),
+        _ROWS.replace("output prints", "output should show"),
         _ROWS.replace("unnumbered", "numbered"),
         _ROWS.replace("single ticket", "single invoice"),
         _ROWS.replace("show those numbers", "sort the numbers"),
