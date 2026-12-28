@@ -14491,15 +14491,17 @@ export interface KnowledgeSourceAddInput {
   include?: string[] | null;
   /** Use shared credentials, your connected account, or approved Workspace delegation. */
   credential_mode?: "shared" | "connected" | "crawl";
+  /** Who reads the copies, fixed at add: `namespace`, every reader of the namespace, or `mirrored`, each copy only the readers its upstream permission list admits (w */
+  access?: "namespace" | "mirrored" | null;
   /** Crawl only: delegation identity and explicit people or groups; default none. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
-  /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, insta */
+  /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`,  */
   credential?: string;
   /** Shared credential only: whether decisions are mined from the source's documents; null takes the default for the source's origin, reported in `applied`. */
   mine_decisions?: boolean | null;
   /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents, s */
   mining?: KnowledgeSourceMiningOptions | null;
-  /** Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it */
+  /** A shared source read by the namespace only, never a mirrored one: the repository the source's documents describe (a repository id, `owner/name` or a remote URL  */
   repo?: string;
   /** Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -15107,6 +15109,8 @@ export interface KnowledgeSourceSync {
   comments_cut?: number;
   /** Drive only, with `kind_options.include_comments`: the files the last sync pass wrote without their comments, because the store refused or failed to list them; e */
   comments_unread?: number;
+  /** A mirrored source: the embedded parts with their own access the last sync pass's writes left out of their items' copies, each in place of a line that names no c */
+  parts_left_out?: number;
   /** notion only: the blocks the pages the last sync pass wrote left out, summed by block type (child_database, file, pdf, audio, ...); a page's own count is its cop */
   skipped_blocks?: Record<string, number>;
   /** The credential-shaped values the last sync pass masked in the documents it wrote (`[secret removed: <kind>]`), a link that lost a credential's signature counted */

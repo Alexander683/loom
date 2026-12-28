@@ -1996,7 +1996,7 @@ mining compares it and asks again. A document no source mines (one `loom decisio
 extract` ran on), or whose row was skipped or given up, takes no ask, and a row given up
 after an ask keeps its keys until its document is mined at a new revision. Before every
 live build keeps the asks, none is sent ([rolling upgrades](rolling-upgrades.md), rule
-998).
+999).
 
 **Who reads them.** A links read (`knowledge.get` with `links`) serves a decision end
 only where the reader reads the decision: in a namespace of the reader's own whose rows

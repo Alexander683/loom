@@ -389,8 +389,9 @@ def _register_add(ssub: Any) -> None:
         help="Register a source from links or items (a recording source: meeting ids with "
         "--meeting-id, or a --config file that names people to read), "
         "probed with the credential before anything is stored; a source added with a "
-        "credential file is read by every reader of the namespace; a namespace admin may "
-        "declare its upstream rate (knowledge.source.add).",
+        "credential file is read by every reader of the namespace unless added with "
+        "--access mirrored; a namespace admin may declare its upstream rate "
+        "(knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -398,6 +399,15 @@ def _register_add(ssub: Any) -> None:
         "--kind",
         help="The source kind: gdrive, github, linear, notion, recording or slack; recording "
         "when --config is given and --kind is not",
+    )
+    p_add.add_argument(
+        "--access",
+        choices=("namespace", "mirrored"),
+        default=None,
+        help="Who reads the copies, chosen here and kept by every update: namespace, every "
+        "reader of the namespace; mirrored, only the readers each copy's upstream permission "
+        "list admits, for a kind whose release proves it keeps them (gdrive). Left out: "
+        "namespace, or what the kind's private options set",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -2831,6 +2841,12 @@ _RETENTION_NOT_ADDED = "Set the retention after the upgrade with:"
 _RULES_NOT_ADDED = (
     "Add the exclusion rules after the upgrade with the SDK CLI's `sources rules add`."
 )
+# What an add sent with `--access mirrored` prints when the server stored the source
+# without `access`: an update keeps who reads a source, so only a new add changes it.
+_ACCESS_NOT_ADDED = (
+    "Every reader of the namespace reads its copies. Remove it with its documents, then add "
+    "it again once every replica runs this build:"
+)
 # What an assignment sent with `--access mirrored` prints when the server stored it
 # without `access` (and the bound that goes with it): every reader of the namespace reads
 # its copies until it is switched.
@@ -2894,6 +2910,14 @@ def _retention_command(args: argparse.Namespace) -> str:
     words = ["loom", "sources", "retention", *option("--namespace", args.namespace)]
     words += [*option("--name", args.name), *_retention_flags(args)]
     return printed_command(words, sdk_words(args))
+
+
+def _remove_command(args: argparse.Namespace) -> str:
+    """The `remove` that takes a source an older server added for every reader of the
+    namespace away with its documents, in the run's namespace, org and server (`_again`),
+    so it can be added again per item once every replica runs this build."""
+    flags = ["--name", args.name, "--confirm", args.name, "--delete-documents"]
+    return _again(args, "remove", flags, notified=False)
 
 
 def _profile_command(args: argparse.Namespace) -> str:
@@ -2972,6 +2996,23 @@ def _reads_people(body: Mapping[str, Any]) -> bool:
     return isinstance(config, dict) and str(config.get("scope") or "ids") != "ids"
 
 
+# The kind option that names who reads a kind's private containers' copies.
+_PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
+
+
+def _kept_for_members(body: Mapping[str, Any]) -> bool:
+    """Whether an add's own fields keep its copies for members, as the server reads them:
+    a chat or tracker source's private option with access members, or a recording
+    config's participants audience."""
+    kind = str(body["kind"]).strip().lower()
+    if kind == "recording":
+        config = body.get("config")
+        return isinstance(config, dict) and config.get("audience") == "participants"
+    key = _PRIVATE_OPTION.get(kind)
+    private = (body.get("kind_options") or {}).get(key) if key else None
+    return isinstance(private, dict) and private.get("access") == "members"
+
+
 def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
     """The body an add sends for the run's flags, or None with the reason printed."""
     fields = _add_items(args)
@@ -3015,6 +3056,11 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         body["kind_options"] = options
     if private := _private_options(args):
         body["kind_options"] = {**body.get("kind_options", {}), **private}
+    # Sent only when it changes what is stored: namespace is the default, and options that
+    # keep the copies for members store the source mirrored on every build that takes
+    # them. An older server names a sent key in `ignored_args` of an add it stored as asked.
+    if args.access == "mirrored" and not _kept_for_members(body):
+        body["access"] = args.access
     budget = _flag_rate(args)
     if _rate_refused(args, budget or {}):
         return None
@@ -3068,6 +3114,8 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     ignored, each with the command that sets it, and the update that sets a profile the
     server stored the source without. 1 for either, else the call's code."""
     after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
+    if "access" in body:
+        after["access"] = f"  {_remove_command(args)}"
     if args.profile_file is not None:
         after["profile"] = f"  {_profile_command(args)}"
     # A dry run stores nothing, so its line asks for the add again after the upgrade.
@@ -3188,6 +3236,7 @@ _GIVE = {
 }
 # The line an add prints after the not-applied line for a field it has a remedy for.
 _REMEDY: Mapping[str, str] = {
+    "access": _ACCESS_NOT_ADDED,
     "recording_links": _LINKS_NOT_ADDED,
     "retention": _RETENTION_NOT_ADDED,
     "rules": _RULES_NOT_ADDED,
@@ -3291,6 +3340,8 @@ def _replayed_flags(
     answer's words. A config or profile read from standard input is printed as `<file>`:
     a replayed `-` would wait for input that is gone."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
+    if args.access == "mirrored":
+        flags += ["--access", args.access]
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]
     if args.config is not None:
