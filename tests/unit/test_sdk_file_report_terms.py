@@ -260,6 +260,8 @@ def test_a_preposition_does_not_establish_the_requested_object(language: str) ->
         ("Where is the full list saved before a tag filter limits the output?", False),
         ("Where does the server rotate keys after a session expires?", False),
         ("Find the function that rotates keys after a session expires.", False),
+        ("Find code that rotates keys after a session expires.", False),
+        ("List the function that rotates keys after a session expires.", False),
         ("Find the function that rotates its keys after a session expires.", True),
         ("Where is the invoice saved before a tag filter limits the output?", True),
         ("Where are its keys rotated after a session expires?", True),
@@ -276,3 +278,23 @@ def test_a_report_filename_alone_cannot_locate_ordered_actions(language, ask, di
     page = _preview(tuple(files), sources=files)
     assert shortlist(query, "code-a", page) == expected
     assert tool_files(query, "code-a", page)[1] == expected
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+def test_the_reported_actor_cannot_stand_in_for_an_operation(language):
+    files = _files(language)
+    files["src/invoice." + language] = (
+        "def invoice_server_session(): return None"
+        if language == "py"
+        else "function invoiceServerSession(){ return null; }"
+    )
+    files["src/guards." + language] = (
+        "def rotate(keys): return run(keys)"
+        if language == "py"
+        else "function rotate(keys){return run(keys);}"
+    )
+    query = _REPORT + "Where does the server rotate keys after a session expires?"
+    assert not _catalog(files).shortlist(query, expected_commit=_COMMIT)
+    page = _preview(tuple(files), sources=files)
+    assert not shortlist(query, "code-a", page)
+    assert not tool_files(query, "code-a", page)[1]

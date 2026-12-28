@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import cached_filter, sentences, simple_report
-from loom.file_lookups import _body, _function, _params
+from loom.file_lookups import _body, _function
 from loom.file_selection import _ordered_anchors, _separate_request
 from loom.file_validators import _bindings
 
@@ -80,6 +80,8 @@ def request(query: str, terms: _Terms) -> Request | None:
     if not action or len(facet := tuple(terms(action[1]))) != 1:
         return None
     if len(parts) == 1:
+        if not re.fullmatch(r"[a-z]+ [a-z]+", action[0]):
+            return None
         subject = tuple(terms(action[0]))
     else:
         report = parts[0]
@@ -144,7 +146,7 @@ def _filters(expr: ast.expr, value: str, option: str) -> bool:
     return False
 
 
-def _cache_filter(fn: ast.FunctionDef) -> str:
+def _cache_filter(fn: ast.FunctionDef, module: Mapping[str, int]) -> str:
     """Follow the same local from the cache read through the miss and filtered return."""
     match _body(fn):
         case [
@@ -168,7 +170,9 @@ def _cache_filter(fn: ast.FunctionDef) -> str:
             pass
         case _:
             return ""
-    args = _params(fn)
+    if fn.decorator_list:
+        return ""
+    args = {arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
     if (
         option not in args
         or value in args
@@ -196,7 +200,11 @@ def _cache_filter(fn: ast.FunctionDef) -> str:
             case _:
                 return ""
     names = _bindings(fn)
-    return option if names[option] == 1 and not names["filter"] and not names["list"] else ""
+    if isinstance(filtered, ast.Call) and any(
+        names[name] or module.get(name) for name in ("filter", "list")
+    ):
+        return ""
+    return option if names[option] == 1 else ""
 
 
 def sites(
@@ -218,16 +226,18 @@ def sites(
             return ()
         tree = trees[path]
         names = _bindings(tree)
-        if names["*"] or names["list"] or names["filter"]:
+        if names["*"]:
             continue
         for fn in tree.body:
-            if not isinstance(fn, ast.FunctionDef) or not (option := _cache_filter(fn)):
+            if not isinstance(fn, ast.FunctionDef) or not (option := _cache_filter(fn, names)):
                 continue
             if names[fn.name] != 1 or _function(catalog, tree, path, fn.name) is not fn:
                 continue
             if not (role := re.fullmatch(r"([a-z]+)_filter", option)):
                 continue
-            name = re.sub(r"^(?:read|fetch|load|list)_", "", fn.name)
+            name = re.sub(r"^(?:get|read|fetch|load|list)_", "", fn.name)
+            if not re.fullmatch(r"[a-z]+_[a-z]+", name):
+                continue
             subject = tuple(terms(name))
             facet = tuple(terms(role[1]))
             if len(subject) == 2 and len(facet) == 1:

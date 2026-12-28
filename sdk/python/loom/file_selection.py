@@ -356,7 +356,7 @@ _REFERENCE_WORD = re.compile(
 _ROLE_NOUN = r"(?:function|method|helper|check|guard|handler|code|file|module)"
 _OPERATION = re.compile(
     rf"(?:(?:which|what) {_ROLE_NOUN} |"
-    rf"(?:(?:where )?is (?:there )?)?(?:the|an?) {_ROLE_NOUN} (?:that|which|to) |"
+    rf"(?:(?:where )?is (?:there )?)?(?:(?:the|an?) )?{_ROLE_NOUN} (?:that|which|to) |"
     r"(?:where|how) (?:does|did) (?:the|an?) (?:service|server|app|client|system|program) )"
     r"([a-z]{3,}) (.+)",
     re.I,
@@ -389,12 +389,17 @@ def _competing_declaration(
     requests = [
         part.action
         for part in parts
-        if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
+        if part.asked
+        or _QUESTION_START.match(part.action)
+        or _COMMAND.match(part.action)
+        or _LOCATE.match(part.action)
     ]
+    if len(requests) > 1 and cached_filter(parts[-1].action):
+        return True
     if len(requests) != 1 or _DEFINITION_QUESTION.fullmatch(requests[0]):
         return False
     action = requests[0]
-    if command := _COMMAND.match(action):
+    if command := _LOCATE.match(action) or _COMMAND.match(action):
         action = action[command.end() :]
     words = set(re.findall("[a-z]{4,}", action.lower())) - _COMMON_WORDS
     details = {_root(w) for w in words if not (len(stem) >= 4 and w.startswith(stem))}
@@ -407,10 +412,11 @@ def _competing_declaration(
         action = re.sub(
             r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
         )
-        steps = re.split(r"\b(?:before|after)\b", action, flags=re.I)
         # The relative pronoun in "the function that" refers to the
         # requested function. Only its arguments can refer to the report.
         operation = _OPERATION.fullmatch(action)
+        evidence = " ".join(operation.groups()) if operation else action
+        steps = re.split(r"\b(?:before|after)\b", evidence, flags=re.I)
         # Shared nouns do not prove that the complete collection
         # was cached before the filter ran.
         if not _mentions_stem(action, stem) and cached_filter(action):

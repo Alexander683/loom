@@ -231,3 +231,28 @@ def test_the_membership_test_in_another_cache_can_span_lines():
 )
 def test_the_head_of_the_collection_cannot_be_ignored(text):
     _check(_FILES, text + " " + _ASK)
+
+
+@pytest.mark.parametrize(
+    ("query", "name"),
+    [
+        ("Where is the music entries file cached before filtering by tag?", "read_music_entries"),
+        ("Where are songs and albums cached before filtering by tag?", "read_song_albums"),
+        ("Where are music entries cached before filtering by tag?", "read_music_file_entries"),
+    ],
+)
+def test_erasing_a_word_cannot_make_two_different_collections_match(query, name):
+    _check({**_FILES, _OWNER: _SOURCE.replace("read_music_entries", name)}, query)
+
+
+@pytest.mark.parametrize(
+    "parameter", ["*, tag_filter=()", "tag_filter=(), filter=None", "tag_filter=(), list=None"]
+)
+def test_a_competing_comprehension_can_take_keyword_only_parameters(parameter):
+    other = _SOURCE.replace("read_music_entries", "load_music_entries")
+    other = other.replace("tag_filter=()", parameter)
+    other = other.replace(
+        "list(filter(lambda entry: entry[0] in tag_filter, tracks))",
+        "[entry for entry in tracks if entry[0] in tag_filter]",
+    )
+    _check({**_FILES, "src/other.py": other})
