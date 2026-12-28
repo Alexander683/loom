@@ -24,6 +24,7 @@ from loom.file_selection import (
     _locations,
     _ordered_anchors,
     class_report,
+    class_request,
 )
 
 if TYPE_CHECKING:
@@ -575,11 +576,25 @@ def confirmed_paths(
     """Narrow an already confirmed pair when both classes live in one file."""
     if len(anchors) != 2 or not methods or not (roles := class_roles(query)):
         return paths
+    pair = paired_locations(query)
+    if not pair:
+        return paths
+    if pair.report:
+        # A number or an acronym can name an input. "The next" modifies
+        # that input. It introduces no further request.
+        report = re.sub(r"\b(?:[0-9]+|[A-Z]{2,})\b", "value", pair.report)
+        report = re.sub(r"\bthe next ", "the following ", report, flags=re.I)
+        if class_request(pair.report) or not simple_report(report):
+            return paths
     if (
         anchors != {role.name for role in roles}
         # A decision about whether to act still belongs to its named
         # class. Other targets can require the second file.
         or any(hit[0].lower() != "whether" for hit in OTHER_CLASS_TARGET.finditer(query))
+        or re.search(
+            r"\b(?:calls?|call[- ]?sites?|invok\w*|invocations?|usages?|includ\w*)\b", query, re.I
+        )
+        or _SCOPE.search(re.sub(r"\bin (?:an?|the) ", " ", query, flags=re.I))
         or _SEPARATE.search(query)
         or _OTHER_OWNER.search(query)
         or _OTHER_INTENT.search(query)

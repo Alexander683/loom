@@ -1505,7 +1505,9 @@ def _shared_preview(
     return _catalog(rows), files, preview
 
 
-@pytest.mark.parametrize("lead", ["", "The lookup hit a missing balance. "])
+@pytest.mark.parametrize(
+    "lead", ["", "The lookup hit a missing balance. ", "An API error hid the next 10 results. "]
+)
 @pytest.mark.parametrize("reverse", [False, True])
 async def test_a_competing_preview_cannot_add_a_third_owner(lead: str, reverse: bool) -> None:
     cat, files, preview = _shared_preview()
@@ -1565,6 +1567,15 @@ async def test_a_shared_file_still_requires_the_live_pair(change: str) -> None:
     "query, other",
     [
         ("Callers must be included. " + _ASK, _TWO),
+        ("Call sites must be included. " + _ASK, _TWO),
+        ("Include any code that calls Ticket. " + _ASK, _TWO),
+        ("I want every invocation. " + _ASK, _TWO),
+        (
+            _ASK.replace("the receipt", "the receipt under src").replace(
+                "the balance", "the balance under Old Code"
+            ),
+            "Old Code/west.py",
+        ),
         (_ASK.replace("the receipt", "the receipt including all callers"), _TWO),
         (
             _ASK.replace("the receipt", "the receipt under src").replace(
@@ -1574,10 +1585,16 @@ async def test_a_shared_file_still_requires_the_live_pair(change: str) -> None:
         ),
     ],
 )
-async def test_explicit_targets_keep_both_live_results(query: str, other: str) -> None:
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_explicit_targets_keep_both_live_results(
+    query: str, other: str, reverse: bool
+) -> None:
     cat, files, preview = _shared_preview(other, caller=True)
+    if reverse:
+        preview["results"].reverse()
+    expected = (_ONE, other) if reverse else (other, _ONE)
     local = cat.with_sources(files, expected_commit=_PIN)
     deferred = cat.defer_sources(lambda *_: files, expected_commit=_PIN)
     assert local and deferred
-    assert local._check_preview(query, "org", "code-a", preview) == (other, _ONE)
-    assert await deferred._check_preview(query, "org", "code-a", preview) == (other, _ONE)
+    assert local._check_preview(query, "org", "code-a", preview) == expected
+    assert await deferred._check_preview(query, "org", "code-a", preview) == expected
