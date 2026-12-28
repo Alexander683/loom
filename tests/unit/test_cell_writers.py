@@ -189,6 +189,11 @@ def test_a_grant_of_every_source_lets_attach_read_its_cluster() -> None:
     assert "READ ON REMOTE" not in cell_catalog.own_problems(grants, TWO, DBS)
     write_only = cell_catalog.resolve_grants("u", rows[1:], [])
     assert "READ ON REMOTE" in cell_catalog.own_problems(write_only, TWO, DBS)
+    all_but_sources = [{**rows[0], "access_type": "ALL"}, {**rows[0], "is_partial_revoke": 1}]
+    revoked = cell_catalog.resolve_grants("u", all_but_sources, [])
+    assert "READ ON REMOTE (narrowed by REVOKE READ ON *.*)" in cell_catalog.own_problems(
+        revoked, TWO, DBS
+    )
     rows.append({**rows[0], "access_object": "REMOTE", "is_partial_revoke": 1})
     narrowed = cell_catalog.resolve_grants("u", rows, [])
     assert "READ ON REMOTE (narrowed by REVOKE REMOTE ON *.*)" in cell_catalog.own_problems(
