@@ -615,8 +615,8 @@ _READ_BY_THEN = "toStartOfSecond(first_read_at) <= {recorded_at:DateTime}"
 RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND {_READ_BY_THEN})"
 # The same of a namespace's and of a session's, whose readers may go on asking: each read
 # records one more row, also where it finds nothing. An erased namespace serves no item, so
-# every item row of it is residue: its reads end with its documents, and it holds the
-# address of one.
+# every item row of it is residue: only a read under way when its documents went can add
+# one behind the step, and the row holds an address.
 RUN_READ_NS_UP_TO = f"({NS_EQ} AND (kind = 'item' OR {_READ_BY_THEN}))"
 RUN_READ_SESSION_UP_TO = f"({table_session_pred('loom.run_reads')} AND {_READ_BY_THEN})"
 # A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
