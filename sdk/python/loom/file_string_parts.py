@@ -125,22 +125,20 @@ def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> 
     if len(query) > 256:
         return None
     prose = query.lower()
-    # Keep a formatter and ordering in one clause. Modifiers can rule
-    # out a source match even when both names occur in the same file.
-    order = (
-        ("sort" in prose or "order" in prose)
-        and any(
-            re.search(rf"\b(?:{_FORMATTER}|where does str\(\)) .*?\b(?:orders?|sorts?)\b", clause)
-            for clause in re.split(r"[?.;!]|\b(?:and|but|while|then)\b", prose)
-        )
+    # Modifiers can rule out a source match even if a filename matches.
+    order = re.search(
+        rf"\b(?:{_FORMATTER}|where does str\(\)) .*?\b(?:orders?|sorts?)\b",
+        prose,
     ) or ("str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)))
-    # An adjective describing the archive alone can rule out a filename
-    # guess. Overriding named declarations requires a split request.
+    # A description alone can rule out a filename guess. A named lookup
+    # needs a split request distinct from the archive adjective.
+    description = _DESCRIBED.match(prose) if "archive" in prose else None
+    action = prose[description.end() :] if description and named else prose
     split = "archive" in prose and (
-        (not named and _DESCRIBED.match(prose))
+        (not named and description)
         or (
             ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", prose))
-            and re.search(r"\b(?:boundary between|separat(?:e|es|ing|or))\b", prose)
+            and ("boundary between" in action or "separat" in action)
         )
     )
     if not (order or split) or not all(m.path.endswith(".py") for m in catalog._modules):

@@ -521,6 +521,16 @@ def test_archive_fields_can_share_method_names() -> None:
         (
             "select_formatter",
             "submit_order",
+            "Where does InvoiceBuilder select a formatter for order numbers and where does OrderService submit the order?",
+        ),
+        (
+            "parse_shipment",
+            "store_revision",
+            "Our archive filename has a hyphenated shipment code. Where does InvoiceBuilder parse separate shipments and where does OrderService store the revision?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
             "Where does InvoiceBuilder select a formatter and in which method does OrderService submit the order?",
         ),
         (
@@ -603,7 +613,14 @@ def test_two_separate_locations_can_mention_string_parts(
 
 @pytest.mark.parametrize(
     "claim",
-    ["preserves the order of", "does not sort", "always sorts", "does not reverse the order of"],
+    [
+        "preserves the order of",
+        "does not sort",
+        "always sorts",
+        "does not reverse the order of",
+        "groups and sorts",
+        "formats and does not sort",
+    ],
 )
 def test_an_unverified_sort_claim_cannot_use_the_class_filename(claim: str) -> None:
     files = [
@@ -627,3 +644,26 @@ def test_an_unverified_sort_claim_cannot_use_the_class_filename(claim: str) -> N
         rival="class Release:\n    def label_names(self): pass\n",
         reads=0,
     )
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Where is the revision separated from the code?",
+        "Which separators divide the code and revision?",
+    ],
+)
+def test_a_passive_split_question_cannot_select_by_filename(request_text: str) -> None:
+    files = [
+        _file("lib/revision.py", "class Revision: pass\n"),
+        _file("lib/extra.py", "class Other: pass\n"),
+    ]
+    catalog = from_files(
+        "org",
+        "code-one",
+        dict(files=files, total=2, truncated=False, as_of=dict(commit=_SHA, status="fresh")),
+        include_links=True,
+    )
+    assert catalog
+    query = "My source archive's shipment code contains hyphens. " + request_text
+    assert not catalog.shortlist(query, expected_commit=_SHA)

@@ -306,7 +306,10 @@ class FileCatalog:
             if (
                 contextual_names(query, anchors)
                 or diagnostic_names(query)
-                or string_request(self, query, named=True) is not None
+                or (
+                    string_request(self, query, named=True) is not None
+                    and not _separate_targets(query, anchors)
+                )
             ):
                 return ()
             named = self._linked(anchors)
@@ -335,6 +338,17 @@ class FileCatalog:
         return (
             () if names_annotation(query, answer) or split_matcher(query, answer, self) else answer
         )
+
+
+def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
+    """Two independent questions must each supply their own declaration."""
+    if len(anchors) != 2:
+        return False
+    report, *clauses = _REQUEST.split(query)
+    if _ordered_anchors(report):
+        return False
+    targets = [_ordered_anchors(clause) for clause in clauses]
+    return [names for names in targets if names] == [anchors[:1], anchors[1:]]
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:
