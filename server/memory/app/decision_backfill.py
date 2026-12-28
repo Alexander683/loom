@@ -167,7 +167,7 @@ async def maker_leg(
                 break  # the cell gate refuses every org: the cursor holds this one
             else:
                 turn = Turn(None, 0, False)
-        except Exception as e:  # noqa: BLE001 — the backfill must not stop the lineage ring
+        except Exception as e:  # noqa: BLE001 — the backfill must not fail the lineage pass
             pass_context.note_failure(e, "maker_backfill")
             break
         if turn.rewritten:

@@ -169,7 +169,7 @@ def served_record(
     cleared = without_extractor(record) if schema_name == SCHEMA_NAME else None
     if cleared is None:
         return record, dict(states)
-    fields = ("decision_maker", *_MAKER_EXTRAS)
+    fields = FIELD_KEYS["decision_maker"]
     return cleared, dict(states) | {f: "absent" for f in fields if states.get(f) == "value"}
 
 
