@@ -608,6 +608,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("memory.publish_request", true, false, &["org"], &[]),
     ("memory.publish_decline", true, false, &["org"], &[]),
     (
+        "memory.delete_unreadable",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "memory.brief",
         true,
         true,
@@ -108776,6 +108783,56 @@ impl MemoryDefinitionsListInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryDeleteUnreadableOutput {
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryDeleteUnreadableInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_id: String,
+}
+impl MemoryDeleteUnreadableInput {
+    pub fn new(memory_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_id: memory_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryDeleteUnreadableOutput>, crate::CallFailure> {
+        client
+            .call("memory.delete_unreadable", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryDeleteVersionOutput {
     pub tombstoned: bool,
     #[serde(default = "default_memory_delete_version_output_version")]
@@ -112663,6 +112720,10 @@ pub struct MemoryImportOutput {
     pub skipped_protected: Vec<String>,
     #[serde(default = "default_memory_import_output_labels_applied")]
     pub labels_applied: Integer,
+    #[serde(default = "default_memory_import_output_chunked")]
+    pub chunked: Integer,
+    #[serde(default = "default_memory_import_output_clipped")]
+    pub clipped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189935,6 +189996,12 @@ fn default_memory_import_output_skipped_protected() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_import_output_labels_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_output_chunked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_output_clipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_import_curated_output_audience() -> Option<String> {

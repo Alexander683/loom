@@ -4766,6 +4766,16 @@ fn memory_import() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.import:labels_applied"
     );
+    assert_eq!(
+        encoded["chunked"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.import:chunked"
+    );
+    assert_eq!(
+        encoded["clipped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.import:clipped"
+    );
 }
 #[test]
 fn memory_link() {
@@ -5018,6 +5028,19 @@ fn memory_publish_decline() {
     assert!(encoded.is_object());
     let value: clickhouse_loom::MemoryPublishDeclineOutput =
         serde_json::from_str("{\"declined\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn memory_delete_unreadable() {
+    let value: clickhouse_loom::MemoryDeleteUnreadableInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryDeleteUnreadableOutput =
+        serde_json::from_str("{\"deleted\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }
