@@ -268,7 +268,7 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
     # A generator reads its closure on iteration. A captured condition
     # can be assigned after the generator is created.
     choices = assigned.copy()
-    switches = _switches(assigned, producers) if guards else set()
+    switches = _switches(assigned, producers, guards) if guards else set()
     if not all(_allows(g, flag, missing, choices, switches) for g in guards):
         return None
     if data in args:
@@ -287,14 +287,29 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
     return (data, flag, False) if supplied else None
 
 
-def _switches(assigned: dict[str, ast.expr], producers: dict[str, ast.FunctionDef]) -> set[str]:
-    """Include aliases of every input or producer condition, once each."""
+def _switches(
+    assigned: dict[str, ast.expr], producers: dict[str, ast.FunctionDef], guards: list[ast.If]
+) -> set[str]:
+    """Find inputs shared by two guards or used to choose the stream."""
     pending = [
         node.test
         for root in (*assigned.values(), *producers.values())
         for node in ast.walk(root)
         if isinstance(node, (ast.If, ast.IfExp))
     ]
+    switches = _dependencies(pending, assigned)
+    seen: set[str] = set()
+    for root in guards:
+        for check in ast.walk(root):
+            if isinstance(check, ast.If):
+                names = _dependencies([check.test], assigned)
+                switches.update(seen & names)
+                seen.update(names)
+    return switches
+
+
+def _dependencies(pending: list[ast.expr], assigned: dict[str, ast.expr]) -> set[str]:
+    """Count a variable once per condition, including references through aliases."""
     names: set[str] = set()
     while pending:
         for item in ast.walk(pending.pop()):
@@ -405,7 +420,7 @@ def _arms(
             # An independent first test can skip the rest of a validation
             # guard. Do not infer a value for the remaining operands.
             if any(
-                (isinstance(n, ast.Name) and (n.id == flag or n.id in assigned or n.id in switches))
+                (isinstance(n, ast.Name) and (n.id == flag or n.id in assigned))
                 or (isinstance(n, ast.Attribute) and n.attr == missing)
                 for n in ast.walk(test)
             ):
@@ -414,7 +429,7 @@ def _arms(
                 case ast.Attribute(ast.Name("self"), _):
                     return (True, False)
                 case ast.Compare(ast.Name(name), [ast.IsNot()], [ast.Constant(None)]) if (
-                    name != "self"
+                    name != "self" and name not in switches
                 ):
                     return (True, False)
     # In particular, a captured call result can be a generator, which

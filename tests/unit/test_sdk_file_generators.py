@@ -630,3 +630,39 @@ def test_a_validation_parameter_cannot_also_control_the_stream(
         body = check + f"records = blocks() if {input_test} else None"
     src = src.replace("records = blocks()", body)
     _check({**_FILES, _SOURCE: src}, query, (), links=_LINK)
+
+
+@pytest.mark.parametrize("join", ["if", "elif"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("condition", ["not ready", "not active", "disabled"])
+def test_two_guards_cannot_require_opposite_values_of_one_parameter(
+    join: str, reverse: bool, condition: str
+) -> None:
+    tests = ["ready is not None and ready", condition]
+    if reverse:
+        tests.reverse()
+    body = (
+        "active = ready\n        disabled = not active\n        "
+        f"if {tests[0]}: raise ValueError\n        {join} {tests[1]}: raise ValueError\n        "
+        "records = blocks()"
+    )
+    src = (
+        _FILES[_SOURCE]
+        .replace("pack_frames=False", "pack_frames=False, ready=None")
+        .replace("records = blocks()", body)
+    )
+    _check({**_FILES, _SOURCE: src}, _QUERY, (), links=_LINK)
+
+
+def test_distinct_optional_inputs_can_use_the_same_predicate() -> None:
+    body = (
+        "if width is not None and not valid(width): raise ValueError\n        "
+        "elif height is not None and not valid(height): raise ValueError\n        "
+        "records = blocks()"
+    )
+    src = (
+        _FILES[_SOURCE]
+        .replace("pack_frames=False", "pack_frames=False, width=None, height=None")
+        .replace("records = blocks()", body)
+    )
+    _check({**_FILES, _SOURCE: src}, _QUERY, (_HELPER,), links=_LINK)
