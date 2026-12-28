@@ -1549,9 +1549,14 @@ erasure's principal rewrite (`pg_memory_principals.scrub`), which both rewrite r
 place, ends them, and a target is cleared only under the claim's token. A commit's
 delivery has no sender before the first claim, so that claim's completion deletes it at
 once; one a claim took over from another sender stays settled until the retention sweep
-has waited that sender out. A writer that writes ClickHouse rows of its own under its
-commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is its
-deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
+has waited that sender out. A claim handed back with none of its inserts out
+(`pg_memory.hold_back`), such as one whose search document waits for its writer's vectors,
+leaves no sender behind when none before it did (`quiet_token`): the next claim's
+completion deletes the delivery at once too. One whose send was refused and is sent again
+stays settled, under any later claim too: the client may have sent the refused insert
+twice, and its first copy may still land. A writer that writes ClickHouse rows of its own
+under its commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is
+its deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
 lanes when it is done. It sends none of their memory or audit rows: once every follow-up
 returned, none of its inserts can still land, so its lease ends the insert bound ago and
 the lane sends their audit rows at once. The lane's claim takes a token past the writer's
@@ -2110,7 +2115,10 @@ with no outcome after its last publish failed counts that failure unparked, and 
 pass sends only the stub); any other is parked: no longer claimed, left out of the published
 watermark, and counted by `GET /v1/health?include=postgres` (`postgres.parked_deliveries`);
 `loom deliveries release` makes them due again ([Postgres
-operations](../operations/postgres.md#what-the-boot-checks)). A claim sends the journal row
+operations](../operations/postgres.md#what-the-boot-checks)). A claim whose stored
+revision does not decode counts an attempt beside the claims it was taken with, which are
+sent, and is parked at the limit whatever it owes; until it is repaired or erased, a
+`memory.search` that reads it from Postgres fails. A claim sends the journal row
 its delivery points at. A delivery an older build wrote, whose revision's payload that build
 cleared once ClickHouse's history held it, and which was no longer its key's head at the
 upgrade, points at no journal row: migration 137 hands the audit row it still owes to the
