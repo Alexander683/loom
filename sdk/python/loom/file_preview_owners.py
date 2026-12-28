@@ -13,6 +13,7 @@ from loom.file_scoped_pairs import (
     directories_agree,
     indexed_class,
     indexed_method,
+    restricted_location,
     unscoped_report,
 )
 from loom.file_selection import (
@@ -191,37 +192,24 @@ def requested_members(
     return Members(tuple(matches))
 
 
-# A sentence about what happened may contain a second class name or a
-# description of a collection. It cannot request an additional location.
-_SCOPE = re.compile(
-    r"\b(?:sources?|targets?|implementations?|locations?|paths?|files?|modules?|"
-    r"packages?|directories|directory|repos?|repositories|repository|branch(?:es)?|"
-    r"checkout|version|commit|revision|fork|tag|must|should|needed|wanted|needs|"
-    r"require[ds]?|requested|please|include[ds]?|shown|listed|both|separate|elsewhere|"
-    r"other|different|instead|under|outside|inside|within|via|against|only|except|"
-    r"tagged|from|on|using|as of|at|near|besides|else|namespaces?|folders?|first|second)\b",
+_REQUEST = re.compile(
+    r"\b(?:sources?|targets?|implementations?|must|should|needs?|needed|wanted|"
+    r"require[ds]?|requested|please|include[ds]?|shown|listed|both|instead|via|"
+    r"tagged|besides|else|namespaces?|first|nor|rather|also|not|never|avoid|"
+    r"plus|including|or|another|asked|expected|except)\b",
     re.I,
 )
 
 
 def _observation(text: str) -> bool:
-    if not re.match(
-        r"(?:I|We) (?:[a-z]+ed|got|saw|gave|sent|ran|tried|found|made|had|set|put) ", text
-    ):
+    if not re.match(r"(?:I|We) (?:[a-z]+ed|got|saw|gave|sent|ran|found|made|had|set|put) ", text):
         return False
     # An article distinguishes the noun from an instruction to list names.
     report = re.sub(r"\ba list of (?:file (?=names?\b))?", "a collection of ", text)
-    if report.startswith(("I ", "We ")):
-        report = re.sub(r" and (?=got |saw |noticed |observed |received )", " and I ", report)
-    return bool(
-        simple_report(report)
-        and not _SCOPE.search(report)
-        and not re.search(
-            r"\b(?:nor|except|rather|instead|also|not|never|avoid|plus|including|or)\b",
-            report,
-            re.I,
-        )
-    )
+    report = re.sub(r" and (?=got |saw |noticed |observed |received )", " and I ", report)
+    # A mode describes the run. Leave any other location constraint intact.
+    scope = re.sub(r"\bin [a-z]+ mode$", "mode", report)
+    return simple_report(report) and not _REQUEST.search(report) and not restricted_location(scope)
 
 
 class _Observation(NamedTuple):
@@ -273,6 +261,13 @@ def _check_action(
             details = details[prefix.end() :]
         details = re.sub(r"^(?:the |an? )?(?:missing |special |default )?", "", details)
         details = details.removesuffix(" value")
+        # A complement such as "the label for the order" names a
+        # different object. Never use the last word as a substitute.
+        if not re.fullmatch(r"[a-z]+(?: [a-z]+)?", details) or re.search(
+            r"\b(?:of|for|by|to|with|like|as|if|per|than|when|about|after|before|into|through)\b",
+            details,
+        ):
+            return None
         obj = frozenset(terms(details))
         if not obj:
             return None
@@ -317,7 +312,8 @@ def observed_methods(
     ask = parts[1].text.replace(" decide what to ", " decide to ")
     if (
         not ask.lower().startswith("where does ")
-        or _SCOPE.search(ask)
+        or restricted_location(ask)
+        or _REQUEST.search(ask)
         or OTHER_CLASS_TARGET.search(ask)
         or re.search(
             r"\b(?:in|using|if|when|before|after|during|by|with|whose|for both)\b", ask, re.I
@@ -332,8 +328,7 @@ def observed_methods(
     names = {role.name for role in roles}
     mentioned = {w for w in parts[0].words if w[:1].isupper() and w in catalog._owners}
     if (
-        len(names) != len(roles)
-        or len(names | mentioned) != 2
+        len(names | mentioned) != 2
         or any(not indexed_class(catalog, n) for n in mentioned)
         or set(_ordered_anchors(report)) - names - mentioned
     ):

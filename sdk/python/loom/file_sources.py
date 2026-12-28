@@ -1569,13 +1569,16 @@ def _preview_request(
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
         if members and (members.paths() or _available(catalog) is not None):
             return members
-    if observed := observed_methods(catalog, query, files, preview, _terms):
-        return observed if _available(catalog) is not None else None
-    if roles or len(files) < 2:
-        return None
-    return _pair_request(catalog, query, files, preview) or behavior_request(
-        catalog, query, files, preview, _terms
-    )
+    elif len(files) >= 2:
+        # An observation can mention the value in the condition itself.
+        # Keep an existing match for the requested operation in that case.
+        prior = _pair_request(catalog, query, files, preview) or behavior_request(
+            catalog, query, files, preview, _terms
+        )
+        if prior:
+            return prior
+    observed = observed_methods(catalog, query, files, preview, _terms)
+    return observed if observed and _available(catalog) is not None else None
 
 
 def check_classes(

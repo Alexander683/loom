@@ -762,6 +762,12 @@ async def test_the_condition_and_its_action_can_identify_a_constructor(
 @pytest.mark.parametrize(
     "query",
     [
+        _REPORT + "Where does Ticket determine the limit for the region?",
+        _REPORT + "Where does Ticket determine the limit of the region?",
+        _REPORT + "Where does Ticket determine the region below archive?",
+        _REPORT.replace("tuple", "tuple in the legacy subtree") + _DECISION,
+        _REPORT.replace("tuple", "tuple inside archive") + _DECISION,
+        _REPORT.replace("tuple", "tuple in an old checkout") + _DECISION,
         _REPORT + _DECISION.replace("region", "parcel"),
         _REPORT + _DECISION.replace("use", "remove"),
         _REPORT + _DECISION.replace("region", "region in west"),
@@ -824,3 +830,32 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
     assert not await local._check_preview(_MIXED + _TWO_ACTIONS, "org", "code-a", preview)
     if changed not in ("context", "implementation", "condition"):
         reader.assert_not_called()
+
+
+@pytest.mark.parametrize("defer", [True, False])
+async def test_an_observation_keeps_a_match_that_tests_the_requested_value(defer: bool) -> None:
+    sources = {
+        **_OBSERVED,
+        _ONE: """class Ticket:
+    def choose_region(self, envelope):
+        if envelope.broken and not envelope.region:
+            return self.default_region
+        return envelope.region
+""",
+    }
+    rows, preview = _evidence(sources)
+    catalog = _catalog(rows)
+    local = (
+        catalog.defer_sources(Mock(return_value=sources), expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(sources, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(
+        "I sent Mailbox a broken envelope. Where does Ticket choose the default region?",
+        namespace="code-a",
+        sources=local,
+    )
+    assert result.shortlist == (_ONE,)
