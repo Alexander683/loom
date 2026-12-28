@@ -1057,6 +1057,9 @@ MIRROR_DECISION = (MIRROR, "loom-decisions", "-", "-", "decision-9")
 DECISION_OPEN = ("sales", "loom-decisions", "-", "-", "decision-open")
 # a decision whose label carries items every list admits
 DECISION_PER_ITEM = ("sales~derived", "loom-decisions", "-", "-", "decision-items")
+# a decision and a document in the shadow under a label that carries no items
+DECISION_SHADOW_OPEN = ("sales~derived", "loom-decisions", "-", "-", "decision-shadow")
+SHADOW_DOC_OPEN = ("sales~derived", "wiki://acme/summary")
 PLATFORM_ADMIN = _auth(Role.PLATFORM_ADMIN)
 
 
@@ -1099,6 +1102,7 @@ async def _export_rows(
         SHADOW_COPY: 3,
         SHADOW_PER_ITEM: 7,
         DECISION_PER_ITEM: 7,
+        DECISION_SHADOW_OPEN: 3,
     }
 
     async def heads_at(org, keys, **_k):
@@ -1127,6 +1131,7 @@ async def _export_rows(
                 version=1,
                 revision=1,
                 ingested_at=SAID,
+                label_set_id=3 if (ns, u) == SHADOW_DOC_OPEN else 0,
             )  # fmt: skip
             for u in uris
         }
@@ -1187,17 +1192,30 @@ async def test_with_no_caller_a_shadow_row_is_exported_only_under_a_label_that_c
 ) -> None:
     """With no caller (auth off) the per-item check admits no item, so a shadow row or
     decision whose label carries items is absent whatever the request sends as
-    `include_per_item`, and one under a label that carries none is served. A row stored in
+    `include_per_item`, and a shadow row, document or decision under a label that carries
+    none is served, named by its target as a read with a caller names it. A row stored in
     a mirror stays out."""
-    for decision in (DECISION_OPEN, DECISION_PER_ITEM):
+    for decision in (DECISION_OPEN, DECISION_PER_ITEM, DECISION_SHADOW_OPEN):
         value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
         record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(decision), value)
+    shadow, uri = SHADOW_DOC_OPEN
+    value = {"kind": "document", "basis": "quotes", "namespace": shadow, "path": "p"}
+    record.put(
+        speaker_items.PREVIEW_DERIVED, "sales", derived_rows.document_key(shadow, uri), value
+    )
     with _asked(sent):
         (rows, after), (decisions, then) = await _export_rows(
             record, monkeypatch, hidden=True, limit=10, caller=None
         )
-    assert [r["key"] for r in rows] == ["plain", "open"]
-    assert [r["key"] for r in decisions] == ["decision-open"]
+    assert [(r["namespace"], r["key"]) for r in rows] == [
+        ("sales", "wiki://acme/summary"),
+        ("sales", "plain"),
+        ("sales", "open"),
+    ]
+    assert [(r["namespace"], r["key"]) for r in decisions] == [
+        ("sales", "decision-open"),
+        ("sales", "decision-shadow"),
+    ]
     assert after is None and then is None
 
 
@@ -1281,8 +1299,9 @@ async def test_an_export_that_asks_for_no_per_item_row_serves_none(
         )
     per_item = {"wiki://acme/notes", "items-admitted"} if sent is True else set()
     assert {r["key"] for r in rows} == {"plain", "open"} | per_item and after is None
-    per_item_decision = {"decision-items"} if sent is True else set()
-    assert {r["key"] for r in decisions} == {"decision-open"} | per_item_decision
+    per_item_decision = {("sales", "decision-items")} if sent is True else set()
+    served = {(r["namespace"], r["key"]) for r in decisions}
+    assert served == {("sales", "decision-open")} | per_item_decision
     assert then is None
     assert bool(checked) is (sent is True)
 

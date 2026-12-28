@@ -496,7 +496,7 @@ async def _decision_rows(
         if h is None or not await labels.serves(h.namespace, h.label_set_id):
             continue
         row = {
-            "namespace": k[0],
+            "namespace": target_of(k[0]),
             "key": k[4],
             "memory_id": h.memory_id,
             "basis": "quotes",
@@ -534,7 +534,7 @@ async def _derived_rows(
             row = documents.get(parts[0], {}).get(parts[1])
             if row is None or not await labels.serves(parts[0], int(row.label_set_id or 0)):
                 continue
-            served = {"namespace": parts[0], "key": parts[1], "title": row.title}
+            served = {"namespace": target_of(parts[0]), "key": parts[1], "title": row.title}
             out.append((i, {**common, **served, "text": row.content}))
             continue
         h = heads.get(cast(MemoryKey, parts))
