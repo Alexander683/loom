@@ -770,8 +770,9 @@ beside the row. A record's label columns sit beside its rows the same way, one o
 the entry (`label`), stored only when it is not the defaults: the head a write supersedes
 or a retirement closes carries the label it was published with, which the head stores as
 the same object (`published_label`, `{}` for the defaults; on a head a build before that
-column wrote, its writer's memory row's), the new record its own writer's row's with the
-write's removals, a head `loom reconcile` or the one-time record relabel
+column wrote, its writer's memory row's, until the record relabel stores on it the label
+the projection's row of its version carries), the new record its own writer's row's with
+the write's removals, a head `loom reconcile` or the one-time record relabel
 ([labels](labels.md#every-rewrite-carries-them)) sends again its writer's row's, which the
 head then stores (at the head's own version when the projection holds that version with
 another label, so the row sent last replaces it under `FINAL`), and a version the first

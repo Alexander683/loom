@@ -966,13 +966,15 @@ async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_la
     again at its own version with that row's label, its field rows too, and every other
     column of each as it was; a head its projection row already labels as its writer's row
     is not sent, and once the walk's pages have read every head of the org a page sends
-    nothing. The pages read this org's heads alone (`only`), as a round of one org does,
-    for a walk started before the org's first job."""
+    nothing. A head that stores no published label, as a build before that column left it,
+    takes the label its projection row carries without being sent. The pages read this
+    org's heads alone (`only`), as a round of one org does, for a walk started before the
+    org's first job."""
     org = unique_org("recrelabel")
     since = await records_copy.clock()
     await _schema(org)
     drifted = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
-    await h.handle_memory_record_write(_write(org, name="Beta", rating="4"))
+    equal = await h.handle_memory_record_write(_write(org, name="Beta", rating="4"))
     key = await pg.fetchval(
         "SELECT memory_key FROM loom.records WHERE org = $1 AND record_id = $2::uuid",
         org,
@@ -998,5 +1000,14 @@ async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_la
     assert fields_after == [r | {"reach_removed": removal} for r in fields_before]
     rest = await records_boot.relabel_page(page.last or [], [], since=since, ch=client, only=org)
     assert rest == records_boot.RelabelPage(0, 0, 0, None)
+    await pg.execute("UPDATE loom.records SET published_label = NULL WHERE org = $1", org)
     again = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
     assert (again.read, again.sent) == (2, 0)
+    stored = await pg.fetch(
+        "SELECT record_id::text AS rid, published_label FROM loom.records WHERE org = $1", org
+    )
+    assert {r["rid"]: r["published_label"] for r in stored} == {
+        drifted.record_id: pg_records._label_value({"reach_removed": removal}),
+        equal.record_id: {},
+    }
+    assert (await _publish()).claimed == 0

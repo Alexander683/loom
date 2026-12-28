@@ -1,6 +1,8 @@
 """The record relabel worker: under the Postgres authority, sends each record head again
 once whose projection carries another label than its writer's row or than the label the
-head stores (docs/architecture/labels.md).
+head stores, and stores on a head that stores none, which a build before that column
+wrote, the label its projection shows at its version when that is its writer's row's
+(docs/architecture/labels.md).
 
 A version published before the build that labels record versions carries the defaults, and
 one published before its writer's row took or lost a removal carries the label it had then;
@@ -15,16 +17,18 @@ deletes the walk's record, so the walk starts again from the first head once no 
 process can still publish; the pass that would mark the walk passed checks once more. Each
 pass reads pages of heads in (org, namespace, record id) order from the cursor of the
 walk's record in `loom.mode_step_passes` (`records_boot.RELABEL_STEP`), sends again each
-head whose active version differs (`records_boot.relabel_page`), and records the cursor
-after each page, until too little of the pass is left for another. The heads of an org that
+head whose active version differs and stores the label of each that stores none whose
+version does not (`records_boot.relabel_page`), and records the cursor after each page,
+until too little of the pass is left for another. The heads of an org that
 takes no work, or that holds a `record.publish` job enqueued before `since`, are skipped
 and the org kept in the cursor; once the round has read its last head, each such org is
 walked alone once it takes work and holds no such job, or dropped once it is deleting,
 deleted or holds no head (`records_boot.next_round`). The pass that finds no org left marks
 the record passed, and from then on a pass reads nothing. A restarted pass goes on from the
-recorded cursor, and a page read twice sends only a head whose row still differs, so a page
-that fails in a way a retry may pass is read once more while the pass has room. A shut cell
-gate holds the walk where it is.
+recorded cursor, and a page read twice sends only a head whose row still differs and
+stores only on a head that still stores no label, so a page that fails in a way a retry may
+pass is read once more while the pass has room. A shut cell gate holds the walk where it
+is.
 """
 
 from __future__ import annotations
@@ -46,8 +50,8 @@ log = logging.getLogger(__name__)
 
 WORKER: Final = "record_relabel"
 # A page starts only with this much of the pass left: a Postgres read of its heads and one
-# of their orgs' older jobs, then two more, a ClickHouse read and a transaction for each
-# namespace of its `records_copy.RELABEL_PAGE` heads.
+# of their orgs' older jobs, then two more, a ClickHouse read and up to two transactions
+# for each namespace of its `records_copy.RELABEL_PAGE` heads.
 # not a setting: room for one page, which the page's size bounds
 _PAGE_ROOM_S: Final = 60.0
 

@@ -327,8 +327,9 @@ async def heads_of_keys(
     org: str, namespace: str, keys: Sequence[tuple[str, str]], *, conn: Any = None
 ) -> dict[tuple[str, ...], pg_records.Prior]:
     """The heads of the (schema_name, memory_key) pairs, with their field rows, their
-    writers' labels (`pg_records._WRITER_LABEL`) and the labels their closes carry
-    (`pg_records._close_label`), by `pg_records.head_key`; read in `conn` when given."""
+    writers' labels (`pg_records._WRITER_LABEL`) and the labels they store as published,
+    which their closes carry (`pg_records._close_label`), None for a head that stores none,
+    whose close takes its writer's, by `pg_records.head_key`; read in `conn` when given."""
     fetch = pg.fetch if conn is None else conn.fetch
     rows = await fetch(
         f"SELECT {_SELECT_HEAD}, {_PUBLISHED}, w.* FROM loom.records r {_WRITER_LABEL} "
@@ -353,10 +354,46 @@ async def heads_of_keys(
             fields.setdefault(f["rid"], []).append(_field({k: f[k] for k in _FIELD[2:]}))
     return {
         pg_records.head_key(r): pg_records.Prior(
-            _record(r), fields.get(r["record_id"], []), _writer_label(r), _close_label(r)
+            _record(r),
+            fields.get(r["record_id"], []),
+            _writer_label(r),
+            None if r[_PUBLISHED] is None else _close_label(r),
         )
         for r in rows
     }
+
+
+# The relabel's store of the label a head's version was published with, on each head of
+# one namespace ($1, $2) still at the version read and storing none.
+_STORE_PUBLISHED = (
+    f"UPDATE loom.records r SET {_PUBLISHED} = s.label "
+    "FROM unnest($3::uuid[], $4::bigint[], $5::jsonb[]) AS s(record_id, version, label) "
+    "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = s.record_id "
+    f"AND r.version = s.version AND r.{_PUBLISHED} IS NULL"
+)
+
+
+async def store_published(
+    org: str, namespace: str, heads: Sequence[tuple[pg_records.Prior, Mapping[str, Any]]]
+) -> None:
+    """The relabel's store of the label of one namespace's heads that store none, each
+    with the projection's active row of it at its version: in one transaction under the
+    keys' record locks, one statement stores on each head that row's label columns, which
+    its version was published with, while the head is still that version and stores none,
+    as the first boot's copy stores those of the row it copies. Nothing is sent: the
+    projection carries that label already."""
+    if not heads:
+        return
+    async with pg.transaction() as conn:
+        await pg_records.lock_keys(conn, org, namespace, [_key_of(p.record) for p, _ in heads])
+        await conn.execute(
+            _STORE_PUBLISHED,
+            org,
+            namespace,
+            [UUID(p.record["record_id"]) for p, _ in heads],
+            [p.record["version"] for p, _ in heads],
+            [_label_value(row) for _, row in heads],
+        )
 
 
 async def republish(

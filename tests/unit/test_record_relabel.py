@@ -7,9 +7,10 @@ the orgs whose heads it skipped and walks each alone once it takes work and hold
 deleted or holds no head, marks the record passed when no org is left, and then reads
 nothing; a page sends again only the heads of its own that the projection shows at their
 version with other label columns than their writer's row or than the label the head
-stores, skips an org that takes no work or holds such a job, and holds at its cursor
-while the cell gate is shut. A ClickHouse restore to a point before the walk passed
-deletes its record. The statements run against both stores in
+stores, gives a head of its own that stores no label the one the projection shows at its
+version when that is its writer's row's, skips an org that takes no work or holds such a
+job, and holds at its cursor while the cell gate is shut. A ClickHouse restore to a point
+before the walk passed deletes its record. The statements run against both stores in
 tests/integration/test_records_writers_pg.py."""
 
 from __future__ import annotations
@@ -390,13 +391,15 @@ def _head(rid: int, key: str, **over: Any) -> dict[str, Any]:
 
 class _Stores:
     """The heads `heads_page` answers, each key's heads with their writers' labels, the
-    projection's active rows, and the heads sent again."""
+    projection's active rows, the heads sent again and the heads given a published label,
+    each with the projection's row whose label it takes."""
 
     def __init__(self, page: list[dict[str, Any]]) -> None:
         self.page = page
         self.heads: dict[tuple[str, ...], pg_records.Prior] = {}
         self.active: list[dict[str, Any]] = []
         self.sent: list[tuple[str, str, list[str]]] = []
+        self.stored: list[tuple[str, str, list[tuple[str, dict[str, Any]]]]] = []
         self.keys: list[Any] = []
         self.open_jobs: set[str] = set()
         self.asked: list[tuple[datetime, list[str]]] = []
@@ -420,6 +423,10 @@ class _Stores:
         self.sent.append((org, namespace, [p.record["record_id"] for p in due]))
         return len(due), 0
 
+    async def store_published(self, org: str, namespace: str, heads: Any) -> None:
+        if heads:
+            self.stored.append((org, namespace, [(p.record["record_id"], r) for p, r in heads]))
+
     async def open_before(self, kind: str, at: datetime, orgs: Any) -> set[str]:
         assert kind == pg_records.KIND
         self.asked.append((at, sorted(orgs)))
@@ -430,7 +437,8 @@ class _Stores:
 def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
     def make(page: list[dict[str, Any]]) -> _Stores:
         state = _Stores(page)
-        for name in ("heads_page", "heads_of_keys", "active_of_keys", "republish"):
+        names = ("heads_page", "heads_of_keys", "active_of_keys", "republish", "store_published")
+        for name in names:
             monkeypatch.setattr(records_copy, name, getattr(state, name))
         monkeypatch.setattr(jobs, "open_before", state.open_before)
         return state
@@ -482,6 +490,38 @@ async def test_a_page_sends_again_a_head_its_projection_shows_with_another_store
     state.active = [head | _LABEL]
     await records_boot.relabel_page(START, [], since=SINCE, ch=None)
     assert state.sent == [("acme", "team", [head["record_id"]])]
+
+
+async def test_a_page_stores_the_label_of_its_heads_that_store_none_from_their_version(
+    stores: Any,
+) -> None:
+    """A head that stores no published label (`Prior.published` None), as a build before
+    that column left it, whose projection shows its version with its writer's row's label:
+    the page stores that row's label columns on it, which its version was published with,
+    and does not send it. One shown with another label is sent instead, which stores the
+    label sent; one shown at an older version (a publish still pending), one that stores a
+    label, and another writer's head of a key of the page that the page does not hold are
+    left. Fails when the walk leaves such a head without a label, whose close would take
+    its writer's row's label as it is at the close."""
+    filled, drifted, pending, kept = (_head(n, f"vendor:{k}") for n, k in enumerate("abcd", 1))
+    other = _head(9, "vendor:a", identity_agent="agent-2")
+    state = stores([filled, drifted, pending, kept])
+    state.heads = {
+        (str(n),): pg_records.Prior(row, [], _LABEL)
+        for n, row in enumerate((filled, drifted, pending, other))
+    }
+    state.heads[("kept",)] = pg_records.Prior(kept, [], _LABEL, _LABEL)
+    state.active = [
+        filled | _LABEL,
+        drifted,
+        pending | _LABEL | {"version": 3},
+        kept | _LABEL,
+        other | _LABEL,
+    ]
+    page = await records_boot.relabel_page(START, [], since=SINCE, ch=None)
+    assert state.stored == [("acme", "team", [(filled["record_id"], filled | _LABEL)])]
+    assert state.sent == [("acme", "team", [drifted["record_id"]])]
+    assert (page.read, page.sent, page.skipped) == (4, 1, 0)
 
 
 async def test_a_page_skips_an_org_that_takes_no_work_and_holds_at_a_shut_cell_gate(

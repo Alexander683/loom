@@ -141,7 +141,8 @@ their own labels; a removal the row has taken since is not added, since the vers
 close copies stays served without it. A head a build before Postgres migration
 `188_record_published_label.sql` wrote stores none, and its close takes the columns of its
 writer's row as it is at the close, which a write and a retirement read with the head
-(`pg_records._WRITER_LABEL`). A restamp's head stores the columns of the version it
+(`pg_records._WRITER_LABEL`), until the record relabel below stores on it those of the
+projection's row of its version. A restamp's head stores the columns of the version it
 rewrites, which its row carries, and a head the first boot copies those of the ClickHouse
 row it copies. A head `loom reconcile` sends again takes those of its writer's row, which
 it then stores: it is sent above the projection's newest version of the record when the
@@ -190,11 +191,18 @@ id) order, the order of the `records_id` key, and sends again at its own version
 head whose projection holds that version active with other label columns than its
 writer's row or than the head stores, as `loom reconcile` does
 (`records_boot.relabel_page`; `records_copy.republish` reads each again under its key's
-record lock and sends it only when no write replaced it). After each page the pass
-records its cursor in the walk's row of `loom.mode_step_passes` (`records_relabelled`). A
-pass starts no page with less than a minute left, a restarted pass goes on from the
-cursor, and a page read twice sends only a head whose row still differs. The heads of an
-org that takes no work (suspended, deleting or deleted, or with no row in a cell's
+record lock and sends it only when no write replaced it). A head that stores no label and
+whose projection holds its version active with its writer's row's columns stores those
+columns, which its version was published with, and is not sent: one statement for each
+namespace of a page, under the keys' record locks, stores them on each such head still at
+the version read and storing none (`records_copy.store_published`). One the projection
+holds at another version, as while its job is pending, keeps none, since no row shows the
+columns its own version was published with, and its close takes its writer's row's at the
+close. After each page the pass records its cursor in the walk's row of
+`loom.mode_step_passes` (`records_relabelled`). A pass starts no page with less than a
+minute left, a restarted pass goes on from the cursor, and a page read twice sends only a
+head whose row still differs and stores only on a head that still stores none. The heads
+of an org that takes no work (suspended, deleting or deleted, or with no row in a cell's
 required registry) are skipped too, and the cursor keeps both kinds of org. Once the walk
 has read the last head, it walks each org it kept alone, from that org's first head, once
 the org takes work and holds no such job, and drops one once it is deleting or deleted or

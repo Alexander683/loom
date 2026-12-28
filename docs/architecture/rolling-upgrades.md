@@ -24311,9 +24311,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      version with the label the head stores, and with its writer's memory row's, as rule
      952 says, where the column is NULL. N-1 names its columns in every statement on the
      table, so it never reads the column, and every head it inserts (a write, a restamp,
-     its first boot's copy) leaves it NULL: N closes such a head as N-1 does. N-1 closes a
-     head N wrote with its writer's row's label, so while N-1 serves, a close it publishes
-     after that row lost a removal reaches the readers the removal left out, as before N.
+     its first boot's copy) leaves it NULL: N closes such a head as N-1 does until N's
+     record relabel (rule 984) reads it. The relabel gives a NULL head the label the
+     projection's active row of its version carries when that is its writer's row's, the
+     one the version was published with, and sends nothing; one the projection holds at
+     another version, as while its job is pending, stays NULL. The walk reads each head
+     once, so a head N-1 inserts behind its cursor or after it passed stays NULL until N
+     writes its key again. N-1 closes a head N wrote with its writer's row's label, so
+     while N-1 serves, a close it publishes after that row lost a removal reaches the
+     readers the removal left out, as before N.
      N-1's `loom reconcile` sends a head again without storing the label it sends, which
      leaves the head's label apart from the projection's version, as nothing else N-1
      does; N's `loom reconcile` sends such a head again at its version and stores the
@@ -24321,8 +24327,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      it again from N with the same `--point` once no N-1 process serves; no other rollout
      needs a step. **Rollback**: the column and its values stay, and N-1 ignores them; the
      heads N-1 writes leave it NULL, which N reads as before the column once rolled
-     forward. `tests/unit/test_pg_records.py` and `tests/unit/test_records_boot.py` check
-     N's side; the mixed-version gate does not check this rule.
+     forward. `tests/unit/test_pg_records.py`, `tests/unit/test_records_boot.py` and
+     `tests/unit/test_record_relabel.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 984. **Under the Postgres authority each record head whose projection shows its version
      with other label columns than its writer's row or than the label the head stores is
@@ -24334,18 +24341,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      live window and the shutdown drain (`instances.read_below`): every build at or above
      it sends a record's label beside its rows (rule 952), and a publisher below it
      decodes a relabel job without the label and inserts the row again with the defaults
-     at the same version, which `FINAL` keeps as the last insert. The walk records the
-     time it started, and skips the heads of an org that holds a `record.publish` job
-     enqueued before then, which a build below 477 may have enqueued and which carries no
-     label, until that job is gone; such a job holds back its own org alone. An N-1 at or
+     at the same version, which `FINAL` keeps as the last insert. A head the walk reads
+     that stores no published label (rule 983), whose version the projection holds with
+     its writer's row's label, takes that label as the one its version was published
+     with, under its key's record lock while it is still that version and stores none,
+     and is not sent. The walk records the time it started, and skips the heads of an
+     org that holds a `record.publish` job enqueued before then, which a build below 477
+     may have enqueued and which carries no label, until that job is gone; such a job
+     holds back its own org alone. An N-1 at or
      above 477 serving beside N does not hold the walk back, since its publish loop sends
      N's relabel jobs with their label as N's does. N-1 runs no walk and reads no row of
      `loom.mode_step_passes` but those of the steps it names, so the walk's row is
      nothing to it. **Rollback**: the versions N sent keep their label columns, which N-1
-     reads, and the walk's row stays as it stands, so N goes on from its cursor once it
-     serves again. A build below migration 477 publishes its own writes with the
-     defaults, behind the walk's cursor too, a relabel job it claims lands with the
-     defaults, as rule 952 says of its jobs, and the jobs it enqueues postdate the walk's
+     reads, the labels N stored on heads stay, as rule 983 says of the column's values,
+     and the walk's row stays as it stands, so N goes on from its cursor once it serves
+     again. A build below migration 477 publishes its own writes with the defaults,
+     behind the walk's cursor too, a relabel job it claims lands with the defaults, as
+     rule 952 says of its jobs, and the jobs it enqueues postdate the walk's
      start. So a pass of N that finds a beat of a process below 477 after the walk's
      start, during the rollback or once N serves again, deletes the walk's row unless it
      is marked passed, and the walk starts again from the first head at a new start once
