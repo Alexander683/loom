@@ -182,15 +182,19 @@ def returned(body: Node, words: Callable[[str], frozenset[bytes]]) -> Result:
         if not test.named_child_count:
             return empty
         test = test.named_child(0)
-    if test.type != "attribute" and not (
-        test.type == "call"
-        and (callee := test.child_by_field_name("function"))
-        and (callee.text or b"").endswith(b".get")
-    ):
-        return empty
     if ordinary.type != "attribute" or guarded.type not in ("call", "binary_operator"):
         return empty
-    return Result(operation=guarded.type, condition=words((test.text or b"").decode()))
+    try:
+        check = ast.parse(test.text or b"", mode="eval").body
+    except (ValueError, SyntaxError, RecursionError, OverflowError):
+        return empty
+    # Match the tested field or literal key, excluding defaults and comments.
+    match check:
+        case ast.Attribute(_, field):
+            return Result(operation=guarded.type, condition=words(field))
+        case ast.Call(ast.Attribute(_, "get"), [ast.Constant(str() as key)], []):
+            return Result(operation=guarded.type, condition=words(key))
+    return empty
 
 
 class Subject(NamedTuple):
@@ -260,7 +264,7 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
         and not revision_constraint(text)
         and not class_request(re.sub(r"^(?:I|We) (?:noticed|saw|observed) ", "", text))
         and not re.search(
-            r"\b(?:requested|mandatory|desired|second|first|target|wanted|too|last|provided|listed)\b",
+            r"\b(?:target|too|requests?|answers?|includes?|expects?|results?|outputs?)\b",
             text,
             re.I,
         )
@@ -269,6 +273,7 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
             text,
             re.I,
         )
+        and not re.search(r"\band\b.*\bIdentifier\b", text, re.I)
         and simple_report(text)
         and (
             class_report(text)

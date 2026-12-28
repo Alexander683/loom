@@ -249,3 +249,30 @@ def test_the_checked_value_must_reach_the_requested_result(question: str, owner:
     data = _files(owner)
     local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
     assert local and not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "OrderPage uses TaxService and my request includes the OrderPage class.",
+        "OrderPage calls TaxService and the answer includes OrderPage.",
+        "OrderPage invokes TaxService and the OrderPage details matter too.",
+    ],
+)
+def test_an_additional_target_in_a_later_clause_keeps_the_pair(lead: str) -> None:
+    data = _files()
+    c = _catalog(_listing(data))
+    local = c.with_sources(data, expected_commit=_COMMIT)
+    assert local
+    for source in c, local:
+        assert source.shortlist(lead + " " + _ASK, expected_commit=_COMMIT) == _PAIR
+
+
+@pytest.mark.parametrize("key", ['"active"  # coupons', '"active", bill.coupons', '"active"'])
+def test_comments_and_defaults_do_not_establish_the_checked_key(key: str) -> None:
+    owner = _OWNER.replace(
+        "if bill.coupons:", f"if self.config.get(\n            {key}\n        ):"
+    ).replace("bill.discount", "bill.coupons.discount")
+    data = _files(owner)
+    local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
+    assert local and not local.shortlist(_QUERY, expected_commit=_COMMIT)
