@@ -440,15 +440,23 @@ def _stops(step: ast.stmt) -> bool:
 
 
 def _invalidated(node: ast.AST) -> tuple[str, str] | None:
-    """Do not credit a lookup on an explicitly cleared mapping or removed key."""
+    """Only trust a direct lookup on an input with no competing source."""
     match node:
+        case ast.Assign(_, ast.Attribute(ast.Name("self"), attr)) | ast.AnnAssign(
+            _, _, ast.Attribute(ast.Name("self"), attr)
+        ):
+            # A local alias can change the mapping before the read. Do not
+            # assume its contents survive an untracked reference.
+            return attr, ""
         case ast.Call(
-            ast.Attribute(ast.Attribute(ast.Name("self"), attr), "clear" | "popitem"), _, _
+            ast.Attribute(ast.Attribute(ast.Name("self"), attr), "clear" | "popitem" | "update"),
+            _,
+            _,
         ):
             return attr, ""
         case ast.Call(
             ast.Attribute(ast.Attribute(ast.Name("self"), attr), "pop"), [key, *_], _
-        ) | ast.Subscript(ast.Attribute(ast.Name("self"), attr), key, ast.Del()):
+        ) | ast.Subscript(ast.Attribute(ast.Name("self"), attr), key, ast.Del() | ast.Store()):
             return attr, _literal(key).lower()
         case ast.Assign([ast.Attribute(ast.Name("self"), attr)], value) | ast.AnnAssign(
             ast.Attribute(ast.Name("self"), attr), _, value

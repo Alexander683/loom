@@ -509,14 +509,24 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
     for mutation in [
         "self.headers = {}",
         "self.headers.clear()",
+        "headers = self.headers; headers.clear()",
+        'headers = self.headers; headers["billing"] = None',
         'self.headers.pop("billing", None)',
         'del self.headers["billing"]',
+        'self.headers["billing"] = None',
+        'self.headers["billing"] = ""',
+        "self.headers.update(billing=None)",
     ]:
         changed = billing.replace(
             "header = self.headers", mutation + "\n        header = self.headers"
         )
         _check({_SRC: src, _DEST: changed}, _QUOTES.replace("shipping", "billing"), (), links=_LINK)
-    for before in ['self.headers.pop("other", None)', "self.other.clear()"]:
+    for before in [
+        'self.headers.pop("other", None)',
+        "self.other.clear()",
+        "headers = self.other; headers.clear()",
+        'self.headers["other"] = None',
+    ]:
         changed = billing.replace(
             "header = self.headers", before + "\n        header = self.headers"
         )
