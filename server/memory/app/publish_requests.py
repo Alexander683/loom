@@ -39,7 +39,7 @@ from dataclasses import replace
 from typing import Any, Final, cast
 
 import server.memory.store as memory_repo
-from server.auth import machines, namespace_labels, sharing
+from server.auth import fail_closed, machines, namespace_labels, sharing
 from server.auth.context import current_auth
 from server.auth.namespace_labels import OpenRequest
 from server.core import audit_label, ch, grant_cache, label_scope, naming, request_work
@@ -82,6 +82,7 @@ from server.memory.domain.worklist import (
 from server.memory.store import publication_requests as store
 from server.memory.store.publication_requests import Request
 from server.memory.store.rows import MemoryRow
+from server.observability import degradations
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -169,7 +170,7 @@ async def still_holds(org: str, request: OpenRequest) -> bool:
     `request`: writer on its target, the declassify role on each item's collection, a
     place on every item's list with sources that allow disclosure (`disclosure.
     may_disclose`), and a place on every entry of the row's label but the kept one. False
-    when a fact cannot be read."""
+    when a fact cannot be read, which marks the reply the server's."""
     try:
         if not await disclosure.writes_target(org, request.target):
             return False
@@ -183,6 +184,8 @@ async def still_holds(org: str, request: OpenRequest) -> bool:
         return await namespace_labels.entries_admitted(org, others)
     except Exception as e:  # noqa: BLE001 — a holder whose place cannot be read is not one
         log.info("publication request check unread: %s", type(e).__name__)
+        # A row hidden because the check could not be made is the server's answer.
+        fail_closed.note_answered_unverified()
         return False
 
 
@@ -266,11 +269,16 @@ async def _close_moved_on(org: str, requests: Sequence[OpenRequest]) -> dict[str
     or removed the row and left the request open (`memory.clear`, a blacklist sweep, a close
     that failed) would leave it counted for holders who can act on no version of it. The
     lists that call this, `governance.labelled_list` and `namespace.worklist`, are read ops,
-    which write this repair. A read or a close that fails is logged and left for a later
-    list; a failed read answers no head."""
-    heads: dict[str, MemoryRow] = {}
+    which write this repair. A read that fails answers no head, so the list leaves out
+    every request a plain read showed moved on, one that read lagged included, and says so
+    in `degraded`; a close that fails is logged and left for a later list."""
     try:
         heads = await _heads_by_shadow(org, requests, strong=True)
+    except Exception as e:  # noqa: BLE001 — the list answers the requests a plain read shows current
+        log.warning("rows of publication requests unread: %s", error_summary(e))
+        degradations.partial("publication_requests", "moved_on_unconfirmed", e)
+        return {}
+    try:
         await _close(
             org,
             {

@@ -77,7 +77,12 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import degradations
-from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
+from server.settings import (
+    VECTOR_BUDGET_SETTING,
+    VECTOR_ORG_SHARE_SETTING,
+    VECTOR_PART_BUDGET_SETTING,
+    settings,
+)
 from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embedder, World, install
 
 # The state reads themselves, before `install` replaces them with the world's.
@@ -85,6 +90,10 @@ _SLOT_VALUES, _NAMESPACE_SLOTS = index_state.slot_values, index_state.namespace_
 _FRESH_SLOT_VALUES = index_state.fresh_slot_values
 # The real gate, which `install` replaces for the tests not about it.
 _IS_WARM = warm.is_warm
+# The document index tables as the part budget names them, and the parts a build held
+# for the part budget read of each.
+_TABLE_NAMES = tuple(t.removeprefix("loom.") for t in DOCUMENT_INDEX.tables)
+_HELD_PARTS = dict.fromkeys(DOCUMENT_INDEX.tables, 1_200)
 
 
 @pytest.fixture
@@ -1274,12 +1283,14 @@ async def test_index_tables_at_half_their_part_limit_refuse_hnsw_at_that_budget(
 ) -> None:
     """Index tables whose part budget half their max_parts_in_total holds under
     vector_index_part_budget refuse a namespace not placed yet at that budget, which the
-    sentence and a platform admin's figures name; a table under it takes the index."""
+    sentence and a platform admin's figures name; the sentence names that limit, not the
+    setting, which no table reaches. A table under it takes the index."""
     monkeypatch.setattr(settings, "vector_index_part_budget", 8_000)
     world.part_budgets = {t.removeprefix("loom."): 5_000 for t in DOCUMENT_INDEX.tables}
     world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 5_000)
     refused = await _refused(world, PreconditionFailedError, "not_eligible")
-    assert refused.message == rules.PART_BUDGET_REFUSAL.format(budget="5,000")
+    assert refused.message == rules.PART_LIMIT_REFUSAL.format(budget="5,000")
+    assert VECTOR_PART_BUDGET_SETTING not in refused.message
 
     world.platform = True
     world.graph_parts[DOCUMENT_INDEX.tables[1]] = 4_999
@@ -1287,6 +1298,73 @@ async def test_index_tables_at_half_their_part_limit_refuse_hnsw_at_that_budget(
     assert figures is not None
     assert (figures.table, figures.parts, figures.budget) == ("chunk_vectors_2", 4_999, 5_000)
     assert (await _set()).changed is True
+
+
+async def test_tables_of_which_one_is_at_the_setting_refuse_hnsw_naming_the_setting(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One table whose part budget is vector_index_part_budget is enough for the
+    sentence to name the setting: raising it gives that table room."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+    world.part_budgets = {t.removeprefix("loom."): 1_200 for t in DOCUMENT_INDEX.tables[1:]}
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_500)
+    refused = await _refused(world, PreconditionFailedError, "not_eligible")
+    assert refused.message == rules.PART_BUDGET_REFUSAL.format(budget="2,500")
+
+
+@pytest.mark.parametrize(
+    ("budgets", "sentence"),
+    [
+        ({}, rules.HELD_FOR_PARTS),  # every table at the setting
+        ({"chunk_vectors": 1_200}, rules.HELD_FOR_PARTS),  # the others at the setting
+        (dict.fromkeys(_TABLE_NAMES, 1_200), rules.HELD_FOR_PART_LIMIT),
+    ],
+)
+async def test_a_build_held_for_parts_names_the_bound_that_holds_every_table(
+    world: World, budgets: dict[str, int], sentence: str
+) -> None:
+    """The status sentence of a build held for vector_index_part_budget names the setting
+    while a table's part budget is the setting, and half the tables' max_parts_in_total
+    once every table's is under it, as the tables read now."""
+    limit = "vector_index_part_budget"
+    world.part_budgets = budgets
+    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=_HELD_PARTS)
+
+    scope = _scope(await _status())
+
+    assert (scope.phase, scope.reason, scope.budget_limit) == ("held", vi.HELD, limit)
+    assert scope.detail == sentence.format(limit=limit, serving=rules.words(scope.serving))
+
+
+async def test_a_build_held_for_the_orgs_share_names_the_share_at_any_table_limit(
+    world: World,
+) -> None:
+    """An org held at its share of the part budget is held by that share, whatever bounds
+    the budget: its sentence names the share."""
+    limit = "vector_index_parts_per_org_max"
+    world.part_budgets = dict.fromkeys(_TABLE_NAMES, 1_200)
+    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=_HELD_PARTS)
+
+    scope = _scope(await _status())
+
+    serving = rules.words(scope.serving)
+    assert scope.detail == rules.HELD_FOR_PARTS.format(limit=limit, serving=serving)
+
+
+async def test_a_build_held_for_parts_names_the_setting_when_a_table_limit_is_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limit = "vector_index_part_budget"
+    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=_HELD_PARTS)
+
+    async def unread(table: str, **_: Any) -> int:
+        raise RuntimeError("Code: 159. TIMEOUT")
+
+    monkeypatch.setattr(budget, "part_budget", unread)
+    scope = _scope(await _status())
+
+    serving = rules.words(scope.serving)
+    assert scope.detail == rules.HELD_FOR_PARTS.format(limit=limit, serving=serving)
 
 
 @pytest.mark.parametrize("kept", [{}, {"service_parts": 4_000}])
@@ -2502,6 +2580,7 @@ _TEMPLATES = [
     rules.HELD_UNNAMED,
     rules.HELD_FOR_SLOT,
     rules.HELD_FOR_PARTS,
+    rules.HELD_FOR_PART_LIMIT,
     rules.INVALID_SCOPE,
     rules.CHUNKS_NOT_SETTABLE,
     rules.METHOD_UNAVAILABLE,
@@ -2513,6 +2592,7 @@ _TEMPLATES = [
     rules.BUDGET_UNREAD,
     rules.PARTS_UNREAD,
     rules.PART_BUDGET_REFUSAL,
+    rules.PART_LIMIT_REFUSAL,
     rules.ORG_PARTS_REFUSAL,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
@@ -2581,6 +2661,37 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
 def test_a_waiting_builds_sentence_says_what_holds_it(limit: str, said: str) -> None:
     reason = vi.QUEUED if not limit else vi.HELD
     assert said in rules.detail(reason, serving="codes_first", limit=limit)
+
+
+@pytest.mark.parametrize(
+    ("limit", "sentence"),
+    [
+        ("vector_index_part_budget", rules.HELD_FOR_PART_LIMIT),
+        ("vector_index_parts_per_org_max", rules.HELD_FOR_PARTS),
+        ("vector_index_builds_in_flight", rules.HELD_FOR_SLOT),
+    ],
+)
+def test_a_build_held_at_half_the_tables_limit_names_that_limit(limit: str, sentence: str) -> None:
+    """With half the tables' max_parts_in_total under the setting, only a build held for
+    the part budget itself names that limit: raising the setting would give no table
+    room. A build held for the org's share or a slot names its setting still."""
+    said = rules.detail(vi.HELD, serving="codes_first", limit=limit, half_limit=True)
+    assert said == sentence.format(limit=limit, serving=rules.words("codes_first"))
+
+
+@pytest.mark.parametrize(
+    ("budgets", "binds"),
+    [
+        ([1_200, 1_200, 5_000, 4_999], True),  # every table under the setting
+        ([1_200, 8_000], False),  # one table at the setting
+        ([8_000], False),  # a table at the setting, whatever half its limit is
+        ([], False),  # no table read
+    ],
+)
+def test_half_the_tables_limit_binds_only_under_the_setting_in_every_table(
+    budgets: list[int], binds: bool
+) -> None:
+    assert rules.half_limit_binds(budgets, 8_000) is binds
 
 
 @pytest.mark.parametrize(
@@ -3034,3 +3145,133 @@ async def test_a_waiting_graph_reports_a_queued_or_failed_clusters_build(
         rules.REASON_COPY_NOT_CLUSTERED,
     )
     assert (failed.progress, failed.recall, failed.budget_limit) == (None, 0.91, "")
+
+
+# --- The mirror scope: a namespace's mirrored sources ---
+
+_MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _no_mirror_name(answer: Any) -> None:
+    assert _MIRROR not in answer.model_dump_json()
+
+
+@pytest.mark.parametrize("method", [vi.HNSW, vi.IVF])
+async def test_a_graph_or_clusters_on_the_mirror_scope_is_the_mirrors_remedy(
+    world: World, method: str
+) -> None:
+    world.mirror = _MIRROR
+    refused = await _refused(
+        world, ValidationError, rules.REASON_MIRROR_REMEDY, method=method, scope="mirror"
+    )
+    assert refused.message == rules.MIRROR_REMEDY
+    assert not re.search(r"\b[A-Z]{1,3}-?\d", refused.message)  # no design or issue id
+    assert world.slots == {} and world.tables == {}
+
+
+@pytest.mark.parametrize("method", ["codes_first", "exact", vi.DEFAULT, vi.BRUTE_FORCE])
+async def test_any_other_method_on_the_mirror_scope_is_not_settable(
+    world: World, method: str
+) -> None:
+    world.mirror = _MIRROR
+    refused = await _refused(
+        world, ValidationError, "scope_not_settable", method=method, scope="mirror"
+    )
+    assert refused.message == rules.MIRROR_FIXED
+    assert world.slots == {} and world.tables == {}
+
+
+async def test_the_mirror_scope_of_a_namespace_with_no_mirror_is_invalid(world: World) -> None:
+    refused = await _refused(world, ValidationError, "invalid_scope", scope="mirror")
+    assert refused.message == rules.NO_MIRROR
+
+
+async def test_the_mirror_scope_is_a_documents_scope_alone(world: World) -> None:
+    world.mirror = _MIRROR
+    await _refused(world, ValidationError, "invalid_scope", vector_class="memory", scope="mirror")
+    assert rules.valid_scope("documents", "mirror")
+    assert not rules.valid_scope("memory", "mirror")
+
+
+async def test_the_status_lists_the_mirrored_sources_read_only(world: World) -> None:
+    world.mirror, world.mirror_chunks = _MIRROR, 1234
+
+    answer = await _status()
+
+    scope = _scope(answer, scope="mirror")
+    assert (scope.configured, scope.serving, scope.phase, scope.source) == (
+        "codes_first",
+        "codes_first",
+        "ready",
+        "default",
+    )
+    assert (scope.reason, scope.detail) == (
+        rules.REASON_MIRROR_REMEDY,
+        rules.DETAIL[rules.REASON_MIRROR_REMEDY],
+    )
+    assert scope.rows == 1234
+    assert scope.refused == {"hnsw": rules.MIRROR_REMEDY, "ivf": rules.MIRROR_REMEDY}
+    block = next(c for c in answer.classes if c.vector_class == "documents")
+    assert [s.scope for s in block.scopes] == ["", "mirror"]
+    VectorSearchStatusOutput.model_validate(answer.model_dump())
+    _no_mirror_name(answer)
+
+
+async def test_a_namespace_with_no_rows_of_its_own_lists_its_mirror_alone(world: World) -> None:
+    """Every document of the namespace lives in its mirror: the documents class lists the
+    mirror's row and no whole-namespace scope, for an admin and a viewer alike."""
+    world.present, world.mirror, world.mirror_chunks = frozenset(), _MIRROR, 1234
+    for admin in (True, False):
+        world.admin = admin
+        answer = await _status()
+        listed = {c.vector_class: [s.scope for s in c.scopes] for c in answer.classes}
+        assert listed == {"documents": ["mirror"], **{c: [] for c in VECTOR_CLASSES[1:]}}
+        _no_mirror_name(answer)
+    world.mirror = ""
+    assert all(not c.scopes for c in (await _status()).classes)
+
+
+async def test_a_viewer_reads_the_mirrored_sources_without_sizes_or_refusals(
+    world: World,
+) -> None:
+    world.mirror, world.mirror_chunks, world.admin = _MIRROR, 1234, False
+
+    scope = _scope(await _status(), scope="mirror")
+
+    assert (scope.configured, scope.serving, scope.reason) == (
+        "codes_first",
+        "codes_first",
+        rules.REASON_MIRROR_REMEDY,
+    )
+    assert (scope.rows, scope.refused) == (None, {})
+
+
+async def test_a_mirror_that_cannot_be_read_lists_no_mirror_row(world: World) -> None:
+    world.mirror = RuntimeError("down")
+
+    answer = await _status()
+
+    block = next(c for c in answer.classes if c.vector_class == "documents")
+    assert [s.scope for s in block.scopes] == [""]
+
+
+def test_a_mirror_reads_no_slot_for_its_method() -> None:
+    """A mirror's method is its default whatever its slots say, the discovery's row
+    listing it past the graph minimum included, and an unread state changes nothing: it
+    is ready, with no graph to wait for or name."""
+    discovery = {
+        "namespace": "",
+        "slot": vi.DISCOVERY,
+        "value": "done",
+        "detail": json.dumps({vi.WAITING: [_MIRROR], vi.OVER_BUDGET: [_MIRROR]}),
+    }
+    method = {"namespace": _MIRROR, "slot": "method", "value": vi.HNSW, "detail": "{}"}
+    for read in (index_state.SlotValues.of_rows([method, discovery]), None):
+        for scope in ("", "mirror"):
+            state = methods.method_from(read, _MIRROR, "documents", scope)
+            assert (state.configured, state.serving, state.phase) == (
+                "codes_first",
+                "codes_first",
+                "ready",
+            )
+            assert (state.source, state.reason) == ("default", None)

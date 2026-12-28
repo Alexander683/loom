@@ -10,12 +10,15 @@ dry run meets the same ones:
 
 - 422 `nothing_to_set` for a set that names neither, `fallback_not_offered` for a
   fallback on any class but documents, whose scopes take the exact path;
+- 422 `invalid_scope` for documents' `mirror` on a namespace with no live access mirror,
+  and `mirror_remedy` for `hnsw` or `ivf` on it: a namespace's mirrored sources take no
+  graph or clusters;
 - 422 `scope_not_settable` for a scope the status lists and no set writes
-  (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes),
-  `invalid_scope` for a scope the class does not take (memory takes `private` and
-  `shared`), `method_unavailable` for a method this release does not serve for the
-  class (`methods.SERVED`) and for `hnsw` on an agent's conversations scope, whose
-  graph is the namespace's (`rules.agent_graph`);
+  (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes, and documents'
+  `mirror`, whose method is fixed), `invalid_scope` for a scope the class does not take
+  (memory takes `private` and `shared`), `method_unavailable` for a method this
+  release does not serve for the class (`methods.SERVED`) and for `hnsw` on an agent's
+  conversations scope, whose graph is the namespace's (`rules.agent_graph`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
   namespace (`rules.refusal`), a fact that cannot be read included, and for a graph
   whose build would place the namespace's index anew (`_kept_table`: an index not
@@ -178,7 +181,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import vector_index_read, vector_ivf_build
+from server.knowledge.app import mirrors, vector_index_read, vector_ivf_build
 from server.knowledge.app.vector_ivf_maintenance import COUNTED_AT, FRESH_ROWS, OVERSIZED
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
@@ -193,7 +196,7 @@ from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, state_spec
 from server.observability import degradations
 from server.operations.base import Role
-from server.settings import settings
+from server.settings import VECTOR_PART_BUDGET_SETTING, settings
 
 log = logging.getLogger(__name__)
 
@@ -294,11 +297,13 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 def _placed_facts(facts: rules.Facts, chosen: placement.Placement | None) -> rules.Facts:
     """`facts` for the documents class: the part refusal of `chosen`, where the
     namespace's index is or a new placement of it would go, None when it could not be
-    read, and the part budget of the tables it read."""
+    read, the part budget of the tables it read and whether half their
+    max_parts_in_total bounds it (`rules.half_limit_binds`)."""
     if chosen is None:
         return facts._replace(part_refusal=None)
     limit = max(chosen.budgets.values(), default=facts.part_budget)
-    return facts._replace(part_refusal=chosen.limit, part_budget=limit)
+    half = rules.half_limit_binds(chosen.budgets.values(), settings.vector_index_part_budget)
+    return facts._replace(part_refusal=chosen.limit, part_budget=limit, half_limit=half)
 
 
 def _placed(index: vi.IndexState) -> str | None:
@@ -350,11 +355,28 @@ async def _choose(org: str) -> placement.Placement | None:
 
 def _budget_table(placed: str | None, chosen: placement.Placement | None) -> str | None:
     """The index table the namespace's index is in, or the one a new placement would
-    take, the one with the most room when none has; None when neither could be read."""
+    take, the one with the fewest active parts when none has room; None when neither
+    could be read."""
     table = placed or (chosen.table if chosen is not None else None)
     if table is None and chosen is not None and chosen.parts:
         table = min(chosen.parts, key=chosen.parts.__getitem__)
     return table
+
+
+async def _held_at_half_limit(limit: str) -> bool:
+    """Whether a build held behind `limit`, vector_index_part_budget, is held by half the
+    max_parts_in_total of every table a placement offers now, under the setting
+    (`rules.half_limit_binds`); False for another limit, or when a table's part budget
+    could not be read."""
+    if limit != VECTOR_PART_BUDGET_SETTING:
+        return False
+    budgets = []
+    for table in placement.offered(DOCUMENT_INDEX):
+        read = await _read("vector index part budget", budget.table_budget(DOCUMENT_INDEX, table))
+        if read is None:
+            return False
+        budgets.append(read)
+    return rules.half_limit_binds(budgets, settings.vector_index_part_budget)
 
 
 async def _part_budget(
@@ -577,6 +599,7 @@ async def _graph(
         "detail_facts": {
             "limit": limit,
             "recall": built.get("checked_recall"),
+            "half_limit": reason == vi.HELD and await _held_at_half_limit(limit),
         },
         "progress": progress,
         "recall": _recall(built.get("checked_recall")),
@@ -812,6 +835,7 @@ async def _scope(
         serving=serving,
         configured=state.configured,
         limit=facts.get("limit", ""),
+        half_limit=facts.get("half_limit", False),
         recall=_figure(facts.get("recall")),
         floor=facts.get("floor", vi.RECALL_FLOOR),
         rows=f"{thresholds.scan_rows(cls):,}",
@@ -895,9 +919,11 @@ async def _class(
     """One class's status: its default, and its scopes when `listed` or when it holds a
     scope's state row (`held`), in the order of `rules.listed_scopes`: memory's
     `private`, `shared` and `chunks`, and for every other class the namespace-wide scope
-    first, then the held scopes in order. `docs` is the documents class's reads, which
-    `_status` made, and None for any other class; with it, an admin's (`reads`) holds
-    each method's refusal."""
+    first, then the held scopes in order. The documents class of a namespace with a live
+    access mirror lists its scope `mirror` last, alone when the namespace holds neither
+    (its mirrored sources' documents live in the mirror). `docs` is the documents class's
+    reads, which `_status` made, and None for any other class; with it, an admin's
+    (`reads`) holds each method's refusal."""
     default = methods.class_default(cls)
     embedder = get_embedder()
     out = ClassStatus(
@@ -916,28 +942,56 @@ async def _class(
             int(docs.index.detail.get("width") or docs.dims) if indexed else docs.dims
         )
         out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.live)
-    if not (listed or held):
-        return out
-    refused: dict[str, str] = {}
-    if reads is not None and docs is not None:
-        facts = await reads.facts(docs)
-        refused = {m: text for m in _INDEXED if (text := rules.refusal(facts, m))}
-    for scope in rules.listed_scopes(cls, held):
-        whole = docs if not scope else None
-        out.scopes.append(
-            await _scope(
-                org,
-                namespace,
-                cls,
-                scope,
-                docs=whole,
-                refused=refused if not scope else {},
-                reads=reads,
+    if listed or held:
+        refused: dict[str, str] = {}
+        if reads is not None and docs is not None:
+            facts = await reads.facts(docs)
+            refused = {m: text for m in _INDEXED if (text := rules.refusal(facts, m))}
+        for scope in rules.listed_scopes(cls, held):
+            whole = docs if not scope else None
+            out.scopes.append(
+                await _scope(
+                    org,
+                    namespace,
+                    cls,
+                    scope,
+                    docs=whole,
+                    refused=refused if not scope else {},
+                    reads=reads,
+                )
             )
-        )
+    if cls == "documents" and (mirrored := await _mirror_scope(org, namespace, admin=admin)):
+        out.scopes.append(mirrored)
     if not admin:
         out.scopes = _redacted(cls, out.scopes)
     return out
+
+
+async def _mirror_scope(org: str, namespace: str, *, admin: bool) -> ScopeStatus | None:
+    """The documents scope `mirror` of a namespace with a live access mirror: its
+    mirrored sources, read by compressed scan with the per-row access check, the one
+    method no set changes (`methods.method_from`). It names the scope, never the
+    mirror. An admin's also holds its live chunk rows and the methods it refuses. None
+    for a namespace with no mirror, and while its mirror cannot be read."""
+    mirror = await _read("access mirror", mirrors.live_mirror(org, namespace))
+    if not mirror:
+        return None
+    state = methods.method_from(None, mirror, "documents", rules.MIRROR_SCOPE)
+    rows = None
+    if admin:
+        model = get_embedder().model_name
+        rows = await _read("mirror rows", repo.live_chunks(org, mirror, model=model))
+    return ScopeStatus(
+        scope=rules.MIRROR_SCOPE,
+        configured=state.configured,
+        serving=state.serving,
+        phase=state.phase,
+        source=state.source,
+        reason=rules.REASON_MIRROR_REMEDY,
+        detail=rules.detail(rules.REASON_MIRROR_REMEDY),
+        rows=rows,
+        refused=dict.fromkeys(_INDEXED, rules.MIRROR_REMEDY) if admin else {},
+    )
 
 
 def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
@@ -1317,6 +1371,35 @@ def _configured_method(
     return current.configured, current.source == "default"
 
 
+async def _refuse_mirror(org: str, namespace: str, method: str | None) -> None:
+    """The refusals of a set of the documents scope `mirror` ahead of its read-only one,
+    dry run or not, before any read of its state: a namespace with no live mirror has
+    no such scope, and a graph or clusters are not a mirror's in this release. Any other
+    method is refused as the scope's read-only one (`rules.READ_ONLY`). Nothing is
+    written under the owner's address or the mirror's."""
+    if not await mirrors.live_mirror(org, namespace):
+        raise ValidationError(rules.NO_MIRROR, reason="invalid_scope")
+    if method in _INDEXED:
+        raise ValidationError(rules.MIRROR_REMEDY, reason=rules.REASON_MIRROR_REMEDY)
+
+
+async def _refuse_request(input: VectorSearchSetInput) -> None:
+    """The refusals of a set that read none of the class's state, in the order a caller
+    meets them: nothing to set, the documents scope `mirror`, a read-only scope, a scope
+    the class does not take, and a fallback on a class other than documents."""
+    cls, scope = input.vector_class, input.scope
+    if input.method is None and input.fallback is None:
+        raise ValidationError(rules.NOTHING_TO_SET, reason="nothing_to_set")
+    if cls == "documents" and scope == rules.MIRROR_SCOPE:
+        await _refuse_mirror(input.org, input.namespace, input.method)
+    if read_only := rules.READ_ONLY.get((cls, scope)):
+        raise ValidationError(read_only.refusal, reason="scope_not_settable")
+    if not rules.valid_scope(cls, scope):
+        raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
+    if input.fallback is not None and cls != "documents":
+        raise ValidationError(rules.FALLBACK_NOT_OFFERED, reason="fallback_not_offered")
+
+
 async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchSetOutput:
     """Set, or with `dry_run` weigh, the method of one class and scope, what a documents
     scope reads while its graph cannot serve (`fallback`), or both. The answer is the
@@ -1325,14 +1408,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     refusals and writes the `fallback` row alone, so a failed build is not queued
     again."""
     org, namespace, cls, scope = input.org, input.namespace, input.vector_class, input.scope
-    if input.method is None and input.fallback is None:
-        raise ValidationError(rules.NOTHING_TO_SET, reason="nothing_to_set")
-    if read_only := rules.READ_ONLY.get((cls, scope)):
-        raise ValidationError(read_only.refusal, reason="scope_not_settable")
-    if not rules.valid_scope(cls, scope):
-        raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
-    if input.fallback is not None and cls != "documents":
-        raise ValidationError(rules.FALLBACK_NOT_OFFERED, reason="fallback_not_offered")
+    await _refuse_request(input)
     asked = _asked_method(input)
     spec = state_spec(cls)
     # One read of the org's state now, with sequential consistency, for the plan and the

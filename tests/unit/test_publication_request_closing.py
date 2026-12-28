@@ -15,7 +15,8 @@ naming the caller, and the Requests view lists every request naming the caller, 
 rows of one shadow in one read and their items in one read. The Requests view and the
 worklist leave out a request whose row's live head is not the version it names, and close
 it in one close, list one a sequentially consistent read finds on its version, and the
-worklist leaves out a declined request whose row has no live head."""
+worklist leaves out a declined request whose row has no live head. A check of a holder
+whose facts cannot be read admits no one and marks the reply the server's."""
 
 from __future__ import annotations
 
@@ -26,15 +27,21 @@ from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
+from server.auth import fail_closed, namespace_labels
 from server.auth.namespace_labels import OpenRequest, Requested
-from server.core import ch
-from server.core.errors import AuthInsufficientError, OverloadedError, PreconditionFailedError
+from server.core import ch, request_work
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+)
 from server.core.label_scope import LabelScope
 from server.memory.api.models_publish import MemoryPublishDeclineInput, MemoryPublishRequestInput
-from server.memory.app import publish_requests, set_commit, update
+from server.memory.app import disclosure, publish_requests, set_commit, update
 from server.memory.store import publication_requests as store
 from server.memory.store.pg_memory import ContendedBeforeCommitError
+from server.observability import degradations
 
 X = "x@acme.example"
 ROW = "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
@@ -649,6 +656,50 @@ async def test_a_list_closes_the_requests_whose_row_moved_on(
     assert (await publish_requests.requested_waiting("acme", "t", 10, None))[0] == 1
 
 
+# Fails when a list whose sequentially consistent read fails leaves out a request a lagging
+# plain read showed moved on with nothing in `degraded`, so a holder reads a list smaller
+# than it says; or when a close that fails after that read answered notes one.
+async def test_a_list_says_so_when_the_read_that_confirms_a_moved_on_request_fails(
+    monkeypatch: pytest.MonkeyPatch, named: dict[str, Requested]
+) -> None:
+    # A plain read lags the version `LAG`'s request was opened on.
+    plain = {
+        ROW: _head(memory_key="k"),
+        LAG: _head(memory_key="lag", memory_id=LAG, content_sha256="e" * 64),
+    }
+    _serve(monkeypatch, plain, strong={**plain, LAG: _head(memory_key="lag", memory_id=LAG)})
+    named["requests"] = Requested((_open("r1", "t"), _open("r4", "t", mid=LAG)))
+
+    async def items_of_sets(org: str, wanted: Any) -> dict[Any, Any]:
+        return {pair: (3, ()) for pair in wanted}
+
+    async def down(org: str, states: Any) -> None:
+        raise ConnectionError("store unreachable")
+
+    monkeypatch.setattr(publish_requests.labels, "items_of_sets", items_of_sets)
+    monkeypatch.setattr(publish_requests, "_close", down)
+    with degradations.scoped():
+        _, _, entries = await publish_requests.requested_waiting("acme", "t", 10, None)
+        assert [e.ref for e in entries] == ["r1", "r4"]
+        assert degradations.current() == []
+    plain_heads = publish_requests.memory_repo.heads_by_ids_for_write
+
+    async def unread(org: str, namespace: str, ids: Any, *, strong: bool = False) -> Any:
+        if strong:
+            raise ConnectionError("replica unreachable")
+        return await plain_heads(org, namespace, ids)
+
+    monkeypatch.setattr(publish_requests.memory_repo, "heads_by_ids_for_write", unread)
+    note = "publication_requests: moved_on_unconfirmed (ConnectionError)"
+    with degradations.scoped():
+        _, _, entries = await publish_requests.requested_waiting("acme", "t", 10, None)
+        assert [e.ref for e in entries] == ["r1"]
+        assert degradations.current() == [note]
+    with degradations.scoped():
+        assert [r.request_id for r in await publish_requests.requests_view("acme")] == ["r1"]
+        assert degradations.current() == [note]
+
+
 # Fails when the worklist lists a declined request whose row has no live head in its shadow,
 # which no new request can settle, or reads the heads once per request.
 async def test_a_declined_request_of_a_removed_row_leaves_the_worklist(
@@ -716,3 +767,19 @@ def test_the_requested_rows_are_read_from_the_requests_the_caller_passes() -> No
     assert Requested((first,), rows).rows == rows
     assert first.row.version == (ROW, 7, SHA)
     assert namespace_labels.NONE_REQUESTED.requests == ()
+
+
+async def test_a_request_check_that_cannot_be_made_admits_no_one_as_the_server_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a check of a holder whose facts cannot be read admits the holder, or
+    refuses it as though the holder had lost its place: a row read through the request
+    then answers as missing, marked as the server's failure."""
+
+    async def unread(org: str, target: str) -> bool:
+        raise BackendUnavailableError("the grants could not be read")
+
+    monkeypatch.setattr(disclosure, "writes_target", unread)
+    request_work.begin()
+    assert not await publish_requests.still_holds("acme", _open("r1", "t"))
+    assert fail_closed.answered_unverified()

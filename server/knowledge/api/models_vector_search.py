@@ -73,7 +73,8 @@ class VectorSearchSetInput(BaseModel):
     # The class whose method is set.
     vector_class: VectorClass = "documents"
     # '' for the whole namespace; private or shared for memory; agent:<agent> for one
-    # agent's conversations.
+    # agent's conversations; mirror for the namespace's mirrored sources, which take no
+    # method.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
     # to clear the scope's override, so it follows the class default. Null leaves the
@@ -124,10 +125,9 @@ class DryRun(BaseModel):
     partitions: int
     parts: int
     # Active parts of the table the scope's index lives in after the build, and the
-    # bound they count toward (the table's part budget, at most
-    # vector_index_part_budget). A set of the fallback alone that cannot read the table's
-    # count holds the scope's own parts alone, and one that cannot read its budget
-    # vector_index_part_budget.
+    # bound they count toward: that table's part budget. A set of the fallback alone that
+    # cannot read the table's count holds the scope's own parts alone, and one that cannot
+    # read its budget vector_index_part_budget.
     table_parts: int
     part_budget: int
     # Bytes the scope's index takes loaded in ClickHouse memory: the allocator's block
@@ -236,7 +236,8 @@ class VectorPartBudget(BaseModel):
     table: str
     # Its active parts, on the ClickHouse replica that answered.
     parts: int
-    # vector_index_part_budget: the active parts one index table may take.
+    # That table's part budget: the active parts it may take, vector_index_part_budget
+    # or half its max_parts_in_total where that is less.
     budget: int
     # The share, 0 and up, of the org's allowance in that table its partitions' parts
     # take: they over vector_index_parts_per_org_max times the budget.
@@ -249,7 +250,8 @@ class ScopeStatus(BaseModel):
 
     # '' for the whole namespace; private, shared or chunks for memory, where chunks
     # follows the other two and no set writes it; agent:<agent>, read by a viewer as
-    # agent#<n>.
+    # agent#<n>; mirror for the documents of the namespace's mirrored sources, whose
+    # method no set changes.
     scope: str
     # A display name where the scope id does not say it: `<repository>@<branch>` for the
     # code class's whole-namespace scope of a namespace that indexes a branch; ''
@@ -266,7 +268,8 @@ class ScopeStatus(BaseModel):
     # override an upgrade wrote.
     source: Literal["default", "override", "upgrade"]
     # Why `serving` differs from `configured`, why the index waits, or why its newest
-    # build failed while what served before still serves, as a word; '' for none.
+    # build failed while what served before still serves, as a word, or mirror_remedy
+    # for the mirror scope, whose method is fixed; '' for none.
     reason: str = ""
     # One sentence on `reason`; the CLI and the dashboard print it as it is.
     detail: str = ""
@@ -318,9 +321,9 @@ class ScopeStatus(BaseModel):
     # null otherwise.
     table: str | None = None
     # The part figures of that table, or for a namespace not placed yet of the table it
-    # would take, or of the one with the most room while its build is held; null for
-    # anyone but a platform admin, for a scope not configured hnsw unless a move off it
-    # keeps its graph serving, and when unread.
+    # would take, or of the one with the fewest active parts while its build is held;
+    # null for anyone but a platform admin, for a scope not configured hnsw unless a move
+    # off it keeps its graph serving, and when unread.
     part_budget: VectorPartBudget | None = None
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
