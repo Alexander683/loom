@@ -87,12 +87,12 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         or _OTHER_INTENT.search(question.text)
         or _OTHER_OWNER.search(question.text)
         or class_request(lead.text)
+        or re.search(r"\b(?:sources?|definitions?|implementations?)\b", question.text, re.I)
         or re.search(
             r"\b(?:also|another|too|together|both|each|plus|alongside|as well|"
             r"in addition|including|besides|with|followed by|next to|beside|paired|"
             r"additionally|previous|instead|excluding|except|neither|nor|references?|"
-            r"callers?|callees?|targets?|outputs?|results?|sources?|definitions?|"
-            r"path (?:of|to)|methods|implementations?)\b",
+            r"callers?|callees?|targets?|outputs?|results?|path (?:of|to)|methods)\b",
             lead.text + " " + question.text,
             re.I,
         )
@@ -109,18 +109,21 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     # "the reports page" or a relative clause can request a second class.
     report = lead.text.replace(", but ", " but ")
     report = re.sub(r"^(?:Two|Several|Some) ", "The ", report)
-    if not simple_report(report) or re.search(
+    # In a location phrase, list is a noun. Keep the original words
+    # for the two observation checks below.
+    statement = re.sub(r"\b(in|on) (a|the) list(?= but |$)", r"\1 \2 collection", report)
+    if not simple_report(statement) or re.search(
         r"\b(?:that|which|whose|who|then|and|or|not|never|so|yet|thus|hence|therefore|"
-        r"while|since|because|must|shall|should|essential|required|your|you|reply|snippets?)\b",
+        r"while|since|because|essential|your|you|reply|snippets?|response)\b",
         report,
         re.I,
     ):
         return False
     contrast = report.split(" but ")
+    context = re.escape(names[0])
     if len(contrast) == 2:
         # The other class must be the subject of the observation
         # or identify the test that exposed it.
-        context = re.escape(names[0])
         if not (
             re.match(rf"(?:My|Our|The|An?) {context} ", contrast[0])
             or re.search(rf" in (?:my|our|the) {context} test$", contrast[1])
@@ -132,8 +135,10 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
             r"receives?|contains?|produces?|raises?) "
         )
         # Limit the observation to a noun phrase and an optional modifier.
-        phrase = r"[a-zA-Z]+(?: [a-zA-Z]+){0,2}"
-        observation = subject + observed + phrase + rf"(?: (?:on|over|for|in) {phrase})?"
+        word = r"(?!(?:on|over|for|in|at|from|under|using|against)\b)[a-z]+"
+        phrase = rf"{word}(?: {word}){{0,2}}"
+        modifier = rf"(?: (?:on|in) (?:an?|the) {word}(?: {word})?| (?:over|for) [A-Z]+)?"
+        observation = subject + observed + phrase + modifier
         if not re.fullmatch(observation, contrast[0]):
             return False
         if not (
@@ -144,8 +149,10 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
             )
         ):
             return False
-    elif len(contrast) != 1 or not re.search(
-        r"\b(?:differs?|disagrees?) (?:only )?(?:in|on|about) [a-z]+$", report
+    elif len(contrast) != 1 or not re.fullmatch(
+        rf"The [a-z]+(?: [a-z]+)? in (?:an?|the) [a-z]+ of {context} [a-z]+ "
+        r"(?:differs?|disagrees?) (?:only )?(?:in|on|about) [a-z]+",
+        report,
     ):
         return False
     text = question.action
@@ -162,10 +169,17 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         if not match:
             return False
         action = match[1]
+    # A transfer of data can specify when the operation runs. Other
+    # time clauses can introduce another instruction for the reader.
+    action = re.sub(
+        r" (?:before|after) (?:sending|receiving|reading|writing|returning) "
+        r"(?:an?|the) (?:request|response|message|data|value|result|payload)$",
+        "",
+        action,
+    )
     return not restricted_location(action) and not re.search(
         r"\b(?:and|or|but|then|not|never|no|so|yet|while|me|us|you|your|please|"
-        r"show(?:ing)?|giv(?:e|ing)|point(?:ing)?|locat(?:e|ing)|find(?:ing)?|"
-        r"list(?:ing)?|includ(?:e|ing)|identif(?:y|ying)|present(?:ing)?|"
+        r"before|after|during|once|until|when|follow|along|alongside|"
         r"where|which|what|how|why|who|else|method|class(?:es)?)\b",
         action,
         re.I,
