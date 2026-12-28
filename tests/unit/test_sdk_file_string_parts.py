@@ -514,6 +514,8 @@ def test_embedded_questions_and_missing_targets_cannot_establish_two_locations()
         "After I round-trip a ParcelItem through str(), its label_names have not moved around. Which formatter rearranges them?",
         "After I round-trip a ParcelItem through repr(), its label_names have moved around. Which formatter shuffles them?",
         "The formatter in ParcelItem changes label_names. Which line sorts them?",
+        "Which formatter for the ParcelItem orders label_names?",
+        "Which formatter in the ParcelItem class orders label_names?",
     ],
 )
 def test_a_report_and_its_question_share_the_formatting_claim(question: str) -> None:
@@ -770,6 +772,9 @@ def test_two_separate_locations_can_mention_string_parts(
         ", which method in OrderService submits the",
         ", and then where does OrderService submit the",
         " and then where does OrderService submit the",
+        " and which helper in OrderService submits the",
+        " and what helper in OrderService submits the",
+        " and what module in OrderService submits the",
         " and in OrderService, which method submits the",
         " and tell me where OrderService submits the",
         " and where does OrderService submit the",
@@ -781,6 +786,18 @@ def test_two_separate_locations_can_mention_string_parts(
     [
         ("Where does InvoiceBuilder select a formatter", "select_formatter", "ordered items"),
         ("Where does InvoiceBuilder select a formatter", "select_formatter", "round trip tickets"),
+        (
+            "Our archive filename has a hyphenated shipment code. "
+            "Where does the InvoiceBuilder parse separate shipments",
+            "parse_shipment",
+            "revision",
+        ),
+        (
+            "Our archive filename has a hyphenated shipment code. "
+            "Where does the InvoiceBuilder class parse separate shipments",
+            "parse_shipment",
+            "revision",
+        ),
         (
             "Our archive filename has a hyphenated shipment code. "
             "Where does InvoiceBuilder parse separate shipments with tracking codes",
@@ -832,6 +849,18 @@ def test_a_relative_clause_can_qualify_the_formatter(verb: str) -> None:
         f"Where is the InvoiceBuilder formatter, which {verb} the labels from OrderService?",
         rival="class OrderService:\n    def submit_order(self): pass\n",
         reads=0,
+    )
+
+
+@pytest.mark.parametrize("object_name", ["orders", "customer orders", "recent customer orders"])
+def test_a_formatter_can_target_business_orders(object_name: str) -> None:
+    _check_locations(
+        {
+            _PATH: "class InvoiceBuilder:\n    def select_formatter(self): pass\n",
+            "lib/sales.py": "class OrderService:\n    def send_receipt(self): pass\n",
+        },
+        f"Where does InvoiceBuilder select a formatter for {object_name} "
+        "and where does OrderService send the receipt?",
     )
 
 

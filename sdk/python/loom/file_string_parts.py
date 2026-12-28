@@ -33,7 +33,7 @@ _ORDER_HINT = re.compile(
     r"order (?:of|by|set|chosen|controlled|determined))\b"
 )
 # "Formatter for order numbers" does not say that a formatter orders anything.
-_ORDER_NOUN = re.compile(r"\b(?:for|of|an?|the) +orders?\b")
+_ORDER_NOUN = re.compile(r"\b(?:for|of|an?|the) +(?:orders?\b|(?:\w+ +){1,3}orders?[?.;, ]*$)")
 _ORDER = re.compile(
     rf"(?:{_FORMAT_STEP}|where does (?-i:str)\(\) )"
     rf"(?:{_DECIDE} (?:the )?order (?:of|for)|sorts?|orders?) "
@@ -84,7 +84,10 @@ _SPLIT = re.compile(
     # A later preposition alone cannot establish a split.
     r"|\b(?:to separate|separate (?:the|their|its|an?))\b"
     r"|(?:^|[.?!] )separate "
-    r"|\b(?:do(?:es)?|can|will|should) (?:(?:the|an?) (?:[\w.()]+ ){1,3}|[\w.()]+ )"
+    # A subject can include a role ("the archive parser"). An arbitrary
+    # trailing word could be the main verb in "does the reader parse ...".
+    r"|\b(?:do(?:es)?|can|will|should) (?:the |an? )?[\w.()]+ "
+    r"(?:(?:class|module|helper|method|function|parser|reader|code) )?"
     r"(?:(?:not|never) )?separate\b"
     r"|\b(?:which|what) (?:code )?[\w.()]+ separate\b"
 )
@@ -149,6 +152,8 @@ _QUESTION = re.compile(r"(?<!\S)(?:where|which|what|how) (?!to )")
 def _location_head(text: str) -> bool:
     # A relative clause ("the formatter, which sorts ...") modifies the
     # current request. A second location ("which method ...") starts a new one.
+    if text.startswith("what "):
+        text = "which " + text[5:]
     return bool(_LOCATION.match(text) or _FILE_ROLE.match(text) or text.startswith("how "))
 
 
