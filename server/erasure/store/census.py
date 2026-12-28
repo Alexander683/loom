@@ -67,6 +67,7 @@ from server.erasure.store.predicates import (
     ENTITY_PAIR_PERSON,
     ENTITY_PERSON,
     ENTITY_PERSON_BRANCHES,
+    EVENT_NS_UP_TO,
     FEEDBACK_NS_EQ,
     FEEDBACK_PERSON_UP_TO,
     HANDLE_CALLER_UP_TO,
@@ -956,7 +957,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "live_handles.delete",
         "live_handles.delete",
     ),
-    Substrate("loom.events", UID, "events.delete", "events.delete"),
+    Substrate("loom.events", UID, "events.delete", "events.delete", ns_pred=EVENT_NS_UP_TO),
     Substrate("loom.memory_drops", None, "memory_drops.delete", None),
     # memory.delete_version's owed checks: a row's identity and key, 30-day TTL.
     Substrate(
@@ -2627,8 +2628,13 @@ def namespace_tables() -> list[str]:
     the namespace asked in and the memory namespace quoted, or only up to the erasure
     (`loom.run_reads`). A run's reads are served by run key alone and hold names, no
     content, and a read of a name that holds nothing leaves one, so counting them would
-    take the name from the writer who searched it first."""
-    return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in _BESIDE_OTHER_ROWS]
+    take the name from the writer who searched it first. `loom.events`, also counted only
+    up to the erasure, stays: its readings are read back by namespace."""
+    return [
+        s.table
+        for s in _CENSUS
+        if s.ns_pred in (None, EVENT_NS_UP_TO) and s.table not in _BESIDE_OTHER_ROWS
+    ]
 
 
 def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:

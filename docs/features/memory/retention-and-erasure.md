@@ -1222,7 +1222,9 @@ the second of the request. A later read leaves a row that holds names, no conten
 expires after `run_reads_retention_days`. The row of a document read holds its address too.
 A session or a user erasure also leaves the row of a later document read. A namespace
 erasure counts every document-read row, so a document read while the erasure runs can fail
-that run; the next run deletes the row.
+that run; the next run deletes the row. The latency readings of a namespace
+(`loom.events`), which a slow read of an erased name adds to, are counted up to the same
+second; they hold the names of the namespace and the op, no content.
 
 ### The receipt
 
