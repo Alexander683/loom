@@ -957,11 +957,15 @@ class HostedRunner(Runner):
 
 
 async def create_orgs(wl: Workload, url: str, admin: str) -> None:
-    """The run's admin org, then its workload orgs, each new: rungs.org_names names them per
-    run, since an org left from an earlier run holds sentinels the oracle would misread, so
-    a name taken is refused. A refusal for the placement rate waits. Each workload org then
-    records the conversations of every namespace its writers write into, as locally."""
-    for org in (admin, *wl.orgs):
+    """The run's admin org, placed by its first request, then its workload orgs, each new:
+    rungs.org_names names them per run, since an org left from an earlier run holds
+    sentinels the oracle would misread, so a name taken is refused. A refusal for the
+    placement rate waits. Each workload org then records the conversations of every
+    namespace its writers write into, as locally."""
+    a = await wl.client.place(url, admin)
+    if a.status != 200:
+        raise GateError(f"the first request of {admin} answered {a}")
+    for org in wl.orgs:
         for _ in range(60):
             a = await wl.client.call(url, "org.create", {"name": org}, org=admin, admin=True)
             if a.status != 429:

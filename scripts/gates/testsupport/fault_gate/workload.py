@@ -53,7 +53,7 @@ class Answer:
     code: str = ""
     committed: bool | None = None
     unknown: bool = False
-    # The client's exception when no answer came (status 0).
+    # The client's exception when no answer came (status 0), else what a refusal said.
     error: str = ""
 
     def __str__(self) -> str:
@@ -131,7 +131,14 @@ class Client:
             str(detail.get("code", "")),
             detail.get("committed"),
             bool(detail.get("outcome_unknown")),
+            str(detail.get("message") or ""),
         )
+
+    async def place(self, url: str, org: str) -> Answer:
+        """`org`'s first request, by a member of it, which places it on a cell: a platform
+        admin's request places no org, its own included (server/auth/tenancy.py,
+        `scoped_to`), so the admin org needs this before it creates another."""
+        return await self.call(url, "namespace.list", {"org": org}, org=org)
 
     async def close(self) -> None:
         await self.http.aclose()
