@@ -248,7 +248,9 @@ async def test_a_new_context_records_the_item_again(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _record(_bot(), _served(DOC))
-    bound = SimpleNamespace(mode="own", person="", audience=SimpleNamespace(wire=lambda: "g1"))
+    bound = SimpleNamespace(
+        org=ORG, mode="own", person="", audience=SimpleNamespace(wire=lambda: "g1")
+    )
     monkeypatch.setattr(run_reads.reach, "current", lambda: bound)
     await _record(_bot(), _served(DOC))
     assert [r["audience"] for r in _item_rows(store)] == ["", "g1"]
