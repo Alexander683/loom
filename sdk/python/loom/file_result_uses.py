@@ -1,0 +1,447 @@
+"""Check how a Python caller uses a value returned by an imported function."""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections.abc import Callable, Iterator, Mapping
+from functools import cache
+from typing import TYPE_CHECKING, NamedTuple
+
+from loom.file_intent import paired_locations, simple_report
+from loom.file_lookups import _body
+from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _ordered_anchors
+from loom.file_subjects import _direct_import
+from loom.file_validators import _bindings, _name
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog, _Declaration
+    from loom.file_links import Link
+
+_Terms = Callable[[str], Iterator[bytes]]
+_Words = tuple[bytes, ...]
+_Function = tuple[ast.FunctionDef, ast.ClassDef | None, ast.Module]
+
+
+class Use(NamedTuple):
+    receiver: _Words
+    action: _Words
+    result: _Words
+    context: frozenset[bytes]
+    codecs: frozenset[str] = frozenset()
+
+
+class Request(NamedTuple):
+    report: frozenset[bytes]
+    operation: _Words
+    use: Use
+
+    def names(self, name: str, terms: _Terms) -> bool:
+        return bool(re.fullmatch("[a-zA-Z_]+", name)) and tuple(terms(name)) == self.operation
+
+    def matches(self, consumed: Use) -> bool:
+        return (
+            not consumed.codecs
+            and self.use.receiver == consumed.receiver
+            and self.use.action == consumed.action
+            and self.use.result == consumed.result
+            and self.use.context <= consumed.context
+            and len(self.report & consumed.context) >= 2
+        )
+
+
+_FIRST = re.compile(r"[Ww]here does (?:the )?([a-z]+) ([a-z]+) (?:the |an? )?([a-z]+)")
+_NEXT = re.compile(
+    r"[Ww]here does it use (?:this|that|the) ([a-z]+) to ([a-z]+) (?:the |an? )?([a-z]+)"
+)
+_SCOPE = re.compile(
+    r"\b(?:not|no|never|without|unless|only|or|exclude|other|"
+    r"paths?|files?|modules?|packages?|branches|branch|version|tag|commit|revision|fork|repository|"
+    r"callers?|callees?|under|within|directory|instead|before|after|rather|neither|nor|"
+    r"also|all|additional|another|separate|first|last|except|cannot)\b|n['’]t\b",
+    re.I,
+)
+
+
+_ENCODING = re.compile(r"\b(little|big)[ -]endian UTF[- ]?(16|32)\b", re.I)
+_MISSING = re.compile(
+    r"\bwith no (?:explicit )?encoding(?: set)? and no (?:byte[ -]order mark|BOM)\b", re.I
+)
+_ORDER = re.compile(
+    r"[Ww]here does (?:the )?(?:client|app|system|code|program|service|reader|parser|decoder) "
+    r"(?:infer|guess|determine|detect) (?:the )?byte order"
+)
+_DECODE = re.compile(
+    r"[Ww]here does it use (?:the|this|that) (?:guess|encoding|result) to decode "
+    r"(?:the )?(body|content|payload|data|bytes)"
+)
+
+
+class Encoding(NamedTuple):
+    report: frozenset[bytes]
+    initials: frozenset[bytes]
+    codec: str
+    receiver: frozenset[bytes]
+
+    def names(self, name: str, terms: _Terms) -> bool:
+        return bool(set(terms(name)) & set(terms("guess infer detect determine")))
+
+    def matches(self, consumed: Use) -> bool:
+        return (
+            self.codec in consumed.codecs
+            and len(consumed.receiver) == 1
+            and consumed.receiver[0] in self.receiver
+            and self.initials <= consumed.context
+            and len(self.report & consumed.context) >= 2
+        )
+
+
+def _encoding(report: str, receiver: str, terms: _Terms) -> Encoding | None:
+    # Normalize only evidence that can be checked against the caller
+    # and detector. Other exclusions or numbers remain in the report.
+    if not (spec := _ENCODING.search(report)):
+        return None
+    text = report[: spec.start()] + " " + report[spec.end() :]
+    text, missing = _MISSING.subn(" ", text, count=1)
+    if not missing or _SCOPE.search(text) or not simple_report(text.strip()):
+        return None
+    codec = "utf-" + spec[2] + ("-le" if spec[1].lower() == "little" else "-be")
+    initials = frozenset(terms(" ".join(re.findall(r"\b[A-Z]{2,}\b", text))))
+    objects = "body content" if receiver in ("body", "content") else receiver
+    return Encoding(frozenset(terms(text)), initials, codec, frozenset(terms(objects)))
+
+
+def request(query: str, terms: _Terms) -> Request | Encoding | None:
+    pair = paired_locations(query)
+    if (
+        not pair
+        or _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _ordered_anchors(query)
+    ):
+        return None
+    if _ORDER.fullmatch(pair.first) and (decode := _DECODE.fullmatch(pair.second)):
+        return _encoding(pair.report, decode[1], terms)
+    if (
+        not simple_report(pair.report)
+        or _EXCLUSION.search(query)
+        or _SCOPE.search(query)
+        or not (first := _FIRST.fullmatch(pair.first))
+        or not (second := _NEXT.fullmatch(pair.second))
+    ):
+        return None
+    role, operation, name = first.groups()
+    result, action, receiver = second.groups()
+    if result != name or role == "it":
+        return None
+    subject = frozenset(terms(role))
+    if role in {"service", "system", "app", "client"}:
+        subject = frozenset()
+    elif not subject:
+        return None
+    use = Use(tuple(terms(receiver)), tuple(terms(action)), tuple(terms(name)), subject)
+    producer = tuple(terms(operation + " " + name))
+    if len(producer) != 2 or not (use.receiver and use.action and use.result):
+        return None
+    return Request(frozenset(terms(pair.report)), producer, use)
+
+
+def candidate(link: Link, req: Request | Encoding, terms: _Terms) -> bool:
+    return (
+        link.kind == "calls"
+        and link.target.path.endswith(".py")
+        and req.names(link.target.name, terms)
+    )
+
+
+def _returning(fn: ast.FunctionDef) -> bool:
+    """Require a nontrivial computation on the argument."""
+    if (
+        fn.decorator_list
+        or len(fn.args.args) != 1
+        or fn.args.posonlyargs
+        or fn.args.kwonlyargs
+        or fn.args.vararg
+        or fn.args.kwarg
+    ):
+        return False
+    argument = fn.args.args[0].arg
+    match _body(fn):
+        case [ast.Return(value=ast.BinOp() | ast.Call() | ast.Attribute() as expr)]:
+            return any(_name(item) == argument for item in ast.walk(expr)) and not any(
+                isinstance(
+                    item,
+                    (ast.Lambda, ast.IfExp, ast.GeneratorExp, ast.comprehension, ast.NamedExpr),
+                )
+                for item in ast.walk(expr)
+            )
+    return False
+
+
+def _use(fn: ast.FunctionDef, name: str, terms: _Terms, owner: str) -> Use | None:
+    match _body(fn):
+        case [
+            ast.Assign(
+                targets=[ast.Name(id=result)],
+                value=ast.Call(func=ast.Name(id=helper), args=[ast.Name(id=receiver)], keywords=[]),
+            ),
+            ast.Return(
+                value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=source), attr=action),
+                    args=[ast.Name(id=arg)],
+                    keywords=[],
+                )
+            ),
+        ]:
+            if (
+                name != helper
+                or not all(re.fullmatch("[a-zA-Z_]+", word) for word in (result, action, source))
+                or source != receiver
+                or result != arg
+                or not any(a.arg == receiver for a in fn.args.args)
+            ):
+                return None
+            writes = _bindings(fn)
+            if writes[helper] or writes[receiver] != 1 or writes[result] != 1:
+                return None
+            context = frozenset(terms(" ".join((owner, fn.name, receiver, name))))
+            return Use(tuple(terms(receiver)), tuple(terms(action)), tuple(terms(result)), context)
+    return None
+
+
+_BYTE_ORDER = re.compile(r"utf-(16|32)-(le|be)")
+
+
+def _prefix(value: ast.expr, name: str) -> bool:
+    return _name(value) == name or (
+        isinstance(value, ast.Subscript)
+        and isinstance(value.slice, ast.Slice)
+        and _name(value.value) == name
+    )
+
+
+def _formats(fn: ast.FunctionDef, tree: ast.Module) -> frozenset[str]:
+    """Look for explicit endian codecs returned after checking a prefix for a mark."""
+    names = _bindings(fn)
+    if (
+        len(fn.args.args) != 1
+        or fn.args.posonlyargs
+        or fn.args.kwonlyargs
+        or fn.args.vararg
+        or fn.args.kwarg
+        or fn.decorator_list
+        or names["codecs"]
+        or _bindings(tree)["codecs"] != 1
+        or not any(
+            isinstance(node, ast.Import)
+            and any(item.name == "codecs" and not item.asname for item in node.names)
+            for node in tree.body
+        )
+    ):
+        return frozenset()
+    arg = fn.args.args[0].arg
+    match _body(fn):
+        case [
+            ast.Assign(
+                targets=[ast.Name(id=sample)],
+                value=ast.Subscript(
+                    value=ast.Name(id=source),
+                    slice=ast.Slice(lower=None, upper=ast.Constant(value=4), step=None),
+                ),
+            ),
+            *steps,
+        ]:
+            if source != arg or names[sample] != 1 or names[arg] != 1:
+                return frozenset()
+        case _:
+            return frozenset()
+
+    marks = set()
+    formats = set()
+    for step in steps:
+        if isinstance(step, (ast.Return, ast.Raise)):
+            break
+        if not isinstance(step, ast.If):
+            continue
+        match step:
+            case ast.If(
+                test=ast.Compare(left=head, ops=[ast.In()], comparators=[ast.Tuple(elts=values)]),
+                body=[ast.Return(value=ast.Constant(value=str(base)))],
+                orelse=[],
+            ) if _prefix(head, sample):
+                for item in values:
+                    if isinstance(item, ast.Attribute) and _name(item.value) == "codecs":
+                        if flag := re.fullmatch(r"BOM_UTF(16|32)_(LE|BE)", item.attr):
+                            if base == "utf-" + flag[1]:
+                                marks.add(base + "-" + flag[2].lower())
+        for check in ast.walk(step):
+            match check:
+                case ast.If(
+                    test=ast.Compare(left=probe, ops=[ast.Eq()]),
+                    body=[ast.Return(value=ast.Constant(value=str(codec)))],
+                ):
+                    if _prefix(probe, sample) and _BYTE_ORDER.fullmatch(codec) and codec in marks:
+                        formats.add(codec)
+    return frozenset(formats)
+
+
+def _codec(
+    fn: ast.FunctionDef,
+    name: str,
+    terms: _Terms,
+    owner: str,
+    checked_formats: Callable[[], frozenset[str]],
+) -> Use | None:
+    """The same byte buffer goes into the detector and the decode call."""
+    if (
+        not owner
+        or not fn.args.args
+        or not (steps := _body(fn))
+        or not isinstance(steps[0], ast.If)
+    ):
+        return None
+    branch = steps[0]
+    test = branch.test
+    guards: list[ast.expr] = []
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        test, *guards = test.values
+    match test:
+        case ast.UnaryOp(
+            op=ast.Not(), operand=ast.Attribute(value=ast.Name(id=subject), attr="encoding")
+        ):
+            if subject != fn.args.args[0].arg:
+                return None
+        case _:
+            return None
+    match branch.body:
+        case [
+            ast.Assign(
+                targets=[ast.Name(id=result)],
+                value=ast.Call(
+                    func=ast.Name(id=helper),
+                    args=[ast.Attribute(value=ast.Name(id=source), attr=receiver)],
+                    keywords=[],
+                ),
+            ),
+            ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=checked),
+                    ops=[ast.IsNot()],
+                    comparators=[ast.Constant(value=None)],
+                ),
+                body=[consume],
+            ),
+        ]:
+            if helper != name or checked != result or source != subject:
+                return None
+        case _:
+            return None
+    for guard in guards:
+        match guard:
+            case ast.Attribute(value=ast.Name(id=root), attr=part):
+                pass
+            case ast.Compare(
+                left=ast.Call(
+                    func=ast.Name(id="len"),
+                    args=[ast.Attribute(value=ast.Name(id=root), attr=part)],
+                    keywords=[],
+                ),
+                ops=[ast.Gt()],
+                comparators=[ast.Constant(value=int())],
+            ):
+                pass
+            case _:
+                return None
+        if root != subject or part != receiver:
+            return None
+    if isinstance(consume, ast.Try) and len(consume.body) == 1 and not consume.finalbody:
+        consume = consume.body[0]
+    if not isinstance(consume, ast.Return) or not isinstance(consume.value, ast.Call):
+        return None
+    call = consume.value
+    if call.args and isinstance(call.args[0], ast.Call):
+        call = call.args[0]
+    match call:
+        case ast.Call(
+            func=ast.Attribute(
+                value=ast.Attribute(value=ast.Name(id=obj), attr=field), attr="decode"
+            ),
+            args=[ast.Name(id=codec)],
+            keywords=[],
+        ):
+            if obj != subject or field != receiver or codec != result:
+                return None
+        case _:
+            return None
+    writes = _bindings(fn)
+    if writes[name] or writes[result] != 1 or writes[subject] != 1:
+        return None
+    if not (formats := checked_formats()):
+        return None
+    return Use(
+        tuple(terms(receiver)),
+        tuple(terms("decode")),
+        tuple(terms(result)),
+        frozenset(terms(" ".join((owner, fn.name, name)))),
+        formats,
+    )
+
+
+class ResultIndex:
+    """Reduce candidate call sites once while building the handoff index."""
+
+    def __init__(self, catalog: FileCatalog, sources: Mapping[str, str], terms: _Terms) -> None:
+        self._catalog = catalog
+        self._sources = sources
+        self._terms = terms
+        # Several callers can share one helper or module.
+        self._bindings = cache(_bindings)
+        self._returns = cache(_returning)
+        self._formats = cache(_formats)
+        self._functions: dict[_Declaration, _Function] = {}
+
+    def record(
+        self, row: _Declaration, node: ast.FunctionDef, tree: ast.Module, owner: ast.ClassDef | None
+    ) -> None:
+        parent = f"{owner.name}::" if owner else ""
+        if row.qualified == row.path[:-3].replace("/", ".") + "::" + parent + node.name:
+            self._functions[row] = node, owner, tree
+
+    def use(self, link: Link) -> Use | None:
+        caller = self._functions.get(link.caller)
+        target = self._functions.get(link.target)
+        if (
+            not caller
+            or not target
+            or target[1]
+            or len(self._catalog._owners[link.target.name]) != 1
+        ):
+            return None
+        fn, cls, tree = caller
+        if fn.decorator_list:
+            return None
+        owner = cls.name if cls else ""
+        use = _use(fn, link.target.name, self._terms, owner)
+        if use and not self._returns(target[0]):
+            return None
+        if not use:
+            use = _codec(
+                fn,
+                link.target.name,
+                self._terms,
+                owner,
+                lambda: self._formats(target[0], target[2]),
+            )
+        if not use or not _direct_import(tree, link, self._sources):
+            return None
+        for scope, name in (
+            (tree, link.target.name),
+            (target[2], link.target.name),
+            (tree, cls.name if cls else fn.name),
+        ):
+            writes = self._bindings(scope)
+            if writes["*"] or writes[name] != 1:
+                return None
+        if cls and self._bindings(cls)[fn.name] != 1:
+            return None
+        return use
