@@ -4912,8 +4912,12 @@ ripe at once.
 A document is mined at its revision, with the hash of its text where its copy records
 one, so a rewrite of its metadata alone mines nothing again. The revision is recorded as
 mined only once its extraction is done, so a document whose run failed or was stopped is
-chosen again. A machine-authored document (a bot's or an agent's, or the summary of a
-meeting the store wrote beside its transcript) is never mined. A document whose chunks
+chosen again. A document is also mined again at its revision when a mining of another
+link scope asks it to compare one of its decisions again
+([lineage links](../architecture/decision-lineage.md#lineage-links)): its row keeps the
+decision's key until the document is mined, within its source's budget. A
+machine-authored document (a bot's or an agent's, or the summary of a meeting the store
+wrote beside its transcript) is never mined. A document whose chunks
 are not searchable yet waits, with no try counted, and is chosen again after a wait that
 doubles from a minute to half an hour. A removed document's row is deleted when the scan
 reads its removal. Each source is mined under its own lease, so two processes never mine

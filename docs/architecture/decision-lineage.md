@@ -1835,6 +1835,30 @@ it, or a cascade act on it, before the document is mined again sends one, and th
 decision is then not compared again. A link counts one `loom.decision.lineage` with
 outcome `linked` once it is in the set sent.
 
+**Asks to compare again.** A namespace whose decisions a candidate is not shown, as not
+every reader of the candidate's namespace reads it, may still be shown the candidate
+from its own side: every reader of it may read the candidate's namespace (a namespace of
+its default label, or one everyone in the org reads). Its decision mined before the
+candidate, and compared then with nothing, would never be linked to the candidate, while
+the opposite order links them. So once a run's writes are done, for each decision it
+leaves standing whose comparison left such a namespace out, the extractor asks for the
+two closest decisions found there (`decision_lineage_write.ask_compare`) whose namespace
+may be shown the written decision: the label derived from its row there names no
+namespace. It adds each one's key to the mining row of the document that is its one
+source (`loom.decision_mining.compare_keys`), and a mined row turns pending. A decision
+with several sources is not asked for: one of its documents compares it again without
+taking a removal, so it would be shown nothing new. The document's next mining, within
+its source's budget, compares the decision again as one that runs no `decided_in` from
+it, as its active version stands, and takes the removals the comparison passes on; the
+one of the two said later owns the link. A decision compared at an ask asks nothing in
+turn, so two scopes never ask each other again and again. An ask not sent is a refused
+write of the run: the candidate sends neither its scope link nor its set, and the next
+mining compares it and asks again. A document no source mines (one `loom decisions
+extract` ran on), or whose row was skipped or given up, takes no ask, and a row given up
+after an ask keeps its keys until its document is mined at a new revision. Before every
+live build keeps the asks, none is sent ([rolling upgrades](rolling-upgrades.md), rule
+993).
+
 **Who reads them.** A links read (`knowledge.get` with `links`) serves a decision end
 only where the reader reads the decision: in a namespace of the reader's own whose rows
 the label scope leaves none out of, for a token not bounded to one user, and while the

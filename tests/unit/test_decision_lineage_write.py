@@ -1700,3 +1700,114 @@ async def test_a_scope_comparison_with_a_scope_that_could_not_be_searched_is_def
         ctx, _key(), _inp(), _quotes(5), ["payments", "billing"], _reads(ctx)
     )
     assert got == placing._UNSEARCHED and planes.calls == []
+
+
+async def test_the_closest_decisions_of_a_scope_the_candidate_cannot_be_shown_are_asked_for(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the closest decisions of a link scope the candidate cannot be shown (not
+    every reader of its namespace reads that one) are not handed back to ask their own
+    mining to compare them again, so a decision there mined first stays unlinked; when more
+    than `COMPARE_ASKS` are; or when a decision of a scope it was shown, or of one left out
+    only for a removal a decision left as it is lacks, is."""
+
+    async def decision_hits(org: str, namespace: str, inp: Any, **kw: Any) -> list[Any]:
+        found = {
+            "hr": [("decision:h1", 0.9), ("decision:h2", 0.8), ("decision:h3", 0.7)],
+            "payments": [("decision:wide", 0.5)],
+        }
+        return [SimpleNamespace(memory_key=k, similarity=s) for k, s in found[namespace]]
+
+    monkeypatch.setattr(placing, "_decision_hits", decision_hits)
+    for key in ("decision:h1", "decision:h2", "decision:h3"):
+        planes.add(key, said=1, namespace="hr")
+    planes.add("decision:wide", said=1, namespace="payments")
+    planes.apart = {"hr"}
+    planes.passes = {"payments": PAYMENTS_REMOVED}
+    planes.replies = [_verdict("d1", "different")]
+    ctx = planes.ctx()
+    scopes = ["hr", "payments"]
+    asks: list[Any] = []
+    got = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx), asks=asks)
+    assert got is None and _shown(planes) == [["d1"]]
+    assert [(r.namespace, r.memory_key) for r in asks] == [
+        ("hr", "decision:h1"),
+        ("hr", "decision:h2"),
+    ]
+    # A decision left as it is that lacks the removal of payments is shown neither scope.
+    kept: list[Any] = []
+    got = await placing.scope_match(
+        ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx), fixed_removals=(), asks=kept
+    )
+    assert got is None and len(planes.calls) == 1
+    assert [r.memory_key for r in kept] == ["decision:h1", "decision:h2"]
+
+
+def _scope_edge(namespace: str, key: str, uri: str, **over: Any) -> LineageEdge:
+    """A live edge from the document `uri` on the decision `key` of `namespace`."""
+    edge = replace(_author_edge(uri), key=(namespace, *ME, key), memory_id=f"id-{key}")
+    return replace(edge, **over)
+
+
+async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_the_written_one(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the written decision's asks miss the document that is the one source of
+    a decision of another scope whose mining may be shown it, so the two stay unlinked;
+    or reach a document of a decision with several sources (a comparison made again takes
+    no removal there), of an earlier incarnation of it or no longer live, or the documents
+    of a scope that may not be shown the written decision either; or when an ask is sent
+    before every live process keeps it, or for a written decision that cannot be read."""
+    from server.core import instances
+    from server.core.errors import DerivationPendingError
+    from server.knowledge.app import decision_mining
+
+    asked: list[tuple[str, list[tuple[str, str, str]]]] = []
+    derived: list[tuple[str, tuple[str, ...]]] = []
+    fleet = {"ready": True}
+
+    async def ask(org: str, namespace: str, asks: Any) -> None:
+        asked.append((namespace, list(asks)))
+
+    async def fleet_at(migration: int) -> bool:
+        return fleet["ready"]
+
+    async def label(org: str, target: str, sources: Any) -> LabelSet | None:
+        derived.append((target, tuple(s.namespace for s in sources)))
+        if target == "ops":
+            raise DerivationPendingError("unread")
+        return LabelSet(("ns",), (), "bot", "") if target == "legal" else None
+
+    monkeypatch.setattr(decision_mining, "ask_compare", ask)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(placing, "decision_label", label)
+    planes.add(_key())
+    for key in ("decision:one", "decision:several", "decision:gone"):
+        planes.add(key, namespace="hr")
+    planes.add("decision:far", namespace="legal")
+    planes.add("decision:unread", namespace="ops")
+    planes.edges = {
+        "decision:one": [
+            _scope_edge("hr", "decision:one", "one.md"),
+            _scope_edge("hr", "decision:one", "old.md", memory_id="id-earlier"),
+        ],
+        "decision:several": [
+            _scope_edge("hr", "decision:several", u, record_ids=("rid-1",)) for u in "ab"
+        ],
+        "decision:gone": [_scope_edge("hr", "decision:gone", "gone.md", state="deleted")],
+        "decision:far": [_scope_edge("legal", "decision:far", "far.md")],
+        "decision:unread": [_scope_edge("ops", "decision:unread", "ops.md")],
+    }
+    keys = ("decision:one", "decision:several", "decision:gone", "decision:far", "decision:unread")
+    others = [planes.decisions[k]["row"] for k in keys]
+
+    await placing.ask_compare("o", "ns", {_key(): others})
+    assert asked == [("hr", [("docs", "one.md", "decision:one")])]
+    # One label for each namespace asked of, derived from the written decision's row.
+    assert derived == [("hr", ("ns",)), ("legal", ("ns",)), ("ops", ("ns",))]
+
+    asked.clear()
+    await placing.ask_compare("o", "ns", {"decision:unwritten": others})
+    fleet["ready"] = False
+    await placing.ask_compare("o", "ns", {_key(): others})
+    assert asked == []

@@ -25,6 +25,7 @@ from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LIN
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.mining import (
+    COMPARE_ASKS_MIGRATION,
     DECISION_MINING_MIGRATION,
     MINE_UPLOADS_MIGRATION,
     MINING_SPEND_MIGRATION,
@@ -611,6 +612,7 @@ def test_the_journal_files() -> None:
         "492_memory_scope_builds.sql",
         "493_publication_requests.sql",
         "494_citation_credits_reserved_names.sql",
+        "495_decision_mining_compare_keys.sql",
     ]
 
 
@@ -650,6 +652,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{DECISION_MINING_MIGRATION}_decision_mining.sql").is_file()
     assert (MIGRATIONS / f"{MINING_SPEND_MIGRATION}_decision_mining_spend.sql").is_file()
     assert (MIGRATIONS / f"{MINE_UPLOADS_MIGRATION}_namespace_mine_uploads.sql").is_file()
+    assert (MIGRATIONS / f"{COMPARE_ASKS_MIGRATION}_decision_mining_compare_keys.sql").is_file()
     assert (MIGRATIONS / f"{SCOPE_BUILD_MIGRATION}_memory_scope_builds.sql").is_file()
 
 

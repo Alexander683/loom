@@ -529,6 +529,21 @@ async def test_unlinked_names_the_decisions_no_set_holding_the_sources_link_was_
     assert await app.unlinked("acme", "team", {}) == {}
 
 
+async def test_unlinked_names_a_linked_decision_another_scope_asked_to_compare_again(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a decision another link scope asked to compare again counts as linked
+    because a set holding this source's link was sent: its document's mining would not
+    compare it, and a decision of the other scope said later would stay unlinked; or when
+    an ask names one whose lineage does not keep this source."""
+    first, folded = (f"decision:{c * 32}" for c in "ef")
+    source = "docs/standup.md"
+    edges = {first: _edge(source), folded: _edge(source, stance="folded")}
+    lineage.decided = [(canonical(source), decision_address("team", first))]
+    assert await app.unlinked("acme", "team", edges) == {}
+    assert await app.unlinked("acme", "team", edges, also={first, folded}) == {first: _at(1)}
+
+
 async def test_unlinked_names_when_each_decisions_current_version_was_said(
     lineage: _Lineage,
 ) -> None:
@@ -811,6 +826,69 @@ async def test_a_scope_link_not_sent_refuses_the_run_and_holds_back_the_candidat
         "k-own: failed: its scope link was not sent",
     ]
     assert sends.sets == []
+
+
+def _asks(monkeypatch: pytest.MonkeyPatch, fails: bool = False) -> list[dict[str, Any]]:
+    """The asks each run sends (`placing.ask_compare`), or an ask that fails."""
+    sent: list[dict[str, Any]] = []
+
+    async def ask_compare(org: str, namespace: str, asks: Any) -> None:
+        if fails:
+            raise ConnectionError("store down")
+        assert namespace == "team"
+        sent.append(dict(asks))
+
+    monkeypatch.setattr(placing, "ask_compare", ask_compare)
+    return sent
+
+
+async def test_a_run_asks_for_the_decisions_its_standing_candidates_could_not_be_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a standing candidate's comparison that could not be shown another
+    scope's decisions asks nothing of their mining, so a decision there said before it
+    stays unlinked once mined first; or when a candidate the run did not leave standing,
+    whose comparison was deferred or whose label waits asks anything."""
+    sends = _Sends(monkeypatch)
+    sent = _asks(monkeypatch)
+    state = _scoped_state()
+    there = [SimpleNamespace(namespace="payments", memory_key="k-b")]
+    keys = ("k-own", "k-proposed", "k-revised", "k-deferred", "k-waits")
+    state.asks = dict.fromkeys(keys, there)
+    state.undecided = {"k-deferred"}
+    report = _report(
+        ("k-own", "written"),
+        ("k-proposed", "proposal"),
+        ("k-revised", "revised"),
+        ("k-deferred", "unchanged"),
+        ("k-waits", "written"),
+    )
+    report.records[-1].label_wait = "derivation_pending"
+
+    await de._assert_links("acme", de.Target("docs", "docs", "team"), state, report)
+
+    assert sent == [{"k-own": there, "k-revised": there}]
+    assert ("team", "k-own") in {(ns, k) for ns, k, _l in sends.links}
+    assert report.refused == []
+
+
+async def test_an_ask_not_sent_refuses_the_run_and_holds_back_the_candidates_link_and_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an ask that was not sent is dropped silently, or the candidate's scope
+    link or set is sent anyway: the run must count as a failed try and leave the
+    candidate with no set holding this document's link, so the next mining compares it
+    again and asks again."""
+    sends = _Sends(monkeypatch)
+    _asks(monkeypatch, fails=True)
+    state = _scoped_state()
+    state.asks = {"k-own": [SimpleNamespace(namespace="payments", memory_key="k-b")]}
+    report = _report(("k-own", "written"), ("k-revised", "revised"))
+
+    await de._assert_links("acme", de.Target("docs", "docs", "team"), state, report)
+
+    assert report.refused == ["k-own: failed: its asks to compare again were not sent"]
+    assert sends.links == [] and sends.sets == [("team", "k-revised")]
 
 
 async def test_a_run_before_the_gates_open_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

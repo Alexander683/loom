@@ -23,7 +23,11 @@ candidate written as its own decision is compared with the extractor's decisions
 one more placement call, and a `same` or `changes` verdict joins the two by a `restates`
 or `revises` link, owned by the one said later (`scope_match`). A comparison that could
 not be made is deferred as a placement is. That search keeps none of the candidate's
-words in the other scope.
+words in the other scope. The closest decisions of a link scope the candidate cannot be
+shown, since not every reader of its namespace reads that one, may be shown the
+candidate from their own side: once it is written, the run asks the mining of their
+documents to compare them again (`ask_compare`), so the two are linked whichever was
+mined first.
 
 Mining is a derivation leg (`server.workers.derivation_census.DERIVATION_LEGS`): every row
 a candidate writes carries one label, derived from its document's served row and every
@@ -91,6 +95,7 @@ from server.memory.domain.lineage import (
     LineageEdge,
     MemoryKey,
     Quote,
+    own_edges,
 )
 from server.memory.domain.quote_turns import said_time, speaker_person_keys
 from server.memory.domain.search_types import hit_row_key, names_row
@@ -117,6 +122,9 @@ log = logging.getLogger(__name__)
 LINEAGE_CANDIDATES: Final = 5
 # not a setting: the link scopes one candidate's search reads at once
 SCOPES_AT_ONCE: Final = 4
+# not a setting: the decisions of other link scopes one written decision asks their own
+# mining to compare with it (`ask_compare`), each a document's mining again
+COMPARE_ASKS: Final = 2
 
 PlacedKind = Literal["restated", "version", "history", "proposal", "deferred"]
 # (system prompt, user prompt, the candidate's section) -> the model's reply text, or None
@@ -615,6 +623,7 @@ async def scope_match(
     *,
     said_at: datetime | None = None,
     fixed_removals: Collection[str] | None = None,
+    asks: list[MemoryRow] | None = None,
 ) -> ScopeMatch | LabelWait | str | None:
     """The decision of another link scope of `scopes` (`link_scopes`) that the decision
     `memory_key` states again or changes, as one placement call judges the extractor's
@@ -637,7 +646,11 @@ async def scope_match(
     a mining of the same revision makes it: '' for a lost call, which `classify` reports,
     else that a scope could not be searched or the reply could not be read. Nothing is
     written in another scope, and no text of the candidate is kept there: the link is the
-    caller's to send once the candidate is written."""
+    caller's to send once the candidate is written. `asks`, when given, takes the closest
+    decisions found in the namespaces whose decisions the candidate cannot be shown (their
+    join names a namespace or is refused), `COMPARE_ASKS` at most: a mining of their own
+    namespace may be shown the candidate, and `ask_compare` asks it to compare them again
+    once the candidate is written."""
     classify = ctx.classify
     if classify is None or not compares_scopes(ctx) or not scopes:
         return None
@@ -650,10 +663,13 @@ async def scope_match(
         return None
     shown = await _scope_shown(ctx, reads, found, fixed_removals)
     if isinstance(shown, _Unshown):
-        return LabelWait(shown.wait) if shown.wait else None
-    hits, joined = shown
-    reads.read([f.row for f in hits], joined)
-    verdict = await _classify(ctx, classify, inp, quotes, hits)
+        return LabelWait(shown.wait)
+    if asks is not None:
+        asks += [f.row for f in found if f.namespace in shown.unseen][:COMPARE_ASKS]
+    if not shown.hits:
+        return None
+    reads.read([f.row for f in shown.hits], shown.label)
+    verdict = await _classify(ctx, classify, inp, quotes, shown.hits)
     if not isinstance(verdict, tuple):
         return verdict
     kind, hit = verdict
@@ -667,6 +683,62 @@ async def scope_match(
     return ScopeMatch(
         namespace, memory_key, ScopeLink(relation, decision_address(hit.namespace, hit.key))
     )
+
+
+async def ask_compare(org: str, namespace: str, asks: Mapping[str, Sequence[MemoryRow]]) -> None:
+    """Ask the mining of other link scopes to compare their decisions with the extractor's
+    decisions of `namespace` written now (key -> the decisions of other scopes its
+    comparison could not be shown, `scope_match`'s `asks`), so the comparison runs from
+    the side that may be shown both and the later-said decision owns the link, whichever
+    was mined first. An ask goes only where the written decision's row, read once, would
+    be shown to that mining (the label derived from it there names no namespace,
+    `_shown_to`), and only to a document that is the other decision's one source (its live
+    edge names no version): a decision with several sources takes no removal from a
+    comparison made again, so it would be shown nothing new. Each such document's next
+    mining compares the decision again (`decision_mining.ask_compare`). None is sent before
+    every live process keeps the asks (`mining.COMPARE_ASKS_MIGRATION`). Raises what a
+    read or the write raises."""
+    from server.core import instances
+    from server.knowledge.app import decision_mining
+    from server.knowledge.domain.mining import COMPARE_ASKS_MIGRATION
+
+    if not asks or not await instances.fleet_at_cached(COMPARE_ASKS_MIGRATION):
+        return
+    idents = {k: (org, namespace, *EXTRACTOR_WRITER, k) for k in asks}
+    with decision_reads(), own_write_reads():
+        written = await memory_rows_by_identity_keys(list(idents.values()), sequential=True)
+    wanted: dict[MemoryKey, str] = {}
+    for key, others in sorted(asks.items()):
+        if (row := written.get(idents[key])) is None:
+            continue
+        seen = {ns: await _shown_to(org, ns, row) for ns in sorted({o.namespace for o in others})}
+        wanted |= {
+            decision_lineage.memory_key_of(o): str(o.memory_id) for o in others if seen[o.namespace]
+        }
+    if not wanted:
+        return
+    with decision_reads():
+        edges = await decision_sources.edges_of_decisions(org, list(wanted))
+    docs: dict[str, set[tuple[str, str, str]]] = {}
+    for decision, memory_id in wanted.items():
+        for e in own_edges(memory_id, edges.get(decision, [])):
+            if e.state == "live" and not e.record_ids:
+                docs.setdefault(decision[0], set()).add(
+                    (e.doc_namespace, e.source_uri, decision[4])
+                )
+    for other, asked in sorted(docs.items()):
+        await decision_mining.ask_compare(org, other, sorted(asked))
+
+
+async def _shown_to(org: str, namespace: str, row: MemoryRow) -> bool:
+    """Whether a candidate mined into `namespace` may be shown the decision `row`: the
+    label derived from it there names no namespace, and can be derived and kept now
+    (`decision_label`)."""
+    try:
+        label = await decision_label(org, namespace, [row])
+    except LoomServerError:
+        return False
+    return label is None or not label.stored_apart
 
 
 async def _search_scopes(
@@ -689,12 +761,23 @@ async def _search_scopes(
     return hits
 
 
+@dataclass(frozen=True, slots=True)
+class _ScopeShown:
+    """The decisions of other scopes the model is shown beside a candidate (`hits`), the
+    candidate's label once it is shown them, and the namespaces whose decisions it cannot
+    be shown, as not every reader of its namespace reads them (`unseen`)."""
+
+    hits: list[_Found]
+    label: LabelSet | None
+    unseen: frozenset[str]
+
+
 async def _scope_shown(
     ctx: PlaceContext,
     reads: CandidateReads,
     found: Sequence[_Found],
     fixed_removals: Collection[str] | None,
-) -> tuple[list[_Found], LabelSet | None] | _Unshown:
+) -> _ScopeShown | _Unshown:
     """The decisions of other scopes `found` (most similar first) the model is shown beside
     the candidate, `LINEAGE_CANDIDATES` at most, each named by its place in that order,
     with the candidate's label once it is shown them. They join the label one by one, in
@@ -703,12 +786,14 @@ async def _scope_shown(
     namespace (not every reader of the candidate's reads it) or is refused, or adds a
     removal outside `fixed_removals` (those of a row the run leaves as it is; None for one
     it writes), is left out with the rest of its namespace's, so they keep the candidate
-    off no decision of another namespace. A label that cannot be derived or kept yet is a
-    wait for all of them; with none left, nothing is shown."""
+    off no decision of another namespace; the namespace is `unseen` in the first two
+    cases. A label that cannot be derived or kept yet is a wait for all of them
+    (`_Unshown`)."""
     fixed = None if fixed_removals is None else frozenset(fixed_removals)
     trial = CandidateReads(reads.label, list(reads.rows))
     shown: list[_Found] = []
     left_out: set[str] = set()
+    unseen: set[str] = set()
     for f in found:
         if len(shown) == LINEAGE_CANDIDATES:
             break
@@ -717,6 +802,8 @@ async def _scope_shown(
         joined = await _joined(ctx, trial, [f.row])
         if isinstance(joined, _Unshown) and joined.wait:
             return joined
+        if isinstance(joined, _Unshown):
+            unseen.add(f.namespace)
         if isinstance(joined, _Unshown) or (
             fixed is not None and not label_removals(joined) <= fixed
         ):
@@ -724,7 +811,7 @@ async def _scope_shown(
             continue
         trial.read([f.row], joined)
         shown.append(replace(f, ref=f"d{len(shown) + 1}"))
-    return (shown, trial.label) if shown else _Unshown()
+    return _ScopeShown(shown, trial.label, frozenset(unseen))
 
 
 async def _scope_found(
@@ -1205,12 +1292,14 @@ async def _add_edge(
 
 
 __all__ = [
+    "COMPARE_ASKS",
     "CandidateHits",
     "CandidateReads",
     "LabelWait",
     "PlaceContext",
     "Placed",
     "ScopeMatch",
+    "ask_compare",
     "compares_scopes",
     "carries",
     "decision_label",
