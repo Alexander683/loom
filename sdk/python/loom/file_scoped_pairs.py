@@ -441,13 +441,25 @@ _MORE_ACTIONS = re.compile(
     r"\b(?:along|together|paired|combined|coupled|joined) with\b"
     r"|\b(?:followed|besides|additionally|separately)\b"
     r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to|with (?:a |the )?second)\b"
-    r"|\b(?:method|function|handlers?|routines?|callbacks?|locations?|branches)\b"
+    r"|\b(?:method|function|handlers?|routines?|callbacks?|branches)\b"
     r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
     re.I,
 )
 _REPORT_REQUEST = re.compile(
     r"[;:!?]|\b(?:please|where|which|what|why|how|who|search|list|inspect|check|identify|review|"
-    r"compare|include|look up|need|want|read|open|name|display|highlight|summarize|print)\b",
+    r"compare|include|look up|need|want|read|open|name|display|highlight|summarize|print|"
+    r"get|fetch|pinpoint|track|seek|reveal|provide|browse|determine|return|extract|map)\b",
+    re.I,
+)
+_SEPARATE = re.compile(
+    r"\b(?:file|path|modules?|packages?|directories|directory|locations?|separate|"
+    r"different|distinct|other|elsewhere|additional|alternate|unrelated|second|third)\b",
+    re.I,
+)
+_OPENING_OBJECT = re.compile(
+    r"^(?!(?:when|as|if|after|before|during|in|on|with|for|while|since)\b)"
+    r"[a-z]+ (?:(?:me|us|down|up|out|for|to|at|about) )*"
+    r"(?:a|an|the|this|that|these|those|my|our|your|both|all|any|each)\b",
     re.I,
 )
 _QUALIFIER = re.compile(
@@ -504,7 +516,9 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or _OTHER_OWNER.search(query)
         or _EXCLUSION.search(query)
         or OTHER_CLASS_TARGET.search(query)
+        or _SEPARATE.search(query)
         or _REPORT_REQUEST.search(pair.report)
+        or _OPENING_OBJECT.match(pair.report)
         or _COMMAND.search(pair.report)
         or any(_MORE_ACTIONS.search(v.action) for v in roles)
         or _requested_count(query)

@@ -759,6 +759,10 @@ def test_a_qualified_verb_alone_cannot_supply_a_detail(adverb: str) -> None:
     "query",
     [
         _SHARED.replace("A damaged manifest arrived.", "Search for the manifest loader."),
+        _SHARED.replace("A damaged manifest arrived.", "Track down the manifest loader."),
+        _SHARED.replace("A damaged manifest arrived.", "Pinpoint the manifest loader."),
+        _SHARED.replace("A damaged manifest arrived.", "Get the manifest loader."),
+        _SHARED.replace("A damaged manifest arrived.", "Bring me the manifest loader."),
         _SHARED.replace("A damaged manifest arrived.", "Read the manifest parser."),
         _SHARED.replace(
             "A damaged manifest arrived.", "A damaged manifest arrived; follow the reader."
@@ -921,3 +925,28 @@ def test_a_modifier_outside_the_report_requires_local_support() -> None:
     assert _local(first=body, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT) == (
         _PAIR[0],
     )
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "in a separate file",
+        "in a different file",
+        "in a different module",
+        "at a second path",
+        "elsewhere",
+        "in another directory",
+        "in a distinct package",
+    ],
+)
+def test_a_separate_target_cannot_collapse_to_one_module(phrase: str) -> None:
+    query = _SHARED.replace("balance?", f"balance {phrase}?")
+    reader = Mock(side_effect=AssertionError)
+    files = _files()
+    catalog = _catalog(_listing(files))
+    deferred = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    assert deferred and eager
+    assert not deferred.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()
+    assert not eager.shortlist(query, expected_commit=_COMMIT)
