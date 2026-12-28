@@ -489,7 +489,9 @@ _SELECT_HEAD = ", ".join(f"{c}::text AS {c}" if c in _IDS else c for c in _HEAD)
 _SELECT_FIELD = ", ".join(f"{c}::text AS {c}" if c in _IDS else c for c in _FIELD[2:])
 # The label columns a head's version was published with (`_label_value`), which its close
 # publishes (`_close_label`); NULL on a head a build before
-# schemas/pg_migrations/188_record_published_label.sql wrote. No read judges a head by it.
+# schemas/pg_migrations/188_record_published_label.sql wrote, until the record relabel
+# stores those the projection shows at its version (`records_copy.store_published`). No
+# read judges a head by it.
 _PUBLISHED = "published_label"
 _INSERT_HEAD = (
     f"INSERT INTO loom.records ({', '.join(_HEAD)}, {_PUBLISHED}) "
