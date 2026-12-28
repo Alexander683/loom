@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_construction import _Unit
 from loom.file_endpoints import _BUDGET, _matches_span, _parser, _statements, _text, _type, _walk
 from loom.file_fallbacks import _body, _name
 from loom.file_intent import sentences, simple_report
@@ -15,7 +15,7 @@ from loom.file_selection import _OTHER_INTENT, _ordered_anchors, _root, _spellin
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-    from loom.file_catalog import FileCatalog
+    from loom.file_catalog import FileCatalog, _Declaration
 
 
 _MISSING = re.compile(
@@ -46,6 +46,7 @@ class Site(NamedTuple):
     subjects: frozenset[bytes]
     scopes: frozenset[bytes]
     output: bytes
+    acronyms: frozenset[bytes]
 
 
 class Condition(NamedTuple):
@@ -64,7 +65,7 @@ class Condition(NamedTuple):
             if (
                 not self.subject
                 or not self.scope.isupper()
-                or digest(self.scope) not in site.scopes
+                or digest(self.scope) not in site.acronyms
             ):
                 return ()
         if self.output and digest(self.output) != site.output:
@@ -308,27 +309,60 @@ def _tested_calls(caller: Node) -> Iterator[Node]:
                 pending.extend(_statements(node))
 
 
-def _callers(unit: _Unit, catalog: FileCatalog, name: str) -> Iterator[str]:
-    """A check can start at a parent supplied by a sibling method."""
-    # A more specific inherited overload can receive an unqualified call.
-    rivals = {
-        d.qualified.rpartition("::")[2].rpartition(".")[0].rpartition(".")[2]
-        for d in catalog._owners.get(name, ())
-        if d.kind in ("method", "function") and d.qualified != f"{unit.owner.qualified}.{name}"
-    }
-    if rivals and any(
-        part.type == "type_identifier" and _text(part) in rivals
-        for field in ("superclass", "interfaces")
-        if (base := unit.cls.child_by_field_name(field))
-        for part in _walk(base)
-    ):
-        return
-    for caller in unit.members:
-        if caller.type != "method_declaration" or caller.end_byte - caller.start_byte > 8192:
+def _verified_methods(
+    catalog: FileCatalog, owner: _Declaration, methods: list[Node]
+) -> dict[str, Node]:
+    counts = Counter(_name(m) for m in methods)
+    checked: dict[str, Node] = {}
+    for method in methods:
+        name = _name(method)
+        if name == owner.name or counts[name] != 1:
             continue
-        for call in _tested_calls(caller):
+        rows = [
+            row
+            for row in catalog._owners.get(name, ())
+            if row.path == owner.path and row.qualified == f"{owner.qualified}.{name}"
+        ]
+        if (
+            len(rows) == 1
+            and rows[0].tier == "treesitter"
+            and rows[0].kind == "function"
+            and _matches_span(method, rows[0])
+        ):
+            checked[name] = method
+    return checked
+
+
+def _callers(
+    catalog: FileCatalog, cls: Node, checked: Mapping[str, Node], targets: set[str]
+) -> dict[str, set[str]]:
+    """Read each sibling once, even when the class has several parent walks."""
+    bases = {
+        _text(part)
+        for field in ("superclass", "interfaces")
+        if (base := cls.child_by_field_name(field))
+        for part in _walk(base)
+        if part.type == "type_identifier"
+    }
+    bases.discard(_name(cls))
+    # A more specific inherited overload can receive an unqualified call.
+    callers: dict[str, set[str]] = {
+        name: set()
+        for name in targets & checked.keys()
+        if not any(
+            d.kind in ("method", "function")
+            and d.qualified.rpartition("::")[2].rpartition(".")[0].rpartition(".")[2] in bases
+            for d in catalog._owners.get(name, ())
+        )
+    }
+    if not callers:
+        return {}
+    for method in checked.values():
+        params = {_name(param) for param in _statements(method.child_by_field_name("parameters"))}
+        for call in _tested_calls(method):
+            name = _name(call)
             if (
-                _name(call) == name
+                name in callers
                 and not call.child_by_field_name("object")
                 and (
                     argument := re.fullmatch(
@@ -336,39 +370,57 @@ def _callers(unit: _Unit, catalog: FileCatalog, name: str) -> Iterator[str]:
                         _code(call.child_by_field_name("arguments")),
                     )
                 )
-                and any(
-                    _name(param) == argument[1]
-                    for param in _statements(caller.child_by_field_name("parameters"))
-                )
-                and unit.method(catalog, _name(caller)) == caller
+                and argument[1] in params
             ):
-                yield argument[1]
+                callers[name].update(_spelling(argument[1]))
+    return callers
 
 
-def _site(
-    unit: _Unit,
+def _class_sites(
     catalog: FileCatalog,
-    method: Node,
-    condition: Condition,
+    cls: Node,
+    path: str,
+    owner: _Declaration | None,
     digest: Callable[[str], bytes],
-) -> Site:
-    subjects = set(_spelling(condition.subject))
-    scopes = set(_spelling(condition.scope))
-    if condition.output:
-        subjects.update(_spelling(unit.owner.name))
-    else:
-        for receiver in _callers(unit, catalog, _name(method)):
-            subjects.update(_spelling(receiver))
-        # Only the class's leading documentation can name a hierarchy by acronym.
-        doc = unit.cls.prev_named_sibling
-        if doc and doc.type == "block_comment" and _text(doc).startswith("/**"):
-            scopes.update(re.findall(r"\b[A-Z]{2,}\b", _text(doc)))
-    return Site(
-        unit.owner.path,
-        frozenset(map(digest, subjects)),
-        frozenset(map(digest, scopes)),
-        digest(condition.output),
-    )
+) -> Iterator[tuple[bytes, Site | None]]:
+    methods = [m for m in _body(cls) if m.type == "method_declaration"]
+    conditions = [(_name(m), c) for m in methods for c in _conditions(m)]
+    if not conditions:
+        return
+    checked: dict[str, Node] = {}
+    if (
+        owner
+        and owner.kind == "class"
+        and owner.path == path
+        and _name(cls) == owner.name
+        and _matches_span(cls, owner)
+    ):
+        checked = _verified_methods(catalog, owner, methods)
+    targets = {name for name, c in conditions if not c.output}
+    callers = _callers(catalog, cls, checked, targets)
+    # Only the class's leading documentation can name a hierarchy by acronym.
+    doc = cls.prev_named_sibling
+    acronyms: frozenset[bytes] = frozenset()
+    if targets and doc and doc.type == "block_comment" and _text(doc).startswith("/**"):
+        acronyms = frozenset(map(digest, re.findall(r"\b[A-Z]{2,}\b", _text(doc))))
+    owner_words = _spelling(_name(cls))
+    for name, c in conditions:
+        key = digest(c.key)
+        if name not in checked:
+            yield key, None
+            continue
+        subjects = set(_spelling(c.subject))
+        subjects.update(owner_words if c.output else callers.get(name, ()))
+        yield (
+            key,
+            Site(
+                path,
+                frozenset(map(digest, subjects)),
+                frozenset(map(digest, _spelling(c.scope))),
+                digest(c.output),
+                acronyms,
+            ),
+        )
 
 
 def sites(
@@ -399,26 +451,6 @@ def sites(
         for cls in _statements(root):
             if cls.type != "class_declaration":
                 continue
-            members = _body(cls)
-            unit = None
-            if (
-                owner
-                and owner.kind == "class"
-                and owner.path == path
-                and _name(cls) == owner.name
-                and _matches_span(cls, owner)
-            ):
-                unit = _Unit(owner, root, cls, members, set())
-            for method in members:
-                if (
-                    method.type != "method_declaration"
-                    or method.end_byte - method.start_byte > 8192
-                ):
-                    continue
-                for condition in _conditions(method):
-                    key = digest(condition.key)
-                    if key in found or not unit or unit.method(catalog, _name(method)) != method:
-                        found[key] = None
-                    else:
-                        found[key] = _site(unit, catalog, method, condition, digest)
+            for key, site in _class_sites(catalog, cls, path, owner, digest):
+                found[key] = None if key in found else site
     return found

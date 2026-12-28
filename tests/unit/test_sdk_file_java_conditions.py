@@ -467,12 +467,15 @@ def test_the_single_argument_must_seed_the_checked_walk(before: str, after: str)
       Object cached;
       boolean visible(Invoice invoice) { return allowsAccess(invoice.parentFolder); }""",
     )
-    texts = {
-        "src/net/Base.java": _BASE,
-        _RULES: source.replace(before, after),
-    }
+    texts = {"src/net/Base.java": _BASE, _RULES: source}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local
+    assert local.shortlist(_DEPTH, expected_commit=_HEAD) == (_RULES,)
+
+    texts[_RULES] = source.replace(before, after)
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_DEPTH, expected_commit=_HEAD)
     assert not local.shortlist(_DEPTH.replace("folder", "invoice"), expected_commit=_HEAD)
 
 
@@ -636,3 +639,60 @@ def test_trivia_does_not_hide_a_competing_selector() -> None:
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local
     assert not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("path", "owner", "query"), [(_RULES, "Policy", _DEPTH), (_ROUTES, "Directory", _DEFAULT)]
+)
+def test_a_long_method_competes_in_either_order(path: str, owner: str, query: str) -> None:
+    source = _SOURCES[path].replace(") {", ") { /*" + " " * 8200 + "*/", 1)
+    other = "src/net/Other.java"
+    rival = source.replace(owner, "Other")
+    for texts in ({**_SOURCES, other: rival}, {other: rival, **_SOURCES}):
+        local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+        assert local
+        assert not local.shortlist(query, expected_commit=_HEAD)
+    local = _catalog({path: source}).with_sources({path: source}, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(query, expected_commit=_HEAD) == (path,)
+
+
+def test_the_combined_file_budget_includes_long_sibling_methods() -> None:
+    source = _WALK.replace(
+        "Policy {",
+        """Policy {
+        boolean visible(Invoice invoice) {
+          /**/
+          return allowsAccess(invoice.parentFolder);
+        }""",
+    )
+    padding = 128 * 1024 - len(_PICK.encode()) - len(source.encode())
+    for extra in (0, 1):
+        comment = "/*" + " " * (padding + extra) + "*/"
+        texts = {_RULES: source.replace("/**/", comment), _ROUTES: _PICK}
+        local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+        assert local
+        query = _DEPTH.replace("folder", "invoice")
+        assert local.shortlist(query, expected_commit=_HEAD) == (() if extra else (_RULES,))
+        assert local.shortlist(_DEFAULT, expected_commit=_HEAD) == (() if extra else (_ROUTES,))
+
+
+def test_sibling_subjects_stay_with_the_walk_that_receives_them() -> None:
+    second = (
+        _WALK.partition("Policy {")[2].rpartition("}")[0].replace("allowsAccess", "allowsReview")
+    )
+    source = _WALK.replace(
+        "Policy {",
+        """Policy {
+          boolean visible(Invoice invoice) { return allowsAccess(invoice.parentFolder); }
+          boolean eligible(Ticket ticket) { return allowsReview(ticket.parentFolder); }
+        """
+        + second,
+    )
+    texts = {_RULES: source}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    for subject, check, other in (("invoice", "access", "review"), ("ticket", "review", "access")):
+        query = _DEPTH.replace("folder", subject)
+        assert local.shortlist(query.replace("access", check), expected_commit=_HEAD) == (_RULES,)
+        assert not local.shortlist(query.replace("access", other), expected_commit=_HEAD)
