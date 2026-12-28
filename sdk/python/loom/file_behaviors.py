@@ -26,7 +26,7 @@ from loom.file_selection import (
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser
 
-    from loom.file_catalog import FileCatalog
+    from loom.file_catalog import FileCatalog, _Declaration
 
 _Terms = Callable[[str], Iterator[bytes]]
 _Words = frozenset[bytes]
@@ -216,7 +216,7 @@ def _branch(
     fn: Node,
     name: str,
     words: Callable[[str], _Words],
-    subject: str,
+    method: _Declaration | None,
     scoped: list[file_scoped_pairs.Method],
 ) -> Branch | None:
     """Only identifiers in code can supply evidence. Keep each predicate separate."""
@@ -224,7 +224,7 @@ def _branch(
     if not body:
         return None
     operation = words(name)
-    verbs = set(words(file_scoped_pairs.leading(name))) if subject else set()
+    verbs = set(words(file_scoped_pairs.leading(name))) if method else set()
     splits: list[file_scoped_pairs.Split] = []
     rejections: list[file_scoped_pairs.Rejection] = []
     identifiers = set(operation)
@@ -264,7 +264,7 @@ def _branch(
             child.type == "==" for child in node.children
         ):
             compares = True
-        if subject:
+        if method:
             if node.type == "raise_statement" and (
                 check := file_scoped_pairs.rejection(node, words)
             ):
@@ -286,10 +286,14 @@ def _branch(
             conditions.append(set())
         for child in node.named_children:
             pending.append((child, conditions[-1] if child == condition else guard))
-    if subject and conditions:
+    if method and conditions:
         scoped.append(
             file_scoped_pairs.Method(
-                subject, frozenset(verbs), frozenset(identifiers), tuple(splits), tuple(rejections)
+                method,
+                frozenset(verbs),
+                frozenset(identifiers),
+                tuple(splits),
+                tuple(rejections),
             )
         )
     checks = tuple(frozenset(c) for c in conditions if len(c) >= 2)
@@ -370,10 +374,12 @@ def branches(
             if path.endswith(".go"):
                 for key in absent_keys(fn):
                     defaults[key] = "" if key in defaults else path
-            subject = (
-                file_scoped_pairs.owner(catalog, fn, label, path) if path.endswith(".py") else ""
+            method = (
+                file_scoped_pairs.direct_method(catalog, fn, label, path)
+                if path.endswith(".py")
+                else None
             )
-            if site := _branch(path, fn, label, words, subject, scoped):
+            if site := _branch(path, fn, label, words, method, scoped):
                 result.append(site)
             if not path.endswith(".ts"):
                 continue

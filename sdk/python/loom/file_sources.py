@@ -59,6 +59,7 @@ from loom.file_ordering import OrderSite, observed_tie, order_operands, order_re
 from loom.file_overloads import overload_request
 from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs_copy
 from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
+from loom.file_preview_owners import Members, requested_members
 from loom.file_query_values import query_request, query_sites
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
@@ -1302,12 +1303,23 @@ def _pair_request(
     return _Pair(paths, stages, anchors)
 
 
+class _Preview(NamedTuple):
+    ranked: _Pair | Behavior | None
+    members: Members | None
+
+
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | None:
-    return _pair_request(catalog, query, org, namespace, preview) or behavior_request(
+) -> _Preview | None:
+    ranked = _pair_request(catalog, query, org, namespace, preview) or behavior_request(
         catalog, query, org, namespace, preview, _terms
     )
+    members = requested_members(catalog, query, org, namespace, preview, _terms)
+    if members and ranked and (not isinstance(ranked, _Pair) or ranked.paths != members.files):
+        members = None
+    if members and not members.paths() and _available(catalog) is None:
+        members = None
+    return _Preview(ranked, members) if ranked or members else None
 
 
 class _SourceRead(NamedTuple):
@@ -1397,6 +1409,8 @@ class DeferredSources:
         request = _preview_request(self._catalog, query, org, namespace, preview)
         if not request:
             return ()
+        if request.members and (paths := request.members.paths()):
+            return paths
         local = self._local
         if local is None:
             pending = asyncio.wrap_future(self._load(asyncio.get_running_loop()))
@@ -1720,7 +1734,23 @@ class SourceCatalog:
             key=lambda m: -m.score,
         )
 
-    def _confirm_request(self, query: str, request: _Pair | Behavior) -> tuple[str, ...]:
+    def _confirm_request(self, query: str, request: _Preview) -> tuple[str, ...]:
+        if request.ranked and (paths := self._confirm_ranked(query, request.ranked)):
+            return paths
+        if request.members:
+            return request.members.paths(self._branches.scoped, self._leads)
+        return ()
+
+    def _leads(self, path: str, action: str) -> bool:
+        # Rank the operation on its own, without the named class.
+        ranked = self._ranked(action)
+        return (
+            len(ranked) >= 2
+            and ranked[0].doc.path == path
+            and round(ranked[0].score, 8) > round(ranked[1].score, 8)
+        )
+
+    def _confirm_ranked(self, query: str, request: _Pair | Behavior) -> tuple[str, ...]:
         if isinstance(request, Behavior):
             return behavior_paths(query, request, self._branches.preview)
         paths, stages, anchors = request

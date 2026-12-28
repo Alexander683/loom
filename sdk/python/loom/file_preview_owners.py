@@ -1,0 +1,154 @@
+"""Check a pair of independently requested classes against live method previews."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from loom.file_intent import ClassRole, class_roles
+from loom.file_scoped_pairs import indexed_class, indexed_method
+from loom.file_selection import (
+    _EXCLUSION,
+    _OTHER_INTENT,
+    _OTHER_OWNER,
+    _checked_files,
+    _locations,
+    _ordered_anchors,
+    _python_names,
+    _python_stub,
+)
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog, _Declaration
+    from loom.file_scoped_pairs import Method
+
+_Terms = Callable[[str], Iterator[bytes]]
+_Leads = Callable[[str, str], bool]
+_OTHER = re.compile(
+    r"n['’]t\b|\b(?:not|no|never|cannot|neither|nor|or|then|except|excluding|instead|without|"
+    r"whether|unless|rather|but|also|alongside|plus|including|another|"
+    r"avoid|avoids|references?|callers?|callees?|helpers?|"
+    r"methods|functions|files|paths|classes|definitions?|declarations?)\b",
+    re.I,
+)
+
+
+class _Member(NamedTuple):
+    method: _Declaration
+    action: str
+    words: frozenset[bytes]
+    details: frozenset[bytes]
+    direct: bool
+    exact: bool
+
+    def supported(self, methods: tuple[Method, ...], leads: _Leads | None) -> bool:
+        if self.exact:
+            return True
+        if not leads:
+            return False
+        for site in methods:
+            if site.declaration is not self.method:
+                continue
+            # An explicit action needs all its objects. For a description,
+            # require independent evidence in the method name and body.
+            if self.direct:
+                if not self.words <= site.identifiers:
+                    return False
+            elif self.details.isdisjoint(site.identifiers):
+                return False
+            return leads(self.method.path, self.action)
+        return False
+
+
+class Members(NamedTuple):
+    first: _Member
+    second: _Member
+
+    @property
+    def files(self) -> tuple[str, str]:
+        return self.first.method.path, self.second.method.path
+
+    def paths(
+        self, methods: tuple[Method, ...] = (), leads: _Leads | None = None
+    ) -> tuple[str, ...]:
+        return self.files if all(m.supported(methods, leads) for m in self) else ()
+
+
+def _match(
+    catalog: FileCatalog, rows: Mapping[str, Mapping[str, Any]], role: ClassRole, terms: _Terms
+) -> _Member | None:
+    name, action = role
+    if _OTHER.search(action) or _ordered_anchors(action):
+        return None
+    if any(word in catalog._owners for word in re.findall(r"\b[A-Z]\w*\b", action)):
+        return None
+    cls = indexed_class(catalog, name)
+    if not cls or not (row := rows.get(cls.path)) or row.get("via") != "both":
+        return None
+    names = _python_names(row)
+    if not names or names[0] != name or row.get("kind") not in ("function", "method"):
+        return None
+    method = indexed_method(cls, names[1], catalog._owners.get(names[1], ()))
+    if (
+        not method
+        or method.qualified != row["symbol"]
+        or method.start != row["start_line"]
+        or method.end != row["end_line"]
+    ):
+        return None
+    numbered = row["body"].removesuffix("\n").split("\n")
+    lines = [line.partition("\t")[2] for line in numbered]
+    if numbered[0].partition("\t")[0] != str(method.start) or lines[0].lstrip().startswith("@"):
+        return None
+    complete = len(lines) == method.end - method.start + 1
+    stub = _python_stub(lines, complete=complete)
+    if stub or (complete and stub is None):
+        return None
+    ordered, label = tuple(terms(action)), tuple(terms(method.name))
+    words = frozenset(ordered)
+    if len(words) < 2 or words.isdisjoint(label):
+        return None
+    details = words.difference(label)
+    exact = complete and ordered == label
+    direct = ordered[0] == label[0]
+    if not exact:
+        if not details or (not direct and (len(label) < 2 or ordered[0] in label)):
+            return None
+        # Only methods with a branch enter the local syntax index.
+        if complete and not any(re.search(r"\bif\b", line) for line in lines):
+            return None
+    return _Member(method, action, words, details, direct, exact)
+
+
+def requested_members(
+    catalog: FileCatalog,
+    query: str,
+    org: str,
+    namespace: str,
+    preview: Mapping[str, Any],
+    terms: _Terms,
+) -> Members | None:
+    if (
+        org != catalog.org
+        or namespace != catalog.namespace
+        or not (roles := class_roles(query))
+        or _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _EXCLUSION.search(query)
+    ):
+        return None
+    files = _checked_files(namespace, preview)
+    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+        return None
+    if files.keys() - {m.path for m in catalog._modules}:
+        return None
+    rows = {r["path"]: r for r in preview["results"] if r["path"] in files}
+    a, b = (_match(catalog, rows, role, terms) for role in roles)
+    if not a or not b or a.method.path == b.method.path:
+        return None
+    if not _locations(query, (a.method.path, b.method.path)):
+        return None
+    if tuple(files).index(a.method.path) > tuple(files).index(b.method.path):
+        return Members(b, a)
+    return Members(a, b)
