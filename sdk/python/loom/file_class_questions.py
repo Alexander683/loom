@@ -119,24 +119,26 @@ class Question(NamedTuple):
                 for method in members
                 for guard, operation in method.choices
             )
-        if re.search(r"\b(?:when|in|at|during|as|until|since|once|unless)\b", rest, re.I):
+        movement = first in {"move", "moves"} and re.fullmatch(
+            r"(?:[a-z]+er )?(?:[A-Za-z]+ )?([a-z]+) behind (?:the )?(?:more )?[a-z]+ one", rest
+        )
+        obj = re.fullmatch(r"(?:(?:the|an?|its|this|that|those|these) )?([a-z]+(?: [a-z]+)?)", rest)
+        if not movement and (not obj or not all(tuple(terms(w)) for w in obj[1].split())):
             return False
-        obj = re.split(r" (?:behind|to|into|with|through|against) ", rest, maxsplit=1)[0]
-        noun = set(terms(obj.rpartition(" ")[2]))
         observed = set(terms(self.report))
         refers = re.fullmatch(r"(?:this|that|these|those) ([a-z]+)", rest)
         for method in members:
             identifiers = method.identifiers
-            if noun & identifiers:
-                if verb in method.verbs:
-                    return True
-                # Moving an existing mapping entry can use a pop instead of a move call.
-                if (
-                    first in {"move", "moves"}
-                    and verb in identifiers
-                    and set(terms("pop")) & method.verbs
-                ):
-                    return True
+            if obj and verb in method.verbs and set(terms(obj[1])) <= identifiers:
+                return True
+            # A mapping can move an entry by popping and reinserting its key.
+            if (
+                movement
+                and set(terms(movement[1])) & identifiers
+                and verb in identifiers
+                and set(terms("pop")) & method.verbs
+            ):
+                return True
             if refers and len(observed & identifiers) >= 2:
                 if (
                     first in {"make", "makes", "draw", "draws"}
@@ -149,6 +151,13 @@ class Question(NamedTuple):
 
 def _observation(report: str, name: str) -> bool:
     # A test can supply the input. A request to locate the test needs another file.
+    if re.search(
+        r"\b(?:questions?|answers?|requests?|requested|requesting|part of|code|too|add|"
+        r"included|targets?|expected|cover|wish|seeking|interested|appears?)\b",
+        report,
+        re.I,
+    ):
+        return False
     if class_report(report):
         return not restricted_location(report)
     text = re.sub(rf"\b{re.escape(name)}\b", "Component", report)
@@ -169,9 +178,10 @@ def _observation(report: str, name: str) -> bool:
         return False
     return bool(
         not _OTHER_INTENT.search(text)
+        and not restricted_location(text)
         and not re.search(
             r"\b(?:not|nor|never|neither|cannot|or|either|then|plus|alongside|"
-            r"asked|please|requires?|answer|add|expect|expecting|expected)\b|n't\b",
+            r"asked|please|requires?|expect|expecting)\b|n't\b",
             text,
             re.I,
         )
@@ -198,7 +208,9 @@ def request(catalog: FileCatalog, query: str) -> Question | None:
         or OTHER_CLASS_TARGET.search(role.action)
         or _EXTRA.search(role.action)
         or re.search(
-            r"\b(?:on|for|in(?! [a-z]+ (?:mode|state)\b)|at(?! its default$))\b", role.action, re.I
+            r"\b(?:on|for|in(?! [a-z]+ (?:mode|state)\b)|at(?! (?:its|the) default$))\b",
+            role.action,
+            re.I,
         )
         or _ordered_anchors(role.action)
     ):

@@ -254,3 +254,49 @@ def test_the_first_word_of_a_guarded_call_must_supply_the_verb() -> None:
     local = c.with_sources(files, expected_commit=_COMMIT)
     q = "Where does TaxService decide to round the final charge in retail mode? My OrderPage returns a receipt."
     assert local and not local.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "record a refund whenever I pay a charge",
+        "record a refund upon receiving a charge",
+        "record the total for another charge",
+        "record the completed charge",
+        "record the charge upon review",
+        "record the amount until the charge",
+        "record the pending charge alongside the balance",
+    ],
+)
+def test_the_object_phrase_must_be_complete(action: str) -> None:
+    c = _catalog(_listing(_FILES))
+    local = c.with_sources(_FILES, expected_commit=_COMMIT)
+    assert local and local.shortlist(
+        f"Where does TaxService {action}? {_REPORT}", expected_commit=_COMMIT
+    ) != (_PAIR[1],)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "I registered an OrderPage as of main.",
+        "In an OrderPage test, sending a charge returns a receipt on HEAD.",
+        "I added an OrderPage against the current tag.",
+    ],
+)
+def test_a_test_or_setup_step_can_restrict_the_revision(report: str) -> None:
+    c = _catalog(_listing(_FILES))
+    local = c.with_sources(_FILES, expected_commit=_COMMIT)
+    assert local and local.shortlist(f"{_ASK} {report}", expected_commit=_COMMIT) != (_PAIR[1],)
+
+
+@pytest.mark.parametrize("article", ["its", "the"])
+def test_an_implicit_option_keeps_the_condition(article: str) -> None:
+    files = {
+        **_FILES,
+        _PAIR[1]: _SERVICE.replace("pending", "retail").replace("self.store", "self.round"),
+    }
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    q = f"Where does TaxService decide to round the charge in retail mode when I leave rounding at {article} default? {_REPORT}"
+    assert local and local.shortlist(q, expected_commit=_COMMIT) == (_PAIR[1],)
