@@ -15,7 +15,6 @@ from loom.file_stage_links import (
     _LIB,
     _available,
     _conditional,
-    _constant_branch,
     _items,
     _parser,
     _text,
@@ -146,24 +145,30 @@ def _functions(root: Node) -> Iterator[tuple[str, Node]]:
 def _expression(statement: Node, terms: _Terms) -> tuple[_Words, _Words] | None:
     words: set[bytes] = set()
     calls: set[bytes] = set()
+    if statement.type == "return_expression":
+        values = _steps(statement)
+        if len(values) != 1:
+            return None
+        statement = values[0]
     pending = [statement]
     while pending:
         part = pending.pop()
         if part.is_extra or part.type.endswith("_literal"):
             continue
-        if part.type.endswith("_item") or part.type in (
-            "block",
-            "closure_expression",
-            "macro_invocation",
-            "token_tree",
-            "if_expression",
-            "match_expression",
-            "async_block",
-            "let_chain",
-            "let_declaration",
-            "binary_expression",
-            "assignment_expression",
-            "compound_assignment_expr",
+        # Limit evidence to straight-line calls and their operands.
+        # A nested return, for example, can prevent a call from running.
+        if part.type not in (
+            "call_expression",
+            "arguments",
+            "identifier",
+            "field_identifier",
+            "scoped_identifier",
+            "field_expression",
+            "parenthesized_expression",
+            "reference_expression",
+            "self",
+            "crate",
+            "super",
         ):
             return None
         if part.type == "call_expression" and (target := part.child_by_field_name("function")):
@@ -216,13 +221,21 @@ def _statements(step: Node, terms: _Terms) -> Iterator[tuple[_Words, _Words]]:
         if evidence := _expression(step, terms):
             yield evidence
         return
-    if _constant_branch(step) or not (condition := step.child_by_field_name("condition")):
+    if not (condition := step.child_by_field_name("condition")):
         return
-    # Only the tested value is shared. The pattern binds names on success.
-    value = (
-        condition.child_by_field_name("value") if condition.type == "let_condition" else condition
-    )
-    if not value or not (guard := _expression(value, terms)):
+    # Share a field or method result, never an arbitrary binding,
+    # irrefutable pattern or constant condition.
+    value = condition
+    if condition.type == "let_condition":
+        pattern = _code(condition.child_by_field_name("pattern"))
+        if not re.fullmatch(r"(?:Some|Ok|Err)\([a-z_]\w*\)", pattern):
+            return
+        if not (tested := condition.child_by_field_name("value")):
+            return
+        value = tested
+    if not re.fullmatch(r"[a-z_]\w*\.\w+(?:\(\))?", _code(value)) or not (
+        guard := _expression(value, terms)
+    ):
         return
     direct = _arm(step, "consequence")
     if direct and (evidence := _expression(direct, terms)):

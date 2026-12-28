@@ -279,3 +279,27 @@ def test_the_same_result_can_receive_a_value_directly_or_after_a_conversion() ->
     local = _catalog(files).with_sources(files, expected_commit=_HEAD)
     assert local
     assert local.shortlist(_QUERY, expected_commit=_HEAD) == (_LIB,)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "courier.redirect(return courier.signed_parcel.expired_deliveries)",
+        "if let false = true { " + _BODY + " } else { 0 }",
+        "if let _ = courier.signed_parcel { 0 } else { " + _BODY + " }",
+        "if let Some(parcel) = Some(courier.signed_parcel) { 0 } else { " + _BODY + " }",
+        "if let Wrapper(parcel) = courier.ready() { 0 } else { " + _BODY + " }",
+    ],
+)
+def test_a_nested_return_or_an_unverified_condition_cannot_supply_the_action(body: str) -> None:
+    files = _files(_ROOT.replace(_BODY, body))
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+def test_a_return_can_wrap_the_named_call() -> None:
+    files = _files(_ROOT.replace(_BODY, "return " + _BODY + ";"))
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(_QUERY, expected_commit=_HEAD) == (_LIB,)

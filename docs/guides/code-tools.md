@@ -443,8 +443,8 @@ For a report followed by a single question about Rust code, the SDK
 can also suggest the library root. The first significant word of the
 question must appear in a function name and a call. The expression with
 the call needs two identifiers or parts of identifiers from the report.
-The check covers a single statement. It uses the tested value in both
-branches of a conditional. If both branches call the same function with
+The check covers one statement with simple calls. A condition can test
+a field or a method result, including a match against `Some`, `Ok` or `Err`. If both branches call the same function with
 a value or a conversion of the same input, the value can identify the
 result in either branch. The SDK skips explicit module and file scopes.
 The function must match the indexed declaration and line range.
