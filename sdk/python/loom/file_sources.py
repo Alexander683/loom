@@ -497,6 +497,16 @@ def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
     stages = _stages(query)
     if not stages:
         return None
+    # A report may repeat either operation. Count the words that
+    # distinguish the requests before using the report for ranking.
+    if (
+        (pair := paired_locations(query))
+        and simple_report(pair.report)
+        and not _ordered_anchors(query)
+        and _action_words(pair.first)
+        and _action_words(pair.second)
+    ):
+        stages = pair.first, pair.second
     left, right = (set(_terms(stage)) for stage in stages)
     # Each file must support two terms and add something to the other stage.
     if len(left) < 2 or len(right) < 2 or left <= right or right <= left:
@@ -1292,7 +1302,7 @@ _ACTOR = re.compile(
 def _action_words(clause: str) -> tuple[bytes, ...]:
     if not (match := _ACTOR.fullmatch(clause)) or not re.fullmatch("[a-z ]+", match[2]):
         return ()
-    words = tuple(_subject_terms(re.sub(r"(?:an?|the) ", "", match[2])))
+    words = tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", match[2])))
     return words if len(set(words)) >= 2 else ()
 
 
@@ -1814,23 +1824,30 @@ class SourceCatalog:
 
         # Keep a subject or identifier in the ranking. The first request
         # must still contribute evidence of its own, outside the report.
-        operation = left
         required = left - right
+        first: tuple[bytes, ...] = ()
+        second: tuple[bytes, ...] = ()
         if len(sentences(query)) > 1 and (actions := _stages(query, include_context=False)):
             required &= set(_terms(actions[0]))
-            # With a generic subject, require two hits on the action and
-            # its objects. A word such as "service" cannot back the choice.
-            request = re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I)
-            if words := _action_words(request):
-                operation = left.intersection(words)
+            first = _action_words(re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I))
+            second = _action_words("where " + actions[1].rstrip("?."))
 
-        def supports(doc: _Document, part: set[bytes], distinct: set[bytes]) -> bool:
+        def supports(
+            doc: _Document, part: set[bytes], distinct: set[bytes], words: tuple[bytes, ...]
+        ) -> bool:
             hits = part & doc.positions.keys()
+            # A generic subject such as "service" adds no evidence. Two
+            # objects alone cannot confirm a different verb either.
+            if words:
+                if words[0] not in doc.positions:
+                    return False
+                hits.intersection_update(words)
             return len(hits) >= 2 and not hits.isdisjoint(distinct)
 
         orders = (pair, pair[::-1])
         if not any(
-            supports(a, operation, required) and supports(b, right, right - left) for a, b in orders
+            supports(a, left, required, first) and supports(b, right, right - left, second)
+            for a, b in orders
         ):
             return False
         terms = left | right

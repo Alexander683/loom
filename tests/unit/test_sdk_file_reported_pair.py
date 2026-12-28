@@ -213,3 +213,52 @@ def test_the_prose_report_need_not_supply_the_method_name() -> None:
     local = _catalog(files).with_sources(files, expected_commit=_COMMIT)
     assert local
     assert local._check_preview(query, "org", "code-a", page) == (b, a)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _BOTH.replace("duplicate", "the duplicate"),
+        _BOTH.replace("delivery", "the delivery"),
+        _BOTH.replace("duplicate orders", "a duplicate order").replace(
+            "delivery receipts", "a delivery receipt"
+        ),
+    ],
+)
+async def test_articles_do_not_change_the_requested_operations(question: str) -> None:
+    files = _files("py")
+    a, b, c = files
+    assert await _select(_page(files, (c, b, a)), _REPORT + question, files) == (b, a)
+
+
+@pytest.mark.parametrize("operation", ["store delivery receipts", "reject duplicate orders"])
+async def test_a_report_may_repeat_either_operation(operation: str) -> None:
+    files = _files("py")
+    a, b, c = files
+    query = f"The nightly invoice reconciliation fails to {operation}. " + _BOTH
+    assert _catalog(files).source_paths_for(query, expected_commit=_COMMIT) == tuple(files)
+    assert await _select(_page(files, (b, c, a)), query, files) == (b, a)
+    assert not await _select(_page(files, (b, c, a)), query.replace("fails", "never fails"), files)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [_BOTH.replace("reject", "approve"), _BOTH.replace("store", "delete")],
+)
+async def test_objects_alone_cannot_confirm_a_different_verb(question: str) -> None:
+    files = _files("py")
+    query = "The import fails on the monthly statements. " + question
+    assert not await _select(_page(files, tuple(files)), query, files)
+
+
+async def test_a_generic_subject_and_a_noun_cannot_confirm_the_second_action() -> None:
+    files = _files("py")
+    a, _, c = files
+    files[c] = (
+        "def nightly_invoice_reconciliation(service, delivery):\n    return render(service, delivery)"
+    )
+    query = (
+        _REPORT
+        + "Where does it reject duplicate orders and where does the service store delivery receipts?"
+    )
+    assert not await _select(_page(files, (a, c)), query, files)
