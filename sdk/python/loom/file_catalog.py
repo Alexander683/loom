@@ -174,7 +174,12 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     text = question.action
     # Both forms bind the class as the subject of a single request.
     if role := class_role(text):
-        if role.name != names[1]:
+        # A passive subject can name an import or use in another file.
+        if role.name != names[1] or re.match(
+            r"(?:is|was|are|were|get|gets|got|be|being|been|has|have|had|can|could|will|"
+            r"would|should|may|might)\b",
+            role.action,
+        ):
             return False
         action = role.action
     else:
@@ -198,7 +203,10 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     shape = (
         r"[a-z]+ (?:(?:the|an?|these|those|that|this|its) )?[a-z]+(?: [a-z]+)?"
         if role
-        else r"[a-z]+(?: [a-z]+)?(?: that (?:can )?[a-z]+(?: [a-z]+){1,3})?"
+        else (
+            r"(?:comparison|check|calculation|conversion|validation) that "
+            r"(?:can )?[a-z]+(?: [a-z]+){1,3}"
+        )
     )
     return (
         re.fullmatch(shape, action) is not None

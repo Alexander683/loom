@@ -443,3 +443,30 @@ def test_a_constructor_can_share_the_only_class_name(kind: str) -> None:
     choice = _catalog(rows).shortlist(_CONTRAST + _ACTION, expected_commit=_PIN)
     expected = ("src/west.java",) if kind == "constructor" else ("src/east.java", "src/west.java")
     assert choice == expected
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which file contains the AccountData import?",
+        "Which file contains the AccountData call site that loads the balance?",
+        "Where does AccountData get instantiated?",
+        "Can you show me where AccountData is imported?",
+        "Can you show me where AccountData was called?",
+    ],
+)
+def test_a_reference_in_the_other_file_is_not_an_operation_by_the_class(question: str) -> None:
+    src = {
+        **_DATA,
+        _ONE: """class TicketLog:
+    def store_receipt(self, receipt):
+        from .west import AccountData
+        return AccountData().load_balance(receipt)
+""",
+    }
+    rows, _ = _evidence(src)
+    catalog = _catalog(rows)
+    local = catalog.with_sources(src, expected_commit=_PIN)
+    assert local
+    for obj in (catalog, local):
+        assert obj.shortlist(_CONTRAST + question, expected_commit=_PIN) == (_ONE, _TWO)
