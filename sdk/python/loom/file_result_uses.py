@@ -650,6 +650,7 @@ class ResultIndex:
                     self._scope(tree).redirected,
                     self._bindings(fn),
                     self._frame(fn),
+                    target[2],
                     builtin_len=not self._bindings(target[2])["len"]
                     and "len" not in self._scope(target[2]).redirected,
                 )
