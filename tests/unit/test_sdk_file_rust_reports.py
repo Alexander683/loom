@@ -191,3 +191,56 @@ def test_a_scoped_call_in_a_conditional_can_confirm_a_report() -> None:
     local = _catalog(files).with_sources(files, expected_commit=_HEAD)
     assert local
     assert local.shortlist(_QUERY, expected_commit=_HEAD) == (_LIB,)
+
+
+@pytest.mark.parametrize("extra", ["", "//" + "x" * 131072 + "\n"], ids=["small", "larger-package"])
+def test_the_report_does_not_depend_on_resolving_unrelated_imports(extra: str) -> None:
+    files = _files("use std::io::Result as IoResult;\n" + _ROOT, extra + _OTHER)
+    catalog = _catalog(files)
+    eager = catalog.with_sources(files, expected_commit=_HEAD)
+    deferred = catalog.defer_sources(lambda *_: files, expected_commit=_HEAD)
+    assert eager and deferred
+    for local in eager, deferred:
+        assert local.shortlist(_QUERY, expected_commit=_HEAD) == (_LIB,)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if courier.ready { courier.redirect(courier.expired_deliveries) } else { courier.signed_parcel.total }",
+        "if courier.ready { courier.signed_parcel.total } else { courier.redirect(courier.expired_deliveries) }",
+        "if courier.ready { let note = courier.signed_parcel; courier.redirect(courier.expired_deliveries) } else { 0 }",
+        "match courier.ready { true => courier.redirect(courier.expired_deliveries), false => courier.signed_parcel.total }",
+        "let value = { let note = courier.signed_parcel; courier.redirect(courier.expired_deliveries) }; value",
+        "if courier.redirect(courier.expired_deliveries) { courier.signed_parcel.total } else { 0 }",
+        "if courier.ready { if courier.sent { courier.redirect(courier.expired_deliveries) } else { courier.signed_parcel.total } } else { 0 }",
+    ],
+)
+def test_branches_and_separate_statements_cannot_supply_missing_details(body: str) -> None:
+    files = _files(_ROOT.replace(_BODY, body))
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY[:-1] + " in the dispatch module?",
+        _QUERY[:-1] + " in the policy file?",
+        _QUERY[:-1] + " from dispatch?",
+        _QUERY[:-1] + " but accepts returns?",
+        _QUERY[:-1] + ", cancels invoices?",
+        _QUERY.replace("a signed parcel.", "a signed parcel in the dispatch module."),
+    ],
+)
+def test_do_not_discard_scope_or_another_action(query: str) -> None:
+    files = _files()
+    catalog = _catalog(files)
+    reader = Mock(side_effect=AssertionError)
+    eager = catalog.with_sources(files, expected_commit=_HEAD)
+    deferred = catalog.defer_sources(reader, expected_commit=_HEAD)
+    assert eager and deferred
+    assert not eager.shortlist(query, expected_commit=_HEAD)
+    assert not deferred.shortlist(query, expected_commit=_HEAD)
+    reader.assert_not_called()

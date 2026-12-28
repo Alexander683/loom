@@ -8,12 +8,12 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_behaviors import _observation
 from loom.file_intent import sentences, simple_report
-from loom.file_rust import _may_exit
-from loom.file_selection import _locations, _requested_count
+from loom.file_rust import _may_exit, _steps
+from loom.file_selection import _requested_count
 from loom.file_stage_links import (
     _BUDGET,
     _LIB,
-    ModuleLoader,
+    _available,
     _conditional,
     _constant_branch,
     _items,
@@ -29,11 +29,15 @@ if TYPE_CHECKING:
 
 _Terms = Callable[[str], Iterator[bytes]]
 _Words = frozenset[bytes]
+_SCOPE = re.compile(
+    r"\b(?:files?|paths?|modules?|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies))|"
+    r"under|within|inside|outside|below|beneath|underneath|above|over|at|near|in|from|tests?|examples?)\b",
+    re.I,
+)
 _EXTRA = re.compile(
     r"\b(?:and|or|then|plus|both|two|all|more|another|other|second|also|together|alongside|"
     r"trace|list|find|show|locate|including|explain|separate|different|instead|"
-    r"functions|files|paths|methods?|modules|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies))|"
-    r"under|within|inside|outside|tests?|examples?)\b",
+    r"functions|methods?|but|yet|so|while|whereas|along|as|via|using|through)\b|,",
     re.I,
 )
 
@@ -80,10 +84,10 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Report | None:
     if (
         len(pieces) != 2
         or not simple_report(pieces[0].text)
+        or _SCOPE.search(query)
         or _EXTRA.search(pieces[1].text)
         or "  " in query
         or _requested_count(query)
-        or not _locations(query, (_LIB,))
     ):
         return None
     report, ask, _ = parts
@@ -139,26 +143,30 @@ def _functions(root: Node) -> Iterator[tuple[str, Node]]:
                 yield "crate::" + owner + "::", child
 
 
-def _statement(statement: Node, terms: _Terms) -> tuple[_Words, _Words]:
+def _expression(statement: Node, terms: _Terms) -> tuple[_Words, _Words] | None:
     words: set[bytes] = set()
     calls: set[bytes] = set()
     pending = [statement]
     while pending:
         part = pending.pop()
-        if part.type in ("attribute_item", "inner_attribute_item") or _constant_branch(part):
-            return frozenset(), frozenset()
+        if part.is_extra or part.type.endswith("_literal"):
+            continue
         if (
-            part.is_extra
-            or part.type.endswith(("_item", "_literal"))
+            part.type.endswith("_item")
             or part.type
             in (
+                "block",
                 "closure_expression",
                 "macro_invocation",
                 "token_tree",
+                "if_expression",
+                "match_expression",
                 "async_block",
+                "let_chain",
             )
+            or _constant_branch(part)
         ):
-            continue
+            return None
         if part.type == "call_expression" and (target := part.child_by_field_name("function")):
             if target.type == "scoped_identifier":
                 target = target.child_by_field_name("name")
@@ -173,23 +181,39 @@ def _statement(statement: Node, terms: _Terms) -> tuple[_Words, _Words]:
     return frozenset(words), frozenset(calls)
 
 
-def sites(
-    catalog: FileCatalog, sources: Mapping[str, str], load: ModuleLoader | None, terms: _Terms
-) -> tuple[Site, ...]:
-    if not _library(catalog):
+def _statements(step: Node, terms: _Terms) -> Iterator[tuple[_Words, _Words]]:
+    if step.type != "if_expression":
+        if evidence := _expression(step, terms):
+            yield evidence
+        return
+    if _constant_branch(step) or not (condition := step.child_by_field_name("condition")):
+        return
+    if not (guard := _expression(condition, terms)):
+        return
+    # The guard applies to both arms. The call and its remaining evidence
+    # must come from one expression in one arm.
+    for field in ("consequence", "alternative"):
+        if not (arm := step.child_by_field_name(field)):
+            continue
+        if arm.type == "else_clause":
+            arm = arm.named_children[-1]
+        if arm.type != "block":
+            continue
+        steps = _steps(arm)
+        if len(steps) == 1 and (evidence := _expression(steps[0], terms)):
+            yield guard[0] | evidence[0], evidence[1]
+
+
+def library_root(catalog: FileCatalog, sources: Mapping[str, str]) -> Node | None:
+    # A file can provide local evidence even when imports prevent call tracing.
+    if not _library(catalog) or not (parser := _parser()):
+        return None
+    return parser.parse(sources[_LIB].encode()).root_node
+
+
+def sites(catalog: FileCatalog, root: Node | None, terms: _Terms) -> tuple[Site, ...]:
+    if not root or not _available(root):
         return ()
-    if load:
-        module = load("lib")
-        if not module:
-            return ()
-        root = module.root
-    else:
-        # A package too large to traverse can still have a small root.
-        if not (parser := _parser()):
-            return ()
-        root = parser.parse(sources[_LIB].encode()).root_node
-        if root.has_error or root.descendant_count > 20_000 or _conditional(root):
-            return ()
     found = []
     for scope, fn in _functions(root):
         name = _text(fn.child_by_field_name("name"))
@@ -202,10 +226,10 @@ def sites(
         ):
             continue
         # Separate statements can refer to unrelated operations.
-        for statement in body.named_children:
-            words, calls = _statement(statement, terms)
-            if calls and len(words) >= 3:
-                found.append(Site(rows[0], words, calls))
+        for statement in _steps(body):
+            for words, calls in _statements(statement, terms):
+                if calls and len(words) >= 3:
+                    found.append(Site(rows[0], words, calls))
             if _may_exit(statement):
                 break
     return tuple(found)

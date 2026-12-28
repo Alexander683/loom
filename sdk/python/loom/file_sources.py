@@ -1112,7 +1112,8 @@ def source_catalog(
     python_files = verified if python_only else {}
     validators, trees = validator_checks(catalog, python_files)
     go = go_loader(catalog, scripts)
-    rust = rust_loader(catalog, verified)
+    library = file_rust_reports.library_root(catalog, verified)
+    rust = rust_loader(catalog, verified, library)
     return SourceCatalog(
         catalog=catalog,
         _documents=tuple(documents),
@@ -1155,9 +1156,7 @@ def source_catalog(
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _predicates=MappingProxyType(predicate_sites(catalog, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
-        _report_sites=file_rust_reports.sites(
-            catalog, verified, rust, lambda s: _cached_terms(s, memo)
-        ),
+        _report_sites=file_rust_reports.sites(catalog, library, lambda s: _cached_terms(s, memo)),
         _copy=copy_site(catalog, rust),
     )
 

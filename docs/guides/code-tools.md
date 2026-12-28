@@ -441,8 +441,10 @@ how the code runs.
 
 For a report followed by a single question about Rust code, the SDK
 can also suggest the library root. The first significant word of the
-question must appear in a function name and a call. The statement containing the
-call needs two identifiers or parts of identifiers from the report.
+question must appear in a function name and a call. The expression with
+the call needs two identifiers or parts of identifiers from the report.
+A condition can supply details to either branch. The SDK checks each
+branch separately and skips questions that specify a module or file.
 The function must match the indexed declaration and line range.
 This check covers free functions at the root and inside one inline
 module. It uses the optional Rust parser and parses at most
