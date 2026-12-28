@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tests.unit.test_sdk_file_sources import _COMMIT, _catalog, _preview, _select
+from tests.unit.test_sdk_file_sources import _COMMIT, _catalog, _preview, _row, _select
 
 _REPORT = "Our playlist groups tags of music entries during playback. "
 _ASK = "Where is the complete list saved for reuse before a tag filter limits the result?"
@@ -27,8 +27,8 @@ _FILES = {
 }
 
 
-def _check(files, query=_QUERY, expected=()):
-    catalog = _catalog(files)
+def _check(files, query=_QUERY, expected=(), **first):
+    catalog = _catalog(files, **first)
     assert not catalog.shortlist(query, expected_commit=_COMMIT)
     reader = Mock(return_value=files)
     eager = catalog.with_sources(files, expected_commit=_COMMIT)
@@ -134,6 +134,26 @@ def test_ambiguous_sites_abstain_even_when_the_report_names_one_module(field):
     files = {**_FILES, "src/other.py": other.replace("state.tracks", "state." + field)}
     _check(files)
     _check(dict(reversed(files.items())))
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [
+        ("state.list = None", ()),
+        ("state.filter = None", ()),
+        ("list = custom", (_OWNER,)),
+        ("from custom import filter", (_OWNER,)),
+    ],
+)
+def test_only_module_names_can_shadow_the_filter_builtins(prefix, expected):
+    path = "src/other.py"
+    other = _SOURCE.replace("read_music_entries", "load_music_entries").replace(
+        "state.tracks", "state.list"
+    )
+    (row,) = _row(path, other)["declarations"]
+    row["start_line"] += 1
+    row["end_line"] += 1
+    _check({path: prefix + "\n" + other, **_FILES}, expected=expected, declarations=[row])
 
 
 @pytest.mark.parametrize("mismatch", ["span", "duplicate", "module"])

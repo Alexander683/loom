@@ -237,6 +237,11 @@ def _needs_context(query: str) -> bool:
 _LOCATE = re.compile(
     r"(?:^|,\s+)(?:please\s+)?(?:find|locate|identify|show|list|point(?: me)? to)\s+", re.I
 )
+_LIST_REPORT = re.compile(
+    r"list [a-z]+ing(?: (?:for|of|in|on|with) (?:the )?[a-z]+)? "
+    r"(?:fails|failed|breaks|crashes|crashed|hangs|stalls)",
+    re.I,
+)
 _SECOND_ROLE = re.compile(
     r"\band\s+(?:the|an?|its)\s+(?:[a-z_-]+\s+){0,3}"
     r"(?:helper|method|function|class|constructor|manager|handler|caller|callback|definition"
@@ -392,7 +397,10 @@ def _competing_declaration(
         if part.asked
         or _QUESTION_START.match(part.action)
         or _COMMAND.match(part.action)
-        or ((part is parts[-1] or cache_question) and _LOCATE.match(part.action))
+        or (
+            _LOCATE.match(part.action)
+            and (part is parts[-1] or (cache_question and not _LIST_REPORT.fullmatch(part.text)))
+        )
     ]
     if len(requests) > 1 and cache_question:
         return True

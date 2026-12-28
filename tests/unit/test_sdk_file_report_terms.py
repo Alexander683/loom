@@ -59,9 +59,26 @@ async def test_a_report_can_start_with_the_noun_list(language: str) -> None:
     await _check_competing_action(_files(language), "List rendering for invoices fails. " + _ASK)
 
 
-async def test_a_cache_question_cannot_hide_a_list_request() -> None:
-    query = "List the functions. Where is the invoice saved before a tag filter limits the output?"
+@pytest.mark.parametrize(
+    "request_text", ["List the functions.", "List code that fails.", "List all crashes."]
+)
+async def test_a_cache_question_cannot_hide_a_list_request(request_text: str) -> None:
+    query = request_text + " Where is the invoice saved before a tag filter limits the output?"
     await _check_competing_action(_files("py"), query)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+def test_a_list_report_keeps_the_file_named_by_the_cache_question(language: str) -> None:
+    files = _files(language)
+    query = (
+        "List rendering for invoices fails. "
+        "Where is the invoice saved before a tag filter limits the output?"
+    )
+    expected = ("src/invoice." + language,)
+    assert _catalog(files).shortlist(query, expected_commit=_COMMIT) == expected
+    page = _preview(tuple(files), sources=files)
+    assert shortlist(query, "code-a", page) == expected
+    assert tool_files(query, "code-a", page)[1] == expected
 
 
 async def _check_competing_action(files: dict[str, str], query: str) -> None:

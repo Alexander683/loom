@@ -228,7 +228,7 @@ def sites(
         except (SyntaxError, ValueError, RecursionError, OverflowError):
             return ()
         tree = trees[path]
-        names = _bindings(tree)
+        names = _bindings(tree, include_attributes=False)
         if names["*"]:
             continue
         for fn in tree.body:

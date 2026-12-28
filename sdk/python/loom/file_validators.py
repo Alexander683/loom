@@ -363,7 +363,9 @@ def validation_paths(
     return _locations(query, paths[::-1] if request.reverse else paths)
 
 
-def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str]:
+def _bindings(
+    scope: ast.Module | ast.ClassDef | ast.FunctionDef, *, include_attributes: bool = True
+) -> Counter[str]:
     """Count writes in this namespace without visiting unrelated methods."""
     names: Counter[str] = Counter()
     pending: list[ast.AST] = list(ast.iter_child_nodes(scope))
@@ -389,7 +391,9 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
             continue
         if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             names[n.id] += 1
-        elif isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load):
+        elif (
+            include_attributes and isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load)
+        ):
             names[n.attr] += 1
         elif isinstance(n, ast.arg):
             names[n.arg] += 1
