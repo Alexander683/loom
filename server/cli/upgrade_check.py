@@ -199,7 +199,10 @@ def check_lines(
             lines.append(
                 f"during the roll, also set join_algorithm = '{ROLL_JOIN_ALGORITHM}' in that "
                 "profile, and remove it only together with compatibility: before "
-                f"{INEQUALITY_JOIN_LINE} a replica refuses the name a newer one sends for ie_join"
+                f"{INEQUALITY_JOIN_LINE} a replica refuses the name a newer one sends for "
+                "ie_join. Keep a list the profile already sets that names neither ie_join nor "
+                "inequality; note any other one before you replace it, and put it back when "
+                "you remove compatibility"
             )
     return lines, int(failed)
 
