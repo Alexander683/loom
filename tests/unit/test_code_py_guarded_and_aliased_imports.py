@@ -162,3 +162,22 @@ def test_two_safe_aliases_can_share_the_declaration_name() -> None:
     )
     assert pf
     assert {"fast", "slow", "helper"} <= collect_call_names(pf)
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "[fast() for fast in funcs]",
+        "{fast() for fast in funcs}",
+        "{name: fast() for name, fast in funcs}",
+        "[fast() for _, [fast, *others] in funcs]",
+    ],
+)
+def test_a_comprehension_target_cannot_bind_to_an_outer_import(expr: str) -> None:
+    source = (
+        "from pkg.impl import helper as fast\n"
+        f"def run(funcs):\n    result = {expr}\n    return fast, result\n"
+    )
+    pf = parse_file("app/main.py", source.encode())
+    assert pf
+    assert "helper" not in collect_call_names(pf)

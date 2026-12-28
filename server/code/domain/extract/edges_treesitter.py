@@ -1546,7 +1546,7 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
                 names.add(bare)
                 if bare in renamed:
                     fn = _unwrapped_callee(child.child_by_field_name("function"))
-                    if fn is not None and fn.type == "identifier":
+                    if fn.type == "identifier":
                         aliases[bare] = renamed[bare]
     if aliases:
         # The import rung resolves a renamed call by its declared name. Keep the

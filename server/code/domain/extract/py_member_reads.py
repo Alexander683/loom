@@ -221,7 +221,8 @@ def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set
     try:
         text = pf.source.decode("utf-8")
         module = symtable(text, pf.path, "exec")
-        statements = _module_nodes(ast.parse(text))
+        tree = ast.parse(text)
+        statements = _module_nodes(tree)
     except (SyntaxError, UnicodeDecodeError, RecursionError):
         return set()
     bindings = _from_imports(statements)
@@ -233,6 +234,12 @@ def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set
         if isinstance(statement, ast.Import)
         for item in statement.names
     }
+    # Inlined comprehensions can hide a target from the symbol table.
+    rebound.update(
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    )
     # A file shares one candidate table across its scopes.
     for scope in _child_scopes(module):
         for row in scope.get_symbols():
