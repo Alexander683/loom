@@ -1711,7 +1711,7 @@ class SourceCatalog:
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _fallbacks: tuple[Fallback, ...] = field(repr=False)
     _constructions: Mapping[bytes, Construction | None] = field(repr=False)
-    _java_conditions: Mapping[bytes, str] = field(repr=False)
+    _java_conditions: Mapping[bytes, file_java_conditions.Site | None] = field(repr=False)
     _writer_flags: Mapping[bytes, tuple[str, ...]] = field(repr=False)
     _intervals: Mapping[bytes, str] = field(repr=False)
     _strings: Mapping[bytes, str] = field(repr=False)
@@ -2120,14 +2120,11 @@ class SourceCatalog:
         """A recognized condition, writer flag or string request requires source evidence."""
         if file_java_conditions.needs_condition(self.catalog, query):
             condition = file_java_conditions.request(query)
-            if not condition or not (path := self._java_conditions.get(_digest(condition.key))):
-                return ()
-            positions = next(d.positions for d in self._documents if d.path == path)
-            if not set(_terms(condition.context)).issubset(positions) or (
-                condition.report and next(_terms(condition.report), b"") not in positions
-            ):
-                return ()
-            return _locations(query, (path,))
+            return (
+                _locations(query, condition.paths(self._java_conditions, _digest))
+                if condition
+                else ()
+            )
         if writer := file_writer_flags.request(self.catalog, query):
             return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
         if (part := string_request(self.catalog, query)) is not None:

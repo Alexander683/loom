@@ -291,3 +291,108 @@ public class Folder {
     assert local
     assert not local.shortlist(_DEPTH, expected_commit=_HEAD)
     assert not local.shortlist(_DEFAULT, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "unrelated",
+    [
+        "// invoice timestamp archive\n",
+        "String invoice; long timestamp; Object archive;",
+        'String note() { return "invoice timestamp archive"; }',
+    ],
+)
+@pytest.mark.parametrize(
+    "query",
+    [
+        _DEPTH.replace("folder", "invoice"),
+        _DEPTH.replace("tree", "archive"),
+        _DEFAULT.replace("an address", "a timestamp"),
+        _DEFAULT.replace("directory", "archive"),
+        _DEFAULT.replace("an address", "a file"),
+    ],
+)
+def test_only_the_matched_code_supports_a_report(query: str, unrelated: str) -> None:
+    texts = {p: s.replace("{", "{\n  " + unrelated, 1) for p, s in _SOURCES.items()}
+    catalog = _catalog(texts)
+    local = catalog.with_sources(texts, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda *_: texts, expected_commit=_HEAD)
+    assert local and lazy
+    for client in (local, lazy):
+        assert not client.shortlist(query, expected_commit=_HEAD)
+        assert client.shortlist(_DEFAULT, expected_commit=_HEAD) == (_ROUTES,)
+        assert client.shortlist(_DEPTH, expected_commit=_HEAD) == (_RULES,)
+
+
+def test_named_endpoints_keep_their_request_order_without_reading_source() -> None:
+    query = (
+        "Where does Directory.collect choose the fallback route and where does "
+        "Policy.allowsAccess limit how far up the tree it looks?"
+    )
+    catalog = _catalog(_SOURCES)
+    local = catalog.with_sources(_SOURCES, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda *_: pytest.fail("unexpected read"), expected_commit=_HEAD)
+    assert local and lazy
+    for client in (catalog, local, lazy):
+        assert client.shortlist(query, expected_commit=_HEAD) == (_ROUTES, _RULES)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("owner", "source", "query"),
+    [
+        ("Policy", _WALK, _DEPTH),
+        ("Directory", _PICK, "No route is flagged as active. Where is the fallback route picked?"),
+    ],
+)
+def test_stale_competitor_vetoes_a_valid_site_in_either_order(
+    owner: str, source: str, query: str, reverse: bool
+) -> None:
+    texts = {**_SOURCES, "src/net/Other.java": source.replace(owner, "Other")}
+    if reverse:
+        texts = dict(reversed(texts.items()))
+    catalog = _catalog(texts, owner)
+    local = catalog.with_sources(texts, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda *_: texts, expected_commit=_HEAD)
+    assert local and lazy
+    assert not local.shortlist(query, expected_commit=_HEAD)
+    assert not lazy.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(("property_name", "getter"), [("an error", "getErr"), ("a file", "file")])
+def test_the_added_getter_supports_short_and_abbreviated_names(
+    property_name: str, getter: str
+) -> None:
+    texts = {**_SOURCES, _ROUTES: _PICK.replace("route.address()", f"route.{getter}()")}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    query = _DEFAULT.replace("an address", property_name)
+    assert local.shortlist(query, expected_commit=_HEAD) == (_ROUTES,)
+    assert not local.shortlist(_DEFAULT, expected_commit=_HEAD)
+
+
+def test_a_class_acronym_needs_a_directly_supported_subject() -> None:
+    source = _WALK.replace(
+        "public class Policy {",
+        """/** Enforces the ACL on invoices and reviews. */
+public class Policy {
+  boolean visible(Invoice invoice) {
+    return allowsAccess(invoice.parentFolder);
+  }""",
+    )
+    query = _DEPTH.replace("folder", "invoice").replace("tree", "ACL")
+    texts = {**_SOURCES, _RULES: source}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(query, expected_commit=_HEAD) == (_RULES,)
+    assert not local.shortlist(query.replace("invoice", "review"), expected_commit=_HEAD)
+    assert not local.shortlist(query.replace("ACL", "XYZ"), expected_commit=_HEAD)
+    for altered, stale in (
+        (source, "visible"),
+        (source.replace("return allowsAccess", "return peer.allowsAccess"), ""),
+        (source.replace("invoice.parentFolder", "invoice.otherFolder"), ""),
+        (source.replace("/**", "/*"), ""),
+    ):
+        texts[_RULES] = altered
+        local = _catalog(texts, stale).with_sources(texts, expected_commit=_HEAD)
+        assert local
+        assert not local.shortlist(query, expected_commit=_HEAD)

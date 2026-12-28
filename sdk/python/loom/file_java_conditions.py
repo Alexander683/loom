@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_construction import _Unit
-from loom.file_endpoints import _BUDGET, _matches_span, _parser, _statements, _text, _type
+from loom.file_endpoints import _BUDGET, _matches_span, _parser, _statements, _text, _type, _walk
 from loom.file_fallbacks import _body, _name
 from loom.file_intent import sentences, simple_report
 from loom.file_selection import _OTHER_INTENT, _ordered_anchors, _root, _spelling
@@ -40,10 +40,39 @@ _CONFLICT = re.compile(
 )
 
 
-class Request(NamedTuple):
+class Site(NamedTuple):
+    path: str
+    subjects: frozenset[bytes]
+    scopes: frozenset[bytes]
+    output: bytes
+
+
+class Condition(NamedTuple):
     key: str
-    context: str
-    report: str = ""
+    subject: str
+    scope: str = ""
+    output: str = ""
+
+    def paths(
+        self, sites: Mapping[bytes, Site | None], digest: Callable[[str], bytes]
+    ) -> tuple[str, ...]:
+        site = sites.get(digest(self.key))
+        if not site or (self.subject and digest(_root(self.subject)) not in site.subjects):
+            return ()
+        if self.scope and digest(_root(self.scope)) not in site.scopes:
+            if (
+                not self.subject
+                or not self.scope.isupper()
+                or digest(self.scope) not in site.scopes
+            ):
+                return ()
+        # A getter can abbreviate a property by a letter or two.
+        if self.output and not any(
+            digest(self.output[:n]) == site.output
+            for n in range(max(3, len(self.output) - 2), len(self.output) + 1)
+        ):
+            return ()
+        return (site.path,)
 
 
 def needs_condition(catalog: FileCatalog, query: str) -> bool:
@@ -52,20 +81,23 @@ def needs_condition(catalog: FileCatalog, query: str) -> bool:
         return False
     text = query.lower()
     return (
-        ("how far up " in text or "how high up " in text)
-        and ("limit" in text or "cap" in text)
-        or "no " in text
-        and ("fallback " in text or "default " in text)
-        and any(word in text for word in ("marked ", "flagged ", "tagged "))
-    ) and all(m.path.endswith(".java") for m in catalog._modules)
+        (
+            ("how far up " in text or "how high up " in text)
+            and ("limit" in text or "cap" in text)
+            or "no " in text
+            and ("fallback " in text or "default " in text)
+            and any(word in text for word in ("marked ", "flagged ", "tagged "))
+        )
+        and not _ordered_anchors(query)
+        and all(m.path.endswith(".java") for m in catalog._modules)
+    )
 
 
-def request(query: str, *, cold: bool = False) -> Request | None:
+def request(query: str, *, cold: bool = False) -> Condition | None:
     parts = sentences(query)
     if (
         len(parts) not in (1, 2)
         or _OTHER_INTENT.search(query)
-        or _ordered_anchors(query)
         or (len(parts) == 2 and parts[0].asked)
         or (cold and _parser() is None)
     ):
@@ -78,7 +110,7 @@ def request(query: str, *, cold: bool = False) -> Request | None:
             return None
         owner, tag, attribute, output = missing.groups()
         if tag == (pick[1] or pick[2]):
-            return Request(f"{tag}[{attribute}]", " ".join(filter(None, (owner, output))))
+            return Condition(f"{tag}[{attribute}]", owner or "", output=output or "")
     if depth := _DEPTH.fullmatch(action):
         if report and (
             not _NESTED.search(report)
@@ -86,10 +118,13 @@ def request(query: str, *, cold: bool = False) -> Request | None:
             or not simple_report("the " + report)
         ):
             return None
-        scope = depth[1]
-        return Request(
-            _root(depth[2]), "" if scope in (None, "tree", "hierarchy") else scope, report
+        subject = re.sub(r"^(?:an?|the|my|our|this|that) ", "", report).partition(" ")[0]
+        scope = (
+            ""
+            if depth[1] in (None, "tree", "hierarchy")
+            else parts[-1].action[slice(*depth.span(1))]
         )
+        return Condition(_root(depth[2]), subject, scope)
     return None
 
 
@@ -104,20 +139,20 @@ def _guard(node: Node, condition: str) -> list[Node]:
     return _statements(arm) if arm.type == "block" else [arm]
 
 
-def _parent(method: Node) -> str:
+def _parent(method: Node) -> Condition | None:
     steps = _body(method)
     if (
         _text(method.child_by_field_name("type")) != "boolean"
         or len(steps) < 2
         or _text(steps.pop()) != "return false;"
     ):
-        return ""
+        return None
     if len(steps) == 1 and steps[0].type == "if_statement":
         branch = steps[0]
         if branch.child_by_field_name("alternative") or not re.fullmatch(
             r"\(\w+ instanceof \w+\)", _text(branch.child_by_field_name("condition"))
         ):
-            return ""
+            return None
         steps = _statements(branch.child_by_field_name("consequence"))
     if (
         len(steps) < 2
@@ -126,7 +161,7 @@ def _parent(method: Node) -> str:
         or len(body := _body(steps[-1])) != 3
         or not (step := re.fullmatch(r"(\w+) = \1\.(?:parent|getParent)\(\);", _text(body[1])))
     ):
-        return ""
+        return None
     cursor, index = step[1], counter[1]
     condition = _text(steps[-1].child_by_field_name("condition"))
     check = _text(body[0].child_by_field_name("condition"))
@@ -137,9 +172,14 @@ def _parent(method: Node) -> str:
         or len(arm := _guard(body[0], check[1:-1])) != 1
         or _text(arm[0]) != "return true;"
     ):
-        return ""
+        return None
+    subject = cursor
+    if len(steps) >= 3 and (
+        decl := re.fullmatch(rf"(\w+) {cursor} = (?:\(\1\) )?\w+;", _text(steps[-3]))
+    ):
+        subject += " " + decl[1]
     words = _spelling(_name(method))
-    return words[-1] if words else ""
+    return Condition(words[-1], subject, check) if words else None
 
 
 _SELECT = re.compile(
@@ -147,7 +187,7 @@ _SELECT = re.compile(
 )
 
 
-def _fallback(steps: list[Node]) -> str:
+def _fallback(steps: list[Node]) -> Condition | None:
     query, flag, loop, guard = steps
     if (
         not (match := _SELECT.fullmatch(_text(query)))
@@ -158,7 +198,7 @@ def _fallback(steps: list[Node]) -> str:
         or _text(body[1]) != f"{mark[1]} = true;"
         or len(other := _guard(guard, "!" + mark[1])) != 2
     ):
-        return ""
+        return None
     _, receiver, operation, tag, attribute = match.groups()
     item = _name(loop)
     # Both arms must add the same property to the same collection.
@@ -168,18 +208,21 @@ def _fallback(steps: list[Node]) -> str:
         )
         or len(found := _guard(other[1], f"{item} != null")) != 1
         or _text(found[0]) != _text(body[0])
-        or not re.fullmatch(
-            rf"\w+\.(?:add|append)\((?:[\w.]+\((?:\w+, )?)?{re.escape(item)}\.\w+\(\)\)\)?;",
-            _text(body[0]),
+        or not (
+            write := re.fullmatch(
+                rf"\w+\.(?:add|append)\((?:[\w.]+\((?:\w+, )?)?{re.escape(item)}\.(\w+)\(\)\)\)?;",
+                _text(body[0]),
+            )
         )
     ):
-        return ""
-    return f"{tag}[{attribute}]"
+        return None
+    getter = re.sub(r"^get(?=[A-Z])", "", write[1]).lower()
+    return Condition(f"{tag}[{attribute}]", receiver, output=getter)
 
 
-def _keys(method: Node) -> Iterator[str]:
-    if key := _parent(method):
-        yield key
+def _conditions(method: Node) -> Iterator[Condition]:
+    if parent := _parent(method):
+        yield parent
     block = method.child_by_field_name("body")
     pending = [block] if block else []
     while pending:
@@ -188,18 +231,65 @@ def _keys(method: Node) -> Iterator[str]:
             steps = _statements(node)
             for i in range(len(steps) - 3):
                 if steps[i].type == "local_variable_declaration" and (
-                    key := _fallback(steps[i : i + 4])
+                    fallback := _fallback(steps[i : i + 4])
                 ):
-                    yield key
+                    yield fallback
             pending.extend(steps)
         elif node.type in ("if_statement", "enhanced_for_statement", "for_statement"):
             if _text(node.child_by_field_name("condition")) not in ("(false)", "(true)"):
                 pending.extend(_statements(node))
 
 
+def _callers(unit: _Unit, catalog: FileCatalog, name: str) -> Iterator[str]:
+    """A check can start at a parent supplied by a sibling method."""
+    for caller in unit.members:
+        if caller.type != "method_declaration" or caller.end_byte - caller.start_byte > 8192:
+            continue
+        for call in _walk(caller):
+            if (
+                call.type == "method_invocation"
+                and _name(call) == name
+                and not call.child_by_field_name("object")
+                and (
+                    argument := re.fullmatch(
+                        r"\((\w+)\.(?:parent|getParent)(?:[A-Z]\w*)?(?:\(\))?\)",
+                        _text(call.child_by_field_name("arguments")),
+                    )
+                )
+                and unit.method(catalog, _name(caller)) == caller
+            ):
+                yield argument[1]
+
+
+def _site(
+    unit: _Unit,
+    catalog: FileCatalog,
+    method: Node,
+    condition: Condition,
+    digest: Callable[[str], bytes],
+) -> Site:
+    subjects = set(_spelling(condition.subject))
+    scopes = set(_spelling(condition.scope))
+    if condition.output:
+        subjects.update(_spelling(unit.owner.name))
+    else:
+        for receiver in _callers(unit, catalog, _name(method)):
+            subjects.update(_spelling(receiver))
+        # Only the class's leading documentation can name a hierarchy by acronym.
+        doc = unit.cls.prev_named_sibling
+        if doc and doc.type == "block_comment" and _text(doc).startswith("/**"):
+            scopes.update(re.findall(r"\b[A-Z]{2,}\b", _text(doc)))
+    return Site(
+        unit.owner.path,
+        frozenset(map(digest, subjects)),
+        frozenset(map(digest, scopes)),
+        digest(condition.output),
+    )
+
+
 def sites(
     catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
-) -> dict[bytes, str]:
+) -> dict[bytes, Site | None]:
     candidates = {
         path: source
         for path, source in sources.items()
@@ -213,7 +303,7 @@ def sites(
         or not (parser := _parser())
     ):
         return {}
-    found: dict[bytes, str] = {}
+    found: dict[bytes, Site | None] = {}
     for path, source in candidates.items():
         if "\\u" in source or "\r" in source.replace("\r\n", ""):
             return {}
@@ -224,22 +314,25 @@ def sites(
         for cls in _statements(root):
             if cls.type != "class_declaration":
                 continue
+            members = _body(cls)
+            unit = None
             if (
-                not owner
-                or owner.path != path
-                or _name(cls) != owner.name
-                or not _matches_span(cls, owner)
+                owner
+                and owner.path == path
+                and _name(cls) == owner.name
+                and _matches_span(cls, owner)
             ):
-                continue
-            unit = _Unit(owner, root, cls, _body(cls), set())
-            for method in unit.members:
+                unit = _Unit(owner, root, cls, members, set())
+            for method in members:
                 if (
                     method.type != "method_declaration"
                     or method.end_byte - method.start_byte > 8192
                 ):
                     continue
-                for key in _keys(method):
-                    word = digest(key)
-                    verified = unit.method(catalog, _name(method)) == method
-                    found[word] = path if verified and word not in found else ""
+                for condition in _conditions(method):
+                    key = digest(condition.key)
+                    if key in found or not unit or unit.method(catalog, _name(method)) != method:
+                        found[key] = None
+                    else:
+                        found[key] = _site(unit, catalog, method, condition, digest)
     return found
