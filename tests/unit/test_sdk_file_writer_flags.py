@@ -188,6 +188,12 @@ def test_renamed_fields_and_a_report_after_the_request() -> None:
         ("new Emitter(this)", "new Emitter(new Plan())"),
         ("return new Emitter(this);", "mark = false; return new Emitter(this);"),
         ("public Emitter finish()", "public static Emitter finish()"),
+        ("public Plan() {}", "public Plan() {this.mark = true;}"),
+        ("public Plan() {}", "{ this.mark = true; } public Plan() {}"),
+        (
+            "public Emitter finish()",
+            "public <T extends packet.Emitter> T unmarked() { this.mark = false; return (T) finish(); }\n  public Emitter finish()",
+        ),
         (
             "public Emitter finish()",
             "public Object alternate() { this.mark = false; return new Emitter(this); }\n  public Emitter finish()",
@@ -260,10 +266,24 @@ def test_the_setting_and_factory_must_act_on_the_same_instance(old: str, replace
         ("return target;", "target = new CsvWriter(other); return target;"),
         ("return target;", "return new CsvWriter(stream);"),
         ("target.setCompact(compact);", "target.redirect(stream);"),
+        ("target.setCompact(compact);", "target.write(MARK);"),
+        ("target.setCompact(compact);", "target.write(this.MARK);"),
+        ("target.setCompact(compact);", "target.append(MARK);"),
+        ("target.setCompact(compact);", "target.write(other);"),
+        ("target.setCompact(compact);", "target.prepend(MARK);"),
         ("public CsvWriter open", "public <Writer> CsvWriter open"),
         (
             "public CsvWriter open",
-            "public void alternate(Writer[] out) throws IOException { if (compact) { out[0].write(MARK); } }\n  public CsvWriter open",
+            "public <T extends stream.CsvWriter> T other(java.io.StringWriter out) throws IOException { out.write(MARK); return (T) open(out); }\n  public CsvWriter open",
+        ),
+        (
+            "public CsvWriter open",
+            "public <T extends stream.CsvWriter> T other(java.io.StringWriter out) throws IOException { return (T) open(out); }\n  public CsvWriter open",
+        ),
+        ("target.setCompact(compact);", "target.setPrefix(MARK);"),
+        (
+            "public CsvWriter open",
+            "public void alternate(Writer[] out) throws IOException {}\n  public CsvWriter open",
         ),
         (
             "public CsvWriter open",
@@ -275,7 +295,7 @@ def test_the_setting_and_factory_must_act_on_the_same_instance(old: str, replace
         ),
         (
             "public CsvWriter open",
-            "public <T extends java.io.Writer> void alternate(T out) throws IOException { if (compact) { out.write(MARK); } }\n  public CsvWriter open",
+            "public <T extends java.io.Writer> void alternate(T out) throws IOException {}\n  public CsvWriter open",
         ),
         (
             "public CsvWriter open",
@@ -287,7 +307,7 @@ def test_the_setting_and_factory_must_act_on_the_same_instance(old: str, replace
         ),
         (
             "public CsvWriter open",
-            "public void other(final java.io.Writer... out) throws IOException { if (compact) { out[0].write(MARK); } }\n  public CsvWriter open",
+            "public void other(final java.io.Writer... out) throws IOException {}\n  public CsvWriter open",
         ),
         (
             "public CsvWriter open",
@@ -295,7 +315,7 @@ def test_the_setting_and_factory_must_act_on_the_same_instance(old: str, replace
         ),
         (
             "public CsvWriter open",
-            "public void other(java.io.Writer out) throws IOException { if (compact) { out.write(MARK); } }\n  public CsvWriter open",
+            "public void other(java.io.Writer out) throws IOException {}\n  public CsvWriter open",
         ),
         (
             "public CsvWriter open",

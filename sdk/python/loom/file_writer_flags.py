@@ -196,6 +196,14 @@ def _simple_type(node: Node) -> str:
     return _text(type_node)
 
 
+def _bounded(unit: _Unit, *types: str) -> bool:
+    return any(
+        node.type == "type_bound"
+        and any(name.type == "type_identifier" and _text(name) in types for name in _walk(node))
+        for node in _walk(unit.root)
+    )
+
+
 def _one_creation(unit: _Unit, target: str) -> bool:
     # A method returning a wider type can construct the same object.
     return (
@@ -209,6 +217,16 @@ def _one_creation(unit: _Unit, target: str) -> bool:
 
 
 def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) -> str:
+    if _bounded(builder, product.owner.name, builder.owner.name) or any(
+        member.type in ("block", "static_initializer")
+        or (
+            member.type == "constructor_declaration"
+            and not _statements(member.child_by_field_name("parameters"))
+            and _body(member)
+        )
+        for member in builder.members
+    ):
+        return ""
     initial = re.fullmatch(rf"boolean {field}(?: = (\w+))?;", _field(builder, field))
     if not initial or (
         initial[1] not in (None, "false")
@@ -309,10 +327,7 @@ def _copied(catalog: FileCatalog, product: _Unit, builder: _Unit, field: str) ->
 
 
 def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
-    if "java.io.Writer" not in product.imports or any(
-        node.type == "type_bound" and re.search(r"\bWriter\b", _text(node))
-        for node in _walk(product.root)
-    ):
+    if "java.io.Writer" not in product.imports:
         return None
     writers = [
         m
@@ -335,6 +350,7 @@ def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
             n != method and (_name(n) == result or _simple_type(n) == result)
             for n in product.members
         )
+        or _bounded(product, "Writer", result)
         or not _one_creation(product, result)
         or not _instance(method, result)
         or product.method(catalog, _name(method)) != method
@@ -361,21 +377,16 @@ def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
         or _text(steps[-1]) != f"return {wrap[1]};"
     ):
         return None
-    # A writer subtype need not mention Writer in its parameter type.
-    if any(
-        n.type == "method_invocation"
-        and _name(n) == "write"
-        and re.search(rf"\b{write[1]}\b", _text(n.child_by_field_name("arguments")))
-        for member in product.members
-        if member != method
-        for n in _walk(member)
-    ):
+    # Only the field declaration and the guarded write may name the prefix.
+    if sum(n.type == "identifier" and _text(n) == write[1] for n in _walk(product.root)) != 2:
         return None
     for step in steps[2:-1]:
-        if not re.fullmatch(rf"{wrap[1]}\.\w+\([^()]*\);", _text(step)) or any(
-            n.type in ("assignment_expression", "update_expression") or _text(n) == stream
-            for n in _walk(step)
-        ):
+        # Allow simple option setters but no further output operations.
+        setting = re.fullmatch(
+            rf"{wrap[1]}\.set[A-Z]\w*\((\w+)(?: == null \? \w+\.\w+ : \1)?\);",
+            _text(step),
+        )
+        if not setting or setting[1] in (wrap[1], stream) or not _field(product, setting[1]):
             return None
     return guard[1], result.removesuffix("Writer").lower()
 
