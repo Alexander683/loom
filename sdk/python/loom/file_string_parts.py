@@ -5,9 +5,10 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Callable, Iterator, Mapping
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from loom.file_intent import Sentence, paired_locations, sentences
+from loom.file_intent import _COMMAND, Sentence, paired_locations, sentences
 from loom.file_lookups import _body, _params
 from loom.file_validators import _attr, _bindings, _name
 
@@ -145,6 +146,37 @@ def _order_request(parts: tuple[Sentence, ...]) -> tuple[str, str] | None:
     return owner.capitalize() if owner.islower() else owner, field
 
 
+_QUESTION = re.compile(r"(?<!\S)(?:where|which|what|how) (?!to )")
+
+
+def _requests(prose: str) -> Iterator[str]:
+    """A report can qualify both requests. A modifier in one cannot qualify the other."""
+    if pair := paired_locations(prose):
+        for step in (pair.first, pair.second):
+            yield f"{pair.report} {step}"
+        return
+    parts = sentences(prose)
+    separate = (
+        len(parts) > 1
+        and not parts[0].has("why")
+        and all(p.asked or _COMMAND.match(p.action) or _QUESTION.match(p.action) for p in parts)
+    )
+    scopes = tuple(p.action for p in parts) if separate else (prose,)
+    for text in scopes:
+        start = 0
+        for first, second in pairwise(_QUESTION.finditer(text)):
+            # Keep a lead-in like "and in the other class, which ..." together.
+            gap = text[first.end() : second.start()]
+            join = max(gap.rfind(" and "), gap.rfind("; "))
+            if join < 0:
+                join = gap.rfind(", ")
+            if join >= 0:
+                end = first.end() + join
+                yield text[start:end]
+                start = end + 1
+        yield text[start:]
+
+
 def _reports_order(query: str, prose: str, *, named: bool) -> bool:
     def claim(text: str) -> bool:
         if not (formatter := _FORMAT_HINT.search(text)):
@@ -157,16 +189,7 @@ def _reports_order(query: str, prose: str, *, named: bool) -> bool:
 
     if "str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)):
         return True
-    if not claim(prose):
-        return False
-    # A report can supply evidence to both requests. A verb or operand
-    # in one location request says nothing about the other.
-    if pair := paired_locations(prose):
-        return any(claim(f"{pair.report} {step}") for step in (pair.first, pair.second))
-    parts = sentences(prose)
-    if len(parts) > 1 and all(p.asked for p in parts) and not parts[0].has("why"):
-        return any(claim(p.action) for p in parts)
-    return True
+    return claim(prose) and any(claim(step) for step in _requests(prose))
 
 
 def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> str | None:
@@ -183,7 +206,10 @@ def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> 
         (not named and description)
         or (
             ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", prose))
-            and (_SPLIT.search(action) or (not named and "separat" in action))
+            and (
+                (not named and "separat" in action)
+                or any(_SPLIT.search(step) for step in _requests(action))
+            )
         )
     )
     if not (order or split) or not all(m.path.endswith(".py") for m in catalog._modules):

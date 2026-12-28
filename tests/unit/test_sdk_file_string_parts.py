@@ -759,6 +759,56 @@ def test_two_separate_locations_can_mention_string_parts(
     _check_locations(sources, query)
 
 
+@pytest.mark.parametrize(
+    "other",
+    [
+        "; which method in OrderService submits the",
+        ", which method in OrderService submits the",
+        ", and then where does OrderService submit the",
+        " and then where does OrderService submit the",
+        " and in OrderService, which method submits the",
+        " and tell me where OrderService submits the",
+        " and where does OrderService submit the",
+        "? Which method in OrderService submits the",
+    ],
+)
+@pytest.mark.parametrize(
+    ("lead", "first", "object_name"),
+    [
+        ("Where does InvoiceBuilder select a formatter", "select_formatter", "ordered items"),
+        ("Where does InvoiceBuilder select a formatter", "select_formatter", "round trip tickets"),
+        (
+            "Our archive filename has a hyphenated shipment code. "
+            "Where does InvoiceBuilder parse separate shipments",
+            "parse_shipment",
+            "revision",
+        ),
+    ],
+)
+def test_each_request_keeps_its_own_modifiers(
+    lead: str, first: str, object_name: str, other: str
+) -> None:
+    second = "submit_" + object_name.replace(" ", "_")
+    sources = {
+        _PATH: f"class InvoiceBuilder:\n    def {first}(self): pass\n",
+        "lib/sales.py": f"class OrderService:\n    def {second}(self): pass\n",
+    }
+    _check_locations(sources, f"{lead}{other} {object_name}?")
+
+
+@pytest.mark.parametrize("object_name", ["ordered items", "round trip tickets"])
+def test_an_imperative_and_a_question_can_request_different_locations(object_name: str) -> None:
+    second = "submit_" + object_name.replace(" ", "_")
+    _check_locations(
+        {
+            _PATH: "class InvoiceBuilder:\n    def select_formatter(self): pass\n",
+            "lib/sales.py": f"class OrderService:\n    def {second}(self): pass\n",
+        },
+        "I would like to find where InvoiceBuilder selects a formatter. "
+        f"Will you tell me where OrderService submits the {object_name}?",
+    )
+
+
 def test_three_independent_locations_can_mention_string_parts() -> None:
     sources = {
         _PATH: "class InvoiceBuilder:\n    def select_formatter(self): pass\n",
