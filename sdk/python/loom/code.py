@@ -204,6 +204,15 @@ class CodeClient:
             "/v1/code.search", {**scope, **preview_request(query)}
         )
         paths = shortlist(query, namespace, preview)
+        if len(paths) == 1 and sources is not None:
+            catalog = sources._catalog if isinstance(sources, DeferredSources) else sources.catalog
+            if (
+                catalog.org == scope["org"]
+                and catalog.namespace == namespace
+                and catalog.commit == preview["as_of"]["commit"]
+                and catalog._missing_class(query, paths)
+            ):
+                paths = ()
         if not paths and sources is not None:
             if isinstance(sources, DeferredSources):
                 paths = await sources._check_preview(query, scope["org"], namespace, preview)

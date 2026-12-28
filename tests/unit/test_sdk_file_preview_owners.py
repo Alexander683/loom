@@ -138,6 +138,7 @@ async def test_members_need_no_new_requests_or_checkout(query: str, defer: bool)
         _ASK.replace("load the balance", "charge the receipt"),
         _ASK.replace("load the balance", "balance the load"),
         "I see where Ticket stores the receipt. Where does Account load the balance?",
+        "Where does Ticket store the receipt? The method in Account loads the balance.",
         "Which field in Ticket stores the receipt and which field in Account loads the balance?",
         _ASK.replace("store the receipt", "process the invoice"),
         _ASK.replace("where does Account", "which caller of Account will"),
@@ -473,3 +474,65 @@ def test_descriptions_must_rank_each_action_first_without_the_class_name(ambiguo
     assert local
     expected = () if ambiguous else (_TWO, _ONE)
     assert local._check_preview(query, "org", "code-a", preview) == expected
+
+
+@pytest.mark.parametrize("defer", [False, True])
+@pytest.mark.parametrize("kind", ["absent", "class", "class_skeleton"])
+async def test_a_partial_result_cannot_overrule_two_known_classes(defer: bool, kind: str) -> None:
+    query = "Find the method in Ticket that stores the receipt and the method in Account that loads the balance."
+    path = "src/ticket.py"
+    data = {path if key == _ONE else key: text for key, text in _FILES.items()}
+    files, preview = _evidence(data)
+    preview["results"].reverse()
+    if kind == "absent":
+        preview["results"].pop(1)
+    else:
+        preview["results"][1].update(
+            kind=kind, symbol="src.west::Account", start_line=1, body="1\tclass Account:\n"
+        )
+    catalog = _catalog(files)
+    reader = Mock(side_effect=AssertionError)
+    local = (
+        catalog.defer_sources(reader, expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(data, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    client = CodeClient(agent)
+    result = await client.file_selection(query, namespace="code-a", sources=local)
+    assert not result.shortlist
+    if kind != "absent":
+        bare = await client.file_selection(query, namespace="code-a")
+        assert not bare.shortlist
+    else:
+        agent.org = "other"
+        other = await client.file_selection(query, namespace="code-a", sources=local)
+        assert other.shortlist == (path,)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize("problem", ["malformed", "stub", "reversed", "other", "invoice"])
+async def test_ranking_the_two_methods_first_cannot_replace_either_check(problem: str) -> None:
+    data = _PARTIAL if problem == "invoice" else _FILES
+    rows, preview = _evidence(data)
+    preview["results"].pop(0)
+    query = _ASK
+    if problem in ("malformed", "stub"):
+        statement = "return )" if problem == "malformed" else "pass"
+        row = preview["results"][0]
+        row["body"] = row["body"].splitlines()[0] + "\n3\t        " + statement + "\n"
+    else:
+        text = {
+            "reversed": "balance the load",
+            "other": "charge balance",
+            "invoice": "load an invoice via key",
+        }[problem]
+        query = _ASK.replace("load the balance", text)
+    local = _catalog(rows).with_sources(data, expected_commit=_PIN)
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    choice = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
+    assert not choice.shortlist

@@ -1103,7 +1103,8 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         # A matching filename cannot hide another requested owner.
         for row in preview["results"]:
             if row["path"] in files and row["path"] != choices[0] and (names := _python_names(row)):
-                if any(role.name == names[0] for role in roles):
+                owner = names[1] if row["kind"].startswith("class") else names[0]
+                if any(role.name == owner for role in roles):
                     return ()
     return choices
 

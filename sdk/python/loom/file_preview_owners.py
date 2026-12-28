@@ -6,13 +6,12 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom.file_intent import ClassRole, class_roles
+from loom.file_intent import ClassRole
 from loom.file_scoped_pairs import indexed_class, indexed_method
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
     _OTHER_OWNER,
-    _checked_files,
     _locations,
     _ordered_anchors,
     _python_names,
@@ -124,22 +123,12 @@ def _match(
 def requested_members(
     catalog: FileCatalog,
     query: str,
-    org: str,
-    namespace: str,
+    roles: tuple[ClassRole, ClassRole],
+    files: Mapping[str, str],
     preview: Mapping[str, Any],
     terms: _Terms,
 ) -> Members | None:
-    if (
-        org != catalog.org
-        or namespace != catalog.namespace
-        or not (roles := class_roles(query))
-        or _OTHER_INTENT.search(query)
-        or _OTHER_OWNER.search(query)
-        or _EXCLUSION.search(query)
-    ):
-        return None
-    files = _checked_files(namespace, preview)
-    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+    if _OTHER_INTENT.search(query) or _OTHER_OWNER.search(query) or _EXCLUSION.search(query):
         return None
     if files.keys() - {m.path for m in catalog._modules}:
         return None

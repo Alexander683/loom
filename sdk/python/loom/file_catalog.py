@@ -257,7 +257,7 @@ class FileCatalog:
         return None
 
     def _missing_class(self, query: str, paths: tuple[str, ...]) -> bool:
-        if len(paths) != 1 or not (roles := class_roles(query)):
+        if len(paths) != 1 or not (roles := class_roles(inline_names(query, self._owners))):
             return False
         # Two requested classes can share a file. Only reject a single
         # suggestion if a named class is indexed elsewhere.

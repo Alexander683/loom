@@ -226,12 +226,14 @@ def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
     """Bind two separately requested actions. A class in a report is not a request."""
     if len(query) > 256 or (" and " not in query.lower() and "?" not in query[:-1]):
         return None
+    shared_command = False
     if pair := paired_locations(query):
         steps = [pair.first, pair.second]
     else:
         parts = sentences(query)
         if len(parts) == 1:
             steps = _CLASS_JOIN.split(parts[0].action)
+            shared_command = bool(_COMMAND.match(parts[0].action))
         elif len(parts) == 2 and parts[0].asked:
             steps = [item.action for item in parts]
         else:
@@ -240,11 +242,10 @@ def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
         return None
     roles: list[ClassRole] = []
     for step in steps:
-        prefix = _PAIR_OPEN.match(step)
-        if not prefix:
-            return None
-        clause = step[prefix.end() :]
-        if clause.lower().startswith("the ") and not (prefix[0] or roles):
+        clause = _PAIR_OPEN.sub("", step, count=1)
+        if clause.lower().startswith("the ") and not (
+            _COMMAND.match(step) or (roles and shared_command)
+        ):
             return None
         hit = _CLASS_ACTION.fullmatch(clause)
         if not hit or _REQUEST.search(hit[2]) or " and " in hit[2]:

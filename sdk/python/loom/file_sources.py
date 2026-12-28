@@ -46,7 +46,7 @@ from loom.file_filters import filter_request
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
-from loom.file_intent import _COMMAND, Sentence, sentences
+from loom.file_intent import _COMMAND, Sentence, class_roles, sentences
 from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -1303,23 +1303,30 @@ def _pair_request(
     return _Pair(paths, stages, anchors)
 
 
-class _Preview(NamedTuple):
-    ranked: _Pair | Behavior | None
-    members: Members | None
-
-
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Preview | None:
-    ranked = _pair_request(catalog, query, org, namespace, preview) or behavior_request(
+) -> _Pair | Behavior | Members | None:
+    if org != catalog.org or namespace != catalog.namespace:
+        return None
+    if roles := class_roles(query):
+        files = _checked_files(namespace, preview)
+        if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+            return None
+        # When the search names both methods, a file-level ranking cannot
+        # override a stub or a mismatch in one of their declarations.
+        owners = {
+            pieces[-2]
+            for path, symbol in files.items()
+            if path.endswith(".py") and len(pieces := symbol.rsplit(".", 2)) == 3
+        }
+        if all(role.name in owners for role in roles):
+            members = requested_members(catalog, query, roles, files, preview, _terms)
+            if members and (members.paths() or _available(catalog) is not None):
+                return members
+            return None
+    return _pair_request(catalog, query, org, namespace, preview) or behavior_request(
         catalog, query, org, namespace, preview, _terms
     )
-    members = requested_members(catalog, query, org, namespace, preview, _terms)
-    if members and ranked and (not isinstance(ranked, _Pair) or ranked.paths != members.files):
-        members = None
-    if members and not members.paths() and _available(catalog) is None:
-        members = None
-    return _Preview(ranked, members) if ranked or members else None
 
 
 class _SourceRead(NamedTuple):
@@ -1409,7 +1416,7 @@ class DeferredSources:
         request = _preview_request(self._catalog, query, org, namespace, preview)
         if not request:
             return ()
-        if request.members and (paths := request.members.paths()):
+        if isinstance(request, Members) and (paths := request.paths()):
             return paths
         local = self._local
         if local is None:
@@ -1734,13 +1741,6 @@ class SourceCatalog:
             key=lambda m: -m.score,
         )
 
-    def _confirm_request(self, query: str, request: _Preview) -> tuple[str, ...]:
-        if request.ranked and (paths := self._confirm_ranked(query, request.ranked)):
-            return paths
-        if request.members:
-            return request.members.paths(self._branches.scoped, self._leads)
-        return ()
-
     def _leads(self, path: str, action: str) -> bool:
         # Rank the operation on its own, without the named class.
         ranked = self._ranked(action)
@@ -1750,7 +1750,9 @@ class SourceCatalog:
             and round(ranked[0].score, 8) > round(ranked[1].score, 8)
         )
 
-    def _confirm_ranked(self, query: str, request: _Pair | Behavior) -> tuple[str, ...]:
+    def _confirm_request(self, query: str, request: _Pair | Behavior | Members) -> tuple[str, ...]:
+        if isinstance(request, Members):
+            return request.paths(self._branches.scoped, self._leads)
         if isinstance(request, Behavior):
             return behavior_paths(query, request, self._branches.preview)
         paths, stages, anchors = request
