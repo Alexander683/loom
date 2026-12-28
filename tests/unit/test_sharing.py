@@ -1504,9 +1504,7 @@ def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
     erasure.status, live.query, assistant.feedback.submit,
     memory.publish_request and memory.publish_decline are refused by the end
     user's own-user read scope (a live source's rows carry no user), whatever
-    their handler then checks. knowledge.source.presenter_set takes only a person's
-    own sign-in session, which an end user's token is not. A new one must say which
-    it does."""
+    their handler then checks. A new one must say which it does."""
     from server.identity.domain.read_scope import honours_read_scope
     from server.operations.registry import ALL_OPERATIONS
 
