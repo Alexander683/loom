@@ -190,6 +190,14 @@ def test_renamed_fields_and_a_report_after_the_request() -> None:
         ("public Emitter finish()", "public static Emitter finish()"),
         (
             "public Emitter finish()",
+            "public Object alternate() { this.mark = false; return new Emitter(this); }\n  public Emitter finish()",
+        ),
+        (
+            "public Emitter finish()",
+            "public Object alternate() { return new packet.Emitter(this); }\n  public Emitter finish()",
+        ),
+        (
+            "public Emitter finish()",
             "public packet.Emitter other() { mark = false; return new packet.Emitter(this); }\n  public Emitter finish()",
         ),
         ("public Emitter finish()", "public <Emitter> Emitter finish()"),
@@ -253,6 +261,14 @@ def test_the_setting_and_factory_must_act_on_the_same_instance(old: str, replace
         ("return target;", "return new CsvWriter(stream);"),
         ("target.setCompact(compact);", "target.redirect(stream);"),
         ("public CsvWriter open", "public <Writer> CsvWriter open"),
+        (
+            "public CsvWriter open",
+            "public stream.CsvWriter<String> other() { return null; }\n  public CsvWriter open",
+        ),
+        (
+            "public CsvWriter open",
+            "public void other(final java.io.Writer... out) throws IOException { if (compact) { out[0].write(MARK); } }\n  public CsvWriter open",
+        ),
         (
             "public CsvWriter open",
             "public stream.CsvWriter create() { return null; }\n  public CsvWriter open",
@@ -411,3 +427,13 @@ def test_only_an_imported_map_copy_may_precede_the_flag() -> None:
         wrong = {**texts, path: texts[path].replace(old, new)}
         local = _catalog(wrong).with_sources(wrong, expected_commit=_HEAD)
         assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)
+
+
+def test_an_initializer_can_change_a_builder_before_the_constructor() -> None:
+    plan = _PLAN.replace("public Plan() {}", "static Plan active; public Plan() {active = this;}")
+    emitter = _EMITTER.replace(
+        "final boolean tagged;", "final boolean tagged; { Plan.active.mark = false; }"
+    )
+    texts = {_BUILDER: plan, _PRODUCT: emitter}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)

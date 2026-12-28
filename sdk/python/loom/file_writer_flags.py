@@ -184,6 +184,11 @@ def _field(unit: _Unit, name: str) -> str:
 def _simple_type(node: Node) -> str:
     """A qualified spelling can still name a competing factory or writer."""
     type_node = node.child_by_field_name("type")
+    if node.type == "spread_parameter":
+        # The vararg type has no field label. Modifiers precede it.
+        type_node = next((item for item in _statements(node) if item.type != "modifiers"), None)
+    if type_node and type_node.type == "generic_type":
+        type_node = _statements(type_node)[0]
     if type_node and type_node.type == "scoped_type_identifier":
         return _text(_statements(type_node)[-1])
     return _text(type_node)
@@ -203,7 +208,16 @@ def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) ->
         if method.type != "method_declaration":
             continue
         result = _text(method.child_by_field_name("type"))
-        if _simple_type(method) == product.owner.name or _created(method, result) == ["this"]:
+        # A factory can declare a wider return type than the class it constructs.
+        if (
+            _simple_type(method) == product.owner.name
+            or _created(method, result) == ["this"]
+            or any(
+                node.type == "object_creation_expression"
+                and _simple_type(node) == product.owner.name
+                for node in _walk(method)
+            )
+        ):
             factories.append(method)
         if (
             result == builder.owner.name
@@ -245,6 +259,9 @@ def _map_copy(builder: _Unit, product: _Unit, arg: str, step: str) -> bool:
 
 
 def _copied(catalog: FileCatalog, product: _Unit, builder: _Unit, field: str) -> str:
+    # Initializer blocks can run before the first constructor statement.
+    if any(node.type in ("block", "static_initializer") for node in product.members):
+        return ""
     if not re.fullmatch(rf"(?:private )?final boolean {field};", _field(product, field)):
         return ""
     ctors = product.declarations(catalog, product.owner.name)
