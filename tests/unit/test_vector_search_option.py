@@ -2,10 +2,10 @@
 (`server/knowledge/app/vector_search_option.py`): what `knowledge.vector_search_set`
 writes, weighs and refuses, and what `knowledge.vector_search_status` answers.
 
-A defect these fail on: a refusal with another status, reason or sentence, or one that an
-unreadable fact lets through; a refused or dry-run call that writes a row; a `method` row
-written before the build row that keeps the old method serving, or a graph queued with no
-reset before it; a set that plans from, or answers with, state rows read without
+A defect these fail on: a refusal with another status, reason or sentence, or one that
+an unreadable fact lets through; a refused or dry-run call that writes a row; a `method`
+row written before the build row that keeps the old method serving, or a graph queued
+with no reset before it; a set that plans from, or answers with, state rows read without
 sequential consistency, or plans from a state that could not be read; a method set again
 that writes, or a failed build set again that is not queued; `brute_force` or `default`
 served as another method than the class's scan or default, or not named in `applied`; a
@@ -15,16 +15,18 @@ the status lists and no set writes; a memory class listed with other scopes than
 three; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
 another class; a deployment share shown to anyone but a platform admin; a budget refusal
-answered as a deployment state, or one of a router of no bytes; a move from a graph to
-a scan or to clusters that does not keep the graph serving until its check passes, or a
-failed one that does not name its recall; a dry run that prices a build no change starts, or another table's
-parts; a set that reads the budget again for its answer, or a failed write that leaves the
-cached state; a graph that follows the class default reported as coming; a status field
-left outside its one home; a scope listed for the memory chunk index, which no setting
-names; a reason without its sentence, or a sentence that names a method by its id; a
-status whose `serving` disagrees with what a search does; a graph that waits for its
-copy's clusters reported in another phase, progress, recall or limit than their build's;
-and a copy whose progress is another figure than the one the CLI and the dashboard print.
+answered as a deployment state, or one of a router of no bytes; a move from a graph to a
+scan or to clusters that does not keep the graph serving until its check passes, or a
+failed one that does not name its recall; a set of a scope that follows a class default
+of `ivf` that moves from clusters its searches do not read; a dry run that prices a
+build no change starts, or another table's parts; a set that reads the budget again for
+its answer, or a failed write that leaves the cached state; a graph that follows the
+class default reported as coming; a status field left outside its one home; a scope
+listed for the memory chunk index, which no setting names; a reason without its
+sentence, or a sentence that names a method by its id; a status whose `serving`
+disagrees with what a search does; a graph that waits for its copy's clusters reported
+in another phase, progress, recall or limit than their build's; and a copy whose
+progress is another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ from server.knowledge.api.models_vector_search import (
 )
 from server.knowledge.app import (
     copy_freshness,
+    ivf_routers,
     knowledge_search,
     search,
     vector_index_read,
@@ -1069,18 +1072,31 @@ async def test_a_move_from_a_graph_keeps_it_serving_until_its_check_passes(
 
 @pytest.mark.parametrize(("placed", "table"), [(1, "chunk_vectors_2"), (None, "chunk_vectors")])
 async def test_a_move_off_a_graph_names_the_table_of_the_graph_it_keeps_serving(
-    world: World, placed: int | None, table: str
+    world: World, monkeypatch: pytest.MonkeyPatch, placed: int | None, table: str
 ) -> None:
     """While a move keeps the graph serving, the status names the index table that
-    graph is in: the one its slot names, the first with no slot row."""
+    graph is in: the one its slot names, the first with no slot row. That table's part
+    figures go to a platform admin, and the org's share of its parts to a namespace
+    admin, as for a graph configured: the graph still holds them."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_000)
+    monkeypatch.setattr(settings, "vector_index_parts_per_org_max", 0.5)
     world.indexed(vi.READY, rows=900, partition_rows={"0": 900})
     world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0)
     if placed is not None:
         world.slots[(NS, DOCUMENT_INDEX.graph_slot)] = DOCUMENT_INDEX.tables[placed]
+    world.graph_parts = {f"loom.{table}": 1_200}
+    world.org_parts = {f"loom.{table}": 250}
 
-    scope = _scope(await _set("exact"))
+    answer = await _set("exact")
 
+    scope = _scope(answer)
     assert (scope.serving, scope.reason, scope.table) == ("hnsw", "moving", table)
+    assert scope.part_budget is None
+    assert answer.org_budget is not None and answer.org_budget.parts_share == 0.25
+    world.platform = True
+    figures = _scope(await _status()).part_budget
+    assert figures is not None
+    assert (figures.table, figures.parts, figures.share) == (table, 1_200, 0.25)
 
 
 async def test_a_move_from_a_stale_graph_keeps_none(world: World) -> None:
@@ -1956,6 +1972,45 @@ async def test_clusters_that_follow_the_class_default_say_the_scope_is_scanned(
     assert scope.detail.startswith("Graph and cluster indexes are switched off")
 
 
+async def test_a_set_on_the_clusters_default_moves_from_the_scan(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace that follows a class default of `ivf` is scanned, so `ivf` set for it
+    is a move from that scan: the scan keeps serving while the move is queued and once
+    its check failed, and its writers file no row into the clusters a generation an
+    earlier `ivf` row left names. `codes_first` serves at once: it is the scan already."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    world.slots[(NS, "generation")] = "3:a1"
+
+    answer = await _set(vi.IVF)
+
+    _table, _ns, _slot, value, detail, _actor = world.written[-2]
+    assert (value, detail) == (vi.QUEUED, {"method": vi.IVF, vi.SERVING: "codes_first"})
+    scope = _scope(answer)
+    assert (scope.configured, scope.serving, scope.phase, scope.reason) == (
+        "ivf",
+        "codes_first",
+        "queued",
+        "moving",
+    )
+    assert await ivf_routers.serving_value(ORG, NS) == ""
+    failed = {**detail, "recall": 0.81, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(build=vi.FAILED, build_detail=json.dumps(failed))
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == (
+        "codes_first",
+        "failed",
+        vi.RECALL_CHECK_FAILED,
+    )
+    assert await ivf_routers.serving_value(ORG, NS) == ""
+
+    world.row.update(method="", build="", build_detail="{}")
+    world.written.clear()
+    answer = await _set(vi.CODES_FIRST)
+    assert world.written[0][3:5] == (vi.QUEUED, {"method": "codes_first", "serving": "codes_first"})
+    assert (_scope(answer).serving, _scope(answer).reason) == ("codes_first", "")
+
+
 async def test_a_move_to_the_clusters_default_keeps_the_graph_serving_until_it_passes(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2799,6 +2854,26 @@ async def test_a_fallback_cost_of_fewer_than_a_hundred_searches_is_estimated(
     # An unread count leaves the cost out and refuses nothing.
     world.searches = OverloadedError("busy")
     assert (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost is None
+
+
+async def test_a_fallback_alone_answers_while_its_graph_tables_parts_are_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of the fallback alone meets none of a method's refusals: a count of its
+    graph table's parts that cannot be read leaves the table's other parts out of the
+    dry run of the configured graph, and the set answers and writes its row."""
+    world.indexed(vi.READY)
+    world.searches = (1_000, 250)
+
+    async def unread(table: str, **_: Any) -> int:
+        raise OverloadedError("busy")
+
+    monkeypatch.setattr(budget, "parts_used", unread)
+
+    dry = (await _set_fallback("exact", dry_run=True)).dry_run
+    assert dry.fallback_cost is not None and dry.table_parts == dry.parts == 1
+    assert (await _set_fallback("exact")).changed
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
 
 
 async def test_the_copy_costs_its_codes_and_through_clusters_only_the_probed_rows(

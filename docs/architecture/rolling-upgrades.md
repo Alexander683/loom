@@ -23838,19 +23838,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      such build either: N-1 reads a `held` row as a build that holds partitions, and with
      no model in it would begin it at once as stale, past `vector_index_builds_in_flight`.
      N names `table` and `part_budget` in the vector search status, which N-1 does not
-     answer.
-     Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
-     `brute_force` every namespace whose status names another table than
-     `chunk_vectors`, which a move off a graph names while that graph serves, and every
-     namespace whose build is held for the part budget (its `build` row `held` with the
-     reason `vector_index_parts`), wait until each state reads `off`, which drops a
-     placed index's partitions in every graph table, before any N-1 process starts, and
-     keep each on `brute_force` until every process runs N again. N-1 would search a
-     placed namespace's index in `loom.chunk_vectors`, and N, after it, in the table its
-     slot names; N-1 erases a namespace's partitions in `loom.chunk_vectors` alone; and
-     N-1 would begin every held build at once, on tables already at the part budget.
-     `vector_index_tables_per_class` at `1` releases no held build: the build still
-     counts the parts of the one table offered, which held it already
+     answer. Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
+     `brute_force` every namespace whose status names a table other than `chunk_vectors`,
+     which a move off a graph names while that graph serves, and every namespace whose
+     build is held for the part budget (its `build` row `held` with the reason
+     `vector_index_parts`), wait until each state reads `off`, which drops a placed
+     index's partitions in every graph table, before any N-1 process starts, and keep each
+     on `brute_force` until every process runs N again. N-1 would search a placed
+     namespace's index in `loom.chunk_vectors`, and N, after it, in the table its slot
+     names; N-1 erases a namespace's partitions in `loom.chunk_vectors` alone; and N-1
+     would begin every held build at once, on tables already at the part budget.
+     `vector_index_tables_per_class` at `1` releases no held build: the build still counts
+     the parts of the one table offered, which held it already
      ([rollback](../operations/upgrades.md#rollback)).
      `tests/unit/test_vector_index_placement.py` checks the gate, that below it no build
      is held and no slot is written, and that `IndexSpec.tables_migration` names the
@@ -24345,10 +24344,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      one the version was published with, and sends nothing; one the projection holds at
      another version, as while its job is pending, stays NULL. The walk reads each head
      once, so a head N-1 inserts behind its cursor or after it passed stays NULL until N
-     writes its key again. A NULL head an N-1 walk reads and does not send is read again by
-     N's walk, which keeps a row of its own (rule 984). N-1 closes a head N wrote with its
-     writer's row's label, so while N-1 serves, a close it publishes after that row lost a
-     removal reaches the readers the removal left out, as before N.
+     writes its key again. An N-1 that walks the heads may read a NULL head and not send
+     it; N's walk, which keeps a row of its own, reads that head again (rule 984). N-1
+     closes a head N wrote with its writer's row's label, so while N-1 serves, a close it
+     publishes after that row lost a removal reaches the readers the removal left out, as
+     before N.
      N-1's `loom reconcile` sends a head again without storing the label it sends, which
      leaves the head's label apart from the projection's version, as nothing else N-1
      does; N's `loom reconcile` sends such a head again at its version and stores the
@@ -24622,6 +24622,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_decision_review_revisions.py` and
      `tests/unit/test_proposals_listing.py` check N's side; the mixed-version gate does not
      check this rule.
+
+991. **`loom.citation_credits` refuses every reserved name**
+     (`494_citation_credits_reserved_names.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.citation_credits` with one that refuses every
+     reserved name of `naming.not_reserved_sql`, a derived shadow's and the org layer's
+     `_org` as well as a mirror's and a code store's, so an insert that carries one is
+     refused (code 469) with every row it holds. The table's one writer
+     (`citation_credits.record`) drops an item under any reserved name before it queues
+     the credit, on N and on N-1 alike, so no insert of either build meets the check, and
+     no gate holds the rollout. ClickHouse checks a constraint on an insert only, so the
+     rows already stored, merges, and the erasure and retention deletes of both builds run
+     as before. A rollback keeps the constraint. `tests/unit/test_citation_credits.py`
+     checks the writer and `tests/unit/test_mirror_names_refused.py` the constraint; the
+     mixed-version gate does not check this rule.
+
+992. **`memory.ask` neither serves nor stores a stored answer for an ask that shows
+     source passages, whatever the probation hold is set to** (no migration; no wire
+     field added or removed; a stored answer's key is unchanged). Where stored answers
+     are on, by `LOOM_MEMORY_ASK_PRECEDENTS` or by a request's `precedents: true`, N
+     looks up no stored answer for an ask with `bodies: "source"` and stores none, with
+     `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` on or off: a passage is the text of
+     an evidence row, and no stored answer's window names one. N-1 does so only while
+     `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on; with it off N-1 treats such an
+     ask as any other. So while both builds serve with it off, the same ask can be
+     answered from the store by N-1 and through retrieval by N. Both builds read and
+     write stored answers in one shape, and N writes nothing N-1 does not. No operator
+     step is needed, and a rollback needs none.
+     `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 
