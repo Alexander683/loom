@@ -25789,17 +25789,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1036. **A live call in a namespace the caller reads and the audience does not is skipped
       for the audience** (no migration; no wire field added or removed; nothing stored).
-      N's `live.query` answers such a call, an ad hoc one included, `skipped` with reason
-      `audience`, naming no source and reading no registration, and its coverage leg is
-      `skipped` with `audience`, which the SDK's `asker_note` reads as live evidence the
-      audience withheld; the broker's classify step reads a leg there the same way. N-1
-      answers the same call `not_found` with its close matches, as for an operation that
-      does not exist. While both builds serve, the same request reads either way by the
-      replica that answers; neither runs the call or serves a row of a namespace the
-      audience does not read, and both answer a namespace the caller cannot read
-      `not_found`. Nothing is stored, so a rollback needs no step.
-      `tests/unit/test_live_query_handler.py` and `tests/unit/test_live_reach.py` check
-      N's side; the mixed-version gate does not check this rule.
+      N's `live.query` answers such a call `skipped` with reason `audience`, naming no
+      source and reading no registration; an ad hoc call keeps its `generated` and
+      `statement_digest`, and a composite's live part there is skipped as well. Its
+      coverage leg is `skipped` with `audience`, which the SDK's `asker_note` reads as live
+      evidence the audience withheld; the broker's classify step reads a leg there the
+      same way. N-1 answers the same call or part `not_found`, a call with its close
+      matches, as for an operation that does not exist. While both builds serve, the same
+      request reads either way by the replica that answers; neither runs the call or
+      serves a row of a namespace the audience does not read, and both answer a namespace
+      the caller cannot read `not_found`. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
+      `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 
