@@ -30,7 +30,6 @@ from typing import Any
 
 import pytest
 
-from server.core import instances
 from server.core.ch import get_client, query_tag
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as engine
@@ -181,16 +180,11 @@ async def _indexed_namespace(org: str, docs: int) -> None:
 
 async def _turn(org: str) -> str:
     """One build turn of the org's namespace, in a pass of its own."""
-    ch = get_client()
-    below_age_ms, below_live = await instances.read_below(ch, DOCUMENT_INDEX.migration)
-    _, staging_live = await instances.read_below(ch, DOCUMENT_INDEX.staging_migration)
     env = engine.Pass(
         plane=build.DOCUMENTS,
         model=MODEL,
         width=await _width(),
-        below_age_ms=below_age_ms,
-        below_live=below_live,
-        staging_live=staging_live,
+        fleet=await engine.read_fleet(DOCUMENT_INDEX),
         limit=await budget.limit_bytes(),
         tables=await index_state.graph_slots(DOCUMENT_INDEX),
     )
