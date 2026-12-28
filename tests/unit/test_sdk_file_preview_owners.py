@@ -879,6 +879,9 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
         ("tested main side-by-side with stable", False),
         ("compared two commits", False),
         ("tested both tags", False),
+        ("switched tags", False),
+        ("compared tags", False),
+        ("compared both tags", False),
         ("tested two local checkouts", False),
         ("tested two local checkouts separately", False),
         ("tried two different versions independently", False),
@@ -1189,6 +1192,10 @@ def test_a_joint_input_cannot_move_a_match_to_another_class(same_file: bool) -> 
         "I used an envelope with a shipping tag.",
         "I tried the checkout flow with a different card.",
         "I used two shipping tags.",
+        "I compared two shipping tags.",
+        "I compared the shipping tag with the tracking tag.",
+        "I switched to a shipping tag.",
+        "I switched from a shipping tag to a tracking tag.",
         "I tried the checkout flow with a shipping tag.",
         "I tested two checkout flows.",
         "I tested the shipping tag alongside the tracking tag.",
@@ -1245,6 +1252,7 @@ def test_a_branch_cannot_replace_the_explicit_operation(call: str, joint: bool) 
 @pytest.mark.parametrize(
     "guard",
     [
+        "broken_envelope.region",
         "broken_envelope",
         "broken_envelope.limit_for_region",
         "broken_envelope.region_count",
@@ -1258,8 +1266,8 @@ def test_a_decision_needs_the_field_in_the_test(name: str, joint: bool, guard: s
         _ONE: f"""class Ticket:
     def choose_default_{name}(self, broken_envelope):
         if {guard}:
-            return self.default_currency
-        return self.currency
+            return self.default_{name}
+        return self.{name}
 """,
     }
     rows, preview = _evidence(sources)
@@ -1271,7 +1279,8 @@ def test_a_decision_needs_the_field_in_the_test(name: str, joint: bool, guard: s
         else "I sent Mailbox a broken envelope."
     )
     query = f"{report} Where does Ticket choose the default region?"
-    assert not local._check_preview(query, "org", "code-a", preview)
+    valid = name == "region" and guard == "broken_envelope.region"
+    assert local._check_preview(query, "org", "code-a", preview) == ((_ONE,) if valid else ())
 
 
 @pytest.mark.parametrize("defer", [True, False])
@@ -1330,12 +1339,12 @@ async def test_a_second_guard_cannot_supply_the_decision_field(guard: str, defer
     sources = {
         **_OBSERVED,
         _ONE: f"""class Ticket:
-    def choose_default_currency(self, broken_envelope):
+    def choose_default_region(self, broken_envelope):
         if {guard}:
             log()
         if broken_envelope.region_count:
-            return self.default_currency
-        return self.currency
+            return self.default_region
+        return self.region
 """,
     }
     rows, preview = _evidence(sources)

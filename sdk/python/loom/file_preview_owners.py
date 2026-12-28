@@ -264,12 +264,18 @@ def comparing_runs(query: str) -> bool:
             and not _COMPARISON.match(after.lstrip())
         ):
             continue
-        if verb in ("switched", "compared") or re.search(qualifier + "$", before, re.I):
+        if re.search(qualifier + "$", before, re.I):
             return True
-        # "Two shipping tags" names two inputs. Bare "both tags"
-        # and explicit comparisons are covered by the check above.
+        # A product can have tags. The verb in "compared two shipping
+        # tags" is no evidence that the user tested different revisions.
         if marker[0].lower() in {"tag", "tags"}:
+            if verb in ("switched", "compared") and (
+                not before or re.search(r"\b(?:a|the|to|and|with) $", before, re.I)
+            ):
+                return True
             continue
+        if verb in ("switched", "compared"):
+            return True
         if re.search(
             qualifier + r"(?:and )?(?!(?:in|on|for|with|to|by|or|and|at) )[a-z-]+ $",
             before,
