@@ -595,7 +595,11 @@ def confirmed_paths(
         # class. Other targets can require the second file.
         or any(hit[0].lower() != "whether" for hit in OTHER_CLASS_TARGET.finditer(query))
         or _ALSO.search(query)
-        or re.search(r"\b(?:call\w*|invok\w*|invocations?|usages?|includ\w*)\b", query, re.I)
+        or re.search(
+            r"\b(?:call\w*|invok\w*|invocations?|usages?|use\w*|using|references?|consumers?|includ\w*)\b",
+            query,
+            re.I,
+        )
         or _SCOPE.search(re.sub(r"\bin (?:an?|the) ", " ", query, flags=re.I))
         or _SEPARATE.search(query)
         or _OTHER_OWNER.search(query)
@@ -611,14 +615,20 @@ def confirmed_paths(
     ):
         return paths
 
-    # Preserve a named competitor even when its directory or filename
-    # contains spaces. Drop only words shared by the two paths.
+    # Compare whole path components before splitting a name into words.
+    # A filename such as old_code.py does not match a directory named Old Code.
     def words(text: str) -> set[str]:
         return set(re.findall(r"[a-z0-9]+", text.lower()))
 
-    competing = words(" ".join(paths)) - words(first.path)
-    if not competing.isdisjoint(words(query)):
-        return paths
+    common = set(first.path.split("/")[:-1])
+    for path in paths:
+        if path == first.path:
+            continue
+        *dirs, file = path.split("/")
+        competing = [d for d in dirs if d not in common]
+        competing.append(file.rsplit(".", 1)[0])
+        if not words(" ".join(competing)).isdisjoint(words(query)):
+            return paths
     # Each direct method has already passed both source range checks.
     # A matching word in a second preview file does not make it an owner.
     owners = {

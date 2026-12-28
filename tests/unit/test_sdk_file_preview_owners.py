@@ -1468,10 +1468,10 @@ async def test_long_queries_skip_the_checkout_check(monkeypatch: pytest.MonkeyPa
 
 
 def _shared_preview(
-    other: str = _TWO, *, caller: bool = False
+    other: str = _TWO, *, caller: bool = False, owner: str = _ONE
 ) -> tuple[FileCatalog, dict[str, str], dict[str, Any]]:
     files = {
-        _ONE: _FILES[_ONE],
+        owner: _FILES[_ONE],
         other: "class Ledger:\n    def load_balance(self, account):\n        return self.read(account)\n",
     }
     if caller:
@@ -1480,13 +1480,14 @@ def _shared_preview(
             "        return ticket.store_receipt(self.read())\n"
         )
     rows, preview = _evidence(files)
-    files[_ONE] += "class Account:\n    def fetch(self):\n        return self.balance\n"
-    rows[0].update(loc=7, size_bytes=len(files[_ONE].encode()))
+    files[owner] += "class Account:\n    def fetch(self):\n        return self.balance\n"
+    rows[0].update(loc=7, size_bytes=len(files[owner].encode()))
+    module = owner[:-3].replace("/", ".")
     rows[0]["declarations"].extend(
         [
             dict(
                 name="Account",
-                qualified_name="src.east::Account",
+                qualified_name=f"{module}::Account",
                 kind="class",
                 start_line=4,
                 end_line=6,
@@ -1494,7 +1495,7 @@ def _shared_preview(
             ),
             dict(
                 name="fetch",
-                qualified_name="src.east::Account::fetch",
+                qualified_name=f"{module}::Account::fetch",
                 kind="function",
                 start_line=5,
                 end_line=6,
@@ -1581,6 +1582,8 @@ async def test_a_shared_file_still_requires_the_live_pair(change: str) -> None:
             "Old Code/west.py",
         ),
         (_ASK.replace("the receipt", "the receipt including all callers"), _TWO),
+        (_ASK.replace("the receipt", "the receipt with all use sites"), _TWO),
+        (_ASK.replace("the receipt", "the receipt with its use-sites"), _TWO),
         (
             _ASK.replace("the receipt", "the receipt under src").replace(
                 "the balance", "the balance under legacy"
@@ -1602,3 +1605,14 @@ async def test_explicit_targets_keep_both_live_results(
     assert local and deferred
     assert local._check_preview(query, "org", "code-a", preview) == expected
     assert await deferred._check_preview(query, "org", "code-a", preview) == expected
+
+
+async def test_a_filename_cannot_mask_a_named_competing_directory() -> None:
+    owner, other = "src/old_code.py", "Old Code/west.py"
+    query = _ASK.replace("the balance", "the balance in the Old Code")
+    cat, files, preview = _shared_preview(other, caller=True, owner=owner)
+    local = cat.with_sources(files, expected_commit=_PIN)
+    deferred = cat.defer_sources(lambda *_: files, expected_commit=_PIN)
+    assert local and deferred
+    assert local._check_preview(query, "org", "code-a", preview) == (other, owner)
+    assert await deferred._check_preview(query, "org", "code-a", preview) == (other, owner)
