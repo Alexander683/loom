@@ -6,7 +6,7 @@ instead, or stamps the source due, and what a dry run leaves unwritten."""
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -110,6 +110,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
 async def _unchecked(*_: Any, **__: Any) -> None:
     return None
+
+
+def _marked_later(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Acknowledgements not kept until the call this answers: the fleet mark, landing
+    between a grant's check and the stamp after its write."""
+    kept = [False]
+
+    async def keeping() -> bool:
+        return kept[0]
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
+    return lambda: kept.__setitem__(0, True)
 
 
 # -- grants.approve
@@ -219,6 +231,26 @@ async def test_a_reject_is_neither_checked_nor_stamped(request_of_bo: _World) ->
     assert out.decision == "reject" and request_of_bo.claims == [3]
 
 
+async def test_an_approval_before_the_fleet_mark_is_not_stamped_after_it(
+    monkeypatch: pytest.MonkeyPatch, request_of_bo: _World
+) -> None:
+    """Fails when an approval that read nothing before every live process kept
+    acknowledgements is stamped by the check after its row, once the mark lands under its
+    claim: before the mark a grant is neither checked nor stamped."""
+    mark = _marked_later(monkeypatch)
+    decide = grants._decide_request
+
+    async def marked(input: GrantsApproveInput) -> GrantsApproveOutput:
+        mark()
+        return await decide(input)
+
+    monkeypatch.setattr(grants, "_decide_request", marked)
+    out = await grants.handle_grants_approve(_approve())
+    assert (out.role, out.renewed) == ("viewer", [])
+    assert request_of_bo.grants == {*READERS, "bo"}
+    assert (request_of_bo.count, request_of_bo.due) == (3, False)
+
+
 # -- grants.create's write and adopting a namespace
 
 
@@ -314,6 +346,18 @@ async def test_a_source_acknowledged_between_a_grants_first_check_and_its_write_
     await grants.store_grant(_ask("bo"))
     assert world.grants == {*READERS, "bo"}
     assert (world.count, world.due) == (3, True)
+
+
+async def test_a_grant_checked_before_the_fleet_mark_is_not_stamped_after_it(
+    monkeypatch: pytest.MonkeyPatch, world: _World, written: list[Any]
+) -> None:
+    """Fails when the check after a grant's write, run once the fleet mark landed during
+    it, stamps a source no check before the write read: before the mark a grant is
+    neither checked nor stamped."""
+    written.append(_marked_later(monkeypatch))
+    await grants.store_grant(_ask("bo"))
+    assert world.grants == {*READERS, "bo"}
+    assert (world.count, world.due) == (3, False)
 
 
 async def test_adopting_a_namespace_stamps_a_source_its_new_admin_widens(
@@ -516,3 +560,27 @@ async def test_a_join_by_someone_who_reads_after_the_org_grew_stamps_nothing(
     out = await ns.handle_namespace_join(_join())
     assert (out.joined, out.status, ch.inserted, told) == (False, "active", [], [])
     assert (org_grew.count, org_grew.due) == (3, False)
+
+
+async def test_a_join_before_the_fleet_mark_is_not_stamped_after_it(
+    monkeypatch: pytest.MonkeyPatch, world: _World, told: list[dict[str, Any]]
+) -> None:
+    """Fails when a join that checked nothing before every live process kept
+    acknowledgements is stamped by the check after its claim, once the mark lands during
+    its write: before the mark no join becomes a request and none is stamped."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.store import grants as grants_repo
+
+    _joined_into(monkeypatch, world)
+    mark = _marked_later(monkeypatch)
+    insert = grants_repo.insert_row
+
+    async def marked(row: dict[str, Any], **kw: Any) -> None:
+        mark()
+        await insert(row, **kw)
+
+    monkeypatch.setattr(grants_repo, "insert_row", marked)
+    out = await ns.handle_namespace_join(_join())
+    assert (out.joined, out.status, told) == (True, "active", [])
+    assert world.grants == {*READERS, "alice"}
+    assert (world.count, world.due) == (3, False)

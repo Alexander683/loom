@@ -1183,9 +1183,12 @@ async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutpu
         # A reject writes no grant, so it clears a pending request under `public` too.
         enforce_principal_target(input.namespace, input.subject)
     renewal = collection_wide_ack.GrantRenewal()
-    # Before every live process keeps acknowledgements an approval renews nothing, so it
-    # reads the request only under its claim.
-    if input.dry_run or (input.decision == "approve" and await collection_wide_ack.keeping()):
+    # Before every live process keeps acknowledgements an approval is neither renewed nor
+    # stamped, so it reads the request only under its claim.
+    checked = (
+        not input.dry_run and input.decision == "approve" and await collection_wide_ack.keeping()
+    )
+    if input.dry_run or checked:
         row = await grants_repo.find_any_grant(input.org, input.namespace, input.subject)
         role = None
         if row is not None and (row.status == "pending" or row.pending_role):
@@ -1216,8 +1219,9 @@ async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutpu
             )
     async with grant_change(input.org, input.namespace, input.subject):
         out = await _decide_request(input)
-    if out.decision == "approve" and out.role is not None:
-        # After the approve row: a grant that landed since the renewal stamps the source.
+    if checked and out.role is not None:
+        # After the approve row: a grant that landed since the renewal stamps the source,
+        # and a request that appeared after the read counts every acknowledged source.
         found = renewal.found or collection_wide_ack.Widening(input.namespace)
         await collection_wide_ack.stamp_written(input.org, found)
         out = out.model_copy(update=renewal.answer())

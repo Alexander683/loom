@@ -4671,7 +4671,10 @@ group grew since the count was stored, while of two grants that land after one r
 or after each one's first check, the check that runs last counts both and stamps the
 source. A source acknowledged after the first check is stamped when its readers now
 exceed its count, as the acknowledgement's own check after its write does. An agent
-share grants an `agent:` subject, which adds no reader, so it stamps nothing.
+share grants an `agent:` subject, which adds no reader, so it stamps nothing. Before every
+live process keeps acknowledgements no grant write is checked or stamped: a check skipped
+then answers that the grant adds no one, so the check after a write the mark overtook
+stamps nothing either.
 
 `access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
 row, whether a collection-wide source takes an acknowledgement and whether it is due;

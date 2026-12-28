@@ -22639,8 +22639,9 @@ in ClickHouse as before.
       (`instances.fleet_at_cached`), N stores an add or assignment that needs an
       acknowledgement and carries no valid hash as due (`ack_due_at`, and `applied` naming
       `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
-      `declaration_due`) and refuses none, checks and stamps no grant write, and turns no
-      join into a request. A source whose acknowledgement an N-1 rewrite dropped reads as
+      `declaration_due`) and refuses none, checks and stamps no grant write, nor stamps
+      after the mark one whose check before its write ran before it, and turns no join
+      into a request. A source whose acknowledgement an N-1 rewrite dropped reads as
       one never acknowledged: no grant is checked against it, and its admin renews it from
       its card. From the mark, a person's add or assignment without the hash a dry run
       answered is refused 422 `acknowledgement_required` (`upstream_rights_missing`

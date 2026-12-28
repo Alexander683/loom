@@ -694,6 +694,7 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
     if not branches:
         return 0
     from server.core.ch import get_client
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
     client = ch or get_client()
     read_at, rows = await _read_grants(client, org, branches)
@@ -732,8 +733,6 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
     stages = ((revokes, _copy_unchanged), (rewrites, rewrite), (inserts, _mirror_wanted))
     # Outside every claim the writes take, before them and once more after them: a source
     # read by every reader of a branch that an admin copied there widens is stamped due.
-    from server.knowledge.app import collection_wide_ack  # it reads the source registry
-
     widened = await collection_wide_ack.stamp_by_namespace(org, [*rewrites, *inserts])
     for planned_rows, still_wanted in stages:
         if not planned_rows:

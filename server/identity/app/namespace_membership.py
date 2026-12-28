@@ -133,14 +133,12 @@ async def handle_namespace_join(
     subject = held[0][0] if held else caller
     async with grant_change(input.org, input.namespace, subject):
         out, filed, found = await _join(input, subject, [row for _, row in held[1:]])
-    if out.joined and out.status == "active":
-        # After the claim, of a grant the join wrote: a grant that landed since the join's
-        # read stamps the source.
+    if found is not None:
+        # After the claim, of a grant the join wrote once checked: a grant that landed since
+        # the join's read stamps the source.
         from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
-        await collection_wide_ack.stamp_written(
-            input.org, found or collection_wide_ack.Widening(input.namespace)
-        )
+        await collection_wide_ack.stamp_written(input.org, found)
     if filed is not None:
         # After the claim, which a slow mail server must not hold.
         await tell_admins(
@@ -294,7 +292,8 @@ async def _join(
     """The join of the caller's row stored under `subject`, under its claim, beside their
     `others` live rows under their other spellings, the request it filed, whose admins
     are emailed (`_Filed`), else None, and what the check of acknowledged sources found
-    before a grant it wrote at once (`collection_wide_ack.widened_by`), else None. It
+    before a grant it wrote at once (`collection_wide_ack.widened_by`), None when it
+    wrote none or checked none because acknowledgements are not kept yet. It
     answers with the highest role the person holds across all of them (`_top_grant`), or,
     holding none, the one an inheriting service account reads through its creator
     (`_inherited_role`)."""
@@ -345,9 +344,9 @@ async def _join(
     # A restricted namespace grants nothing by itself, whatever its rule says; nor does a
     # join that would add a reader to a source read by every reader of the namespace past
     # its acknowledgement, which an admin decides through the renewal it needs.
-    gated = decision == "pending" or restricted
-    found = None if gated else await _acknowledged_widening(input, subject)
-    gated = gated or bool(found is not None and found.stale)
+    pending = decision == "pending" or restricted
+    found = None if pending else await _acknowledged_widening(input, subject)
+    gated = pending or bool(found and found.stale)
     now = datetime.now(UTC).replace(tzinfo=None)
 
     # An inheriting service account with no grant of its own holds its creator's role here,

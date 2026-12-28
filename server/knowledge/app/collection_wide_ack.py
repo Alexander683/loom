@@ -113,8 +113,11 @@ class Widening:
     """What the check before a grant's write on `namespace` found: the acknowledged sources
     the grant widens past their stored count (`stale`), and the people it adds to the
     readers of `namespace` and of each place under it holding an acknowledged source
-    (`added`, by place). `added` is None when that check read no acknowledged source, or
-    none ran."""
+    (`added`, by place). `added` is {} when the subjects add no person, or when no check
+    ran because acknowledgements are not kept yet: the check after the write then stamps
+    nothing. It is None when the check read no acknowledged source, or when an approval's
+    request appeared after its read: the check after the write then counts every source
+    acknowledged by then."""
 
     namespace: str
     stale: list[Stale] = dataclasses.field(default_factory=list)
@@ -142,7 +145,7 @@ class AckDue:
 class GrantRenewal:
     """What `renew_for_grant` answers: a dry run's preview, or the sources a confirm
     renewed, and what its check found (`found`), which the stamp after the grant's write
-    takes; None when no check ran."""
+    takes; None for a dry run, or where no renewal was asked."""
 
     renewal: GrantRenewalPreview | None = None
     renewed: list[AckRenewal] = dataclasses.field(default_factory=list)
@@ -559,10 +562,10 @@ async def widened_by(org: str, namespace: str, subjects: Sequence[str]) -> Widen
     as the handle its grant is written under (`aliases.canonical_subject`), resolved only
     once an acknowledged source is held, so a person who reads already adds no one, and a
     grant that adds no one flags nothing, whatever the readers of an `everyone` grant or
-    of a group have become since the count was stored. None for subjects that add no
-    person, and none on a collection a `public` grant opens: its confirm was the org
-    admin's acknowledgement of public reach. Every role reads, so a grant's role decides
-    nothing."""
+    of a group have become since the count was stored. No source is listed for subjects
+    that add no person, nor on a collection a `public` grant opens: its confirm was the
+    org admin's acknowledgement of public reach. Every role reads, so a grant's role
+    decides nothing."""
     countable = sorted({s.strip() for s in subjects if _countable(s)})
     if not countable:
         return Widening(namespace, added={})
@@ -680,9 +683,11 @@ async def renew_for_grant(
     is. Otherwise only a person's call over HTTP renews, with that hash (409
     acknowledgement_stale without one or from anyone else, 409 preview_changed with
     another): each source stores the acknowledgement at its new count. Before every live
-    process keeps acknowledgements, nothing is read and nothing refused."""
+    process keeps acknowledgements, nothing is read, refused or stamped after the write."""
     if not await keeping():
-        return GrantRenewal(renewal=GrantRenewalPreview() if dry_run else None)
+        if dry_run:
+            return GrantRenewal(renewal=GrantRenewalPreview())
+        return GrantRenewal(found=Widening(namespace, added={}))
     found = await widened_by(org, namespace, [subject])
     stale = found.stale
     expected = grant_hash(op, org, namespace, subject, role, stale) if stale else ""
@@ -763,9 +768,10 @@ async def stamp_widened(org: str, namespace: str, subjects: Sequence[str]) -> Wi
     `subjects` there widens past its stored count (`widened_by`), through the source-options
     write, and answer what the check found. A grant write runs it before its write,
     outside every claim it holds, and passes the answer to `stamp_written` after it.
-    Nothing before every live process keeps acknowledgements."""
+    Before every live process keeps acknowledgements it reads nothing and answers that the
+    grant adds no one, so a mark that lands before the write leaves it unstamped too."""
     if not await keeping():
-        return Widening(namespace)
+        return Widening(namespace, added={})
     found = await widened_by(org, namespace, subjects)
     await _stamp(found.stale)
     return found

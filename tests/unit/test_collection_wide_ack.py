@@ -575,13 +575,27 @@ async def test_the_confirm_renews_at_the_new_count(
 
 
 async def test_nothing_is_checked_before_the_fleet_keeps_acknowledgements(
-    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource], readers: list[int]
 ) -> None:
+    """Fails when a grant checked before every live process keeps acknowledgements is
+    stamped by the check after its write once the mark lands in between: a grant before
+    the mark is neither checked nor stamped."""
+
+    async def stamp(stale: list[cwa.Stale]) -> list[cwa.AckDue]:
+        return [cwa.AckDue("docs", s.src.name, s.reader_count, s.reader_count_after) for s in stale]
+
+    monkeypatch.setattr(cwa, "_stamp", stamp)
     _gate(monkeypatch, person=False, keeping=False)
-    assert (await _renew("bo@example.com")).renewed == []
+    renewal = await _renew("bo@example.com")
     found = await cwa.stamp_widened("acme", "docs", ["bo@example.com"])
-    assert (found.stale, found.added) == ([], None)
-    assert await cwa.stamp_written("acme", found) == []
+    assert renewal.renewed == [] and found.stale == []
+    readers[0] = 3  # bo's grant lands: four read a source acknowledged at three
+    for keeping in (False, True):
+        _gate(monkeypatch, person=False, keeping=keeping)
+        assert renewal.found is not None
+        assert await cwa.stamp_written("acme", found, renewal.found) == []
+    # A check that read nothing while keeping counts the source acknowledged by then.
+    assert [d.readers_now for d in await cwa.stamp_written("acme", cwa.Widening("docs"))] == [4]
 
 
 async def test_a_public_collection_is_widened_by_no_grant(
