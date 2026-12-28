@@ -386,7 +386,7 @@ A Java trace can also start with a builder option. For example, “Trace
 CSV output.” The catalog can suggest the builder and output files when
 it sees the option set a flag, the constructor copy it and a method
 check it before writing to the same stream it passes to `CsvWriter`.
-The classes must be final and belong to the same package.
+The classes must be final and belong to the same package. The builder\nneeds an empty public constructor with no arguments.
 
 For a Rust library, the Python SDK's `scip` extra can help trace two
 operations past public methods in `src/lib.rs`. For example, “How does

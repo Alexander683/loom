@@ -189,6 +189,8 @@ def test_renamed_fields_and_a_report_after_the_request() -> None:
         ("return new Emitter(this);", "mark = false; return new Emitter(this);"),
         ("public Emitter finish()", "public static Emitter finish()"),
         ("public Plan() {}", "public Plan() {this.mark = true;}"),
+        ("public Plan() {}", "public Plan(boolean... ignored) {this.mark = true;}"),
+        ("public Plan() {}", "public Plan(String label) {this.mark = true;}"),
         ("public Plan() {}", "{ this.mark = true; } public Plan() {}"),
         (
             "public Emitter finish()",
@@ -469,11 +471,17 @@ def test_only_an_imported_map_copy_may_precede_the_flag() -> None:
         assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)
 
 
-def test_an_initializer_can_change_a_builder_before_the_constructor() -> None:
-    plan = _PLAN.replace("public Plan() {}", "static Plan active; public Plan() {active = this;}")
-    emitter = _EMITTER.replace(
-        "final boolean tagged;", "final boolean tagged; { Plan.active.mark = false; }"
-    )
-    texts = {_BUILDER: plan, _PRODUCT: emitter}
+def test_a_builder_constructor_must_match_its_indexed_span() -> None:
+    texts = {**_TEXT, _BUILDER: _PLAN.replace("public Plan() {}", "public Plan() {\n  }")}
+    for stale in ("", "Plan.Plan"):
+        local = _catalog(texts, stale).with_sources(texts, expected_commit=_HEAD)
+        assert local and local.shortlist(_ORDER, expected_commit=_HEAD) == (
+            () if stale else tuple(texts)
+        )
+
+
+def test_a_product_initializer_alone_blocks_the_path() -> None:
+    emitter = _EMITTER.replace("final boolean tagged;", "final boolean tagged; { int unused = 0; }")
+    texts = {**_TEXT, _PRODUCT: emitter}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)

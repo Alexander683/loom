@@ -217,14 +217,18 @@ def _one_creation(unit: _Unit, target: str) -> bool:
 
 
 def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) -> str:
-    if _bounded(builder, product.owner.name, builder.owner.name) or any(
-        member.type in ("block", "static_initializer")
-        or (
-            member.type == "constructor_declaration"
-            and not _statements(member.child_by_field_name("parameters"))
-            and _body(member)
-        )
-        for member in builder.members
+    # Without an explicit no-argument constructor a vararg constructor
+    # can enable the option even on a default builder.
+    constructors = builder.declarations(catalog, builder.owner.name)
+    defaults = [
+        ctor for ctor in constructors if not _statements(ctor.child_by_field_name("parameters"))
+    ]
+    if (
+        len(defaults) != 1
+        or _body(defaults[0])
+        or not any(n.type == "public" for n in defaults[0].children[0].children)
+        or _bounded(builder, product.owner.name, builder.owner.name)
+        or any(m.type in ("block", "static_initializer") for m in builder.members)
     ):
         return ""
     initial = re.fullmatch(rf"boolean {field}(?: = (\w+))?;", _field(builder, field))
