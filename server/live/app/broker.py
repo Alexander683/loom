@@ -26,11 +26,12 @@ It then starts every admitted leg in the same loop turn, and each leg:
   `live_breaker_*` settings) and reads `unavailable: breaker_open` with the cooldown left
   when it refuses;
 - runs under its own deadline, the request's cut less a cancel window for a ClickHouse
-  leg, inside a span named after its operation (`live <operation>`, `live search
-  <source>`, `live adhoc <source>`) whose `traceparent` the runner sends upstream, and
-  inside the upstream budget scope of its credential (`budget_scope`), at the limits an
-  admin declared for its source (`Leg.declared`), which every call the runner sends
-  draws from:
+  leg, counted in flight against the run's deadline (`loom.inflight.*`), in a trace of
+  its own (a `live.leg` root linked to its caller's span), inside a span named after its
+  operation (`live <operation>`, `live search <source>`, `live adhoc <source>`) whose
+  `traceparent` the runner sends upstream, and inside the upstream budget
+  scope of its credential (`budget_scope`), at the limits an admin declared for its
+  source (`Leg.declared`), which every call the runner sends draws from:
   a budget that refuses reads `rate_limited` with the wait, a budget store that cannot
   answer reads `unavailable`, and neither sends anything;
 - runs once more after a transient failure, a runner's or a dropped connection under
@@ -73,6 +74,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import httpx
+from opentelemetry import trace
 
 from server.auth import reach as auth_reach
 from server.auth.context import principal_of
@@ -133,7 +135,7 @@ from server.live.domain.model import (
 )
 from server.live.store import audit_reads
 from server.memory.app.provenance import writer_actor
-from server.observability import audit, metrics, otel
+from server.observability import audit, inflight, invocation, metrics, otel, roots
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.domain.source_circuit import SourceCircuit
@@ -559,10 +561,47 @@ async def run_service(
     answer's bytes) and of each only the operation's columns named in `fields`, in the
     operation's order (None: every one). Neither widens a bound the upstream side applies
     first: a mapped operation's source worker answers at most the operation's own
-    `max_rows` rows within its `max_result_bytes`. Parameters its declaration refuses
-    read `refused` with the refusal's reason, and an engine this build runs no operation
-    of reads `unavailable: registration_refused`; neither sends anything. Raises
-    LookupError for a registration or an approved operation that is not there."""
+    `max_rows` rows within its `max_result_bytes`. A call `operation_leg` does not start
+    reads as it answers, and sends nothing. Raises LookupError for a registration or an
+    approved operation that is not there."""
+    leg = await operation_leg(
+        org,
+        namespace,
+        source_name,
+        operation,
+        params,
+        leg_id=f"svc:{operation}",
+        max_rows=max_rows,
+        fields=fields,
+    )
+    if isinstance(leg, LegResult):
+        return leg
+    [result] = await run_service_legs([leg], deadline)
+    return result
+
+
+async def operation_leg(
+    org: str,
+    namespace: str,
+    source_name: str,
+    operation: str,
+    params: Mapping[str, Any],
+    *,
+    leg_id: str,
+    max_rows: int | None = None,
+    fields: Collection[str] | None = None,
+    max_age_s: float | None = None,
+    locator: str = "",
+) -> Leg | LegResult:
+    """The leg of one call of the approved operation `operation` of `source_name` in
+    `namespace`, bound to `params`, keeping at most `max_rows` rows and of each only the
+    operation's columns named in `fields` (None: every one), and served from the cache
+    only within `max_age_s` (None: the operation's own bound); `locator` names the one
+    item it reads in its audit row. Or the result of a call that is not started:
+    parameters its declaration refuses read `refused` with the refusal's reason, and an
+    engine this build runs no operation of reads `unavailable: registration_refused`.
+    Reads the registry, never the upstream. Raises LookupError for a registration or an
+    approved operation that is not there."""
     # Imported here: the engines' runners hold their rows under this module's leases.
     from server.live.app import engines
 
@@ -575,7 +614,7 @@ async def run_service(
     if adapter is None or adapter.runner is None:
         # No leg: there is nothing to run it with.
         return LegResult(
-            id=f"svc:{operation}",
+            id=leg_id,
             namespace=reg.namespace,
             registration_id=reg.source_id,
             source_name=reg.source_name,
@@ -591,7 +630,7 @@ async def run_service(
         )
     bound = spec_domain.bind(op, params, utc_now(), limits=reg.limits)
     leg = Leg(
-        id=f"svc:{operation}",
+        id=leg_id,
         registration=reg,
         kind="op",
         runner=adapter.runner,
@@ -599,11 +638,12 @@ async def run_service(
         params=bound.values if isinstance(bound, spec_domain.Bound) else {},
         max_rows=max_rows,
         fields=None if fields is None else tuple(c for c, _ in op.columns if c in fields),
+        max_age_s=max_age_s,
+        locator=locator,
     )
     if not isinstance(bound, spec_domain.Bound):
         return not_run(leg, "refused", bound.reason)
-    [result] = await run_service_legs([leg], deadline)
-    return result
+    return leg
 
 
 def not_run(leg: Leg, state: LegState, reason: str) -> LegResult:
@@ -764,6 +804,23 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | L
 
 
 async def _one(
+    index: int, leg: Leg, ident: LegIdentity, deadline: float, reach: LiveReach, started: float
+) -> LegResult:
+    """One admitted leg, under a `live.leg` trace root of its own linked to its caller's
+    span, named by its kind and never by a name or a parameter, and counted in flight
+    against the run's deadline under its caller's transport."""
+    caller = trace.get_current_span().get_span_context()
+    budget_s = max(0.0, deadline - time.monotonic())
+    with (
+        inflight.track("live_leg", invocation.call_transport(), budget_s),
+        roots.unit_root(
+            "live_leg", "live.leg", links=[caller], attributes={"loom.live.kind": leg.kind}
+        ),
+    ):
+        return await _served(index, leg, ident, deadline, reach, started)
+
+
+async def _served(
     index: int, leg: Leg, ident: LegIdentity, deadline: float, reach: LiveReach, started: float
 ) -> LegResult:
     """One admitted leg, run as `ident`: from this process's cache, from the call an
@@ -1337,8 +1394,9 @@ async def _audit(
     figure (`_subject`). A leg with an `audit_namespace` files its row there, naming no
     item: a permission recheck's goes under the copy's mirror, which no token reads, and
     keeps its outcome codes (`state`, `reason`) even in a `private` run, since only an
-    operator's own query reads it. A re-read leg's row names the item it read
-    (`locators`), whether or not its upstream answered."""
+    operator's own query reads it. A re-read leg's row, and that of a leg that names the
+    one item it reads (`Leg.locator`), names the item (`locators`), whether or not its
+    upstream answered."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
         subject = _subject(r, private=private)
@@ -1349,8 +1407,9 @@ async def _audit(
         elif leg.audit_namespace:
             scope = (scope[0], leg.audit_namespace)
             subject.update(state=r.state, reason=r.reason or "")
-        elif leg.kind == "verify" and not private:
-            # A re-read names the one item it read; a search's hits are named by receipts.
+        elif (leg.kind == "verify" or leg.locator) and not private:
+            # A re-read, or an entity's live read, names the one item it read; a search's
+            # hits are named by receipts.
             subject["locators"] = [leg.locator] if leg.locator else []
         groups.setdefault(scope, []).append(subject)
     await asyncio.gather(

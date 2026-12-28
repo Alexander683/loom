@@ -12,14 +12,14 @@ writer (`Writer`). An asserter names one rule of one source, or one declarer:
 | `stated:text`                             | an address written in the item's text     |
 | `extractor:<source key>/<id>@<version>`   | a source's reference extractor            |
 | `block:<source key>/<block id>@<version>` | a source's machine block                  |
-| `board:<id>`                              | a board the item is on                    |
+| `board:<source>/<owner>/<number>`         | a source's listing of a board             |
 | `person:<folded principal>`               | a person                                  |
 | `agent:<actor>`                           | an agent                                  |
 | `lineage:decision`                        | Loom, from a decision's lineage           |
 
 The source key is the source's name for a namespace source and its id for a mirrored
 one, so `(owner namespace, asserter)` names one rule version of one source. Only
-decision lineage asserts a decision relation (`relation_seed.RESERVED`), on links a
+decision lineage asserts a decision relation (`relations.is_reserved`), on links a
 decision owns (`check_lineage`).
 
 The table names, their keys and the end-row fragments (`END_AS_LINK`, `END_KEY_IN`) are
@@ -308,8 +308,7 @@ def owns(asserter: str, cls: AsserterClass) -> bool:
     """Whether a writer whose class is `cls` owns `asserter`. An entry ending in `:`, `/`
     or `@` owns every asserter it starts; any other entry owns exactly that asserter, so
     `board:o/7` never owns `board:o/70` and `person:alice` never `person:alice2`. The
-    same rule in SQL: arrayExists(p -> if(match(p, '[:/@]$'), startsWith(asserter, p),
-    asserter = p), {prefixes:Array(String)})."""
+    store's statements bind the same rule (`store.item_links._owns_term`)."""
     entries = (cls,) if isinstance(cls, str) else cls
     return any(
         asserter.startswith(e) if e.endswith(_PREFIX_ENDS) else asserter == e for e in entries
@@ -356,8 +355,9 @@ def block_asserter(source_key: str, block_id: str, version: int) -> str:
 
 
 def board_asserter(board_id: str) -> str:
-    """`board:<id>`; a closing `/` is kept, which makes the asserter a class of one
-    board's rows under `owns`."""
+    """`board:<id>`: a board listing's rows, `board:<source>/<owner>/<number>` for a
+    source's listing of one board. An id ending in `/` is kept, which `owns` reads as the
+    class of every asserter it starts: `board:<source>/`, all of a source's listings."""
     return _asserter("board", board_id)
 
 
@@ -412,6 +412,7 @@ INVALIDS: Final = frozenset(
         "attribute_missing",
         "attribute_type",
         "attribute_unknown",
+        "attributes_max",
         "validity",
     }
 )
@@ -1031,11 +1032,13 @@ class DeriveInput:
     unloaded: tuple[str, ...] = ()
     # a preview's: the matches kept as notes per item
     notes: int = 0
-    # the profile's facet rule patterns and path lookups by rule id, built on the event
-    # loop, and the facet values one item keeps (`knowledge_facets_per_item_max`), read
-    # there too
+    # the profile's facet rule patterns and map lookups by rule id, built before the
+    # wave's contributors run, and the facet values one item keeps
+    # (`knowledge_facets_per_item_max`), read on the event loop; None for an input whose
+    # derive runs no facet rule: the facets contributor refuses None when the profile has
+    # facet rules
     facet_compiled: Mapping[str, Any] = field(default_factory=dict)
-    facet_limit: int = 0
+    facet_limit: int | None = None
     # the passages `text` keeps (a hidden slide or sheet, a passage a person shows to
     # agents), offsets into it: no facet value is read of them
     hidden: tuple[tuple[int, int], ...] = ()

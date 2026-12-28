@@ -175,12 +175,10 @@ get the tools; transcript capture needs a hook, which [Cursor](../features/integ
 has and the others take from a [transcript template](../features/integrations/index.md#transcript-capture-hooks).
 [MCP clients](../features/integrations/mcp-clients.md) covers toolsets and the entry the
 command writes. Then add the [agent instructions](../features/integrations/agent-instructions.md)
-block to a coding client's rule file, so the agent knows when to call the tools; for a
-client other than Cursor, add `?toolset=coding` to the entry's URL (`--toolset coding`
-with `loom install`) so the tools the block names are listed. These clients do not say
-which repository they are in:
-[bind each coding client to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository),
-in the project's own MCP file where the client has one.
+block to a coding client's rule file. If the entry has no toolset, pass
+`--toolset coding` to `loom install`. For a project entry with a repository header,
+[bind the client to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository)
+and use `schema_profile=standard` to list memory and code tools together.
 
 ## Share a team namespace with separate credentials
 
@@ -226,7 +224,7 @@ DEMO_ROW='{"org":"acme","namespace":"team-alpha","agent":"team-author","user_id"
 
 curl --fail-with-body --silent --show-error "$LOOM_BASE_URL/v1/memory.set" \
   -H "Authorization: Bearer $ALPHA_WRITER" -H 'Content-Type: application/json' \
-  --data "$(jq '. + {value:"Review deployment changes before release.",if_match_sha256:"absent"}' <<<"$DEMO_ROW")"
+  --data "$(jq '. + {value:"Review deployment changes before release.",if_match_sha256:"absent",labels:[]}' <<<"$DEMO_ROW")"
 
 curl --fail-with-body --silent --show-error "$LOOM_BASE_URL/v1/memory.get" \
   -H "Authorization: Bearer $ALPHA_READER" -H 'Content-Type: application/json' \
@@ -234,6 +232,9 @@ curl --fail-with-body --silent --show-error "$LOOM_BASE_URL/v1/memory.get" \
 ```
 
 The write's `absent` precondition refuses an existing live row; do not remove it to retry.
+Its `labels: []` says the value comes from outside Loom: the author's token is a bot's,
+whose write is refused 422 `derivation_required` when it read nothing first and declares
+nothing.
 Require a successful write receipt, then `found: true`, the saved `value` and the selected
 `agent`, `user_id` and `session_id` in the read. The server records the writer's token
 principal as `actor`. The request's `agent` is a memory identity label, not an access grant

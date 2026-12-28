@@ -153,6 +153,21 @@
           ],
           "type": "object"
         },
+        "KnowledgeSourceWorkerMailbox": {
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "withheld": {
+              "default": "",
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerQualify": {
           "properties": {
             "canary": {
@@ -236,6 +251,20 @@
               },
               "type": "array"
             },
+            "mailboxes": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/KnowledgeSourceWorkerMailbox"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "name": {
               "type": "string"
             },
@@ -276,7 +305,8 @@
                   "service_auth",
                   "live_ops",
                   "relations",
-                  "facets"
+                  "facets",
+                  "person_listing"
                 ],
                 "type": "string"
               },
@@ -546,6 +576,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "mailbox_refused": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "no_extractor": {
               "default": 0,
               "minimum": 0,
@@ -701,6 +736,53 @@
           ],
           "type": "object"
         },
+        "KnowledgeSourceWorkerMailboxEvidence": {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "maxLength": 254,
+              "type": "string"
+            },
+            "converted_from": {
+              "default": "",
+              "enum": [
+                "user",
+                ""
+              ],
+              "type": "string"
+            },
+            "credential_scope": {
+              "default": "",
+              "enum": [
+                "mailboxes",
+                "wider",
+                "unscoped",
+                ""
+              ],
+              "type": "string"
+            },
+            "failed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "default": "",
+              "enum": [
+                "shared",
+                "group",
+                "list",
+                "resource",
+                "user",
+                ""
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerObservation": {
           "properties": {
             "document_id": {
@@ -747,7 +829,7 @@
               "items": {
                 "$ref": "#/$defs/KnowledgeSourceWorkerWordResult"
               },
-              "maxItems": 13,
+              "maxItems": 14,
               "minItems": 1,
               "type": "array"
             },
@@ -894,6 +976,17 @@
         "KnowledgeSourceWorkerWordResult": {
           "additionalProperties": false,
           "properties": {
+            "enumeration_complete": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "fixture": {
               "default": "",
               "maxLength": 128,
@@ -928,7 +1021,8 @@
                 "service_auth",
                 "live_ops",
                 "relations",
-                "facets"
+                "facets",
+                "person_listing"
               ],
               "type": "string"
             }
@@ -1168,6 +1262,21 @@
             "partial"
           ],
           "type": "string"
+        },
+        "mailbox_evidence": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/KnowledgeSourceWorkerMailboxEvidence"
+              },
+              "maxItems": 500,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "name": {
           "maxLength": 64,
@@ -1615,7 +1724,7 @@
         },
         "mime_type": {
           "default": "",
-          "pattern": "^(text/(plain|markdown))?$",
+          "pattern": "^(text/(plain|markdown)|application/vnd\\.loom\\.issue-thread\\+json|application/vnd\\.loom\\.email-thread\\+json)?$",
           "type": "string"
         },
         "modified_at": {
@@ -2053,6 +2162,10 @@
       "$defs": {
         "KnowledgeSourceWorkerBatchResult": {
           "properties": {
+            "category": {
+              "default": "",
+              "type": "string"
+            },
             "error_code": {
               "default": "",
               "type": "string"
@@ -2086,6 +2199,10 @@
             "retry_after_s": {
               "default": 0,
               "type": "integer"
+            },
+            "retryable": {
+              "default": false,
+              "type": "boolean"
             },
             "source_uri": {
               "default": "",

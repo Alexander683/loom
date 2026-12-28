@@ -27,7 +27,12 @@ from server.core.errors import ValidationError
 from server.core.paths import DOCS_DIR, MIGRATIONS_DIR, PG_MIGRATIONS_DIR
 from server.knowledge.store.documents import build_document_row
 from server.memory.store import pg_memory
-from server.memory.store.rows import MEMORY_PERSISTED_COLS, build_first_version_row
+from server.memory.store.rows import (
+    MEMORY_PERSISTED_COLS,
+    build_first_version_row,
+    json_column,
+    parse_memory_value,
+)
 from server.settings import settings
 from tests.fixtures.previous_usage_fold import fold_alter
 from tests.unit._pg_tables import migrated_sql
@@ -49,6 +54,10 @@ def test_every_postgres_table_has_a_class() -> None:
 _PAGE_GROUPS = {
     "cell and tenancy tables": {
         "cell_first",
+        "cell_move_claimed",
+        "cell_move_dirty",
+        "cell_move_objects",
+        "cell_move_units",
         "cell_probe",
         "cell_readers",
         "cell_self",
@@ -157,11 +166,13 @@ def test_a_clickhouse_row_converts_to_the_row_a_commit_stores() -> None:
         {},
         {"conflict_with": [str(UUID(int=7))]},
         {"value": "plain text"},
+        # Gives one path two values: the writer keeps it out of the JSON column.
+        {"value": '{"a.b": 1, "a": {"b": 2}}'},
         # Shorter than the FixedString(64) column, which pads it with NULs.
         {"content_sha256": "ab" * 8},
     ):
         writer = _writer_row(**over)
-        writer["value_json"] = writer["value"] if writer["value"].startswith("{") else "{}"
+        writer["value_json"] = json_column(parse_memory_value(writer["value"]), writer["value"])
         assert mover.stored_row(_ch_row(**over)) == pg_memory.sparse_row(
             pg_memory.encode_row(writer)
         )
@@ -1770,8 +1781,9 @@ async def test_the_pre_copy_needs_a_clickhouse_record(
     monkeypatch: pytest.MonkeyPatch, record: Any, reason: str
 ) -> None:
     """Fails when a pass starts without ClickHouse recording `clickhouse`, or when a refusal
-    of a `migrating` record does not send the operator to `--abort`, which undoes the
-    freeze."""
+    of a `migrating` record does not send the operator to `loom authority switch --abort`,
+    which undoes the switch's freeze (`loom authority migrate --abort` thaws only a
+    freeze its copy's row records), or `--abort` does not read past it."""
     from server.core import pg_profile
 
     async def recorded(ch: Any, *, warn: bool = True) -> Any:
@@ -1781,7 +1793,7 @@ async def test_the_pre_copy_needs_a_clickhouse_record(
     with pytest.raises(mover.Refused, match=reason) as refused:
         await mover.ch_record(None)
     if record and record["authority"] == "migrating":
-        assert "--abort" in str(refused.value)  # which undoes the freeze
+        assert "switch --abort" in str(refused.value)  # which undoes the freeze
         # `--abort` reads past it.
         assert await mover.ch_record(None, migrating=True) == record
     else:
@@ -1926,7 +1938,7 @@ async def test_a_command_beside_another_on_the_postgres_refuses(
     # A long place: the command's own short sessions still open under a cap of 1.
     assert classes == ["long", "long"]
     held[0] = True
-    with pytest.raises(mover.Refused, match="another `loom authority migrate` command"):
+    with pytest.raises(mover.Refused, match=mover._PASS_HELD):
         async with mover.pass_lock():
             raise AssertionError("ran beside another command")
 

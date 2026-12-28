@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ContractView, RungView } from "../api/catalog";
+import { wordLines } from "./catalogCard";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
-import { progressText, progressWords, sourceColumns } from "./sourceColumns";
+import { contractColumns, progressText, progressWords, sourceColumns } from "./sourceColumns";
+import { linkPatternLine } from "./sourceContract";
 
 const SOURCE: KnowledgeSource = {
   name: "design-docs",
@@ -105,6 +107,48 @@ describe("a source's list columns", () => {
     expect(text({ ...SOURCE, contract: null }).mode).toBe("—");
   });
 
+  // Fails when the row's words or link pattern read otherwise than the catalogue card and
+  // the Contract section print them, a contract that claims no word adds Words, or one
+  // that declares a pattern but claims no word drops Link pattern.
+  it("add the contract's words and link pattern after Mode, as the card words them", () => {
+    const at = "2026-12-01T09:30:00Z";
+    const words = {
+      listing: { declared: true, proven: true, proven_at: at, reason: "" },
+      list_changes: { declared: true, proven: false, proven_at: null, reason: "cursor_gap" },
+      search: { declared: false, proven: false, proven_at: null, reason: "" },
+    };
+    const link_pattern = {
+      pattern: "https://wiki.example.com/p/{id}",
+      proven: false,
+      proven_at: null,
+      reason: "link_pattern:no_match (fixture e0/page-2.json)",
+    };
+    const columns = sourceColumns({ ...SOURCE, contract: { ...contract("index"), words, link_pattern } });
+    expect(columns.map((c) => c.key)).toEqual([
+      "name",
+      "kind",
+      "state",
+      "mode",
+      "words",
+      "link_pattern",
+      "progress",
+      "who_reads",
+      "last_success",
+    ]);
+    expect(columns.find((c) => c.key === "words")).toMatchObject({
+      label: "Words",
+      text: "1 of 2 proven",
+      tip: wordLines(words).join("; "),
+    });
+    expect(columns.find((c) => c.key === "link_pattern")).toMatchObject({
+      label: "Link pattern",
+      text: linkPatternLine(link_pattern),
+    });
+    expect(sourceColumns({ ...SOURCE, contract: contract("index") }).map((c) => c.key)).not.toContain("words");
+    const patternOnly = contractColumns({ ...contract("index"), link_pattern });
+    expect(patternOnly.map((c) => c.key)).toEqual(["link_pattern"]);
+  });
+
   // Fails when a running backfill of a source's profile shows no progress while the server
   // sends none of the sync's, or hides the sync's own progress.
   it("read a running backfill's counts while the server sends no progress", () => {
@@ -157,11 +201,8 @@ describe("a source's list columns", () => {
     expect(progressWords({ engine: "table", documents_done: 1200, rate_per_hour: null })).toBe(
       "1,200 documents so far",
     );
-    // A mirrored source shown to a reader: only the documents they may read, and no rate.
-    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7 })).toBe("7 documents you can read");
-    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7, rate_per_hour: 12 })).toBe(
-      "7 documents you can read",
-    );
+    // A source whose counts the reader is not shown: no figure, whatever the answer holds.
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7, rate_per_hour: 12 })).toBe("—");
     expect(progressWords({ engine: "native", scope: "admitted", documents_done: null })).toBe("—");
     // Nothing listed yet.
     expect(progressWords({ engine: "worker" })).toBe("—");
@@ -184,7 +225,6 @@ describe("a source's list columns", () => {
     expect(progressWords({ engine: "table", documents_done: 0, documents_total_estimate: 1 })).toBe(
       "0 of ~1 document so far",
     );
-    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 1 })).toBe("1 document you can read");
   });
 
   // Fails when a source worker's registration, whose row has no other place for it, does

@@ -48,6 +48,7 @@ import {
   actorScope,
   ASSIGN_WORDS,
   burstMax,
+  heldAssignment,
   normalisedName,
   NOTHING_SAVED,
   OWNER_READERS,
@@ -59,13 +60,23 @@ import {
   rpsOf,
   sourceNameProblem,
   type AssignmentDraft,
-  type KnowledgeSourceDetail,
   type KnowledgeSourceRateBudget,
   type PlaceNoun,
 } from "../lib/knowledgeSources";
-import { isOpAbsentNotMissing } from "../lib/opAbsent";
+import { isOpAbsent } from "../lib/opAbsent";
 import { useStore } from "../lib/state";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
+import {
+  anyRefused,
+  EMPTY_MAIL,
+  MAIL_WORDS,
+  mailboxLines,
+  mailboxRefusals,
+  mailFields,
+  MailSourceFields,
+  mailUnapplied,
+  type MailDraft,
+} from "./MailSourceFields";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 // The server's bounds on an assignment's items. The checks made here only save a round
@@ -126,44 +137,6 @@ interface Shown {
   confirm: string;
   /** The deployment's limits on a mirrored source's bound; null when the answer has none. */
   bounds: { min: number; max: number; fallback: number } | null;
-}
-
-/** The assignment the server answered the subject that assigned the source; null when the
- *  answer lacks a field the assignment needs, names a selection this dialog has no field
- *  for, or carries a generation a browser would send back rounded. */
-function heldOf(detail: KnowledgeSourceDetail): SourceAssignment | null {
-  const a = detail.assignment;
-  const items = Array.isArray(detail.items) ? detail.items.map((item) => item.id) : [];
-  if (
-    !a ||
-    !detail.worker_subject ||
-    !detail.reader ||
-    !a.ref ||
-    !a.profile_digest ||
-    !Number.isSafeInteger(a.generation) ||
-    (a.selection !== "selected" && a.selection !== "listed") ||
-    typeof a.changed_since !== "boolean" ||
-    typeof detail.paused !== "boolean" ||
-    typeof detail.max_documents !== "number" ||
-    !Number.isSafeInteger(detail.max_documents) ||
-    items.length === 0 ||
-    (a.selection === "listed" && items.length !== 1) ||
-    !items.every((id): id is string => typeof id === "string" && id !== "")
-  )
-    return null;
-  return {
-    name: detail.name,
-    worker_subject: detail.worker_subject,
-    reader: detail.reader,
-    ref: a.ref,
-    generation: a.generation,
-    profile_digest: a.profile_digest,
-    selection: a.selection,
-    changed_since: a.changed_since,
-    items: items.map((id) => ({ id })),
-    max_documents: detail.max_documents,
-    paused: detail.paused,
-  };
 }
 
 /** The ids a field holds: split at line breaks only, a line that is blank once trimmed
@@ -325,7 +298,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
       try {
         const detail = await inspectKnowledgeSource({ org, namespace }, name, { signal });
         if (!live()) return;
-        const held = heldOf(detail);
+        const held = heldAssignment(detail);
         const stored = detail.rate_budget ?? null;
         if (held) {
           setText(held.items.map((item) => item.id).join("\n"));
@@ -418,7 +391,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
       setShown(lead ? { ...next, lines: [lead, ...next.lines] } : next);
     } catch (e) {
       if (running.signal.aborted) return;
-      if (isOpAbsentNotMissing(e)) {
+      if (isOpAbsent(e)) {
         setUnserved(true);
         onUnserved();
       } else setError(humanizeError(e, { read: true }));
@@ -780,7 +753,7 @@ function refusalOf(
   if (code === "SOURCE_RETIRING") return { words: ASSIGN_WORDS.retiring };
   if (e instanceof ApiError && code === "OVERLOADED" && Number(e.detail.retry_after_s) >= 30)
     return { words: ASSIGN_WORDS.upgrading };
-  if (isOpAbsentNotMissing(e)) return { words: UNSERVED };
+  if (isOpAbsent(e)) return { words: UNSERVED };
   if (saving && writeWarning(e)) return { words: humanizeError(e), dropped: true, lost: true };
   return { words: [humanizeError(e, saving ? {} : { read: true }), NOTHING_SAVED].join(" ") };
 }
@@ -824,6 +797,8 @@ export function AssignedSourceCreate({
   const id = useId();
   const expired = useStore((s) => s.sessionExpired);
   const [shown, setShown] = useState<Reviewed | null>(null);
+  // A mail source's mailboxes and attestations: kept here, so another account starts clear.
+  const [mail, setMail] = useState<MailDraft>(EMPTY_MAIL);
   // What the last call or the last read of the audience said, with the request it was said
   // of. `self`: the server refused the worker subject, so its field says it too; `trust`:
   // it refused the bound, which its field says alone.
@@ -889,8 +864,10 @@ export function AssignedSourceCreate({
   const trustInvalid = mirrored && draft.trust.trim() !== "" && trust === null;
   // A mirrored source lists everything on each pass, so it asks for no changes alone.
   const since = listed && draft.changedSince && !mirrored;
+  const mailed = mailFields(mail);
   // The local rules only save a round trip the server would refuse.
   const body: SourceAssignment | null =
+    mailed === null ||
     sourceNameProblem(name) ||
     !worker ||
     !reader ||
@@ -915,6 +892,7 @@ export function AssignedSourceCreate({
           paused: draft.paused,
           ...(owner && draft.ownerWebhook ? { owner_webhook: draft.ownerWebhook } : {}),
           ...(owner && draft.derived ? { derived: true } : {}),
+          ...mailed,
           // Left out for everyone in the namespace: a new source reads `namespace` then.
           ...(mirrored
             ? {
@@ -944,7 +922,10 @@ export function AssignedSourceCreate({
   const change = (next: Partial<AssignmentDraft>) => onDraft({ ...draft, ...next });
 
   const refused = (e: unknown, of: string, saving: boolean) => {
-    const refusal = refusalOf(e, saving);
+    const mailboxes = mailboxRefusals(e);
+    const refusal: ReturnType<typeof refusalOf> = mailboxes
+      ? { words: mailboxes.join(" "), dropped: true }
+      : refusalOf(e, saving);
     setSaid({ request: of, words: refusal.words, as: "alert", self: refusal.self, trust: refusal.trust });
     if (refusal.dropped) setShown(null);
     if (refusal.self) setFocusOn("subject");
@@ -963,7 +944,11 @@ export function AssignedSourceCreate({
       const out = await previewAssignment({ org, namespace }, body, { signal: running.signal });
       if (running.signal.aborted) return;
       const rule = accessRuleWords(out.access_rule, noun);
-      const savable = out.created && rule.stated;
+      // A refused mailbox is not saved: the review names each one and its rule. Nor is a
+      // mail source a server a release behind would take as a plain one.
+      const refusedMailbox = anyRefused(out.mailboxes);
+      const unapplied = mailUnapplied(body, out);
+      const savable = out.created && rule.stated && !refusedMailbox && !unapplied;
       setShown({
         key: reviewKey,
         body,
@@ -972,7 +957,15 @@ export function AssignedSourceCreate({
           ? [ASSIGN_WORDS.alreadyAssigned(body.name)]
           : !rule.stated
             ? [ASSIGN_WORDS.ruleUnstated]
-            : [rule.policy, ...rule.limits, ...copyLines(out), ASSIGN_WORDS.named(out.item_count, listed)],
+            : [
+                rule.policy,
+                ...rule.limits,
+                ...copyLines(out),
+                ASSIGN_WORDS.named(out.item_count, listed),
+                ...mailboxLines(out.mailboxes),
+                ...(refusedMailbox ? [MAIL_WORDS.refused] : []),
+                ...(unapplied ? [MAIL_WORDS.unapplied] : []),
+              ],
         savable,
         bounds: boundsOf(out),
       });
@@ -1016,7 +1009,10 @@ export function AssignedSourceCreate({
       const out = await assignSource({ org, namespace }, sent);
       if (!mounted.current) return;
       const saved = out.name || sent.name;
-      if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
+      // A server a release behind took the mail fields as unknown: the source it made reads
+      // its items with no guard, which the admin must hear until they dismiss it.
+      if (mailUnapplied(sent, out)) toast(MAIL_WORDS.unappliedSaved(saved), "error", { stays: true });
+      else if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
       // The same assignment was made between the review and the save.
       else toast(out.changed ? ASSIGN_WORDS.assignedMeanwhile(saved) : UNCHANGED, "info");
       onAssigned?.(saved, to, true);
@@ -1174,6 +1170,7 @@ export function AssignedSourceCreate({
         )}
         <Note id={`${id}-items-note`}>{listed ? ASSIGN_WORDS.containerNote : IDS_NOTE}</Note>
       </div>
+      <MailSourceFields draft={mail} onDraft={setMail} disabled={busy} />
       <ChoiceGroup
         label={ASSIGN_WORDS.whoReads}
         value={mirrored ? "mirrored" : "namespace"}

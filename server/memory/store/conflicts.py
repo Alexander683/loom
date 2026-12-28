@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, pg, pg_registry
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
@@ -80,7 +81,7 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, conflict_with, sensitivity,
+               pinned, created_at, valid_at, conflict_with, sensitivity,
                {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
@@ -138,8 +139,12 @@ async def ids_in_scope(
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`, and whose newest version
     the namespace's label scope admits: every id given, with no statement, while neither
-    scope leaves a row of the namespace out. A row's `conflict_with` has no cap, so the ids
-    are bound a slice at a time; no id, no statement."""
+    scope leaves a row of the namespace out. A `conflict_with` names no row of a derived
+    shadow: a flag reads and writes its rows by their namespace and flags none stored in a
+    shadow (`conflicts.mark_peers_conflicted`), so the label scope leaves out such an id
+    only by a removal the request does not hold (`LabelScope.narrows`). A row's
+    `conflict_with` has no cap, so the ids are bound a slice at a time; no id, no
+    statement."""
     ids = set(memory_ids)
     if not ids:
         return set()
@@ -229,6 +234,7 @@ async def count_conflict_backlog(
     namespace: str,
     *,
     scope: ReadFilters,
+    label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, int]]:
     """Count conflicted rows by resolver mark and conservative source evidence.
@@ -241,10 +247,13 @@ async def count_conflict_backlog(
     Without a current embedding mark, an unresolved memory still needs review. Both sides
     read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
     Only the rows the namespace's label scope admits count; a mark joins to such a row.
+    The scope is `label` when given (`mentor.brief`'s, resolved for the reach its caller's
+    profile is counted under), else the request's.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    label = await label_scope.scope(org, [namespace])
+    if label is None:
+        label = await label_scope.scope(org, [namespace])
     scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
     conflicted = f"""
                 FROM loom.memory FINAL
@@ -496,9 +505,7 @@ async def settle(
         guard_sha256=expected_sha256,
         ch=ch,
         namespace=namespace,
-        strong=True,
         beside={memory_id: keep for memory_id in activate},
-        exact=True,
         whole=True,
     )
     return tombstoned or None
@@ -510,18 +517,22 @@ async def mark_active_by_ids(
     *,
     namespace: str,
     ch: _CHClient | None = None,
-) -> None:
-    """Flip status='active' for the listed rows of `namespace`. Empty short-circuits."""
+) -> int:
+    """Flip status='active' for the listed rows of `namespace`, and how many were written: a
+    row deleted since it was listed is left. Empty short-circuits."""
     if not memory_ids:
-        return
+        return 0
     import server.memory.store as memory_repo
 
-    await memory_repo.write_versions_by_ids(
-        org,
-        memory_ids,
-        lambda _row: {"status": "active"},
-        ch=ch,
-        namespace=namespace,
+    return await memory_repo.past_deletions(
+        lambda: memory_repo.write_versions_by_ids(
+            org,
+            memory_ids,
+            lambda _row: {"status": "active"},
+            ch=ch,
+            namespace=namespace,
+            strong=True,  # a pass after a refused one reads the deletion that refused it
+        )
     )
 
 

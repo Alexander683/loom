@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.auth import machines
+from server.core import instances
 from server.core.ch import query_tag
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
@@ -137,13 +137,14 @@ def note_kept_out(entry_id: str, address: str) -> None:
 
 
 async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
-    """Record `col`'s complete full listing `listing_id`, `mirror` being where a private
-    entry's copies would be ('' when the source's namespace has none, whose private rows
-    are then not stored): a sample of the addresses inserted once every live replica runs
-    the table's migration, and each keep-out entry's line dated. A part is truncated when
-    an address it noted is not stored, and leaves out the count of a reason the listing
-    could not note whole (`note_uncounted`). A failed read of the dates is logged and
-    leaves them ''; a failed insert raises, and the caller keeps the summary it had."""
+    """Record `col`'s complete full listing `listing_id`, `mirror` being the mirror the turn
+    wrote the source into ('' for a source the sync does not write into a mirror, whose
+    private part's rows are then not stored): a sample of the addresses inserted once every
+    live replica runs the table's migration, and each keep-out entry's line dated. A part is
+    truncated when an address it noted is not stored, and leaves out the count of a reason
+    the listing could not note whole (`note_uncounted`). A failed read of the dates is
+    logged and leaves them ''; a failed insert raises, and the caller keeps the summary it
+    had."""
     src, now = col.src, utc_now()
     with query_tag(QUERY_TAG):
         shared_rows, private_rows = await _insert(col, listing_id, mirror, now)
@@ -184,7 +185,7 @@ async def _insert(col: Collector, listing_id: str, mirror: str, now: datetime) -
         if mirror
         else []
     )
-    if not (shared or private) or not await machines.fleet_at_cached(store.UNREAD_MIGRATION):
+    if not (shared or private) or not await instances.fleet_at_cached(store.UNREAD_MIGRATION):
         return 0, 0
     await store.insert([*shared, *private])
     return len(shared), len(private)

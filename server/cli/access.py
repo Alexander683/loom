@@ -854,7 +854,7 @@ def _print_revoked(
 ) -> None:
     """What `revoke-token` wrote, as JSON or one line; `counts` are a revocation
     for good's sessions and tokens, and `kept` says it found one already."""
-    from server.auth.revocation import in_org_of
+    from server.auth.revocation import in_org_of, key_bot, key_org
     from server.settings import settings
 
     held_in = in_org_of(str(row["jti"]))
@@ -883,6 +883,12 @@ def _print_revoked(
         print(
             f" for tokens issued before {issued_before.isoformat()}Z "
             f"({where}; a token minted after that stays valid)",
+            end="",
+        )
+    elif kind == "jti" and not key_org(token_id) and not key_bot(token_id):
+        print(
+            " (a key of no org: the token with this id, or every token whose sub it is, "
+            "in every org)",
             end="",
         )
     elif kind == "subject" and end_user:
@@ -943,7 +949,10 @@ def _add_revoke_token_parser(sub: Any) -> None:
         default=None,
         help="The `jti` claim: retires exactly one token. Every token from "
         "`loom mint-token` (printed with --json / --save) and the admin endpoint "
-        "carries one; a gateway's token may not — use --subject.",
+        "carries one; a gateway's token may not — use --subject. It writes the key as "
+        "given: a person's subject given here names no org, so it retires every token "
+        "whose sub it is, in every org (what `loom instance absorb` asks for a person "
+        "the source revoked that way).",
     )
     which.add_argument(
         "--subject",
@@ -960,9 +969,11 @@ def _add_revoke_token_parser(sub: Any) -> None:
         default=None,
         help="With --subject: the org whose subject it is, where the revocation holds: a "
         "subject name is unique only within an org, so the same name's account in another "
-        "org keeps working. Run once per org to revoke a person in each. Required, except "
-        "for an end user's <org>/user:<id>, an `sa:` subject and --scim. An org this "
-        "deployment does not know is refused.",
+        "org keeps working. Run once per org to revoke a person in each. Required for a "
+        "person's subject, optional for an `sa:` subject or an end user's <org>/user:<id> "
+        "(that <org>), refused with --jti, --list and --scim. A blank name or one holding "
+        "`*` is refused; for a person's subject so are `-` and an org this deployment does "
+        "not know.",
     )
     p_revoke.add_argument(
         "--issued-before",

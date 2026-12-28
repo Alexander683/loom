@@ -4,21 +4,25 @@ A links read takes the rows of `item_link_ends` at the address keys of each seed
 at a time in each key's order, under the one authority rule (`authority_terms`). It
 keeps a row only when the reader reads the item that asserts it and the item at its
 other end, which is resolved at read through aliases and document heads (`resolve`,
-`visible`), and makes one logical link of the rows left (`collapse`, `merge_forms`). An
+`visible`), and makes one logical link of the rows left (`collapse`, `merge_forms`). A
+mirrored copy the read did not start from is read only where search and listing show it
+to the reader; the items a read starts from are found by address (`seed_refs`). An
 entity end resolves to its records once an answer's links are served, in one
 `entity_read.resolve_links` call per answer, as the item of the node that lists its link
-mentions it (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
+mentions it, and a node one record answers carries that record's live call, which no
+read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
 or cursor tells that an unreadable link exists. `knowledge.get` with `links` walks its
-item's links, or those of the items it names, hop by hop (`read_links`,
-`read_item_links`), with `links.derived` adds the links its namespace's derived rules
-compute from the item read (`links_derived`), fits the graph to what the reply budget
-leaves (`answer_graph`, `Room`), and retains the proof of each mirrored copy its answer
-serves, so access that ends before it is sent refuses it. A search with `expand` reads
-those of every hit it serves at once, at depth 1 (`expand`).
+item's links, those of the items it names or those of the entity record it reads, hop
+by hop (`read_links`, `read_item_links`), with `links.derived` adds the links its
+namespace's derived rules compute from the item read (`links_derived`), fits the graph
+to what the reply budget leaves (`answer_graph`, `Room`), and retains the proof of each
+mirrored copy its answer serves, so access that ends before it is sent refuses it. A
+search with `expand` reads those of every hit it serves at once, at depth 1 (`expand`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import time
 from collections import defaultdict
@@ -40,13 +44,13 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from server.auth.context import current_auth
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
-from server.auth.machines import fleet_at_cached
 from server.code.domain import units
-from server.core import ch_params, cursor_envelope, cursors, label_scope, naming
+from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
 from server.core.background import bounded_gather
-from server.core.ch import plain_reads, query_tag
+from server.core.ch import decision_reads, plain_reads, query_step_tag, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
+from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import (
     Applied,
@@ -60,6 +64,7 @@ from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.api.models_links import (
+    EntityLive,
     EntityResolution,
     ExpandLinks,
     Graph,
@@ -71,11 +76,18 @@ from server.knowledge.api.models_links import (
     NodeCut,
     NodeState,
 )
-from server.knowledge.app import findings, link_targets, source_access, source_publication
+from server.knowledge.app import (
+    field_masking,
+    findings,
+    link_targets,
+    source_access,
+    source_publication,
+)
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import Proofs
 from server.knowledge.domain.addresses import key, parse_entity, strip_mirror
 from server.knowledge.domain.document_access import source_id
+from server.knowledge.domain.entity_options import ENTITY_REFUSED
 from server.knowledge.domain.item_links import (
     CHECKS,
     CURSOR_CHARS_MAX,
@@ -84,6 +96,7 @@ from server.knowledge.domain.item_links import (
     SEED_ORDER_MAX,
     WALK_START,
     AliasReason,
+    AsserterClass,
     Authority,
     AuthorityTerms,
     CursorMode,
@@ -106,6 +119,7 @@ from server.knowledge.domain.item_links import (
     take_steps,
     walk_digest,
 )
+from server.knowledge.domain.kinds import github_boards
 from server.knowledge.domain.link_checks import Holder
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.domain.sources import (
@@ -118,8 +132,9 @@ from server.knowledge.store import documents
 from server.knowledge.store import item_links as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import entity_read
+from server.memory.app import decision_ends, entity_read
 from server.memory.domain import prompt_fence
+from server.memory.domain.entity_kinds import LiveCall
 from server.memory.domain.provenance import fenced_class
 from server.observability import metrics
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
@@ -265,16 +280,27 @@ def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> Au
     downgraded when its asserter is an extractor version the scope does not let serve
     strong links. Under both, a row under a decision relation's name or inverse is kept
     only when decision lineage asserted it. One of two fixed texts, every value bound."""
+    return _authority_terms(scope.downgraded, authority)
+
+
+def every_row_terms() -> AuthorityTerms:
+    """The rows `authority_terms(scope, "all")` keeps, for a read that selects no served
+    authority: which rows are downgraded changes only `served`, so the read needs no
+    scope. Every extractor row is served as a lead."""
+    return _authority_terms(EVERY_EXTRACTOR, "all")
+
+
+def _authority_terms(downgraded: Downgraded, authority: Literal["strong", "all"]) -> AuthorityTerms:
     params: dict[str, Any] = {
         "reserved_relations": sorted(relations.reserved_spellings()),
         "lineage_asserter": LINEAGE_ASSERTER,
     }
-    if isinstance(scope.downgraded, StrongOnly):
+    if isinstance(downgraded, StrongOnly):
         down = (
             f"({_EXTRACTOR} AND NOT ((namespace, asserter) IN "
             "{strong:Array(Tuple(String, String))}))"
         )
-        params["strong"] = sorted(scope.downgraded.pairs)
+        params["strong"] = sorted(downgraded.pairs)
     else:
         down = _EXTRACTOR
     served = f"if({down}, 'lead', toString(authority))"
@@ -392,12 +418,14 @@ async def seed_refs(
     """The seeds of the items `(namespace, source_uri)` of `items` that the reader may
     read live, in the order named: the namespace's own document, else a mirrored copy of
     a source registered there that the scope admits; and the admission of each copy, the
-    proof an answer that lists it retains. An item missing, deleted or unreadable is
-    absent. One node, one seed: of the items at one address, or at one address key
-    (spellings that differ by a web fragment or the case of a host), the first named."""
+    proof an answer that lists it retains. The caller names these items, so a copy is
+    found as a read by address finds it, by the read check alone (`visible` with
+    `named`). An item missing, deleted or unreadable is absent. One node, one seed: of
+    the items at one address, or at one address key (spellings that differ by a web
+    fragment or the case of a host), the first named."""
     candidates = {item: _seed_candidates(scope, item) for item in dict.fromkeys(items)}
     heads = await head_rows(scope.org, {a for found in candidates.values() for a in found})
-    seen = await visible(scope.org, scope, heads.values())
+    seen = await visible(scope.org, scope, heads.values(), named=True)
     found: dict[str, SeedRef] = {}  # by the address its node shows
     for item, where in candidates.items():
         if (at := next((a for a in where if a in seen), None)) is None:
@@ -408,13 +436,14 @@ async def seed_refs(
         found.setdefault(
             address,
             SeedRef(
-                *at,
-                address,
-                item[0],
-                (),
-                str(head.get("title") or ""),
-                _source_tags(tags, str(head.get("actor") or "")),
-                fenced_class(str(head.get("source_class") or "")),
+                namespace=at[0],
+                source_uri=at[1],
+                address=address,
+                shown_namespace=item[0],
+                keys=(),
+                title=str(head.get("title") or ""),
+                tags=_source_tags(tags, str(head.get("actor") or "")),
+                source_class=fenced_class(str(head.get("source_class") or "")),
             ),
         )
     seeds: dict[int | str, SeedRef] = {}
@@ -429,17 +458,25 @@ async def _row_seed(org: str, row: DocumentRow, namespace: str) -> SeedRef:
     address its node shows (a mirrored copy's without its suffix)."""
     address = strip_mirror(row.source_uri, row.tags)
     ref = SeedRef(
-        row.namespace,
-        row.source_uri,
-        address,
-        namespace,
-        (),
-        row.title,
-        _source_tags(row.tags, row.actor),
-        fenced_class(row.source_class),
+        namespace=row.namespace,
+        source_uri=row.source_uri,
+        address=address,
+        shown_namespace=namespace,
+        keys=(),
+        title=row.title,
+        tags=_source_tags(row.tags, row.actor),
+        source_class=fenced_class(row.source_class),
     )
     (keyed,) = await with_keys(org, [ref])
     return keyed
+
+
+def entity_seed(address: str, namespace: str, shown_namespace: str) -> SeedRef:
+    """The seed of the entity record at `address`, held in `namespace`, that a read
+    addressed to `shown_namespace` read: linked by its address and the aliases the
+    record owns (`with_keys`), as an item is, and listed as an entity end is
+    (`_seed_node`)."""
+    return SeedRef(namespace, address, address, shown_namespace, ())
 
 
 # --- Resolving the other ends ----------------------------------------------------------
@@ -568,14 +605,23 @@ def _address(row: HeadRow) -> Address:
 
 
 async def visible(
-    org: str, scope: LinkScope, owners: Iterable[HeadRow], ends: Iterable[HeadRow] = ()
+    org: str,
+    scope: LinkScope,
+    owners: Iterable[HeadRow],
+    ends: Iterable[HeadRow] = (),
+    *,
+    named: bool = False,
 ) -> dict[Address, Admitted | None]:
     """The head rows the reader may read, by `(namespace, source_uri)`: a live owner, a
     live end, or a deleted end in an ordinary namespace it reads. An ordinary row needs
     the caller's reach (`link_targets.readable`) and its label scope's admission, and
     maps to None; a mirrored copy needs the plan's check of its access list, which admits
     nothing when the plan could not be read, and maps to its admission, the proof an
-    answer that serves the copy retains. A deleted copy is never read."""
+    answer that serves the copy retains. A copy the caller did not name is kept only
+    where search and listing show it to the reader (`ReadPlan.discoverable`); with
+    `named`, the rows are items the caller names by address, and a copy among them needs
+    the read check alone, as a read by address does. The plan confirms the copies kept
+    and asks no source about another. A deleted copy is never read."""
     rows = [r for r in owners if _live(r)] + [
         r for r in ends if _live(r) or r["namespace"] not in scope.mirrors
     ]
@@ -591,7 +637,11 @@ async def visible(
         }
     for part in batched(copies, _CHECK_BATCH):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]
-        admitted = await scope.plan.check(candidates)
+        # A copy the caller did not name is listed as search and listing list it, before
+        # any source is asked about it.
+        checked = await scope.plan.check(candidates, live=False)
+        kept = checked if named else [a for a in checked if scope.plan.discoverable(a)]
+        admitted = await scope.plan.confirm(kept)
         out |= {(a.candidate["namespace"], a.candidate["source_uri"]): a for a in admitted}
     return out
 
@@ -663,41 +713,59 @@ async def resolve[K: Hashable](
     readable: Collection[Address] = (),
 ) -> tuple[dict[K, Resolved], dict[Address, Admitted | None]]:
     """What each of `ends` names now, and which of `owners` the reader may read, each with
-    its admission when it is a mirrored copy (`visible`), in the same head reads. An
-    entity is `unresolved` until the answer that serves its link resolves it
-    (`_with_entities`). An item is found through its alias, then by its stored forms
-    in the namespace of each item asserting its link that the reader may read (one of
-    `readable`, or of `owners` once checked) and in the seed's, the first live head the
-    reader may read winning, else a deleted one (`gone`); an end no readable head answers
-    is absent, as one that names nothing. So an item the reader cannot read never decides
-    where an end is found. An alias counts only when the reader may read the item that
-    asserts it (a mirror holds no mapping of a source's own, whose access list could be
-    checked)."""
+    its admission when it is a mirrored copy (`visible`), in the same head reads. A
+    mirrored copy among them is checked as one the caller did not name, a copy the call
+    names elsewhere included: it is an end, an owner or the asserter of an alias only
+    where search and listing show it to the reader. An entity is `unresolved` until the
+    answer that serves its link resolves it (`_with_entities`), and so is a board
+    (`github_boards.board_at`), of kind `board`, which no item stands for. An item is
+    found through its alias, then by its stored forms in the namespace of each item
+    asserting its link that the reader may read (one of `readable`, or of `owners` once
+    checked) and in the seed's, the first live head the reader may read winning, else a
+    deleted one (`gone`); an end no readable head answers is absent, as one that names
+    nothing. So an item the reader cannot read never decides where an end is found. An
+    alias counts only when the reader may read the item that asserts it (a mirror holds no
+    mapping of a source's own, whose access list could be checked). A finding resolves to
+    its record (`findings.resolve_records`) and a decision or version to the mined
+    decision (`decision_ends.resolve`), as an end and as the owner of its links, or to
+    nothing, so a link that names one the reader cannot read is left out."""
     org = scope.org
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}
     owners = set(owners)
-    # A record's own label columns are not read: a namespace whose rows the reader's label
-    # scope may leave out shows none of its records.
-    record_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
-    records = await findings.resolve_records(
-        org, record_namespaces, [*(e.address for e in ends.values()), *(u for _, u in owners)]
+    # A finding's record is read under the reader's label scope. A decision's own label
+    # columns are not read: a namespace whose rows the scope may leave out shows none of
+    # its decisions.
+    decision_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
+    named = [*(e.address for e in ends.values()), *(u for _, u in owners)]
+    records, decisions = await asyncio.gather(
+        findings.resolve_records(org, scope.namespaces, named),
+        decision_ends.resolve(org, decision_namespaces, named),
     )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
+        elif github_boards.board_at(end.address) is not None:
+            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
         elif end.address in records:
             if (node := records[end.address]) is not None:
-                out[k] = _finding_end(end.address, node)
+                out[k] = _node_end(end.address, node, "record")
+        elif end.address in decisions:
+            if (decision := decisions[end.address]) is not None:
+                out[k] = _node_end(end.address, decision, "decision")
         else:
             items[k] = end
-    # A finding's links are owned by its record: readable where the record is.
-    record_owners: dict[Address, Admitted | None] = {
-        (ns, uri): None
-        for ns, uri in owners
-        if uri in records and (node := records[uri]) is not None and node.namespace == ns
+    # A finding's links are owned by its record, and a decision's lineage by the decision:
+    # readable where the record or the decision is.
+    held = {
+        uri: node.namespace
+        for uri, node in (*records.items(), *decisions.items())
+        if node is not None
     }
-    owners = {(ns, uri) for ns, uri in owners if uri not in records}
+    record_owners: dict[Address, Admitted | None] = {
+        (ns, uri): None for ns, uri in owners if held.get(uri) == ns
+    }
+    owners = {(ns, uri) for ns, uri in owners if uri not in records and uri not in decisions}
     if not items and not owners:
         return out, record_owners
     aliases: dict[int, list[Mapping[str, Any]]] = {}
@@ -729,8 +797,12 @@ async def resolve[K: Hashable](
     return out, record_owners | {a: seen[a] for a in owners if a in live}
 
 
-def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
-    """A finding's record as a link end: live, titled with its own text, of its class."""
+def _node_end(
+    address: str, node: findings.RecordNode | decision_ends.DecisionEnd, kind: str
+) -> Resolved:
+    """A finding's record (`record`), or a decision or one of its versions (`decision`),
+    as a link end: live in the namespace that stores it, titled with its own text, of its
+    class."""
     return Resolved(
         address,
         node.namespace,
@@ -738,7 +810,7 @@ def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
         address,
         "live",
         node.title,
-        kind="record",
+        kind=kind,
         source_class=node.source_class,
     )
 
@@ -769,13 +841,13 @@ def _found(
         if (owner := _alias_owner(alias)) is not None:
             copies.append(seen[owner])
     return Resolved(
-        strip_mirror(uri, tags),
-        ns,
-        _shown(scope, ns, uri, tags),
-        uri,
-        "live" if _live(pick) else "gone",
-        str(pick.get("title") or ""),
-        _source_tags(tags, str(pick.get("actor") or "")),
+        address=strip_mirror(uri, tags),
+        namespace=ns,
+        shown_namespace=_shown(scope, ns, uri, tags),
+        source_uri=uri,
+        state="live" if _live(pick) else "gone",
+        title=str(pick.get("title") or ""),
+        tags=_source_tags(tags, str(pick.get("actor") or "")),
         revision=int(pick.get("revision") or 0),
         source_class=fenced_class(str(pick.get("source_class") or "")),
         moved_from=end.address if moved else None,
@@ -799,8 +871,10 @@ async def resolve_keys(org: str, ends: Sequence[TargetEnd]) -> dict[int, tuple[H
     alias of its key names a live head, or where a stored form of its address has a live
     head in the link's own namespace; an entity where a live record answers it
     (`entity_read.holders`), an alias to an entity address included. A namespace with a
-    reserved name holds it as a mirror. A key nothing holds is absent. One alias read,
-    one head read per namespace and one entity read, each per form field's worth."""
+    reserved name holds it as a mirror. Each holder carries the removals of the head that
+    holds the target (an entity record carries none). A key nothing holds is absent. One
+    alias read, one head read per namespace and one entity read, each per form field's
+    worth."""
     items = {e.key: e for e in ends if parse_entity(e.address) is None}
     entities: dict[str, set[int]] = defaultdict(set)
     for e in ends:
@@ -816,14 +890,41 @@ async def resolve_keys(org: str, ends: Sequence[TargetEnd]) -> dict[int, tuple[H
         else:
             candidates[(ns, address)].add(k)
     found: dict[int, set[Holder]] = defaultdict(set)
-    for ns, uri in await link_targets.document_heads(org, candidates):
+    for (ns, uri), head in (await link_targets.document_heads(org, candidates)).items():
+        holder = Holder(ns, naming.is_reserved_name(ns), head.reach_removed)
         for k in candidates[(ns, uri)]:
-            found[k].add(Holder(ns, naming.is_reserved_name(ns)))
+            found[k].add(holder)
     if entities:
         for address, namespaces in (await entity_read.holders(org, entities)).items():
             for k in entities[address]:
                 found[k].update(Holder(ns, naming.is_reserved_name(ns)) for ns in namespaces)
-    return {k: tuple(sorted(hs, key=lambda h: h.namespace)) for k, hs in found.items()}
+    return {
+        k: tuple(sorted(hs, key=lambda h: (h.namespace, h.reach_removed)))
+        for k, hs in found.items()
+    }
+
+
+Derivation = store.Derivation
+
+
+async def derivations(org: str, namespace: str, prefix: str) -> dict[str, Derivation]:
+    """The derivation record of each owner of `namespace` whose address starts with
+    `prefix`, by address: a writer that owns its own owners (`code:closing/`) reads its
+    records back to find the owners it has not derived. ValueError for an empty prefix,
+    which would read every writer's."""
+    with query_step_tag("knowledge.links.derivations"):
+        return await store.derivations_by_prefix(org, namespace, prefix)
+
+
+async def derivation_totals(
+    org: str, namespace: str, prefix: str, digests: Collection[str]
+) -> tuple[int, int]:
+    """`derivations`, counted: how many of the owners under `prefix` hold a record under
+    one of `digests`, and the sum of those records' revisions. A writer that knows how
+    many owners it should hold, at which revisions, tells from it whether any is behind
+    without reading each record."""
+    with query_step_tag("knowledge.links.derivations"):
+        return await store.derivation_totals(org, namespace, prefix, digests)
 
 
 # --- The paged end read ------------------------------------------------------------------
@@ -1227,7 +1328,7 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
     and not one link fits, which no continuation mends."""
     graph, n = walk.graph(), len(walk.served)
     if room is not None and not room.fits(graph):
-        least = min(int(graph_only), n)
+        least = least_links(walk, graph_only)
         lo, hi, best = least, n - 1, None
         while lo <= hi:  # the most links that fit: each one more makes the graph longer
             mid = (lo + hi) // 2
@@ -1258,6 +1359,13 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
     return graph
 
 
+def least_links(walk: LinkWalk, graph_only: bool) -> int:
+    """The fewest links `answer_graph` serves of `walk` in a room that cuts it: one when the
+    answer already asks for the graph alone (`graph_only`), which a `next` with none could
+    not continue, else none, the items read alone; at most the links `walk` served."""
+    return min(int(graph_only), len(walk.served))
+
+
 def note_walk(output: KnowledgeGetOutput, walk: LinkWalk, input: KnowledgeGetInput) -> None:
     """Note on `output` how `walk` served `input.links`: the depth it walked otherwise
     than sent in `applied`, `links.derived` on a read that serves no derived link (a read
@@ -1284,6 +1392,9 @@ GRAPH_ONLY: Final = ("source_uri",)
 # The arguments of a read of one document that select a span of its text: the `next` of
 # a node other than the item read leaves them out.
 _SPAN_ARGUMENTS: Final = frozenset({"chars", "lines"})
+# Those a read of an entity address refuses, which a read of several sends again for its
+# documents: the `next` of an entity's node leaves them out.
+_ENTITY_REFUSED: Final = frozenset(ENTITY_REFUSED)
 # The links fields a refusal of a links read past its reply budget offers to narrow by,
 # with `links.derived` when the graph holds derived links, which it serves whole whatever
 # `limit` and `depth` say.
@@ -1386,11 +1497,19 @@ def _page(
     return page, None
 
 
-def _edge(node: str, link: LogicalLink, other: str, hop: int, ix: RelationIndex) -> GraphEdge:
-    """`link` as the node at `node` lists it, served at `hop`."""
+def _edge(
+    seed: SeedRef, link: LogicalLink, end: Resolved, hop: int, ix: RelationIndex
+) -> GraphEdge:
+    """`link` as the node of `seed` lists it, served at `hop`, `end` what its other end
+    names. The edge records where the items whose values mask its attributes are stored
+    (`GraphEdge._masked_under`): the item that lists it, its other end when that is an
+    item, and every item that asserts the link, one of which stored the attributes. The
+    one builder of a stored link's edge records them, so every read that serves the edge
+    masks it under the same items."""
     relation, direction = render(link, ix.inverse_of)
+    node, other = seed.address, end.address
     ends = (node, other) if link.direction == "out" else (other, node)
-    return GraphEdge.model_validate(
+    edge = GraphEdge.model_validate(
         {
             "from": ends[0],
             "to": ends[1],
@@ -1404,6 +1523,11 @@ def _edge(node: str, link: LogicalLink, other: str, hop: int, ix: RelationIndex)
             "hop": hop,
         }
     )
+    # An end with no storage namespace (an entity, a board) is no item: `_node` records
+    # none for it either.
+    stored = [(end.namespace, end.source_uri)] if end.namespace else []
+    edge._masked_under = tuple(dict.fromkeys([_at(seed), *stored, *link.owners]))
+    return edge
 
 
 def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
@@ -1418,7 +1542,10 @@ def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
 
 def _seed_node(seed: SeedRef) -> GraphNode:
     """An item read, at hop 0, by the address and namespace it was read by; its kind is
-    read with the answer's (`with_kinds`)."""
+    read with the answer's (`with_kinds`). An entity record read is listed as an entity
+    end is: its kind, no title and no namespace."""
+    if (entity := parse_entity(seed.address)) is not None:
+        return GraphNode(address=seed.address, kind=entity.kind, state="live", hop=0)
     node = GraphNode(
         address=seed.address,
         title=seed.title,
@@ -1480,19 +1607,37 @@ class _ServedEnd:
     node: GraphNode | None
 
 
+def entity_live(call: LiveCall | None) -> EntityLive | None:
+    """A record's live call as an answer serves it: a value to call, never run here."""
+    if call is None:
+        return None
+    return EntityLive(
+        registration=call.registration, operation=call.operation, params=dict(call.params)
+    )
+
+
 async def _with_entities(org: str, served: Sequence[_ServedEnd]) -> None:
     """Set how the entity end of each link of `served` resolves, as the item of the node
-    that lists the link mentions it: the edge carries the resolution and the node listed
-    with it takes its state (`entity_read.node_state`). One `entity_read.resolve_links`
-    call for every entity end, a link each."""
+    that lists the link mentions it: the edge carries the resolution, and the node listed
+    with it takes its state (`entity_read.node_state`) and, when one record answers it
+    strongly, the live call a fetch of that record carries (`entity_read.live_calls`).
+    One `entity_read.resolve_links` call for every entity end, a link each, and one
+    `live_calls` call per MAX_ADDRESSES records."""
     at = [s for s in served if parse_entity(s.end.address) is not None]
     if not at:
         return
     mentions = [entity_read.MentionRef(s.end.address, *s.owner) for s in at]
+    by_record: dict[str, list[GraphNode]] = defaultdict(list)
     for s, res in zip(at, await entity_read.resolve_links(org, mentions), strict=True):
         s.edge.entity = _entity(res)
         if s.node is not None:
             s.node.state = entity_read.node_state(res)
+            if s.node.state == "live" and len(res.targets) == 1:
+                by_record[res.targets[0]].append(s.node)
+    for part in batched(sorted(by_record), entity_read.MAX_ADDRESSES):
+        for record, call in (await entity_read.live_calls(org, part)).items():
+            for node in by_record[record]:
+                node.live = entity_live(call)
 
 
 def _end_nodes(
@@ -1609,12 +1754,15 @@ class _Walk:
 
     def alone(self, ref: SeedRef, req: LinksRequest) -> _Call:
         """A read of `ref`'s links alone, as a node's own `next` calls it: the arguments
-        every continuation sends again, the span of the text only for the item read."""
-        repeated = {
-            k: v
-            for k, v in self.repeated.items()
-            if ref.address == self.item or k not in _SPAN_ARGUMENTS
-        }
+        every continuation sends again, the span of the text only for the item read, and
+        none an entity address refuses for an entity's."""
+        if parse_entity(ref.address) is not None:
+            dropped = _ENTITY_REFUSED
+        elif ref.address == self.item:
+            dropped = frozenset()
+        else:
+            dropped = _SPAN_ARGUMENTS
+        repeated = {k: v for k, v in self.repeated.items() if k not in dropped}
         arguments = {"namespace": ref.shown_namespace, "source_uri": ref.address, **repeated}
         digest = _digest([_seed_name(ref.shown_namespace, ref.address)], req)
         return _Call(self.scope.org, ref.shown_namespace, arguments, digest)
@@ -1784,11 +1932,12 @@ class _Walk:
                     if s.other in ahead.updates:
                         node = node.model_copy(update=ahead.updates[s.other])
                     kinds.append((node, (end.namespace, end.source_uri), end.tags))
-                edge = _edge(s.node, s.link, s.other, hop, self.ix)
+                ref = ref_at[s.point.node]
+                edge = _edge(ref, s.link, end, hop, self.ix)
                 served.append(
                     _Served(s.point, edge, node, link_proofs(read_at[s.point.node], s.link))
                 )
-                served_ends.append(_ServedEnd(s.link, _at(ref_at[s.point.node]), end, edge, node))
+                served_ends.append(_ServedEnd(s.link, _at(ref), end, edge, node))
             if capped:
                 last = served[-1].point if served else after
                 assert last is not None  # a page reaches one node at least before the cap
@@ -1867,7 +2016,7 @@ class _Walk:
                 other = _node(end, found, 1)
                 kinds.append((other, (end.namespace, end.source_uri), end.tags))
             point = WalkPoint(1, seed.node_key, position_of(link, sorted_block=block))
-            edge = _edge(seed.address, link, end.address, 1, self.ix)
+            edge = _edge(seed, link, end, 1, self.ix)
             served.append(_Served(point, edge, other, link_proofs(nl, link)))
         await with_kinds(self.scope.org, kinds)
         ends = [
@@ -1973,12 +2122,16 @@ def _walk(
 
 
 async def read_links(
-    input: KnowledgeGetInput, seed: DocumentRow | None = None, *, call: Mapping[str, Any]
+    input: KnowledgeGetInput,
+    seed: DocumentRow | SeedRef | None = None,
+    *,
+    call: Mapping[str, Any],
 ) -> LinkWalk:
     """The links of the live item `knowledge.get` reads for `input`, as `input.links`
-    asks (`_neighbours`): of `seed`, the row it served, else, for a read that asks for the
-    graph alone and reads no document, of the item at its address the reader may read
-    live, found as an item of a read of several is (`seed_refs`). Each `next` repeats
+    asks (`_neighbours`): of `seed`, the row it served or the entity record it read
+    (`entity_seed`), else, for a read that asks for the graph alone and reads no
+    document, of the item at its address the reader may read live, found as an item of a
+    read of several is (`seed_refs`). Each `next` repeats
     `call`, the arguments of the call that select its text and its reply budget; that of
     a node other than the item read leaves out its span. The relations and the cursor
     are checked before anything else, so every build refuses the same requests. Before
@@ -1989,18 +2142,26 @@ async def read_links(
     with query_tag("knowledge.links.read"), plain_reads():
         ix = await load_relations(input.org, input.namespace)
         pairs = stored_pairs(ix, req.relations, req.direction)
-        address = input.source_uri if seed is None else strip_mirror(seed.source_uri, seed.tags)
+        if isinstance(seed, DocumentRow):
+            address = strip_mirror(seed.source_uri, seed.tags)
+        else:
+            address = input.source_uri if seed is None else seed.address
         arguments = {"namespace": input.namespace, "source_uri": address, **call}
         digest = _digest([_seed_name(input.namespace, address)], req)
         target = _Call(input.org, input.namespace, arguments, digest)
         cursor = target.decode(req)
         if not await fleet_at_cached(LINK_STORE_MIGRATION):
             return LinkWalk(seeds=[])
-        scope = await scope_for(input.org, input.namespace)
+        # The namespace of an entity record read, authorized before the record was served
+        # (`entity_fetch`), holds the links the record's catalogue wrote.
+        also = (seed.namespace,) if isinstance(seed, SeedRef) else ()
+        scope = await scope_for(input.org, input.namespace, also=also)
         if seed is None:
             seeds, proofs = await seed_refs(scope, [(input.namespace, input.source_uri)])
             if not seeds:  # nothing at the address the reader may read live
                 return LinkWalk(seeds=[])
+        elif isinstance(seed, SeedRef):  # an entity record, which no access list holds
+            seeds, proofs = await with_keys(input.org, [seed]), ()
         else:
             seeds, proofs = [await _row_seed(input.org, seed, input.namespace)], ()
         walk = _walk(scope, input, pairs, ix, target, cursor, repeated=call, item=address)
@@ -2012,13 +2173,19 @@ async def read_links(
 
 
 async def read_item_links(
-    input: KnowledgeGetInput, items: Sequence[Address], *, call: Mapping[str, Any]
+    input: KnowledgeGetInput,
+    items: Sequence[Address],
+    *,
+    call: Mapping[str, Any],
+    records: Mapping[str, entity_read.Served],
 ) -> LinkWalk:
     """One walk from every item of `items`, the `(namespace, source_uri)` of the items a
     `knowledge.get` of several names whose namespaces the caller reads, as `input.links`
-    asks: an item missing, deleted or unreadable is absent from the graph (`seed_refs`).
-    Each `next` repeats `call`, the arguments every continuation of the call sends
-    again."""
+    asks: an item missing, deleted or unreadable is absent from the graph (`seed_refs`),
+    and an entity address seeds the walk with the record `records` holds for it, the
+    record a read of it serves where the call may serve from its namespace
+    (`_entity_seeds`), and that namespace is noted as served. Each `next` repeats `call`,
+    the arguments every continuation of the call sends again."""
     req = input.links
     assert req is not None and input.items is not None
     started = time.perf_counter()
@@ -2037,11 +2204,37 @@ async def read_item_links(
         cursor = target.decode(req)
         if not await fleet_at_cached(LINK_STORE_MIGRATION):
             return LinkWalk(seeds=[])
-        scope = await scope_for(input.org, input.namespace, also={ns for ns, _ in items})
-        seeds, proofs = await seed_refs(scope, items)
+        entities = _entity_seeds(items, records)
+        also = {ns for ns, _ in items} | {seed.namespace for seed in entities}
+        scope = await scope_for(input.org, input.namespace, also=also)
+        documents = [item for item in items if parse_entity(item[1]) is None]
+        seeds, proofs = await seed_refs(scope, documents)
+        seeds += await with_keys(input.org, entities)
         walk = _walk(scope, input, pairs, ix, target, cursor, repeated=call, item=None)
         page = await _neighbours(walk, seeds, cursor, proofs)
+        for seed in entities:
+            request_work.note_served(seed.namespace)
+        live = {served.record.address: served.live for served in records.values()}
+        for node in page.seeds:
+            if node.address in live:
+                node.live = entity_live(live[node.address])
     return _timed(page, scope, started)
+
+
+def _entity_seeds(
+    items: Sequence[Address], records: Mapping[str, entity_read.Served]
+) -> list[SeedRef]:
+    """The seed of the record `records` holds for each entity address among `items`, by
+    the address as sent: each record once, under the namespace of the first item that
+    names it, walked after the items' own seeds as a read of the address alone walks it
+    (`entity_seed`). An address `records` holds no record for is absent, as a missing
+    item is."""
+    seeds: dict[str, SeedRef] = {}
+    for namespace, address in items:
+        if (served := records.get(address)) is not None:
+            r = served.record
+            seeds.setdefault(r.address, entity_seed(r.address, r.namespace, namespace))
+    return list(seeds.values())
 
 
 def _timed(walk: LinkWalk, scope: LinkScope, started: float) -> LinkWalk:
@@ -2085,33 +2278,53 @@ class Expansion:
 _UNEXPANDED: Final = Expansion([])
 
 
-def _hit_candidates(scope: LinkScope, hit: HitAt) -> list[Address]:
+def _hit_candidates(
+    scope: LinkScope, hit: HitAt, sources: Mapping[str, Sequence[tuple[str, str]]]
+) -> list[Address]:
     """Where a hit's item may be stored: where the hit says, else the namespace's own
     document, then its readable shadow's, then the copy of each admitted source
-    registered there, the order `knowledge.get` of its address reads them in."""
+    registered there (`sources`: the (mirror, source id) of each by the namespace), the
+    order `knowledge.get` of its address reads them in."""
     if hit.stored is not None:
         return [hit.stored]
     shadow = naming.shadow_of(hit.namespace)
     shadows = [(shadow, hit.source_uri)] if shadow in scope.labels.shadows else []
     copies = [
         (mirror, hit.source_uri + mirror_uri_suffix(sid))
-        for (mirror, sid), registered in sorted(scope.plan.sources.items())
-        if registered == hit.namespace
+        for mirror, sid in sources.get(hit.namespace, ())
     ]
     return [(hit.namespace, hit.source_uri), *shadows, *copies]
+
+
+async def _readable_heads(
+    scope: LinkScope, wanted: Iterable[Address]
+) -> dict[Address, Admitted | None]:
+    """The admission of each of `wanted` with a live head the reader may read (`visible`),
+    in one head read per namespace."""
+    heads = await head_rows(scope.org, wanted)
+    return await visible(scope.org, scope, heads.values())
 
 
 async def _placed(
     scope: LinkScope, hits: Sequence[HitAt]
 ) -> tuple[list[Address | None], dict[Address, Admitted | None]]:
     """Where each hit's item is stored: the first of its candidates with a live head the
-    reader may read, in one head read per namespace, with the admission of each such
-    head (`visible`). A seed's own rows are read unchecked, so an item the reader may not
-    read is never one, whatever item the search served at its address. None for a hit
-    placed nowhere."""
-    candidates = [_hit_candidates(scope, hit) for hit in hits]
-    heads = await head_rows(scope.org, {at for found in candidates for at in found})
-    seen = await visible(scope.org, scope, heads.values())
+    reader may read, with the admission of each such head (`visible`). The first
+    candidate of every hit is read first, and the others only of a hit it leaves
+    unplaced, so a hit whose own document the reader may read reads no mirror. A seed's
+    own rows are read unchecked, so an item the reader may not read is never one,
+    whatever item the search served at its address. A hit is an item the search drew,
+    not one the caller named, so a mirrored copy is placed only where search and listing
+    show it to the reader. None for a hit placed nowhere."""
+    sources: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for pair, registered in sorted(scope.plan.sources.items()):
+        sources[registered].append(pair)
+    candidates = [_hit_candidates(scope, hit, sources) for hit in hits]
+    first = {found[0] for found in candidates}
+    seen = await _readable_heads(scope, first)
+    rest = {at for found in candidates if found[0] not in seen for at in found[1:]} - first
+    if rest:
+        seen |= await _readable_heads(scope, rest)
     return [next((at for at in found if at in seen), None) for found in candidates], seen
 
 
@@ -2163,7 +2376,7 @@ def _expansion(
     reaching = [link for link in nl.links if nl.resolved[link.link].address in served]
     nodes = _end_nodes(reaching, nl.resolved, kinds)
     linked = [
-        LinkedItem(edge=_edge(seed.address, link, at, 1, ix), node=nodes[at])
+        LinkedItem(edge=_edge(seed, link, nl.resolved[link.link], 1, ix), node=nodes[at])
         for link, at in zip(page, addresses, strict=True)
     ]
     if len(nl.links) <= limit:
@@ -2183,23 +2396,34 @@ async def expand(
     """Each hit's readable links at depth 1 as a search answer serves them, aligned with
     `hits`: the first `limit` in served order over what the read gathered, and a cut
     with the fetch that reads the rest. A hit follows its shown namespace's `follows`,
-    and one shown in a namespace that has none is not expanded. The read stops past
-    `max(limit, knowledge_links_hub_degree)` links, so for an item with at most that many
-    they are the first page `knowledge.get` serves, and a busier item reads pages of that
-    many rows plus one until it holds more. As `knowledge.get`, it sets no cap on its
-    pages: rows the reader may not read fill no seed, and a cap would cut off just the
-    items whose rows are out of reach. One paged end read serves the items of every hit,
-    a second only items sharing a key with one already read or following other
-    relations. No row stored under a derived rule's name of a hit's namespace is read
-    (`RelationIndex.derived_names`). Hits of one item share its expansion; a hit placed
-    nowhere, or whose address no link can name, has none. The entity ends of every hit
-    resolve in one `entity_read.resolve_links` call, as the hit's item mentions each
-    (`_with_entities`). The answer retains the proof of every mirrored copy the
-    expansion rests on: each seed's and those its served links rest on (`_admitted`)."""
-    placed, seen = await _placed(scope, hits)
+    and one shown in a namespace that has none is neither placed nor expanded. The read
+    stops past `max(limit, knowledge_links_hub_degree)` links, so for an item with at
+    most that many they are the first page `knowledge.get` serves, and a busier item
+    reads pages of that many rows plus one until it holds more. As `knowledge.get`, it
+    sets no cap on its pages: rows the reader may not read fill no seed, and a cap would
+    cut off just the items whose rows are out of reach. One paged end read serves the
+    items of every hit, a second only items sharing a key with one already read or
+    following other relations. No row stored under a derived rule's name of a hit's
+    namespace is read (`RelationIndex.derived_names`). Hits of one item share its
+    expansion; a hit placed nowhere, or whose address no link can name, has none. The
+    entity ends of every hit resolve in one `entity_read.resolve_links` call, as the
+    hit's item mentions each (`_with_entities`). Each linked item masks the values of a
+    field class hidden from the request (`field_masking.mask_answers`, in one values
+    read): the node by its own item, and the edge as a graph's is, once, by the values of
+    the items it records (`_edge`): the item the hit was placed at, where that item is
+    stored, its other end and every item that asserts its link, taken together. The
+    answer retains the proof of every mirrored copy the expansion rests on: each seed's
+    and those its served links rest on (`_admitted`)."""
+    followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
+    if not followed:
+        return [_UNEXPANDED] * len(hits)
+    placed: list[Address | None] = [None] * len(hits)
+    found, seen = await _placed(scope, [hits[i] for i in followed])
+    for i, at in zip(followed, found, strict=True):
+        placed[i] = at
     shown: dict[Address, HitAt] = {}
     for at, hit in zip(placed, hits, strict=True):
-        if at is not None and hit.namespace in follows:
+        if at is not None:
             shown.setdefault(at, hit)
     refs = [SeedRef(*at, hit.source_uri, hit.namespace, ()) for at, hit in shown.items()]
     seeds = {_at(ref): ref for ref in await with_keys(scope.org, refs) if ref.keys}
@@ -2226,7 +2450,6 @@ async def expand(
     admitted = {at: a for at in seeds if (a := seen[at]) is not None}
     for nl in read.values():
         admitted |= _admitted(nl.links[:limit], nl)
-    source_publication.retain(Proofs(scope.plan, tuple(admitted.values())))
     built = {
         at: _expansion(seed, read[seed], req, limit, follows[seed.shown_namespace].ix, kinds)
         for at, seed in seeds.items()
@@ -2237,4 +2460,114 @@ async def expand(
         for link, item in zip(read[seed].links[:limit], built[at].linked, strict=True)
     ]
     await _with_entities(scope.org, linked)
+    # Each linked item under the item its links were read from, where the hit was placed,
+    # which a hit placed at a shadow or a copy does not show. Its edge is masked as a
+    # graph's is, under the items it records (`_edge`), and its node by its own item.
+    items = [item for at in seeds for item in built[at].linked]
+    await field_masking.mask_answers(
+        scope.org, [(s.owner, item) for s, item in zip(linked, items, strict=True)], "search"
+    )
+    # Last, so an expansion that fails serves no linked item and retains no proof.
+    source_publication.retain(Proofs(scope.plan, tuple(admitted.values())))
     return [built.get(at, _UNEXPANDED) if at is not None else _UNEXPANDED for at in placed]
+
+
+# ---- a writer's read-back of its own rows ----
+
+OWNED_ENDS_MAX: Final = 20_000  # not a setting: a bound on one read, not a page
+# not a setting: the decisions one read finds holding a link to another decision
+LINEAGE_HOLDERS_MAX: Final = 10_000
+
+
+@dataclass(frozen=True, slots=True)
+class OwnedEnd:
+    """One live row a writer's class holds at an end: the item owning it, the asserter,
+    the other end, the stored authority, the attributes, the revision asserted at and the
+    owner head's label columns the row was written with."""
+
+    owner_uri: str
+    asserter: str
+    other_address: str
+    authority: Authority
+    attributes: Mapping[str, str]
+    asserted_revision: int
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+
+
+async def owned_ends(
+    org: str,
+    namespace: str,
+    ends: Sequence[str],
+    *,
+    relation: str,
+    direction: Literal["out", "in"],
+    asserters: AsserterClass,
+    authority: Authority | None = None,
+    limit: int = OWNED_ENDS_MAX,
+) -> dict[str, list[OwnedEnd]]:
+    """The caller's own live links in `namespace` whose `direction` end is one of `ends`,
+    by end: rows of `asserters` only (`item_links.owns`), at their stored authority, which
+    `authority` filters. Neither another writer's rows on the same end nor the serving
+    rule of an extractor's audit apply: a reader reads those through `node_links`. No
+    reach check: the caller's own gate admitted `namespace` (a github source's board step
+    for its own source, the code plane's closure readers for the repository's). No label
+    condition: the board step rewrites or retracts rows that carry their owner head's
+    label columns and serves none of them, and the closure readers (`closing._closure`)
+    serve rows owned under `code:closing/`, which carry no label columns and where a
+    caller's write stores no document (`document_review.refuse_reserved_address`). `limit`
+    rows at most in all. Each row is filed under each spelling of its end in `ends`, since
+    the end is stored canonical (`addresses.canonical`). ValueError for an empty class or
+    an empty entry of one, which would read other writers' rows."""
+    prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
+    if not prefixes or not all(prefixes):
+        raise ValueError("owned_ends: an empty asserter class reads other writers' rows")
+    with query_step_tag("knowledge.links.owned_ends"):
+        rows = await store.owned_end_rows(
+            org,
+            namespace,
+            ends,
+            relation=relation,
+            direction=direction,
+            prefixes=prefixes,
+            authority=str(authority or ""),
+            limit=limit,
+        )
+    out: dict[str, list[OwnedEnd]] = {e: [] for e in ends}
+    spellings: dict[int, list[str]] = {}
+    for e in out:
+        spellings.setdefault(key(org, e), []).append(e)
+    # the caller's spellings of each stored end; each distinct end is hashed once
+    filed: dict[str, list[str]] = {}
+    for r in rows:
+        at = str(r["end_address"])
+        if at not in filed:
+            filed[at] = spellings.get(key(org, at), [])
+        end = OwnedEnd(
+            str(r["owner_uri"]),
+            str(r["asserter"]),
+            str(r["other_address"]),
+            Authority(str(r["authority"])),
+            dict(r["attributes"] or {}),
+            int(r["asserted_revision"]),
+            int(r.get("label_set_id") or 0),
+            tuple(r.get("reach_removed") or ()),
+        )
+        for e in filed[at]:
+            out[e].append(end)
+    return out
+
+
+async def lineage_holders(org: str, address: str) -> list[Address]:
+    """Where each decision whose lineage holds a `restates` or `revises` link to the
+    decision `address` stores it, and its address, in every namespace and with no reach
+    check: only the lineage writer reads it, to send each such decision's set without the
+    link once `address` is purged. At most `LINEAGE_HOLDERS_MAX`; one keyed read."""
+    with query_step_tag("knowledge.links.lineage_holders"), decision_reads():
+        return await store.holders_at(
+            org,
+            address,
+            relations=("restates", "revises"),
+            asserter=LINEAGE_ASSERTER,
+            limit=LINEAGE_HOLDERS_MAX,
+        )

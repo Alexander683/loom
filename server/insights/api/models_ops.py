@@ -171,6 +171,9 @@ class OpCapability(BaseModel):
     # Additive: every MCP toolset whose listing carries the op; empty for a hidden op
     # off the assistant roster.
     toolsets: list[str] = Field(default_factory=list)
+    # Additive: the op's stable contract number, which rises by one with each breaking
+    # change; 0 for an op that has none, or absent (an older build).
+    contract: int = 0
 
 
 class ExtractorRoute(BaseModel):
@@ -221,8 +224,9 @@ class OpsCapabilitiesOutput(BaseModel):
     # list (a worker's put on a mirrored source); `pending` before, or when that is unread.
     access_lists: Literal["pending", "enforced"] = "pending"
     # Additive: whether this deployment takes new mirrored sources
-    # (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`); false refuses a new mirrored assignment
-    # or a switch to one. None (absent: an older build): unknown.
+    # (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` on and mirror readiness green); false
+    # refuses a new mirrored assignment or a switch to one. None (absent: an older build):
+    # unknown.
     mirrored_sources: bool | None = None
     # Additive: whether every replica enforces bot flags; `pending` while one does not,
     # and no input sets a flag before then.
@@ -231,11 +235,8 @@ class OpsCapabilitiesOutput(BaseModel):
     # and reads `public` as the public principal; `pending` before, or when that is unread.
     # An audience-bound token and a grant to `public` wait for `enforced`.
     audience: Literal["pending", "enforced"] = "pending"
-    # Whether the assistant answers under an audience; until enforced, assistant.ask and
-    # the chat route answer 403 assistant_audience_unsupported for an audience that
-    # narrows, an audience-bound token and a require_audience bot. The chat route refuses
-    # any X-Loom-Audience header the same way, and assistant.ask answers such a bot that
-    # names no audience 400 audience_required first.
+    # Whether the assistant answers under an audience: `enforced` from the release that
+    # enforces it; an audience is answered once `audience` also reads `enforced`.
     assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
     # Additive: `enforced` once every live process labels a write with the namespaces its
     # caller read and serves labelled rows only to readers of them; `pending` before.
@@ -266,6 +267,10 @@ class OpsIncidentsInput(ReplyResume):
     org: str = ""
 
 
+# How bad an incident is: `OpsIncident.severity`.
+IncidentSeverity = Literal["warn", "error"]
+
+
 class OpsIncident(BaseModel):
     # `readiness` (a check this server must pass to take traffic, such as `clickhouse`,
     # also listed when this server's own `SELECT 1` fails),
@@ -278,26 +283,41 @@ class OpsIncident(BaseModel):
     # deletion bound, `card_probe_failing`, one whose card's examples last found
     # nothing or rely on a field its last complete listing lacked, or `requalify_failed`,
     # a worker source whose qualification run no longer proves a word an earlier run
-    # proved; listed to a caller that reads the org whole), or `admission` (this server's
+    # proved; listed to a caller that reads the org whole), `admission` (this server's
     # rate limiter failed, so calls were refused, or admitted unmetered under
-    # `ratelimit_on_error`).
+    # `ratelimit_on_error`), `vector_method_threshold` (a vector scope past its method's
+    # report share) or `vector_method_not_helping` (a vector scope whose graph is not
+    # helping its searches, its threshold clear), each of the last two listed to a caller
+    # that reads the org whole.
     kind: Literal[
-        "readiness", "provider", "worker", "requests", "quota", "source_contract", "admission"
+        "readiness",
+        "provider",
+        "worker",
+        "requests",
+        "quota",
+        "source_contract",
+        "admission",
+        "vector_method_threshold",
+        "vector_method_not_helping",
     ]
     # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
     # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,
-    # `code_repos`), `<namespace>/<source>`, or the limiter's gate (`early`, `namespace`,
-    # `route`, `route_org`, `session_end`, `initialize`, `hint`).
+    # `code_repos`), `<namespace>/<source>`, the limiter's gate (`early`, `namespace`,
+    # `route`, `route_org`, `session_end`, `initialize`, `hint`), or a vector scope's
+    # `<namespace>/<class>/<scope>`.
     subject: str
     # `error` when calls fail or answer without the part that failed, the org is at its
-    # limit, or calls were admitted unmetered; `warn` when answers are thinner or staler
-    # than normal, the org nears its limit, or the limiter's errors refused calls.
-    severity: Literal["warn", "error"]
+    # limit, calls were admitted unmetered, or a vector scope is past its method's
+    # threshold; `warn` when answers are thinner or staler than normal, the org nears its
+    # limit, the limiter's errors refused calls, or a vector scope nears its threshold or
+    # its graph is not helping.
+    severity: IncidentSeverity
     # What is failing, in one line: the readiness check's reason, the provider's error
     # kind, the worker's streak and its last error's kind, the class's failed and total
-    # calls, the share of the limit the org holds, the source's reason and its bound, or
-    # the limiter's admitted and refused calls with its error's kind; never a provider's
-    # or a worker's error text, nor the org's count.
+    # calls, the share of the limit the org holds, the source's reason and its bound, the
+    # limiter's admitted and refused calls with its error's kind, or what a vector scope's
+    # share is a share of with the methods recommended; never a provider's or a worker's
+    # error text, nor the org's count.
     detail: str
     # Seconds since the failure was last seen; null when its source keeps no time.
     age_s: float | None = None

@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
+import { expect, type Browser, type Locator, type Page, type Route, type TestInfo } from "@playwright/test";
 
 /** A plain JSON object: not null and not an array. Same body as src/lib/guards.ts, which sits
  *  outside the e2e project; request bodies and nested values narrow through this, not a cast. */
@@ -21,6 +21,17 @@ export function stringArray(v: unknown): string[] | null {
 /** A Click UI Select's trigger: the button its label (or `triggerProps` aria-label) names. */
 export function selectTrigger(scope: Page | Locator, name: string | RegExp): Locator {
   return scope.getByRole("button", { name, exact: typeof name === "string" });
+}
+
+/** The group moves focus on the next tick. It checks the new radio only while the arrow key is down. */
+export async function arrowTo(page: Page, key: string, radio: Locator): Promise<void> {
+  await page.keyboard.down(key);
+  try {
+    await expect(radio).toBeFocused();
+    await expect(radio).toBeChecked();
+  } finally {
+    await page.keyboard.up(key);
+  }
 }
 
 /** Pick an option in a Click UI Select: open the trigger, click the item by its value (the
@@ -257,6 +268,34 @@ export function memoryDetail(key: string, over: Record<string, unknown> = {}): R
   };
 }
 
+/** `namespace.get`'s answer for `namespace` as a current server gives it to an admin of it:
+ *  registered, with no default answer set, and `over` in place of any field. Routed after
+ *  `installApi`, whose catch-all finds no namespace. */
+export function namespaceInfo(namespace: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    found: true,
+    namespace,
+    owner_email: "e2e@example.com",
+    description: "",
+    tags: [],
+    active: true,
+    visibility: "private",
+    classification: "standard",
+    kind: "memory",
+    consolidation_enabled: false,
+    conflict_threshold: null,
+    archived_on: null,
+    preferred_namespaces: [],
+    archived_down_rank_factor: null,
+    attribution_opt_out: [],
+    assistant_default_namespaces: [],
+    assistant_max_namespaces: 16,
+    created_at: "",
+    updated_at: "",
+    ...over,
+  };
+}
+
 /** A decision mined from a meeting, as memory.get serves it to a person who took part: its
  *  confirmation and the review actions it offers them. */
 export function meetingDecision(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -484,6 +523,9 @@ export interface RecordedCalls {
   explain: Record<string, unknown>[];
   /** Every `live.source.*` body, tagged with `op`. */
   live: Record<string, unknown>[];
+  /** Every `knowledge.source.list` body that asked for `unresolved` — a source's Unresolved
+   *  references reads one when it opens. */
+  unresolved: Record<string, unknown>[];
   other: string[];
 }
 
@@ -1284,6 +1326,38 @@ export async function installComposites(page: Page, catalogPage: Record<string, 
   });
   return server;
 }
+
+/** A source's unresolved-reference report, as a list read with `unresolved` answers a
+ *  namespace admin once the links were walked: five links to one missing issue, and thirty
+ *  to a scheme the source declares unresolvable. */
+export const UNRESOLVED_REPORT = {
+  links: 35,
+  unresolved: 5,
+  unresolvable: 30,
+  groups: [
+    {
+      relation: "fixed_by",
+      scheme: "issue",
+      container: "issue://example/app",
+      links: 5,
+      unresolved: 5,
+      unresolvable: 0,
+      samples: ["issue://example/app/99"],
+    },
+    {
+      relation: "mentions",
+      scheme: "legacy",
+      container: "legacy://archive",
+      links: 30,
+      unresolved: 0,
+      unresolvable: 30,
+      samples: [],
+    },
+  ],
+  truncated: false,
+  checked_at: "2026-12-17T10:04:00Z",
+  complete: true,
+};
 
 /** One document source on the trunk's namespace, as `knowledge.source.list` writes it to a
  *  namespace admin: its last turn synced and left one file unconverted, and its upstream
@@ -2091,6 +2165,11 @@ export interface InstallOptions {
    *  (a request naming `sources` gets those cards alone), or a 500 with a request id
    *  ("error"); `absentOps` answers it as absent. Default: one empty page. */
   catalog?: "error" | Record<string, unknown>[];
+  /** Answer `knowledge.source.locate` with this (default: no entry answered). */
+  locate?: { entries: Record<string, unknown>[] };
+  /** A list read with `unresolved` answers each source named here with this report, as a
+   *  namespace admin is answered, and every other source without one (default: none). */
+  unresolved?: Record<string, Record<string, unknown>>;
 }
 
 /** A token that names only a code index and a tracker namespace — a QA team's or a
@@ -2141,6 +2220,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     browse: [],
     explain: [],
     live: [],
+    unresolved: [],
     other: [],
   };
   const live = options.liveSources === "absent" ? null : [...(options.liveSources ?? [])];
@@ -2530,6 +2610,16 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             body: JSON.stringify({ detail: "Not Found" }),
           });
         }
+        if (body.unresolved === true) calls.unresolved.push(body);
+        // A server a release behind (`ignoring`) answers the plain list.
+        if (body.unresolved === true && !ignored.includes("unresolved")) {
+          const reports = options.unresolved ?? {};
+          const sources = (options.knowledgeSources ?? []).map((s) => {
+            const report = reports[String(s.name)];
+            return report ? { ...s, unresolved: report } : s;
+          });
+          return json({ sources, enabled: true, applied: [] });
+        }
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
       case "/v1/knowledge.source.list_org":
         return json(orgSourcesPage(body));
@@ -2570,6 +2660,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/knowledge.access.explain":
         calls.explain.push(body);
         return json(options.accessExplain ?? { reads: false, codes: ["item_not_found"] });
+      case "/v1/knowledge.source.locate":
+        return json(options.locate ?? { entries: [] });
       case "/v1/knowledge.source.worker_accounts":
         // No worker is set up here, so the Sources list shows no "Worker accounts" entry.
         return json({ status: "unavailable", profiles: [] });
@@ -2629,6 +2721,10 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         if (target) target.member_role = "";
         return json({ left: true, namespace: ns });
       }
+      // Settings → Structure reads the verbs outside the vocabulary for an admin: none
+      // here. The default answer has no `verbs`, which the panel reads at render.
+      case "/v1/namespace.ontology_verbs":
+        return json({ verbs: [], truncated: false, stored_forms: {} });
       case "/v1/namespace.taxonomy":
         return json(options.taxonomy ?? TAXONOMY);
       // The Guardrails page's org panels and Settings → Memory's webhooks, empty.
