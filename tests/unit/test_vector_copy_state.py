@@ -6,11 +6,12 @@ an org that takes no work; a row written again when it already says the count; a
 of the row lost to the count other than a walk's; the ready time stamped again on a
 row that was already ready; one namespace's failed write costing the others theirs; rows
 written one after another, or all at once; a count read every pass, or a failed read
-retried every pass or failing the worker's pass; a count begun once the pass's budget
-is spent, or not begun while it is unspent; a read cut at its limit not noted as a
-failure, or its copy rows read past that limit; a count with a failed write, or one the
-pass's deadline cut, that waits a day for the rest or runs again at the next pass; a
-namespace with no `ready` row of the model written behind one whose total changed.
+retried every pass or failing the worker's pass; a count run before the upkeep of the
+clustered copies, begun once the pass's budget is spent, or not begun while it is
+unspent; a read cut at its limit not noted as a failure, or its copy rows read past that
+limit; a count with a failed write, or one the pass's deadline cut, that waits a day for
+the rest or runs again at the next pass; a namespace with no `ready` row of the model
+written behind one whose total changed.
 """
 
 from __future__ import annotations
@@ -173,6 +174,36 @@ async def test_a_failed_write_is_tried_again_after_the_retry_wait(
     assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
     now[0] += copy_state.COUNT_SECONDS - 1
     assert await copy_state.run_once(_after([])) == {} and world.reads == 2
+
+
+async def test_the_count_is_the_last_turn_of_the_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The count runs after the upkeep of the clustered copies, so a read that runs past
+    the budget holds back no other turn of the pass."""
+    from server.knowledge.app import vector_index_build as pass_turns
+
+    order: list[str] = []
+
+    def turn(name: str) -> Any:
+        async def run_once(after: build.AfterPass) -> dict[str, int]:
+            order.append(name)
+            return {}
+
+        return run_once
+
+    for module in (
+        pass_turns.vector_method_move,
+        pass_turns.vector_ivf_build,
+        pass_turns.vector_ivf_maintenance,
+        pass_turns.vector_copy_state,
+    ):
+        monkeypatch.setattr(module, "run_once", turn(module.__name__.rpartition(".")[2]))
+    assert await pass_turns._after_pass(_after([])) == {}
+    assert order == [
+        "vector_method_move",
+        "vector_ivf_build",
+        "vector_ivf_maintenance",
+        "vector_copy_state",
+    ]
 
 
 async def test_the_count_begins_only_while_the_pass_budget_is_unspent(
