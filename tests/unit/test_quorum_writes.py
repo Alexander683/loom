@@ -123,6 +123,21 @@ async def test_only_dropping_the_other_replica_makes_a_quorum_of_one(monkeypatch
     assert sum(sql == LEDGER_ENGINE_SQL for sql, _ in driver.queries) == (configured is None)
 
 
+async def test_a_failed_replica_count_sends_no_removal(monkeypatch):
+    """Fails when a removal goes out under a quorum chosen without the table's count."""
+    monkeypatch.setattr(ch_mod.settings, "ch_replicated_mergetree", True)
+    driver = _Driver()
+    c = _client(driver, monkeypatch)
+
+    async def refused(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("system.replicas refused")
+
+    monkeypatch.setattr(c, "query_one", refused)
+    with ch_mod.quorum_writes(), pytest.raises(RuntimeError, match="refused"):
+        await c.insert("loom.t", [{"a": 1}])
+    assert driver.inserts == []
+
+
 async def test_a_disconnect_forgets_the_replication_layout(monkeypatch):
     monkeypatch.setattr(ch_mod.settings, "ch_replicated_mergetree", None)
     driver = _Driver()

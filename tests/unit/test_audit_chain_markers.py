@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import TOTAL_REPLICAS
 from server.erasure.app import receipt_markers
 from server.erasure.store import org_scope, removal_markers
 from server.erasure.store import steps_ledgers as ledger_steps
@@ -417,6 +418,8 @@ class _Recorder:
         self.dedup: list[bool] = []
         self.bounds: list[tuple[datetime, datetime]] = []
         self.marked: list[tuple[str, str]] = []
+        self.replicas = 2
+        self.quorums: list[Any] = []
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
         marker = "audit_removal_markers" in sql
@@ -425,6 +428,7 @@ class _Recorder:
         self.commands.append(" ".join(sql.split()))
         if marker:
             self.dedup.append(kw.get("dedup", True))
+            self.quorums.append(kw["settings"]["insert_quorum"])
             self.bounds.append((params["marker_from"], params["marker_to"]))
             self.marked.append((params["marker_reason"], params["marker_removal"]))
 
@@ -432,6 +436,8 @@ class _Recorder:
         self.reads.append(sql)
         if "loom._migrations" in sql:
             return {"applied_at": self.start}
+        if sql == TOTAL_REPLICAS:
+            return {"n": self.replicas}
         if " AS unmarked " in sql:
             return {"unmarked": self.unmarked.pop(0) if self.unmarked[1:] else self.unmarked[0]}
         return {"n": self.rows}
@@ -448,6 +454,18 @@ HOURS = (T0 - timedelta(days=30), T0)
 
 def _inserts(ch: _Recorder) -> list[str]:
     return [c for c in ch.commands if c.startswith("INSERT INTO loom.audit_removal_markers")]
+
+
+@pytest.mark.parametrize(("replicas", "quorum"), [(0, "auto"), (1, 1), (2, "auto")])
+def test_the_markers_wait_for_no_replica_the_table_does_not_have(
+    replicas: int, quorum: Any
+) -> None:
+    """Fails when an erasure on the one replica left after a loss waits out an automatic
+    quorum that needs a second one. A stopped replica still counts as one."""
+    ch = _Recorder()
+    ch.replicas = replicas
+    asyncio.run(ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch))
+    assert ch.quorums and set(ch.quorums) == {quorum}
 
 
 def test_a_failed_marker_insert_stops_the_delete() -> None:

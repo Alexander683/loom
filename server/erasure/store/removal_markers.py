@@ -22,12 +22,14 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import (
-    QUORUM_SETTINGS,
+    TOTAL_REPLICAS,
     class_timeout_s,
     decision_reads,
+    removal_quorum,
     sequential_reads,
     statement_timeout,
 )
+from server.core.ch_names import split_table
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -142,13 +144,16 @@ def _unmarked_sql(table: str, where: str) -> str:
 async def _mark_slice(ch: _CHClient, table: str, where: str, piece: dict[str, Any]) -> int:
     """Writes one slice's markers, then those its check still finds missing, up to
     `MARK_ATTEMPTS` inserts in all: how many receipts the last check finds unmarked."""
+    db, name = split_table(MARKERS)
+    counted = await ch.query_one(TOTAL_REPLICAS, params={"db": db, "table": name})
+    quorum = removal_quorum(int(counted["n"] or 0) if counted else 0)
     for attempt in range(MARK_ATTEMPTS):
         if attempt:
             await asyncio.sleep(MARK_RETRY_S * attempt)
         await ch.execute(
             _insert_sql(table, where, retry=attempt > 0),
             params=piece,
-            settings=QUORUM_SETTINGS,
+            settings=quorum,
             dedup=False,
         )
         # A read, not the insert's rows written, which cannot show a receipt it missed.

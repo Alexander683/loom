@@ -544,7 +544,8 @@ def decision_reads() -> Iterator[None]:
 
 
 # The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
-# insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
+# insert: acknowledged once a majority of the table's replicas hold it, where the table has
+# more than one (`removal_quorum`). Its wait ends past
 # Keeper's default session timeout (30 s), by when a replica that died without a clean
 # shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
 # with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
@@ -573,6 +574,16 @@ TOTAL_REPLICAS = (
     "SELECT max(total_replicas) AS n FROM system.replicas "
     "WHERE database = {db:String} AND table = {table:String}"
 )
+
+
+def removal_quorum(total_replicas: int) -> dict[str, Any]:
+    """The quorum settings of a removal's insert into a table `system.replicas` counts
+    `total_replicas` of, a stopped one included and 0 for one that is not replicated. On one
+    replica, as after a lost one is dropped, `'auto'` can wait for a second acknowledgement
+    until its timeout, so the quorum is 1."""
+    return {**QUORUM_SETTINGS, "insert_quorum": 1} if total_replicas == 1 else QUORUM_SETTINGS
+
+
 _ACTIVE_REPLICAS = (
     "SELECT max(active_replicas) AS n FROM system.replicas "
     "WHERE database = {db:String} AND table = {table:String}"
@@ -583,8 +594,8 @@ _INACTIVE_WARNED: dict[str, float] = {}
 
 @contextmanager
 def quorum_writes() -> Iterator[None]:
-    """Every insert in this block is a quorum insert, and a mutation every active replica
-    applied answers as done while a replica is down."""
+    """Every insert in this block is a quorum insert (`removal_quorum`), and a mutation
+    every active replica applied answers as done while a replica is down."""
     token = quorum_writes_var.set(True)
     try:
         yield
@@ -2613,13 +2624,13 @@ class CHClient:
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
         block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
-        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum. An insert
+        quorum insert (`_removal_quorum`) unless `settings` names its own quorum. An insert
         that names its own quorum raises its quorum error (`QUORUM_RETRY_CODES`) without a
         second attempt."""
         if not rows:
             return
         # A write counts on no search's scan slots, and neither do the reads it sends for
-        # itself: its column types, carried versions, a quorum retry's replica count.
+        # itself: its column types, carried versions, a quorum insert's replica counts.
         account_token = scan_slots.ACCOUNT.set(None)
         try:
             await self._insert(table, rows, settings, frozenset(required_columns))
@@ -2984,8 +2995,8 @@ class CHClient:
                 log.debug("ch insert observer %r failed", observe, exc_info=True)
 
     async def _removal_quorum(self, table: str) -> dict[str, Any]:
-        # After a replica is dropped, auto can wait for a second acknowledgement
-        # on a table with just one replica. A stopped replica still counts.
+        """`removal_quorum` for `table`, whose replicas are counted before each batch where
+        the deployment's tables are replicated."""
         replicated = settings.ch_replicated_mergetree
         if replicated is None:
             from server.core.schema.replicated_mergetree import deployment_uses_replicated_mergetree
@@ -2997,8 +3008,7 @@ class CHClient:
         if replicated:
             db, name = split_table(table)
             row = await self.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
-            if row and row["n"] == 1:
-                return {**QUORUM_SETTINGS, "insert_quorum": 1}
+            return removal_quorum(int(row["n"] or 0) if row else 0)
         return QUORUM_SETTINGS
 
     async def _active_replicas(self, table: str) -> int:

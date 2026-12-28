@@ -146,6 +146,7 @@ Inside `ch.quorum_writes()`:
   `insert_quorum = 1`. After a replica is dropped, an automatic quorum can wait for
   another acknowledgement until the write deadline expires. A stopped replica still
   counts toward the total. The next batch counts a replacement as soon as it joins.
+  The insert of an erasure's receipt markers takes its quorum the same way.
 - An insert refused with `TOO_FEW_LIVE_REPLICAS` (285), `UNKNOWN_STATUS_OF_INSERT` (319) or
   `TIMEOUT_EXCEEDED` (159) is retried once with `insert_quorum` set to the active replica
   count `system.replicas` reports, the same block under the same deduplication token. A
