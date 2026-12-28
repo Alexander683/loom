@@ -24666,6 +24666,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_correction_plan.py` check N's side; the mixed-version gate does
      not check this rule.
 
+994. **Each vector graph table's part budget is exported by table, and a Replicated
+     table's part limit is its engine's** (no migration; no wire field added or removed;
+     no stored row changes shape). N exports `loom.vector_index.part_budget` once per
+     graph table, labelled `table`, at that table's own part budget; N-1 exports one
+     series with no label, at `vector_index_part_budget`. The chart's
+     `LoomVectorIndexBudget` matches the parts gauge with the budget gauge on `table`,
+     so while the workers-lease holder, which runs the census probe, is an N-1 process,
+     the rule's part branch matches no budget series and does not fire; its held-build
+     and memory branches are unchanged, and the build still logs a table it counts at
+     80% of its part budget. For a table of a Replicated engine
+     (`LOOM_CH_REPLICATED_MERGETREE`) with no `max_parts_in_total` of its own, N reads
+     the server's default from `system.replicated_merge_tree_settings`, where N-1 reads
+     `system.merge_tree_settings`: on a deployment whose `<replicated_merge_tree>`
+     section lowers the limit, N-1 can place a first build in a table N counts as at its
+     budget, and N keeps that index there as it keeps any placed one. Where every
+     offered table's part budget is under the setting, N's held-build sentence and its
+     refusal of `hnsw` name half the tables' `max_parts_in_total`; N-1's name the
+     setting. Neither build writes anything the other reads, and a rollback needs no
+     step. `tests/unit/test_vector_budget.py`, `tests/unit/test_vector_index_gauges.py`
+     and `tests/unit/test_vector_search_option.py` check N's side, and
+     `deploy/helm/loom/rules/tests/vector-index.test.yaml` the rule; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

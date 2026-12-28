@@ -63,8 +63,13 @@ _FILLER = (
     "FROM numbers({n:UInt32}) SETTINGS materialize_skip_indexes_on_insert = <graphs>"
 )
 _ORG_PARTITIONS = "SELECT DISTINCT _partition_id AS pid FROM <table> WHERE org = {org:String}"
+# The server's max_parts_in_total for a table of `loom`, by its engine: a Replicated
+# one's from `<replicated_merge_tree>` over `<merge_tree>`.
 _SERVER_MAX_PARTS = (
-    "SELECT toUInt64(value) AS n FROM system.merge_tree_settings WHERE name = 'max_parts_in_total'"
+    "SELECT toUInt64(if(engine LIKE 'Replicated%', "
+    "(SELECT value FROM system.replicated_merge_tree_settings WHERE name = 'max_parts_in_total'), "
+    "(SELECT value FROM system.merge_tree_settings WHERE name = 'max_parts_in_total'))) AS n "
+    "FROM system.tables WHERE database = 'loom' AND name = {table:String}"
 )
 _ACTIVE_PARTS = (
     "SELECT count() AS n FROM system.parts WHERE database = 'loom' AND table = {table:String} "
@@ -195,14 +200,16 @@ async def _turn(org: str) -> str:
 async def test_a_tables_part_budget_is_at_most_half_the_part_limit_it_is_held_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each graph table's part limit is this ClickHouse's MergeTree default, which no
-    graph table's own settings override, and half of it binds the setting above it."""
-    row = await get_client().query_one(_SERVER_MAX_PARTS)
-    limit = int((row or {}).get("n") or 0)
+    """Each graph table's part limit is this ClickHouse's default for the table's engine,
+    the Replicated MergeTree one on a Replicated layout, which no graph table's own
+    settings override, and half of it binds the setting above it."""
     budget.reset_levels()
     try:
         for table in DOCUMENT_INDEX.tables:
-            assert await budget.max_parts(table.removeprefix("loom.")) == limit, table
+            name = table.removeprefix("loom.")
+            row = await get_client().query_one(_SERVER_MAX_PARTS, {"table": name})
+            limit = int((row or {}).get("n") or 0)
+            assert await budget.max_parts(name) == limit, table
         monkeypatch.setattr(settings, "vector_index_part_budget", 10_000)
         expected = min(10_000, limit // 2) if limit else 10_000
         assert await budget.table_budget(DOCUMENT_INDEX, LAST) == expected
