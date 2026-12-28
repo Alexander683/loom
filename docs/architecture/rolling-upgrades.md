@@ -25156,7 +25156,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `derived` row lists the scope after the whole namespace, as N-1 lists it; the
       mixed-version gate does not check this rule.
 
-1010. **A person preview reads the sources' user directories and answers the step
+1011. **A person preview reads the sources' user directories and answers the step
       `directory`** (no migration; no wire field removed; the preview record's rows keep
       their shape). N's `erasure.speaker_preview` asks each served `github`, `linear` and
       `notion` source, with the source's own credential, which accounts its user directory
