@@ -1,15 +1,19 @@
 """The fault gate's steps (scripts/gates/testsupport/fault_gate/faults.py): `stop_times`
 counts each fault's refusals and resumption within its own window, the late-send check
 reads each replica off the loop the workload sends on, and a replica that has not copied
-the only entry of a table's log has not caught up."""
+the only entry of a table's log has not caught up, and a heal's wait ends under load."""
 
 from __future__ import annotations
 
 import threading
 from typing import Any, cast
 
+import pytest
+
 from scripts.gates.testsupport.fault_gate.deployment import (
+    CatchUp,
     ClickHouseDeployment,
+    GateError,
     ReplicatedDeployment,
     behind,
 )
@@ -100,18 +104,57 @@ class _Logs(ClickHouseDeployment):
         return self.rows[replica]
 
 
-def test_caught_up_and_owed_read_both_replicas_logs() -> None:
+def test_owed_counts_the_tables_behind_on_both_replicas() -> None:
     replicas = _Logs(_logs((0, 1)))
-    assert not replicas.caught_up(1) and replicas.caught_up(2)
     assert replicas.owed(()) == 1
     replicas.rows = _logs((0, 0))
-    assert replicas.caught_up(1) and replicas.owed(()) == 0
+    assert replicas.owed(()) == 0
 
 
-def test_a_replica_is_judged_on_its_own_rows_while_the_other_does_not_answer() -> None:
+def _waiting(
+    pointer: int, newest: int, now: int, *entries: tuple[int, str, str], readonly: int = 0
+) -> list[tuple[Any, ...]]:
+    """loom.memory's row of `_WAITING`."""
+    return [("memory", readonly, pointer, newest, now, list(entries))]
+
+
+def test_a_catch_up_waits_for_what_the_log_held_when_it_began() -> None:
+    """The workload logs an entry a moment, so the queue is never empty: the wait ends once
+    the entries logged by its first reading are done, whatever was logged since."""
+    waiting = CatchUp()
+    fetch, late = (99, "GET_PART", ""), (101, "GET_PART", "")
+    assert waiting.left(_waiting(5, 7, 100), {}) == ["memory (log pointer 5 of 7, queued {})"]
+    assert waiting.left(_waiting(8, 7, 101, fetch, late), {}) == [
+        "memory (log pointer 8 of 7, queued {'GET_PART': 1})"
+    ]
+    assert waiting.left(_waiting(9, 12, 102, late), {}) == []
+
+
+def test_a_catch_up_names_the_error_a_table_is_stuck_on() -> None:
+    stuck = (90, "MUTATE_PART", "Code: 236")
+    assert CatchUp().left(_waiting(8, 7, 100, stuck), {}) == [
+        "memory (log pointer 8 of 7, queued {'MUTATE_PART': 1}, Code: 236)"
+    ]
+
+
+def test_a_catch_up_marks_a_table_once_it_serves() -> None:
+    """With no Keeper session a table's log reads as empty, which is no mark to hold it to."""
+    waiting = CatchUp()
+    assert waiting.left(_waiting(0, 0, 100, readonly=1), {}) == ["memory (read-only)"]
+    assert waiting.left(_waiting(5, 7, 110), {}) != []
+    assert waiting.left(_waiting(8, 8, 111), {}) == []
+
+
+def test_a_catch_up_waits_for_the_only_entry_of_a_log() -> None:
+    assert CatchUp().left(_waiting(0, 0, 100), {}) == []
+    assert CatchUp().left(_waiting(0, 0, 100), {"memory": 1}) != []
+    assert CatchUp().left(_waiting(1, 0, 100), {"memory": 1}) == []
+
+
+def test_a_replica_that_does_not_catch_up_is_named_with_what_is_left() -> None:
     """The other replica's pointers only add context, so its wait, not this replica's,
     fails while it does not answer."""
-    replicas = _Logs({1: [("memory", 0, 8, 7)]})
-    assert replicas.caught_up(1) and not replicas.caught_up(2)
-    replicas.rows = {1: [("memory", 1, 8, 7)]}
-    assert not replicas.caught_up(1)
+    replicas = _Logs({1: _waiting(8, 7, 100)})
+    replicas.catch_up(1, 0)
+    with pytest.raises(GateError, match="replica 2 catching up.*1 left: it does not answer"):
+        replicas.catch_up(2, 0)

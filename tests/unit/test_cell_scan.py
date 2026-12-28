@@ -214,6 +214,16 @@ async def test_a_user_without_read_on_remote_is_named_before_any_cluster_read() 
     assert not [s for s in ch.sql("query_all") if "clusterAllReplicas" in s]
 
 
+async def test_a_refused_cluster_read_names_the_grant_it_needs() -> None:
+    """`SHOW GRANTS` prints `WRITE ON REMOTE` as `REMOTE ON *.*`: only the read tells."""
+    denied = _DatabaseError(
+        "Code: 497. DB::Exception: attach: Not enough privileges. READ ON REMOTE"
+    )
+    ch = _granted(FakeCH().on("clusterAllReplicas", denied))
+    with pytest.raises(Refused, match="user attach.*cannot read.*READ ON REMOTE"):
+        await cell_catalog.host_names(ch, TWO)
+
+
 @pytest.mark.parametrize(
     ("rows", "reason"),
     [

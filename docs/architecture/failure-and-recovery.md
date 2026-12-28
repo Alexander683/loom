@@ -1761,6 +1761,12 @@ In the replicated profiles each server reaches each store through a fault proxy 
 share namespace names, user ids, session ids and memory keys, so a leak has something to
 find, and every written text carries a sentinel naming its org and its write.
 
+The preload writes each org's memories, documents and turns, and a write of each kind in
+every scope a fault erases; one the server refuses for its content fails the run. Then the
+writers and the readers send a request a second each over the four orgs, which the four
+CPUs of the runner answer while the workers run: past what they answer, the servers refuse
+most writes and the checks below have fewer acknowledged ones to judge.
+
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
 `scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next starts.
@@ -1772,8 +1778,8 @@ every scope type with an org deletion and the kill of the server running them. E
 run during the failover, the insert outage, the duplicate delivery and the replica loss.
 ClickHouse-only runs the faults its mode has: the insert outage against the write fence and
 its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, the loss of
-replica 2 and then of both, each heal waiting until both replicas caught up, and the
-erasures with the org deletion, whose worker runs with no router ([deleting an
+replica 2 and then of both, each heal waiting until both replicas hold every entry their
+replication logs had when the wait began, and the erasures with the org deletion, whose worker runs with no router ([deleting an
 org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write once the
 erasures sent with it have their saga rows, then starts it again on its directory. In the
 profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,

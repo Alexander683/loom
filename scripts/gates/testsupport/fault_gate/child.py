@@ -365,6 +365,13 @@ def _text_columns(client: Any, table: str) -> tuple[list[str], list[str]]:
     return text, [n for n, _ in rows if n in _TIME_COLUMNS]
 
 
+def _json_row(line: bytes) -> dict[str, Any]:
+    """A JSONEachRow row, each byte that is not UTF-8 replaced: ClickHouse writes a String's
+    bytes as they are."""
+    row: dict[str, Any] = json.loads(line.decode("utf-8", "replace"))
+    return row
+
+
 def _ch_scan(port: int, replica: int, scan: Scan) -> None:
     from server.erasure.store.census import content_tables
 
@@ -387,10 +394,14 @@ def _ch_scan(port: int, replica: int, scan: Scan) -> None:
                 sql = f"SELECT {row} FROM {table} WHERE org IN {{orgs:Array(String)}}"
             else:
                 sql = f"SELECT {row} AS j FROM {table} WHERE position(j, 'fg:fg-') > 0"
-            with client.query_row_block_stream(sql, parameters=params) as stream:
+            # As bytes: an aggregate state's are not UTF-8, and the client gives a String that
+            # is not as its hex, in which no sentinel shows.
+            with client.query_row_block_stream(
+                sql, parameters=params, query_formats={"String": "bytes"}
+            ) as stream:
                 for block in stream:
                     for (line,) in block:
-                        scan.row(f"ch{replica}", table, json.loads(line))
+                        scan.row(f"ch{replica}", table, _json_row(line))
         _ch_vectors(client, replica, scan)
     finally:
         client.close()
@@ -696,9 +707,11 @@ async def _mirrors(conn: Any, ports: Iterable[int], scan: Scan) -> None:
     compared on the columns both hold that are not times."""
     from server.core import pg_code_repos, pg_registry
 
+    # A code repo's sealed token stays in Postgres: its mirror has no such column.
+    repos = [(c, kind) for c, kind in pg_code_repos.COLUMNS if c in pg_code_repos.MIRRORED]
     for mirror, columns in (
         (pg_registry.MIRROR, pg_registry.COLUMNS),
-        (pg_code_repos.MIRROR, pg_code_repos.COLUMNS),
+        (pg_code_repos.MIRROR, repos),
     ):
         names = [c for c, kind in columns if "Date" not in kind and "Float" not in kind]
         pg_rows = await conn.fetch(
@@ -744,15 +757,25 @@ def _plain(value: Any) -> Any:
 
 
 async def _residue(scan: Scan) -> None:
-    """The census of each quiet scope, as a saga's verify counts it."""
+    """The census of each quiet scope, as a saga's verify counts it: the readers go on
+    asking for an erased name, so what they record after the request is not residue."""
+    from server.erasure.app.saga_steps import census_contact_keys, census_spellings
     from server.erasure.store import census
+    from server.erasure.store.mutations import recorded_scope
     from tests.integration._stores import stores
 
     async with stores() as ch:
         for e in scan.scopes:
             if e.get("contended") or e["scope_type"] == "speaker":
                 continue
-            counts = await census.residue_census(e["org"], e["scope_type"], e["value"], ch=ch)
+            scope = (e["org"], e["scope_type"], e["value"])
+            with recorded_scope(datetime.fromtimestamp(e["t_send"], UTC)):
+                counts = await census.residue_census(
+                    *scope,
+                    ch=ch,
+                    spellings=await census_spellings(*scope),
+                    contact_keys=await census_contact_keys(*scope),
+                )
             scan.snap.residue[str(e["id"])] = {t: n for t, n in counts.items() if n}
 
 

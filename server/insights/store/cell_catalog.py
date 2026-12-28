@@ -31,7 +31,9 @@ _IMPLIED_BY: dict[str, tuple[str, ...]] = {
     "SHOW ROW POLICIES": ("SHOW ACCESS", "ACCESS MANAGEMENT", "ALL"),
     "SHOW TABLES": ("SHOW", "ALL"),
     "SHOW COLUMNS": ("SHOW", "ALL"),
-    "REMOTE": ("SOURCES", "ALL"),
+    # `system.grants` splits a grant of every source (SOURCES) into a READ and a WRITE row
+    # with no `access_object`.
+    "REMOTE": ("READ", "SOURCES", "ALL"),
     "CLUSTER": ("ALL",),
     "SYSTEM SYNC REPLICA": ("SYSTEM", "ALL"),
     "SYSTEM FLUSH ASYNC INSERT QUEUE": ("SYSTEM FLUSH", "SYSTEM", "ALL"),
@@ -287,12 +289,19 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
     with query_tag(TAG):
         if lacking := await first_refusals(ch, topology):
             raise Refused(lacking)
-        rows = await ch.query_all(
-            "SELECT hostName() AS h, groupArrayIf(host_name, is_local) AS names "
-            "FROM clusterAllReplicas({c:String}, system.clusters) WHERE cluster = {c:String} "
-            f"GROUP BY h {CLUSTER_SQL}",
-            {"c": topology.cluster},
-        )
+        try:
+            rows = await ch.query_all(
+                "SELECT hostName() AS h, groupArrayIf(host_name, is_local) AS names "
+                "FROM clusterAllReplicas({c:String}, system.clusters) WHERE cluster = {c:String} "
+                f"GROUP BY h {CLUSTER_SQL}",
+                {"c": topology.cluster},
+            )
+        except Exception as e:  # only a refused read is judged here; the rest pass on
+            if error_code(e) != _ACCESS_DENIED:
+                raise
+            # `SHOW GRANTS` prints a grant of a source's write half alone as it prints a
+            # read, so only this read tells them apart.
+            raise Refused([_unreadable(await _own_user(ch), e)]) from e
     where = f"cluster {topology.cluster}"
     refusals = []
     out: dict[str, str] = {}
@@ -367,12 +376,16 @@ async def own_refusals(
     except Exception as e:  # only a refused read is judged here; the rest pass to the caller
         if error_code(e) != _ACCESS_DENIED:
             raise
-        reason = (
-            f"attach's own user cannot read what the checks read ({error_line(e)}); a grant "
-            "held only through a role that is not a default role does not reach its sessions"
-        )
-        return [Refusal(f"user {own}", reason)], {}
+        return [_unreadable(own, e)], {}
     return out, per_user
+
+
+def _unreadable(own: str, denied: Exception) -> Refusal:
+    return Refusal(
+        f"user {own}",
+        f"attach's own user cannot read what the checks read ({error_line(denied)}); a grant "
+        "held only through a role that is not a default role does not reach its sessions",
+    )
 
 
 async def _row_policies(
