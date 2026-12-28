@@ -1,7 +1,8 @@
 """A derived shadow's memories clustered within their label sets
 (`server/memory/app/shadow_clusters.py`): the gate, the copy rows a write gives them,
 the build's training, rewrite and recall check, the read of their clusters, a purge
-request of a shadow, a user erasure that reaches one, and the sweep of a shadow's copy.
+request of a shadow, a user erasure that reaches one, the sweep of a shadow's copy, and
+the turns that retire, purge, prune, fail or begin the build again.
 
 A defect these fail on: a gate that names another migration than its file; a shadow's
 copy row outside its memory's label set, or another namespace's row outside set 0; a
@@ -20,7 +21,15 @@ another reset; a shadow's purge request dropped, written under the shadow's own 
 written for an index whose plane builds no shadow or a target whose derived method is
 not `ivf`, or a windowed one written as an immediate purge; a user erasure that resets a
 shadow rather than its target, or leaves the copy rows of either or the target's build
-row; and a sweep that deletes a shadow's copy while its target's scope still takes it.
+row; a sweep that deletes a shadow's copy while its target's scope still takes it; a
+retire that deletes the copy or the centroids while a write or a read may take them, or
+leaves either; a purge since the build began, or a closed window, that keeps the
+scope's centroids, or an open window or an earlier request that drops them; a prune
+before no read routes by what it deletes; a failed build begun again before its retry
+period, or a ready one that names no generation left as it is; an hourly look that
+misses a set grown, a fresh tier outgrown or a generation lost; a failure not counted;
+and a check's end that writes its recall reference back, or a cut check whose reset
+moved that writes the row at all.
 """
 
 from __future__ import annotations
@@ -43,6 +52,7 @@ from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.core.vectors.index.copy_fill import FILL_SET_ID
 from server.erasure.app import saga_steps
 from server.knowledge.app import shadow_clusters as documents_shadow_clusters
+from server.knowledge.app import shadow_routers
 from server.knowledge.domain import shadow_clusters as domain
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import shadow_clusters as app
@@ -102,9 +112,9 @@ def test_a_shadow_s_memory_is_copied_into_its_label_set_and_any_other_into_set_0
         (TARGET, "value", 0),
         (TARGET, "key", 0),
     ]
-    # A fill stamps the same set from the base row as a write does.
-    for copy in (store.FACTS, store.CHUNKS):
-        assert FILL_SET_ID in copy.fill
+    # A fill stamps the same set from the base row as a write does. No writer copies a
+    # shadow's chunks, so a chunk's copy row is in set 0.
+    assert FILL_SET_ID in store.FACTS.fill and FILL_SET_ID not in store.CHUNKS.fill
     assert "label_set_id" in FILL_SET_ID
 
 
@@ -137,14 +147,17 @@ def _turn(
     *,
     build_value: str = vi.CLUSTERING,
     slots: dict[tuple[str, str, str], dict[str, Any]] | None = None,
+    **state_row: Any,
 ) -> Any:
-    """A target's turn whose pass has time left, over its build row's `detail`."""
+    """A target's turn whose pass has time left, over its build row's `detail`, the
+    state read with the fields of `state_row` too."""
     state = vi.index_state(
         {
             "org": ORG,
             "namespace": TARGET,
             "build": build_value,
             "build_detail": json.dumps({"method": vi.IVF, "model": MODEL, **(detail or {})}),
+            **state_row,
         }
     )
     env = types.SimpleNamespace(
@@ -501,7 +514,7 @@ def _values(*, method: str = vi.IVF, clustered: bool = True, named: str = "") ->
 def generation(monkeypatch: pytest.MonkeyPatch):
     """The generation 4 of the target's scope `derived`, of set 1's run, as its
     `generation` row and the store hold it."""
-    app.reset_cache()
+    shadow_routers.reset_cache()
     named = methods.generation_value(4, "ab")
     record = {domain.SETS: [[1, 10, 11]], domain.FRESH: [[1, 3]], "codes_multiplier": 40}
 
@@ -522,7 +535,7 @@ def generation(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "vector_ivf_codes_multiplier", 25)
     monkeypatch.setattr(thresholds, "scan_rows", lambda cls: 1_000)
     yield named
-    app.reset_cache()
+    shadow_routers.reset_cache()
 
 
 async def test_a_search_routes_a_shadow_s_clustered_sets_by_its_serving_generation(
@@ -789,3 +802,360 @@ async def test_a_kept_reference_is_read_again_by_key_tuples(
     assert await store.set_recall_vectors(ORG, SHADOW, model=MODEL, keys=[key]) == {key: [1.0]}
     assert sent[0]["keys"] == [key] and isinstance(sent[0]["keys"][0], tuple)
     assert await store.set_recall_vectors(ORG, SHADOW, model=MODEL, keys=[]) == {}
+
+
+# --- The turns that delete, fail or begin the build again ---
+
+RESET = 5
+HOLD_MS = max(build.whole_after_ms(), build.unread_after_ms())
+
+
+def _named(generation: int, *, age_ms: int = 0) -> dict[str, Any]:
+    """The target's `generation/memory/derived` row naming `generation`, none for 0."""
+    value = methods.generation_value(generation, "ab") if generation else ""
+    return {"value": value, "detail": {}, "age_ms": age_ms}
+
+
+def _slots(
+    *, method: str = vi.IVF, method_age_ms: int = 10**9, named: dict[str, Any] | None = None
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """The target's rows a pass read: its derived `method` row and its `generation` row
+    (`_named`), naming generation 7 by default."""
+    return {
+        (ORG, TARGET, methods.MEMORY_SHADOW_METHOD_SLOT): {
+            "value": method,
+            "age_ms": method_age_ms,
+        },
+        (ORG, TARGET, methods.MEMORY_SHADOW_GENERATION_SLOT): named or _named(7),
+    }
+
+
+class _Build:
+    """What a turn of the shadow's build writes and deletes: each build row it writes
+    (value, detail, stamps), each value it writes the `generation` row, the centroids and
+    copy rows it deletes, the failures it counts and the builds it begins again; and
+    whether the state read now still asks for the build (`asked`)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.writes: list[tuple[str, dict[str, Any], tuple[str, ...]]] = []
+        self.named: list[str] = []
+        self.deleted: list[tuple[Any, ...]] = []
+        self.failed: list[tuple[str, str]] = []
+        self.begun = 0
+        self.asked = True
+        self.stored = {7}
+
+        async def write(t: Any, value: str, *stamp: str) -> str:
+            self.writes.append((value, json.loads(json.dumps(t.detail)), stamp))
+            return value
+
+        async def still_asked(t: Any) -> bool:
+            return self.asked
+
+        async def write_slot(spec: Any, org: str, ns: str, slot: str, value: str, **_: Any) -> None:
+            assert (ns, slot) == (TARGET, methods.MEMORY_SHADOW_GENERATION_SLOT)
+            self.named.append(value)
+
+        async def delete_other_generations(
+            org: str, ns: str, cls: str, scope: str, *, generation: int, **_: Any
+        ) -> None:
+            self.deleted.append(("centroids", ns, cls, scope, generation))
+
+        async def delete_generations_below(
+            org: str, ns: str, cls: str, scope: str, *, generation: int, keep: int, **_: Any
+        ) -> None:
+            self.deleted.append(("below", ns, cls, scope, generation, keep))
+
+        async def has_generation(org: str, ns: str, cls: str, scope: str, g: int, **_: Any) -> bool:
+            return g in self.stored
+
+        async def delete_namespace(copy: Any, org: str, namespace: str) -> None:
+            self.deleted.append(("copy", copy is store.FACTS, namespace))
+
+        async def begin(t: Any) -> str:
+            self.begun += 1
+            return "begun"
+
+        patch = monkeypatch.setattr
+        patch(app._Turn, "write", write)
+        patch(app._Turn, "still_asked", still_asked)
+        patch(index_state, "write_slot", write_slot)
+        patch(vector_centroids, "delete_other_generations", delete_other_generations)
+        patch(vector_centroids, "delete_generations_below", delete_generations_below)
+        patch(vector_centroids, "has_generation", has_generation)
+        patch(store, "delete_namespace", delete_namespace)
+        patch(build, "record_failed", lambda table, reason: self.failed.append((table, reason)))
+        patch(app, "_begin", begin)
+
+    async def turn(self, t: Any) -> str:
+        return await app.turn(t.env, t.slots, t.state)
+
+
+@pytest.mark.parametrize(
+    ("method_age_ms", "named", "outcome"),
+    [
+        (10**9, _named(7, age_ms=10**9), "retiring"),  # it names its generation in no row first
+        (HOLD_MS - 1, _named(0, age_ms=10**9), "retiring"),  # a writer may still copy
+        (10**9, _named(0, age_ms=0), "retiring"),  # a read may still route by the clusters
+        (10**9, _named(0, age_ms=10**9), "retired"),
+    ],
+    ids=["serving", "written", "read", "held"],
+)
+async def test_a_target_off_ivf_retires_its_shadow_s_copy_once_nothing_takes_it(
+    monkeypatch: pytest.MonkeyPatch, method_age_ms: int, named: dict[str, Any], outcome: str
+) -> None:
+    """A target whose derived method left `ivf` names no generation, then, once every
+    write and every read that took the replaced rows has ended, deletes the shadow's copy
+    rows and every centroid of the scope `derived`, and empties its build row."""
+    world = _Build(monkeypatch)
+    slots = _slots(method="exact", method_age_ms=method_age_ms, named=named)
+    t = _turn({"reset": RESET, "generation": 7}, build_value=vi.READY, slots=slots, reset=RESET)
+
+    assert await world.turn(t) == outcome
+
+    assert world.named == ([""] if named["value"] else [])
+    if outcome == "retired":
+        assert world.deleted == [
+            ("copy", True, SHADOW),
+            ("centroids", TARGET, "memory", DERIVED_SCOPE, 0),
+        ]
+        assert world.writes == [("", {}, ())]
+    else:
+        assert world.deleted == [] and world.writes == []
+
+
+@pytest.mark.parametrize(
+    ("row", "purges"),
+    [
+        ({"purge_age_ms": 10}, True),
+        ({"purge_age_ms": 200}, False),  # asked before the build began
+        ({"purge_due_age_ms": 10, "purge_due_past_ms": 0}, True),
+        ({"purge_due_age_ms": 10, "purge_due_past_ms": -1_000}, False),  # its window is open
+    ],
+    ids=["purge", "purge-before-start", "window-closed", "window-open"],
+)
+async def test_a_purge_since_the_build_began_drops_its_clusters_and_begins_it_again(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, int], purges: bool
+) -> None:
+    """A purge request since the build began, or a windowed one once its window closed:
+    the build names no generation, deletes every centroid of the scope, which may hold
+    the mean of a purged vector, and begins again; its fill deletes the dead rows."""
+    world = _Build(monkeypatch)
+
+    async def phases(t: Any) -> str:
+        return "phases"
+
+    monkeypatch.setattr(app, "_phases", phases)
+    t = _turn(
+        {"reset": RESET, "phase": vi.PHASE_REWRITE},
+        slots=_slots(),
+        reset=RESET,
+        started_at_age_ms=100,
+        **row,
+    )
+
+    if not purges:
+        assert await world.turn(t) == "phases"
+        assert world.deleted == [] and world.named == [] and world.begun == 0
+        return
+    assert await world.turn(t) == "begun"
+    assert world.writes[0][0] == vi.CLUSTERING and world.writes[0][2] == (vi.FILL_STARTED_AT,)
+    assert world.named == [""]
+    assert world.deleted == [("centroids", TARGET, "memory", DERIVED_SCOPE, 0)]
+    assert world.begun == 1
+
+
+async def test_a_settled_build_prunes_only_once_no_read_routes_by_what_it_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _Build(monkeypatch)
+    detail = {"reset": RESET, "generation": 7, "prune": 7, domain.SETS: [[1, 10, 11]]}
+
+    def settled(age_ms: int) -> Any:
+        return _turn(
+            detail,
+            build_value=vi.READY,
+            slots=_slots(),
+            reset=RESET,
+            build_age_ms=age_ms,
+            audited_at_age_ms=0,
+        )
+
+    assert await world.turn(settled(build.unread_after_ms() - 1)) == vi.READY
+    assert world.deleted == [] and world.writes == []
+
+    assert await world.turn(settled(build.unread_after_ms())) == vi.READY
+    assert world.deleted == [("below", TARGET, "memory", DERIVED_SCOPE, 7, 7)]
+    ((value, written, _stamp),) = world.writes
+    assert value == vi.READY and "prune" not in written
+
+
+@pytest.mark.parametrize(
+    ("value", "detail", "age_ms", "named", "begins"),
+    [
+        (vi.FAILED, {"reason": vi.RECALL_CHECK_FAILED}, -1, 0, False),
+        (vi.FAILED, {"reason": vi.RECALL_CHECK_FAILED}, 0, 0, True),
+        (vi.READY, {}, 0, 0, True),  # its generation is named in no row
+        (vi.READY, {"reason": vector_ivf_build.ONE_CLUSTER}, 0, 0, False),
+        (vi.READY, {}, 0, 7, False),
+    ],
+    ids=["failed-recently", "failed-a-day-ago", "ready-unnamed", "one-cluster", "serving"],
+)
+async def test_a_settled_build_begins_again_after_a_failure_or_once_its_generation_is_unnamed(
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    detail: dict[str, Any],
+    age_ms: int,
+    named: int,
+    begins: bool,
+) -> None:
+    """A failed build begins again `FAILED_RETRY_SECONDS` after its last write; a ready
+    one whose `generation` row names none, unless it serves as one cluster."""
+    world = _Build(monkeypatch)
+    t = _turn(
+        {"reset": RESET, **detail},
+        build_value=value,
+        slots=_slots(named=_named(named)),
+        reset=RESET,
+        build_age_ms=vector_ivf_build.FAILED_RETRY_SECONDS * 1000 + age_ms,
+        audited_at_age_ms=0,
+    )
+
+    assert await world.turn(t) == ("begun" if begins else value)
+    assert world.begun == int(begins) and world.writes == []
+
+
+@pytest.mark.parametrize(
+    ("sizes", "stored", "begins"),
+    [
+        ({1: {10: 60, 11: 60, 0: 10}, 2: {0: 40}}, {7}, False),
+        ({1: {10: 60, 11: 60, 0: 10}, 2: {0: 150}}, {7}, True),  # set 2 grew into clusters
+        ({1: {10: 60, 11: 60, 0: 200}}, {7}, True),  # set 1's fresh tier outgrew its clusters
+        ({1: {10: 60, 11: 60, 0: 10}}, set(), True),  # the store lost the serving generation
+    ],
+    ids=["looked", "grown", "outgrown", "lost"],
+)
+async def test_the_hourly_look_begins_again_once_a_set_grows_outgrows_or_is_lost(
+    monkeypatch: pytest.MonkeyPatch,
+    sizes: dict[int, dict[int, int]],
+    stored: set[int],
+    begins: bool,
+) -> None:
+    """Past the audit period a ready build copies what a write left out and deletes the
+    dead rows past their share, then begins again once a set not clustered reaches the
+    threshold, a clustered set's fresh tier holds more rows than its clusters, or the
+    store lost its serving generation; else it writes each clustered set's fresh tier
+    counted now, so the next look is an hour on."""
+    monkeypatch.setattr(thresholds, "scan_rows", lambda cls: 100)
+    monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", 50)
+    world = _Build(monkeypatch)
+    world.stored = stored
+    walked: list[str] = []
+
+    async def back_fill(t: Any, after: str, *, value: str) -> tuple[str, bool]:
+        walked.append("fill")
+        return "", True
+
+    async def delete_dead(t: Any, *, every: bool) -> int:
+        walked.append(f"dead every={every}")
+        return 0
+
+    async def set_sizes(org: str, shadow: str, **_: Any) -> dict[int, dict[int, int]]:
+        assert shadow == SHADOW
+        return sizes
+
+    monkeypatch.setattr(vector_ivf_build, "back_fill", back_fill)
+    monkeypatch.setattr(vector_ivf_build, "delete_dead", delete_dead)
+    monkeypatch.setattr(store, "set_sizes", set_sizes)
+    t = _turn(
+        {"reset": RESET, "generation": 7, domain.SETS: [[1, 10, 11]]},
+        build_value=vi.READY,
+        slots=_slots(),
+        reset=RESET,
+        build_age_ms=10**9,
+        audited_at_age_ms=vi.AUDIT_SECONDS * 1000,
+    )
+
+    outcome = await world.turn(t)
+
+    assert walked == ["fill", "dead every=False"]
+    if begins:
+        assert (outcome, world.begun, world.writes) == ("begun", 1, [])
+        return
+    assert outcome == vi.READY
+    ((value, written, stamp),) = world.writes
+    assert (value, stamp) == (vi.READY, (vi.AUDITED_AT,))
+    assert written[domain.FRESH] == [[1, 10]]
+
+
+_KEPT = {"keys": [[1, "shared", "bot", "u-1", "-", "deploy_window", 1, "value"]], "exact": []}
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_failed_check_counts_the_failure_and_writes_no_kept_reference(
+    monkeypatch: pytest.MonkeyPatch, asked: bool
+) -> None:
+    """A failed check writes the build failed, its generations to prune, counted under
+    the copy. The recall reference, which holds keys of the shadow's memories, is gone
+    from the row its stamp writes: an erasure may have deleted the row while the check
+    ran, and a reset since then writes nothing more."""
+    world = _Build(monkeypatch)
+    world.asked = asked
+    detail = {"reset": RESET, "phase": vi.PHASE_VERIFY, "generation": 6}
+    t = _turn({**detail, app.RECALL_REFERENCE: _KEPT}, build_value=vi.VERIFYING, reset=RESET)
+
+    got = await app._fail(t, vi.RECALL_CHECK_FAILED)
+
+    stamp, *rest = world.writes
+    assert stamp[0] == vi.VERIFYING and app.RECALL_REFERENCE not in stamp[1]
+    if not asked:
+        assert (got, rest, world.failed) == ("waiting", [], [])
+        return
+    ((value, written, _stamp),) = rest
+    assert got == value == vi.FAILED
+    assert (written["reason"], written["prune"]) == (vi.RECALL_CHECK_FAILED, 7)
+    assert "phase" not in written and app.RECALL_REFERENCE not in written
+    assert world.failed == [(vector_ivf_build.FACTS.table_name, vi.RECALL_CHECK_FAILED)]
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_check_the_budget_cut_keeps_its_reference_only_under_the_build_s_reset(
+    monkeypatch: pytest.MonkeyPatch, asked: bool
+) -> None:
+    """A check cut by the pass's budget keeps its reference in the build row for the next
+    pass; one that a reset outlived writes nothing back, so no key of the shadow's
+    memories returns to a row an erasure deleted. A passed check serves with none."""
+    world = _Build(monkeypatch)
+    world.asked = asked
+    verdict = {"value": vector_ivf_build.SPENT}
+
+    async def set_sizes(org: str, shadow: str, **_: Any) -> dict[int, dict[int, int]]:
+        return {1: {10: 20, 11: 20}}
+
+    async def read_generation(*a: Any, **kw: Any) -> vector_centroids.Generation:
+        matrix = _unit([1, 0], [0, 1])
+        return vector_centroids.Generation(np.array([10, 11], np.uint32), matrix, {10: 5, 11: 5})
+
+    async def check_recall(t: Any, *a: Any, **kw: Any) -> domain.Recall:
+        t.detail[app.RECALL_REFERENCE] = _KEPT
+        return domain.Recall(1, 0.97, verdict["value"], 25)
+
+    monkeypatch.setattr(store, "set_sizes", set_sizes)
+    monkeypatch.setattr(vector_centroids, "read_generation", read_generation)
+    monkeypatch.setattr(app, "check_recall", check_recall)
+    detail = {"reset": RESET, "phase": vi.PHASE_VERIFY, "generation": 6, domain.SETS: [[1, 10, 11]]}
+
+    got = await app._verify(_turn(detail, build_value=vi.VERIFYING, reset=RESET))
+
+    if asked:
+        ((value, written, _stamp),) = world.writes
+        assert got == value == vi.VERIFYING and written[app.RECALL_REFERENCE] == _KEPT
+    else:
+        assert (got, world.writes) == ("waiting", [])
+
+    world.writes.clear()
+    verdict["value"] = vector_ivf_build.PASSED
+    got = await app._verify(_turn(detail, build_value=vi.VERIFYING, reset=RESET))
+    assert all(app.RECALL_REFERENCE not in written for _v, written, _s in world.writes)
+    assert got == (vi.READY if asked else "waiting")
+    assert bool(world.named) == asked

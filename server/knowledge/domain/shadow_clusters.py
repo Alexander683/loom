@@ -141,11 +141,13 @@ def by_set(
     runs: Sequence[SetRun],
     *,
     fresh: Mapping[int, int] | None = None,
+    codes_multiplier: int = 0,
 ) -> dict[int, ivf.Centroids]:
     """Each run's centroids out of one generation (`ids` ascending, a row of `matrix`
-    each), with the rows each cluster held when it was trained (`rows`) and the set's
-    fresh tier (`fresh`, rows by set id): the centroids a read and an assignment of that
-    set route by. A run the generation holds no id of is left out."""
+    each), with the rows each cluster held when it was trained (`rows`), the set's fresh
+    tier (`fresh`, rows by set id) and the codes multiplier the build's check settled on
+    (0 for the setting's): the centroids a read and an assignment of that set route by.
+    A run the generation holds no id of is left out."""
     ids = np.asarray(ids, dtype=np.uint32)
     out: dict[int, ivf.Centroids] = {}
     for run in runs:
@@ -161,6 +163,7 @@ def by_set(
             sizes={**sizes, 0: int((fresh or {}).get(run.set_id, 0))},
             band=0,
             empty=ivf.empty_ids(held_ids, held),
+            codes_multiplier=codes_multiplier,
         )
     return out
 

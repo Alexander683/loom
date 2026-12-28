@@ -6,8 +6,8 @@ a scan named otherwise than the statement reads it; a graph read for a mode that
 by more than the distance, a widened status or type, a readable shadow whose derived
 scope is scanned, an unbuilt, unvouched or failing graph, a statement whose rows pass
 half the candidate ceiling or rows past the rescoring bound; a readable shadow's
-clusters read outside the label sets the reader holds there, or a failed read of them
-served; filters or label removals that keep a small share of the
+clusters read outside the label sets the reader holds there or whole, or a failed read
+of them served; filters or label removals that keep a small share of the
 scope's index rows read through the graph, removals named as filters, a count that
 found no row or failed read as a share, one past its time limit that turns the graph
 off rather than serve it with the filtered candidate count and the scan behind a short
@@ -36,8 +36,8 @@ import pytest
 
 from server.core import instances, label_scope, naming
 from server.core.vectors import patch_parts
+from server.core.vectors.index import access_sets, methods
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_read
 from server.knowledge.app.vector_index_read import LegPlan
@@ -369,23 +369,28 @@ async def test_a_readable_shadow_s_clusters_propose_keys_beside_the_graph(
     assert (plan.leg.method, plan.leg.skipped) == ("hnsw", None)
     assert plan.fact_keys == (*KEYS, *SHADOW_KEYS)
     (read,) = shadow["reads"]
-    assert (read["scope"], read["pairs"], read["whole"], read["clusters"]) == (
+    assert (read["scope"], read["pairs"], read["clusters"]) == (
         "shared",
         [(SHADOW, 0), (SHADOW, 3)],
         [],
-        [],
     )
+    assert "whole" not in read
     assert read["multiplier"] == settings.vector_ivf_codes_multiplier
     assert read["count"] == world["reads"][0]["count"]
 
 
-@pytest.mark.parametrize("case", ["scan", "older_reset", "fleet", "unread"])
+@pytest.mark.parametrize(
+    "case", ["scan", "older_reset", "fleet", "unread", "capped", "past_set_ranges"]
+)
 async def test_a_readable_shadow_without_clusters_it_may_read_is_scanned(
     world: dict[str, Any], shadow: dict[str, Any], case: str
 ) -> None:
     """A shadow whose derived scope is a scan, whose build is of an older reset, beside a
     process below the shadow clusters' migration, or whose label sets were not read:
-    neither the graph nor the copies hold its rows, so the scan serves."""
+    neither the graph nor the copies hold its rows, so the scan serves. So it does for a
+    shadow the read would take whole, whose sets the loader could not read whole or
+    which the reader holds past `MAX_SET_RANGES` sets of: a copy row carries no label
+    column, so the read's candidates would be the nearest rows of every set."""
     label = SHADOW_READER
     if case == "scan":
         world["values"][(NS, methods.MEMORY_SHADOW_METHOD_SLOT)] = "exact"
@@ -393,8 +398,13 @@ async def test_a_readable_shadow_without_clusters_it_may_read_is_scanned(
         world["clustered"] = []
     elif case == "fleet":
         shadow["fleet"] = False
-    else:
+    elif case == "unread":
         label = dataclasses.replace(SHADOW_READER, shadows_unread=True)
+    elif case == "capped":
+        label = dataclasses.replace(SHADOW_READER, capped=frozenset({SHADOW}))
+    else:
+        sets = tuple(range(1, access_sets.MAX_SET_RANGES + 2))
+        label = dataclasses.replace(SHADOW_READER, shadows={SHADOW: sets})
 
     plan = await _plan(_q(label=label))
 

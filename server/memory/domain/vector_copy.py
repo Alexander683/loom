@@ -59,11 +59,6 @@ def cluster_key(row: Mapping[str, Any]) -> ClusterKey:
     return (str(row["org"]), str(row["namespace"]), str(row["embedding_model"]))
 
 
-def _set_of(row: Mapping[str, Any]) -> int:
-    """The set a base row's copy rows are in (`vi.copy_set_id`)."""
-    return copy_set_id(str(row["namespace"]), label_set_id=int(row.get("label_set_id") or 0))
-
-
 def copy_rows(
     rows: Iterable[Mapping[str, Any]],
     *,
@@ -94,7 +89,7 @@ def copy_rows(
         if key_leg and len(key_vector) == len(r["embedding"]) == r.get("memory_key_embedding_dim"):
             legs.append(("key", key_vector))
         key = cluster_key(r)
-        set_id = _set_of(r)
+        set_id = copy_set_id(str(r["namespace"]), label_set_id=int(r.get("label_set_id") or 0))
         for leg, vector in legs:
             cid = 0
             ids = clusters.get(key)
@@ -124,7 +119,8 @@ def chunk_copy_rows(
 ) -> list[dict[str, Any]]:
     """The `loom.memory_chunk_ivf` rows of a batch of `loom.memory_chunks` rows: one for
     every row with no tombstone, an explicit `created_at` (its version) and a vector, of
-    an (org, namespace) in `namespaces`, filed as `copy_rows` files them."""
+    an (org, namespace) in `namespaces`, filed under a cluster as `copy_rows` files them,
+    each in set 0: no writer copies a shadow's chunks (`copy_writes.ivf_namespaces`)."""
     clusters = clusters or {}
     taken: dict[ClusterKey, int] = {}
     out: list[dict[str, Any]] = []
@@ -142,7 +138,7 @@ def chunk_copy_rows(
             cid = int(ids[taken.get(key, 0)])
             taken[key] = taken.get(key, 0) + 1
         copied = {column: r[column] for column in CHUNK_COPIED_COLUMNS}
-        out.append({**copied, "set_id": _set_of(r), "cid": cid})
+        out.append({**copied, "set_id": 0, "cid": cid})
     return out
 
 

@@ -43,8 +43,11 @@ The scan serves, and the leg is named with why, when:
 
 - the request's mode ranks by more than the vector distance or adds a predicate of its
   own, it reads statuses or types the index does not hold, or rows of a namespace
-  beside its own: a readable shadow whose derived scope does not serve its clusters, or
-  while a process below `vector_copy.MEMORY_SHADOW_MIGRATION` is live (`filtered`);
+  beside its own: a readable shadow whose derived scope does not serve its clusters,
+  one the read would take whole (`access_sets.shadow_ranges`: the copy carries no label
+  column, so such a read would rank rows the reader may not read and leave readable
+  ones out), or while a process below `vector_copy.MEMORY_SHADOW_MIGRATION` is live
+  (`filtered`);
 - the graph is not built (`building`), no `ready` row vouches for it (`unverified`), or
   this process saw a read of it fail in the last 30 s (`failed`);
 - the statement's rows pass half `vector_index_candidate_ceiling`, which a read whose
@@ -326,24 +329,25 @@ def _request_reason(q: SearchQuery) -> str:
 class ShadowRead(NamedTuple):
     """The readable derived shadow of a request's namespace, read through its coded copy
     beside the namespace's index: its name, the (shadow, set id) key ranges of the label
-    sets the reader holds there, set 0 among them, the shadow when it is read whole
-    (`access_sets.shadow_ranges`), and the value of its target's `generation` row the
-    read routes by (`shadow_clusters.serving`)."""
+    sets the reader holds there, set 0 among them (`access_sets.shadow_ranges`), and the
+    value of its target's `generation` row the read routes by
+    (`shadow_clusters.serving`)."""
 
     shadow: str
     pairs: list[tuple[str, int]]
-    whole: list[str]
     generation: str
 
 
 async def _shadow_read(q: SearchQuery) -> ShadowRead | str | None:
     """How the request's readable shadow is read beside its namespace's index: None when
     it reads none; `filtered` when it reads rows of another namespace, the label sets of
-    its shadow could not be read, a process below `MEMORY_SHADOW_MIGRATION` is live, or
-    the shadow's derived scope does not serve its clusters: the graph and the copies
-    hold no row of a shadow beside them, so the scan serves; `failed` while this process
-    skips the shadow's reads (`_beside`). Its clusters are loaded only once the
-    namespace's index serves the request (`_beside`)."""
+    its shadow could not be read, a process below `MEMORY_SHADOW_MIGRATION` is live, the
+    shadow's derived scope does not serve its clusters, or the read would take the
+    shadow whole: the graph and the copies hold no row of a shadow beside them, and a
+    copy row carries no label column, so a whole read's candidates would be the nearest
+    rows of every label set, of which the reader may read few; the scan serves.
+    `failed` while this process skips the shadow's reads (`_beside`). Its clusters are
+    loaded only once the namespace's index serves the request (`_beside`)."""
     label = label_of(q)
     names = label_scope.read_names(label)
     if names == [q.namespace]:
@@ -360,7 +364,9 @@ async def _shadow_read(q: SearchQuery) -> ShadowRead | str | None:
     if generation is None:
         return vi.SKIP_FILTERED
     pairs, whole = access_sets.shadow_ranges(label.shadows, [shadow], capped=label.capped)
-    return ShadowRead(shadow, pairs, whole, generation)
+    if whole:
+        return vi.SKIP_FILTERED
+    return ShadowRead(shadow, pairs, generation)
 
 
 def _shadow_skip(q: SearchQuery) -> tuple[str, str, str]:
@@ -382,7 +388,7 @@ async def _beside(
     the multiplier its check settled on; the plan's own when it proposes none or the
     reader reads no set of the shadow. A read that fails is answered by the scan
     (`failed`), and the shadow is read so for `INDEX_SKIP_SECONDS`."""
-    if plan.fact_keys is None or not (read.pairs or read.whole):
+    if plan.fact_keys is None or not read.pairs:
         return plan
     count = await _shadow_count(q, read.shadow, where, params, ch)
     if isinstance(count, str):
@@ -400,7 +406,6 @@ async def _beside(
                 scope=q.scope,
                 vector=q.query_vec,
                 pairs=pairs,
-                whole=read.whole,
                 clusters=probed,
                 count=count,
                 multiplier=shadow_clusters.multiplier_of(clusters),
@@ -430,16 +435,12 @@ async def _shadow_count(
     q: SearchQuery, shadow: str, where: Sequence[str], params: Mapping[str, Any], ch: _CHClient
 ) -> int | str:
     """The candidates a read of the shadow asks for: the statement's
-    (`_candidate_count`), raised as a filtered read of the namespace's is
-    (`vi.postfilter_count`) while the request's filters keep less than all of the
-    shadow's heads of the scope the reader may read (`_shadow_share`); or why the scan
-    serves instead (`filtered`), when they keep less than
-    `vector_filter_postfilter_min_share` of them or a count failed. The read's key
-    ranges already keep it to the reader's label sets, so the share is of the heads the
-    label condition admits, not of every head of the shadow."""
+    (`_candidate_count`, whose page a plan with keys already served), raised as a
+    filtered read of the namespace's is (`vi.postfilter_count`) while the request's
+    filters keep less than all of the shadow's heads of the scope the reader may read
+    (`_shadow_share`); or why the scan serves instead (`filtered`), when they keep less
+    than `vector_filter_postfilter_min_share` of them or a count failed."""
     wanted = _candidate_count(fact_limit(q))
-    if wanted is None:
-        return vi.SKIP_PAGE_SIZE
     filters = _narrowing(q, where).filters
     if not filters:
         return wanted
@@ -470,9 +471,12 @@ async def _shadow_share(
     """The share of the shadow's heads of the scope that the request's label condition
     admits which its `filters` keep too, with the values of `params` they name: two
     counts of the shadow's heads (`vector_index.kept_count`), sent together and kept as
-    the namespace's are (`_counted`), under the scope `shadows:<scope>`. 1.0 when the
-    reader may read none of them; None when a count passed its time limit. Raises
-    `CountFailed` when one failed."""
+    the namespace's are (`_counted`), under the scope `shadows:<scope>`. The read covers
+    set 0 and the label sets the reader holds alone (`_shadow_read` scans a shadow it
+    would read whole), so its rows are about those the label condition admits, and the
+    share is of them, not of every head of the shadow. 1.0 when the reader may read none
+    of them; None when a count passed its time limit. Raises `CountFailed` when one
+    failed."""
     label = names_sql(q, {})
     terms = [label, *filters]
 
@@ -506,20 +510,23 @@ def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
     return Narrowing([w for w in where if w not in held], removals)
 
 
-def _candidate_count(limit: int) -> int | None:
+def _page_served(limit: int) -> bool:
+    """Whether a graph read may serve a statement of `limit` rows: not when they pass
+    half `vector_index_candidate_ceiling`, since a read of the ceiling's candidates, half
+    of them key rows, would name fewer keys than the statement holds, and the search
+    would pay for the graph read and the keyed read before it scans. A page a clamped
+    read leaves short falls to the scan (`fact_rows`)."""
+    return 2 * limit <= settings.vector_index_candidate_ceiling
+
+
+def _candidate_count(limit: int) -> int:
     """The candidates a graph read of a statement of `limit` rows asks for, at most
     `vector_index_candidate_ceiling`. The statement orders as the scan does, by the value
     distance on either axis, where a key row ranks nothing: the read asks for twice
     `vector_hnsw_rescore_multiplier` candidates a row, and four at least, since half of
-    them may be key rows. None when the statement's rows pass half the ceiling: a read of
-    the ceiling's candidates, half of them key rows, would name fewer keys than the
-    statement holds, and the search would pay for the graph read and the keyed read
-    before it scans. A page a clamped read leaves short falls to the scan (`fact_rows`)."""
-    ceiling = settings.vector_index_candidate_ceiling
-    if 2 * limit > ceiling:
-        return None
+    them may be key rows."""
     count = max(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), 2 * limit)
-    return min(2 * count, ceiling)
+    return min(2 * count, settings.vector_index_candidate_ceiling)
 
 
 async def plan_leg(
@@ -561,10 +568,12 @@ async def _indexed(
         return _scanned(q, scan, why)
     if (q.org, q.namespace, q.scope) in _skips:
         return _scanned(q, scan, vi.SKIP_FAILED)
-    wanted = _candidate_count(fact_limit(q))
-    if wanted is None:
+    limit = fact_limit(q)
+    if not _page_served(limit):
         return _scanned(q, scan, vi.SKIP_PAGE_SIZE)
-    narrowed = await _narrowed_count(q, where, params, wanted, ch, base=_graph_rows)
+    narrowed = await _narrowed_count(
+        q, where, params, _candidate_count(limit), ch, base=_graph_rows
+    )
     if isinstance(narrowed, str):
         return _scanned(q, scan, narrowed)
     count, fallback = narrowed
@@ -693,10 +702,10 @@ async def _clustered(
     skip_key = (q.org, q.namespace, f"{IVF_SCOPE}{q.scope}")
     if skip_key in _skips:
         return _scanned(q, scan, vi.SKIP_FAILED)
-    wanted = _candidate_count(fact_limit(q))
-    if wanted is None:
+    limit = fact_limit(q)
+    if not _page_served(limit):
         return _scanned(q, scan, vi.SKIP_PAGE_SIZE)
-    narrowed = await _narrowed_count(q, where, params, wanted, ch, base=_copy_rows)
+    narrowed = await _narrowed_count(q, where, params, _candidate_count(limit), ch, base=_copy_rows)
     if isinstance(narrowed, str):
         return _scanned(q, scan, narrowed)
     count, fallback = narrowed

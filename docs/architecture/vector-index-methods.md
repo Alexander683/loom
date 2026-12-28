@@ -719,8 +719,11 @@ which decides. Each side's filter share is its own: the namespace's counts read 
 heads, and the shadow's read asks for the candidates the share of its readable heads the
 request's filters keep calls for, below `vector_filter_postfilter_min_share` the scan.
 Otherwise the statement's scan serves (`filtered`): beside a namespace scanned, a shadow
-on a scan or building, or a process below migration 500. A failed read of the shadow is
-answered by the scan (`failed`). An erasure that reaches a shadow's memories resets its
+on a scan or building, a reader whose label sets of the shadow the loader could not
+read whole or who holds more than 1,024 of them, or a process below migration 500. A
+copy row carries no label column, so the copy cannot read such a reader's sets alone,
+and a read of every set would rank the nearest rows of sets the reader may not read. A
+failed read of the shadow is answered by the scan (`failed`). An erasure that reaches a shadow's memories resets its
 target, waits out the target's builds, the shadow's among them, and deletes the copy
 rows of the target and its shadow with every memory centroid of the target and the
 target's `build/memory/derived` row, whose recall reference holds keys of the shadow's

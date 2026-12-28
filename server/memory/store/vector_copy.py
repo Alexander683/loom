@@ -22,7 +22,8 @@ A derived shadow's memories are copied in their label sets (`set_id`, the fill's
 `vi.copy_set_id_sql`), so each set is a key range of the shadow's rows and each of its
 clusters one inside it: the build of its clusters (`server/memory/app/shadow_clusters.py`)
 samples, moves and checks one set at a time, and a search reads set 0 and each set the
-reader holds, whole or within the clusters the query routes to (`shadow_candidates`).
+reader holds, each whole or within the clusters the query routes to
+(`shadow_candidates`).
 """
 
 from __future__ import annotations
@@ -299,7 +300,7 @@ CHUNKS: Final = Copy(
     missing=f"SELECT count() AS n {_CHUNK_MISSING_ROWS}",
     fill=(
         f"INSERT INTO {CHUNK_COPY_TABLE} ({_CHUNK_PLAIN}, set_id, cid) "
-        f"SELECT {_CHUNK_PLAIN}, {FILL_SET_ID}, 0 {_CHUNK_MISSING_ROWS} LIMIT {{rows:UInt32}}"
+        f"SELECT {_CHUNK_PLAIN}, 0, 0 {_CHUNK_MISSING_ROWS} LIMIT {{rows:UInt32}}"
     ),
     rewrite_rows=(
         f"SELECT {_CHUNK_COLUMNS}, cid, CAST(embedding AS Array(Float32)) AS embedding "
@@ -858,15 +859,14 @@ def _shadow_candidates(ranges: str) -> str:
 
 def shadow_ranges_sql(
     pairs: Sequence[tuple[str, int]],
-    whole: Sequence[str],
     clusters: Sequence[tuple[str, int, int]],
     params: dict[str, Any],
 ) -> str:
     """The term that keeps a read of shadows' copy rows to the (shadow, set id) key ranges
-    `pairs`, the (shadow, set id, cluster) ranges `clusters` a query routes to within the
-    clustered sets, and the shadows `whole` read whole, bound in `params`; '' for none.
-    The ranges only prune: the fact statement's label condition on the base rows
-    decides."""
+    `pairs` and the (shadow, set id, cluster) ranges `clusters` a query routes to within
+    the clustered sets, bound in `params`; '' for none. A copy row carries no label
+    column, so a shadow is never read whole: the ranges keep the read to the reader's
+    label sets, and the fact statement's label condition on the base rows decides."""
     terms = []
     if pairs:
         held, bound = ch_params.one_of(
@@ -883,9 +883,6 @@ def shadow_ranges_sql(
         )
         params.update(bound_ids)
         terms.append(routed)
-    if whole:
-        params["whole_shadows"] = list(whole)
-        terms.append("namespace IN {whole_shadows:Array(String)}")
     return f"({' OR '.join(terms)})" if terms else ""
 
 
@@ -896,7 +893,6 @@ async def shadow_candidates(
     scope: str,
     vector: Sequence[float],
     pairs: Sequence[tuple[str, int]] = (),
-    whole: Sequence[str] = (),
     clusters: Sequence[tuple[str, int, int]] = (),
     count: int,
     multiplier: float | None,
@@ -910,7 +906,7 @@ async def shadow_candidates(
     `multiplier`, or at full precision for `exact`, as `candidates` reads. None with no
     range."""
     params: dict[str, Any] = {"org": org, "model": model, "scope": scope, "q": list(vector)}
-    ranges = shadow_ranges_sql(pairs, whole, clusters, params)
+    ranges = shadow_ranges_sql(pairs, clusters, params)
     if not ranges:
         return []
     params["c"] = count

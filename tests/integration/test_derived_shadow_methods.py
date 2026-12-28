@@ -52,7 +52,7 @@ from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
-from server.knowledge.app import chunk_writes, shadow_clusters, shadow_copy
+from server.knowledge.app import chunk_writes, shadow_clusters, shadow_copy, shadow_routers
 from server.knowledge.domain.vector_copy import COPY_COLUMNS
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import documents as documents_repo
@@ -634,7 +634,7 @@ async def test_clusters_on_a_shadow_serve_its_label_sets_once_their_recall_is_ch
     set_1, set_2 = sets[first[0]], sets[second[0]]
 
     index_state.forget(DOCUMENT_INDEX, s.org)
-    shadow_clusters.reset_cache()
+    shadow_routers.reset_cache()
     routes = routes_read(monkeypatch)
     ranked = ranked_reads(monkeypatch)
     every = s.token(s.c, s.r1, r2, role="viewer")
@@ -728,20 +728,17 @@ async def _memory_slot(org: str, target: str, slot: str) -> dict[str, Any]:
     return rows[0] if rows else {}
 
 
-ShadowRead = tuple[list[tuple[str, int]], list[str], list[tuple[str, int, int]]]
+ShadowRead = tuple[list[tuple[str, int]], list[tuple[str, int, int]]]
 
 
 def memory_shadow_reads(monkeypatch: pytest.MonkeyPatch) -> list[ShadowRead]:
     """The key ranges each search's read of a shadow's memory copy takes: the (shadow,
-    set) pairs it reads whole, the shadows it reads whole and the (shadow, set, cluster)
-    ranges it routes to."""
+    set) pairs it reads whole and the (shadow, set, cluster) ranges it routes to."""
     read: list[ShadowRead] = []
     real = memory_copy_repo.shadow_candidates
 
     async def recorded(org: str, **kw: Any) -> list[dict[str, Any]]:
-        read.append(
-            (list(kw.get("pairs", ())), list(kw.get("whole", ())), list(kw.get("clusters", ())))
-        )
+        read.append((list(kw.get("pairs", ())), list(kw.get("clusters", ()))))
         return await real(org, **kw)
 
     monkeypatch.setattr(memory_copy_repo, "shadow_candidates", recorded)
@@ -811,7 +808,7 @@ async def test_clusters_on_a_memory_shadow_serve_its_label_sets_once_their_recal
     await _vector_index.set_method(s.org, s.c, vi.IVF, spec=MEMORY_INDEX)
     await _vector_index.memory_ivf_until_ready(s.org, s.c)
     index_state.forget(MEMORY_INDEX, s.org)
-    memory_shadow_clusters.reset_cache()
+    shadow_routers.reset_cache()
     memory_vector_leg.reset_caches()
     reads = memory_shadow_reads(monkeypatch)
     every = s.token(s.c, s.r1, r2, role="viewer")
@@ -825,14 +822,14 @@ async def test_clusters_on_a_memory_shadow_serve_its_label_sets_once_their_recal
         return bool(await keys(every, memory_text(s.r1, 0)) & {*first, *second})
 
     await eventually(every_served, max_wait=30.0, description="the shadow's memories")
-    assert any(probed for _pairs, _whole, probed in reads), reads
+    assert any(probed for _pairs, probed in reads), reads
 
     reads.clear()
     seen = await keys(one, memory_text(s.r1, 0))
     assert seen & set(first) and not seen & set(second), seen
     assert reads, "the search read no shadow's copy"
-    for pairs, whole, probed in reads:
-        assert set(pairs) <= {(shadow, 0), (shadow, set_1)} and whole == [], reads
+    for pairs, probed in reads:
+        assert set(pairs) <= {(shadow, 0), (shadow, set_1)}, reads
         assert {(ns, k) for ns, k, _c in probed} <= {(shadow, set_1)}, reads
         assert (shadow, set_2) not in pairs
     reads.clear()

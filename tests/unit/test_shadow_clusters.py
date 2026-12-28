@@ -51,6 +51,7 @@ from server.erasure.app import saga_steps
 from server.knowledge.app import (
     search,
     shadow_copy,
+    shadow_routers,
     vector_index_build,
     vector_ivf_build,
     vector_ivf_maintenance,
@@ -201,7 +202,7 @@ class _Served:
         self.now = named
         self.built: dict[str, Any] = {}
         self.sequential: list[bool] = []
-        app.reset_cache()
+        shadow_routers.reset_cache()
         patch = monkeypatch.setattr
         patch(app.index_state, "slot_values", self.slot_values)
         patch(app.index_state, "read_slots", self.read_slots)

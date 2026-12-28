@@ -1151,16 +1151,28 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _memory_shadow_clusters(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a derived shadow's memory clusters (`shadow_clusters`): its copy
     rows by label set and cluster, the rows each set of its memories gives the copy, a
-    set's rewrite batch, recall sample and kept vectors, and the read of its key ranges,
-    whole or within routed clusters, codes first and at full precision; and the state of
-    its build unit under its target and a purge request of the shadow."""
+    training sample of one set, streamed, a set's rewrite batch, recall sample and kept
+    vectors, and the read of its key ranges, each whole or within routed clusters, codes
+    first and at full precision; and the state of its build unit under its target and a
+    purge request of the shadow."""
+    from unittest import mock
+
     from server.core.vectors.index import state as S
     from server.memory.domain.vector_index import MEMORY_INDEX
     from server.memory.store import vector_copy as C
 
+    async def streamed(
+        _client: Any, sql: str, params: dict[str, Any], _layout: Any, **_: Any
+    ) -> AsyncIterator[Any]:
+        # The recorder has no raw_stream: the statement is recorded, and no row read.
+        for row in await ch.query_all(sql, params):
+            yield row
+
     shadow = shadow_of(NS)
     await C.set_sizes(ORG, shadow, model=MODEL, ch=ch)
     await C.set_source_rows(ORG, shadow, model=MODEL)
+    with mock.patch.object(C.ch_stream, "fixed_rows", streamed):
+        await C.sample_set(ORG, shadow, model=MODEL, dim=8, set_id=3, rows=10, of=100, seed=1)
     await C.rewrite_set_rows(ORG, shadow, model=MODEL, dim=8, set_id=3, ids=(5, 6), rows=10)
     await C.set_recall_sample(ORG, shadow, model=MODEL, dim=8, set_id=3, vectors=10, seed=1)
     key = (3, "private", "a", "-", "-", "k", 1, "value")
@@ -1171,8 +1183,7 @@ async def _memory_shadow_clusters(ch: RecordingCH, c: dict[str, Any]) -> None:
         model=MODEL,
         scope="private",
         vector=[0.0] * 8,
-        pairs=[(shadow, 0), (shadow, 3)],
-        whole=[] if exact else [shadow],
+        pairs=[(shadow, 0), (shadow, 3)] if exact else [(shadow, 0)],
         clusters=() if exact else [(shadow, 3, 5)],
         count=40,
         multiplier=None if exact else 4.0,

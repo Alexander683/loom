@@ -7,8 +7,8 @@ reads of a key that miss share one load (`SingleFlight`); a load that fails is
 remembered as none for UNREAD_SECONDS, and a read with none reads its rows unrouted.
 
 The documents' (`server/knowledge/app/ivf_routers.py`), the memory copies'
-(`copy_routers`) and the derived shadows' (`server/knowledge/app/shadow_clusters.py`)
-each keep one.
+(`copy_routers`) and the derived shadows' of both classes
+(`server/knowledge/app/shadow_routers.py`) each keep one.
 """
 
 from __future__ import annotations

@@ -84,9 +84,9 @@ import secrets
 import sys
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import numpy as np
 
@@ -94,15 +94,18 @@ from server.core import governance_journal, instances, naming, org_registry
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import budget, build, ivf, methods, thresholds, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.core.vectors.index.domain import IndexState
-from server.core.vectors.index.router_cache import ROUTER_CACHE_SECONDS, RouterCache
 from server.embedding import get_embedder
-from server.knowledge.app import shadow_copy, vector_ivf_build, vector_ivf_maintenance
+from server.knowledge.app import (
+    shadow_copy,
+    shadow_routers,
+    vector_ivf_build,
+    vector_ivf_maintenance,
+)
 from server.knowledge.app.vector_ivf_build import (
     CURSOR,
     NUMBERED,
@@ -552,6 +555,26 @@ async def _train(t: _Turn) -> str | None:
         return None
 
 
+class SetSampler(Protocol):
+    """The `sample_set` of a class's copy, the documents' or the memory build's: up to
+    `rows` of the `of` vectors of `dim` values of one label set of the shadow, picked by
+    their key's hash under `seed`."""
+
+    async def __call__(
+        self,
+        org: str,
+        shadow: str,
+        /,
+        *,
+        model: str,
+        dim: int,
+        set_id: int,
+        rows: int,
+        of: int,
+        seed: int,
+    ) -> np.ndarray: ...
+
+
 async def train_sets(
     org: str,
     shadow: str,
@@ -562,11 +585,10 @@ async def train_sets(
     dim: int,
     generation: int,
     deadline: float,
-    sample: Callable[..., Awaitable[np.ndarray]],
+    sample: SetSampler,
 ) -> domain.Trained | None:
     """The centroids of each planned set, trained by mini-batch k-means on a sample of
-    the set's own rows drawn under `generation` by `sample` (the `sample_set` of the
-    class's copy: the documents' or the memory build's), each set's share of the time
+    the set's own rows drawn under `generation` by `sample`, each set's share of the time
     left before `deadline`; the sets' runs of ids laid again from the first planned id,
     as many as each set's sample took. None when no set's sample gave two clusters."""
     if not planned:
@@ -1154,27 +1176,10 @@ async def _clustered_rows(
 
 # --- the read ---
 
-# The shadows' clusters this process keeps, in bytes.
-# not a setting: a process memory bound, as `ivf_routers.ROUTER_CACHE_BYTES`
-ROUTER_CACHE_BYTES: Final = 1 << 28
-
-# (org, target, model, the `generation` row's value)
-Key = tuple[str, str, str, str]
-
-_routers: RouterCache[Key, domain.ShadowClusters] = RouterCache(
-    TtlCache(
-        ROUTER_CACHE_SECONDS,
-        name="knowledge.shadow_clusters",
-        maxsize=1024,
-        weigh=lambda c: 0 if c is None else sum(int(x.matrix.nbytes) for x in c.by_set.values()),
-        maxweight=ROUTER_CACHE_BYTES,
-    )
+# The target's rows a read of a shadow's clusters routes by (`shadow_routers`).
+ROWS: Final = shadow_routers.ShadowRows(
+    DOCUMENT_INDEX, _CLASS, methods.SHADOW_GENERATION_SLOT, methods.SHADOW_BUILD_SLOT
 )
-
-
-def reset_cache() -> None:
-    """Tests only."""
-    _routers.clear()
 
 
 async def serving(
@@ -1182,7 +1187,7 @@ async def serving(
 ) -> dict[str, domain.ShadowClusters]:
     """The clusters each of `shadows` serves for `model` while its method is `ivf`, by
     the generation its target's `generation` row names in the org's cached state, loaded
-    into the process's cache (`router_cache`); none for a shadow read whole, with every
+    into the process's cache (`shadow_routers`); none for a shadow read whole, with every
     index turned off, or when the state or the centroids cannot be read."""
     if budget.switched_off() or not shadows:
         return {}
@@ -1195,56 +1200,16 @@ async def serving(
         if held.serving != vi.IVF or not held.generation:
             continue
         target = naming.target_of(shadow)
-        value = values.get((target, methods.SHADOW_GENERATION_SLOT), "")
-        found = await _routers.get(
-            (org, target, model, value),
-            functools.partial(load_generation, org, target, model, value),
-            unread=f"shadow clusters of {log_value(target)} unread; its sets are read whole",
+        found = await shadow_routers.clusters_of(
+            ROWS,
+            org,
+            target,
+            model=model,
+            value=values.get((target, methods.SHADOW_GENERATION_SLOT), ""),
         )
         if found is not None:
             out[shadow] = found
     return out
-
-
-async def load_generation(
-    org: str, target: str, model: str, value: str
-) -> domain.ShadowClusters | None:
-    """The clusters of the generation the target's `generation/documents/derived` row
-    names while it holds `value`, with the runs and probes it records and each set's
-    fresh tier (`domain.fresh_rows`); None once the row holds another value, or when the
-    store holds none of `model`. A shadow's rows move only while its row names none, so
-    the clusters a value names are where the rows are as long as the row holds it. The row
-    is read with sequential consistency: the org's cached state may name a value a
-    lagging replica does not hold yet, and the None of a stale read would be kept under
-    that value for as long as a loaded generation."""
-    generation = methods.generation_of(value)
-    if not generation:
-        return None
-    with own_write_reads():
-        held_rows = await index_state.read_slots(
-            DOCUMENT_INDEX,
-            [methods.SHADOW_GENERATION_SLOT, methods.SHADOW_BUILD_SLOT],
-            org=org,
-            namespace=target,
-        )
-    rows = {str(r["slot"]): r for r in held_rows}
-    row = rows.get(methods.SHADOW_GENERATION_SLOT) or {}
-    if row.get("value") != value:
-        return None
-    held = await vector_centroids.read_generation(
-        org, target, _CLASS, DERIVED_SCOPE, model=model, generation=generation
-    )
-    if held is None:
-        return None
-    record = dict(row.get("detail") or {})
-    built = dict((rows.get(methods.SHADOW_BUILD_SLOT) or {}).get("detail") or {})
-    fresh = domain.fresh_rows(record, built, generation)
-    runs = domain.runs_of(record.get(domain.SETS))
-    return domain.ShadowClusters(
-        generation,
-        domain.by_set(generation, held.ids, held.matrix, held.rows, runs, fresh=fresh),
-        probes=int(record.get("probes") or 0),
-    )
 
 
 async def routed(

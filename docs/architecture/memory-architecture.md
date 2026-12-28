@@ -1988,9 +1988,9 @@ ready and vouched for is ranked from its graph in
    to the ceiling whose keys leave the page short falls back the same way.
 
 A request that reads a readable shadow beside its namespace takes the same path where
-every such shadow's scope `derived` serves its clusters: the shadow's copy rows propose
-keys beside the graph's or the copy's, within the label sets the reader holds there, and
-the fact statement ranks every key's rows of both namespaces
+its shadow's scope `derived` serves its clusters: the shadow's copy rows propose keys
+beside the graph's or the copy's, within the label sets the reader holds there, and the
+fact statement ranks every key's rows of both namespaces
 ([the shadow's memory clusters](vector-index-methods.md#the-shadows-memory-clusters)).
 
 The scan serves instead, and coverage names the leg's reason (`coverage.legs[].vector`),

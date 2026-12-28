@@ -35,7 +35,8 @@ the build differs where a shadow's copy differs:
   0 and the set), raising the codes multiplier, then the probes while they widen the
   read of some set short of the clamp (`check_recall`). The sample and the exact
   neighbours read so far are kept in the build row, so a check the pass's budget cuts
-  goes on in the next pass. Then the `generation` row names the generation and the build
+  goes on in the next pass, unless a reset came meanwhile: an erasure deletes the row
+  they hold keys in. Then the `generation` row names the generation and the build
   is `ready`; below the floor it is `failed`, counted for `LoomVectorBuildFailed` under
   the copy, and begins again `vector_ivf_build.FAILED_RETRY_SECONDS` later.
 
@@ -72,7 +73,6 @@ fresh tier, its emptied clusters and the clusters nearest the query
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import functools
 import json
 import logging
@@ -84,18 +84,18 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final
 
 from server.core import governance_journal, instances, naming, org_registry
+from server.core.background import bounded_gather
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import budget, build, ivf, methods, thresholds, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.core.vectors.index.domain import IndexState
-from server.core.vectors.index.router_cache import ROUTER_CACHE_SECONDS, RouterCache
 from server.embedding import get_embedder
 from server.knowledge.app import shadow_clusters as documents_shadow_clusters
+from server.knowledge.app import shadow_routers
 from server.knowledge.domain import shadow_clusters as domain
 from server.memory.app import vector_ivf_build
 from server.memory.app.vector_ivf_build import FACTS, ONE_CLUSTER, PASSED, SPENT, Stopped
@@ -126,6 +126,7 @@ _NUMBERED: Final = "numbered"
 # The key of a build row's detail that keeps a recall check's sampled keys and their
 # exact neighbours, so a check the pass's budget cuts goes on in the next pass.
 RECALL_REFERENCE: Final = "recall_reference"
+_STATE_READS: Final = 8  # not a setting: targets' state reads a pass keeps in flight
 
 
 class _Turn:
@@ -192,9 +193,13 @@ class _Turn:
 
     async def stamp_start(self, value: str = vi.CLUSTERING) -> bool:
         """Stamp a start on the build row, left as `value`, where an erasure waits it
-        out, then read the state now: False when a newer reset of the target, another
-        method, or an erasure's drop to come asks for no more of this build."""
+        out, then whether the state asks for more of this build now (`still_asked`)."""
         await self.write(value, vi.FILL_STARTED_AT)
+        return await self.still_asked()
+
+    async def still_asked(self) -> bool:
+        """Read the state now: False when a newer reset of the target, another method,
+        or an erasure's drop to come asks for no more of this build."""
         with own_write_reads():
             now = await index_state.build_state(UNIT, self.org, self.target)
         rows = await index_state.read_slots(
@@ -266,7 +271,9 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         flights=await after.flights(),
         started=after.started,
     )
-    states = [await index_state.build_state(UNIT, org, target) for org, target in due]
+    states = await bounded_gather(
+        _STATE_READS, (index_state.build_state(UNIT, org, target) for org, target in due)
+    )
     outcome: Counter[str] = Counter()
     for state in sorted(states, key=vector_ivf_build.turn_order):
         if env.spent():
@@ -742,6 +749,11 @@ async def _verify(t: _Turn) -> str:
     if checked.recall is not None:
         d["recall"] = checked.recall
     if checked.verdict == SPENT:
+        # A check stamps no start, so an erasure may have deleted the build row since the
+        # turn read it: a check a reset outlived writes back nothing, whose reference
+        # holds keys of the shadow's memories.
+        if not await t.still_asked():
+            return "waiting"
         return await t.write(vi.VERIFYING)
     if checked.verdict == PASSED:
         return await _serve(t, fresh)
@@ -751,8 +763,10 @@ async def _verify(t: _Turn) -> str:
 async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
     """Name the generation in the `generation` row, with its sets' runs, the probes and
     multiplier its check settled on and each set's fresh tier, and write the build
-    `ready`; `waiting` when a reset since the check began asks for no more of it."""
+    `ready`; `waiting` when a reset since the check began asks for no more of it. The
+    recall reference goes before the stamp writes the row (`_drop_reference`)."""
     d = t.detail
+    _drop_reference(t)
     if not await t.stamp_start(vi.VERIFYING):
         return "waiting"
     g = int(d["generation"])
@@ -775,7 +789,7 @@ async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
         stamp=("trained_at",),
         actor=MEMORY_INDEX.actor,
     )
-    for key in ("phase", "rewritten", "reason", RECALL_REFERENCE):
+    for key in ("phase", "rewritten", "reason"):
         d.pop(key, None)
     d.update({_PRUNE: g, domain.FRESH: counted})
     t.log("serves", generation=g, recall=d.get("recall"), probes=d.get("probes"))
@@ -784,18 +798,27 @@ async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
 
 async def _fail(t: _Turn, reason: str) -> str:
     """Write the build failed for `reason`, counted under the copy: the shadow, which
-    serves no generation while it builds, is scanned until the build begins again."""
+    serves no generation while it builds, is scanned until the build begins again. The
+    recall reference goes before the stamp writes the row (`_drop_reference`)."""
     d = t.detail
+    _drop_reference(t)
     if not await t.stamp_start(vi.VERIFYING):
         return "waiting"
     d[_PRUNE] = int(d["generation"]) + 1
-    for key in ("phase", RECALL_REFERENCE):
-        d.pop(key, None)
+    d.pop("phase", None)
     d["reason"] = reason
     t.log("failed", reason=reason, recall=d.get("recall"), probes=d.get("probes"))
     written = await t.write(vi.FAILED)
     build.record_failed(FACTS.table_name, reason)
     return written
+
+
+def _drop_reference(t: _Turn) -> None:
+    """Drop the recall reference, which holds keys of the shadow's memories, before the
+    end of a check stamps the build row: the check stamps no start, so an erasure may
+    have deleted the row while it ran, and a stamp writes the row before it reads the
+    reset that stops the turn."""
+    t.detail.pop(RECALL_REFERENCE, None)
 
 
 async def _purge(t: _Turn) -> str:
@@ -898,27 +921,13 @@ async def _retire(t: _Turn) -> str:
 
 # --- the read ---
 
-# The shadows' clusters this process keeps, in bytes.
-# not a setting: a process memory bound, as `ivf_routers.ROUTER_CACHE_BYTES`
-ROUTER_CACHE_BYTES: Final = 1 << 28
-
-# (org, target, model, the `generation` row's value)
-Key = tuple[str, str, str, str]
-
-_routers: RouterCache[Key, domain.ShadowClusters] = RouterCache(
-    TtlCache(
-        ROUTER_CACHE_SECONDS,
-        name="memory.shadow_clusters",
-        maxsize=1024,
-        weigh=lambda c: 0 if c is None else sum(int(x.matrix.nbytes) for x in c.by_set.values()),
-        maxweight=ROUTER_CACHE_BYTES,
-    )
+# The target's rows a read of a shadow's clusters routes by (`shadow_routers`).
+ROWS: Final = shadow_routers.ShadowRows(
+    MEMORY_INDEX,
+    _CLASS,
+    methods.MEMORY_SHADOW_GENERATION_SLOT,
+    methods.MEMORY_SHADOW_BUILD_SLOT,
 )
-
-
-def reset_cache() -> None:
-    """Tests only."""
-    _routers.clear()
 
 
 def serving(shadow: str, values: index_state.SlotValues | None) -> str | None:
@@ -939,61 +948,10 @@ async def clusters_of(
     org: str, shadow: str, *, model: str, value: str
 ) -> domain.ShadowClusters | None:
     """The shadow's clusters of `model` that its target's `generation` row names while it
-    holds `value` (`serving`), loaded into the process's cache (`router_cache`); None for
-    '' or a generation that cannot be read, whose sets a read takes whole."""
-    if not value:
-        return None
-    target = naming.target_of(shadow)
-    return await _routers.get(
-        (org, target, model, value),
-        functools.partial(load_generation, org, target, model, value),
-        unread=f"shadow clusters of {log_value(target)} unread; its sets are read whole",
-    )
-
-
-async def load_generation(
-    org: str, target: str, model: str, value: str
-) -> domain.ShadowClusters | None:
-    """The clusters of the generation the target's `generation/memory/derived` row names
-    while it holds `value`, with the runs, probes and codes multiplier it records and
-    each set's fresh tier (`domain.fresh_rows`); None once the row holds another value,
-    or when the store holds none of `model`. A shadow's rows move only while its row names none,
-    so the clusters a value names are where the rows are as long as the row holds it.
-    The rows are read with sequential consistency, as the documents' shadows' are."""
-    generation = methods.generation_of(value)
-    if not generation:
-        return None
-    with own_write_reads():
-        held_rows = await index_state.read_slots(
-            MEMORY_INDEX,
-            [methods.MEMORY_SHADOW_GENERATION_SLOT, methods.MEMORY_SHADOW_BUILD_SLOT],
-            org=org,
-            namespace=target,
-        )
-    rows = {str(r["slot"]): r for r in held_rows}
-    row = rows.get(methods.MEMORY_SHADOW_GENERATION_SLOT) or {}
-    if row.get("value") != value:
-        return None
-    held = await vector_centroids.read_generation(
-        org, target, _CLASS, DERIVED_SCOPE, model=model, generation=generation
-    )
-    if held is None:
-        return None
-    record = dict(row.get("detail") or {})
-    built = dict((rows.get(methods.MEMORY_SHADOW_BUILD_SLOT) or {}).get("detail") or {})
-    multiplier = int(record.get("codes_multiplier") or 0)
-    by_set = domain.by_set(
-        generation,
-        held.ids,
-        held.matrix,
-        held.rows,
-        domain.runs_of(record.get(domain.SETS)),
-        fresh=domain.fresh_rows(record, built, generation),
-    )
-    return domain.ShadowClusters(
-        generation,
-        {s: dataclasses.replace(c, codes_multiplier=multiplier) for s, c in by_set.items()},
-        probes=int(record.get("probes") or 0),
+    holds `value` (`serving`), from the process's cache (`shadow_routers`); None for ''
+    or a generation that cannot be read, whose sets a read takes whole."""
+    return await shadow_routers.clusters_of(
+        ROWS, org, naming.target_of(shadow), model=model, value=value
     )
 
 
