@@ -70,6 +70,8 @@ def _guarded(name: str, base: str, verb: str, rest: str, terms: _Terms) -> _Acti
             return None
         action = "wrap"
         value, operand = wrap.groups()
+        if value == operand:
+            return None
     else:
         keep = re.fullmatch(
             r"(?:a|an|the) ([a-z]+) of ([a-z]+)( together| intact)?"

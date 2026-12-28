@@ -1166,3 +1166,12 @@ def test_a_compound_field_can_include_a_preposition() -> None:
     local = _catalog(_listing(_COLLECT, second)).with_sources(files, expected_commit=_COMMIT)
     question = _BOTH.replace("a batch number", "recorded at")
     assert local and local.shortlist(question, expected_commit=_COMMIT) == tuple(files)
+
+
+@pytest.mark.parametrize("article", ["a ", "the ", ""])
+def test_the_same_field_cannot_be_the_wrapped_value_and_the_key(article: str) -> None:
+    read = Mock(return_value=_files(_COLLECT, _WRAP))
+    local = _catalog(_listing(_COLLECT, _WRAP)).defer_sources(read, expected_commit=_COMMIT)
+    question = _BOTH.replace("wrap entries under a ", f"wrap batch number under {article}")
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()

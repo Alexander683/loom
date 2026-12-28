@@ -353,8 +353,8 @@ branch and extend the same local list on the other. The next statement
 must pass the list to `Ledger` directly or under a nonempty check.
 Other uses of the list rule out this match. A method on `Ledger` must
 return the entries either directly or under that key. Use one word
-for the list name. Each of the key and value names can have one or
-two words. Write a space for an underscore and keep the exact spelling.
+for the list name. The key and value must have distinct names of one
+or two words. Write a space for an underscore and keep the exact spelling.
 Each action needs two distinct word stems after the client sets aside
 the class and base names. For example, `entries` and `entry` count as
 one stem. In `batch entries` and `batch entry`, `batch` adds a second
