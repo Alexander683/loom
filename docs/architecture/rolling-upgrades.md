@@ -25068,7 +25068,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `source_worker/tests/test_client_credentials.py` check N's side; the mixed-version
      gate does not check this rule.
 
-1006. **A mining asks another link scope's documents to compare a decision again only
+1007. **A mining asks another link scope's documents to compare a decision again only
       once every live build keeps the asks** (`500_decision_mining_compare_keys.sql`,
       additive: the column `compare_keys Array(String) DEFAULT []` of
       `loom.decision_mining`; `mining.COMPARE_ASKS_MIGRATION`). When N's extractor writes
