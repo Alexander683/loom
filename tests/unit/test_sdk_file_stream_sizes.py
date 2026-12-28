@@ -236,3 +236,22 @@ def test_an_earlier_write_can_change_a_direct_import(scope: str) -> None:
 def test_helper_can_replace_a_builtin_in_the_caller(value: str) -> None:
     helper = _DIRECT + f"\nfrom . import entry as m\nm.{value}"
     _check({_MEASURE: helper, _USE: _CALLER}, _ASK, (), links=_LINK)
+
+
+@pytest.mark.parametrize("binding", ["metrics", "ImageEntry", "get_length"])
+def test_a_module_can_change_the_binding_used_by_its_caller(binding: str) -> None:
+    helper = (
+        _DIRECT
+        + f"""
+def install(provider):
+    from . import entry
+    entry.{binding} = provider
+"""
+    )
+    use = (
+        _CALLER.replace("from .metrics import measure", "from . import metrics").replace(
+            "width = measure(", "width = metrics.measure("
+        )
+        + "\nmetrics.install(Stub)\n"
+    )
+    _check({_MEASURE: helper, _USE: use}, _ASK, (), links=_LINK)

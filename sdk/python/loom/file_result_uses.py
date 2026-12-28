@@ -568,9 +568,24 @@ class ResultIndex:
         if row.qualified == row.path[:-3].replace("/", ".") + "::" + parent + node.name:
             self._functions[row] = node, owner, tree
 
-    def _measures(self, helper: ast.FunctionDef, target: ast.Module, tree: ast.Module) -> bool:
-        # The caller can replace a shared function or constant through an alias.
+    def _measures(
+        self,
+        helper: ast.FunctionDef,
+        target: ast.Module,
+        tree: ast.Module,
+        owner: str,
+        method: str,
+        module: str,
+    ) -> bool:
+        # The class body can redirect the method or mangle the import.
+        if method in self._scope(tree).redirected or any(
+            map(file_keyed_records.private, (method, module, helper.name))
+        ):
+            return False
+        # Either file can replace shared dependencies through an alias.
         replaced = {attr for scope in (target, tree) for _, attr in self._replacements(scope)}
+        if not replaced.isdisjoint((owner, method, module, helper.name)):
+            return False
         return file_stream_sizes.producer(
             helper,
             target,
@@ -652,11 +667,6 @@ class ResultIndex:
                         self._sources.get(package, "")
                     ):
                         return None
-                # The class body can redirect the method or mangle the import.
-                if fn.name in self._scope(tree).redirected or any(
-                    map(file_keyed_records.private, (fn.name, module, link.target.name))
-                ):
-                    return None
                 use = file_flow_roles.inspect_call(
                     fn,
                     cls,
@@ -667,15 +677,16 @@ class ResultIndex:
                     self._scope(tree).redirected,
                     self._bindings(fn),
                     self._frame(fn),
-                    measures=lambda: self._measures(target[0], target[2], tree),
+                    measures=lambda: self._measures(
+                        target[0], target[2], tree, cls.name, fn.name, module
+                    ),
                     builtin_len=not self._bindings(target[2])["len"]
                     and "len" not in self._scope(target[2]).redirected,
                 )
                 # An explicit replacement can use an alias for the class or module.
                 if use and any(
-                    attr in (fn.name, link.target.name)
-                    for scope in (tree, target[2])
-                    for _, attr in self._replacements(scope)
+                    attr == fn.name or (module and attr == link.target.name)
+                    for _, attr in self._replacements(tree)
                 ):
                     return None
         if (
