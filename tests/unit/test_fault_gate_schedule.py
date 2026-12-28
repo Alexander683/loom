@@ -412,3 +412,12 @@ def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -
     # Org deletion, compaction and the leakage file are the local rung's.
     steps = {s.name for p in phases for s in p.steps}
     assert not {"leakage", "suspend_and_delete_d", "restart_bc_reclaim"} & steps
+
+
+@pytest.mark.parametrize("profile", ["postgres", "clickhouse"])
+def test_each_kill_of_a_store_finds_writes_in_flight(profile: str) -> None:
+    """The writers send one a second, so without a burst just before it a kill cuts none."""
+    for phase in schedule.timeline(7, profile):
+        for before, step in itertools.pairwise(phase.steps):
+            if step.name in ("kill_primary", "kill_replica", "kill_both_replicas"):
+                assert (before.name, before.at_s) == ("bulk_burst", step.at_s), step

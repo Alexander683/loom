@@ -115,7 +115,7 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
         await wl.client.close()
         wl.ledger.dump(out / "ledger.jsonl")
         d.teardown()
-        runner.report["stop_times"] = stop_times(runner.marks, wl.ledger.writes)
+        runner.report["stop_times"] = stop_times(runner.marks, wl.ledger.writes, wl.ledger.erasures)
         write_artifact(out / "report.json", runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))
     return code
@@ -209,8 +209,10 @@ async def _self_check(runner: Runner) -> list[str]:
         "agent": AGENT,
         "memory_key": "planted-foreign",
         "value": f"{foreign.sentinel} planted",
+        "labels": [],
     }
-    a = await wl.client.call(runner.d.servers["A"].url, "memory.set", body, org=erased.org)
+    url = runner.d.servers["A"].url
+    a = await wl.client.call(url, "memory.set", body, org=erased.org, writes_in=namespace)
     if a.status != 200:
         return [f"the cross-org plant answered {a}"]
     await wl.read(schedule.Op("memory.get", erased.org, namespace, "-", "-", "planted-foreign"))
@@ -330,7 +332,9 @@ async def _main(
             wl.ledger.dump(out / "ledger.jsonl")
         d.teardown()
         if runner is not None and wl is not None:
-            runner.report["stop_times"] = stop_times(runner.marks, wl.ledger.writes)
+            runner.report["stop_times"] = stop_times(
+                runner.marks, wl.ledger.writes, wl.ledger.erasures
+            )
             runner.report["peak_gb"] = round(d.peak_gb, 1)
             write_artifact(out / "report.json", runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))

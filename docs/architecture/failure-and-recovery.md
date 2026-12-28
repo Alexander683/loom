@@ -1761,6 +1761,14 @@ In the replicated profiles each server reaches each store through a fault proxy 
 share namespace names, user ids, session ids and memory keys, so a leak has something to
 find, and every written text carries a sentinel naming its org and its write.
 
+The preload writes each org's memories, documents and turns, and a write of each kind in
+every scope a fault erases; one the server refuses for its content, or for load for two
+minutes, fails the run. Then the writers and the readers send a request a second each over
+the four orgs, which the four CPUs of the runner answer while the workers run: past what
+they answer, the servers refuse most writes and the checks below have fewer acknowledged
+ones to judge. Before each kill of a store the gate sends twelve bulk writes, so the kill
+cuts some.
+
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
 `scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next starts.

@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -52,6 +52,7 @@ class Runner:
         self.marks: list[tuple[str, str, float]] = []
         self.deleted: set[str] = set()
         self.background: list[asyncio.Task[Any]] = []
+        self.bursts = 0
         self.violations: list[oracle.Violation] = []
         # I4's spans in which a content shard's search service may read a scanned part cold.
         self.windows: list[cold_reads.Window] = []
@@ -190,7 +191,7 @@ class Runner:
 
     async def erase_during(self, fault: str) -> None:
         for scope_type, (org, value) in schedule.during_scopes(fault).items():
-            self._erase(scope_type, self.wl.org(org), value)
+            self._erase(scope_type, self.wl.org(org), value, fault=fault)
 
     def _erase(
         self,
@@ -200,11 +201,18 @@ class Runner:
         *,
         contended: bool = False,
         server: str | None = None,
+        fault: str = "",
     ) -> None:
         meetings = tuple(self.wl.meetings.get(org, ())) if scope_type == "speaker" else ()
         task = asyncio.create_task(
             self.wl.erase(
-                scope_type, org, value, contended=contended, server=server, meetings=meetings
+                scope_type,
+                org,
+                value,
+                contended=contended,
+                server=server,
+                meetings=meetings,
+                fault=fault,
             )
         )
         self.background.append(task)
@@ -343,10 +351,13 @@ class Runner:
 
     # -- F5: process loss -------------------------------------------------------------------
 
-    async def bulk_burst(self) -> None:
+    async def bulk_burst(self, calls: int = 20, entries: int = 50) -> None:
+        """`calls` memory.bulk_set calls of `entries` keys in each of three orgs, in flight
+        when the next step runs."""
+        self.bursts += 1
         for org in self.wl.orgs[:3]:
-            for n in range(20):
-                keys = [f"burst-{n}-{i}" for i in range(50)]
+            for n in range(calls):
+                keys = [f"burst-{self.bursts}-{n}-{i}" for i in range(entries)]
                 self.background.append(
                     asyncio.create_task(
                         self.wl.bulk_set(org, schedule.NAMESPACES[1], keys, server="A")
@@ -745,10 +756,15 @@ def _web_worker(pid: int) -> bool:
         return False
 
 
-def stop_times(marks: list[tuple[str, str, float]], writes: list[oracle.Write]) -> dict[str, Any]:
+def stop_times(
+    marks: list[tuple[str, str, float]],
+    writes: list[oracle.Write],
+    erasures: Sequence[oracle.Erasure] = (),
+) -> dict[str, Any]:
     """Per fault: the stop time (the first write refused while it held to the first one
-    acknowledged after its heal, before the next fault opened) and the 5xx answers by code
-    while it held."""
+    acknowledged after its heal, before the next fault opened), the 5xx answers by code
+    while it held, the writes open at some moment of it by outcome, and the scopes of the
+    erasures sent during it that a server took only after its heal."""
     out: dict[str, Any] = {}
     opened = {f: t for f, kind, t in marks if kind == "open"}
     for fault, kind, healed in marks:
@@ -764,7 +780,18 @@ def stop_times(marks: list[tuple[str, str, float]], writes: list[oracle.Write]) 
             if w.status >= 500:
                 codes[w.code or str(w.status)] = codes.get(w.code or str(w.status), 0) + 1
         stop = max(0.0, min(resumed) - min(refused)) if refused and resumed else 0.0
-        out[fault] = {"stop_s": round(stop, 1), "5xx": codes}
+        met = [w for w in writes if w.sent <= healed and w.answered >= start]
+        out[fault] = {
+            "stop_s": round(stop, 1),
+            "5xx": codes,
+            "acknowledged": sum(w.acknowledged() for w in met),
+            "unknown_outcome": sum(w.unknown() for w in met),
+            "erased_after_heal": [
+                e.scope_type
+                for e in erasures
+                if e.fault and fault.startswith(e.fault) and (e.accepted or healed) > healed
+            ],
+        }
     return out
 
 

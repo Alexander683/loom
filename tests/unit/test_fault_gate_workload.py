@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from scripts.gates import fault_gate
-from scripts.gates.testsupport.fault_gate import workload
+from scripts.gates.testsupport.fault_gate import schedule, workload
 from scripts.gates.testsupport.fault_gate.deployment import GateError
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
@@ -37,6 +37,10 @@ def test_the_first_request_gets_a_token_on_a_host_booted_minutes_ago(
     assert token.count(".") == 2
     assert tokens.get("fg-a", admin=True) == token
     assert tokens.get("fg-a") not in ("", token)
+    # A write that declares outside content is refused with a token that read another
+    # namespace, so the readers' token writes nothing and each namespace has a writer's.
+    writers = {tokens.get("fg-a", writes_in=ns) for ns in ("ns-1", "ns-2")}
+    assert len(writers | {tokens.get("fg-a"), token}) == 4
 
 
 async def test_an_answer_that_never_came_names_the_client_exception() -> None:
@@ -162,3 +166,176 @@ async def test_a_failed_erasure_is_followed_until_recovery_ends_it(
         e = Erasure(1, "user_id", "fg-a", "u", 0.0, ref="e-1")
         await load.follow(e)
         assert (e.state, answers, e.open()) == (state, [], False)
+
+
+@pytest.mark.parametrize("name", ["memory.set", "memory.bulk_set", "knowledge.upsert"])
+async def test_a_write_declares_outside_content_under_its_namespaces_token(
+    name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A bot's write that declares nothing after reading nothing is refused
+    `derivation_required`, so without this the run writes nothing it can lose."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    sent: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    async def answer(_url: str, _op: str, body: dict[str, Any], **kw: Any) -> Answer:
+        sent.append((body, kw))
+        return Answer(200, {"version": 1, "memory_id": "m-1"})
+
+    monkeypatch.setattr(load.client, "call", answer)
+    op = Op(name, "fg-a", "ns-1", "u-1", "s-1", "k-1")
+    await load.write(op)
+    await load.client.close()
+    assert sent
+    for body, kw in sent:
+        assert kw["writes_in"] == "ns-1"
+        assert all(e["labels"] == [] for e in body.get("entries", [body]))
+
+
+@pytest.mark.parametrize(("registered", "sends"), [(False, 2), (True, 1)])
+async def test_an_erasure_refused_before_it_registered_is_sent_again(
+    registered: bool, sends: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A busy server answers 503 before the saga's row exists; the cut is the send the
+    server took. A refusal after the row exists is followed, not sent again."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked: list[str] = []
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        asked.append(op)
+        done = {"erasure_id": "e-1", "status": "completed"}
+        if op == "erasure.list":
+            rows = [{**done, "reference": "fg-1"}] if registered else []
+            return Answer(200, {"results": rows})
+        if op == "erasure.request" and asked.count(op) == 1:
+            return Answer(503, None, "OVERLOADED")
+        return Answer(200, done)
+
+    monkeypatch.setattr(load.client, "call", call)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        e = await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert asked.count("erasure.request") == sends
+    assert e.state == "completed" and e.t_done is not None and e.t_send <= e.t_done
+    assert [o["answer"] for o in load.ledger.other] == ["503 OVERLOADED"]
+    assert (e.accepted is None) == registered
+
+
+async def test_an_erasure_is_not_sent_again_until_the_list_says_it_is_absent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A refused list says nothing of the row: a second send could register a second saga."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked: list[str] = []
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        asked.append(op)
+        if asked.count("erasure.list") < 3 and len(asked) > 1 or len(asked) == 1:
+            return Answer(503, None, "OVERLOADED")
+        if op == "erasure.list":
+            return Answer(200, {"results": []})
+        return Answer(200, {"erasure_id": "e-1", "status": "completed"})
+
+    monkeypatch.setattr(load.client, "call", call)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert asked == ["erasure.request", *["erasure.list"] * 3, "erasure.request"]
+
+
+@pytest.mark.parametrize("refusals", [2, 1_000])
+async def test_the_preload_sends_a_call_a_busy_server_refused_again(
+    refusals: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A preload that stored nothing would leave nothing to lose, so it ends in a bound."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked = 0
+
+    async def send() -> Answer:
+        nonlocal asked
+        asked += 1
+        return Answer(503, None, "OVERLOADED") if asked <= refusals else Answer(200, {})
+
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        if refusals == 2:
+            assert (await load._taken(send)).status == 200 and asked == 3
+        else:
+            monkeypatch.setattr(workload, "RESEND_S", 0.0)
+            with pytest.raises(RuntimeError, match="refused for 0 s: 503 OVERLOADED"):
+                await load._taken(send)
+    await load.client.close()
+
+
+async def test_a_read_after_the_quiesce_waits_out_a_rate_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    answers = [Answer(429, None)] * 20 + [Answer(200, {})]
+
+    async def call() -> Answer:
+        return answers.pop(0)
+
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        assert (await load._retry(call)).status == 200
+        answers = [Answer(503, None)] * 7
+        with pytest.raises(RuntimeError, match="503"):
+            await load._retry(call)
+    await load.client.close()
+    assert len(answers) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (
+            {"written": [{"memory_key": "p-0", "conflict_verdict": "derivation_required"}]},
+            "200 derivation_required",
+        ),
+        (None, "422 VALIDATION_FAILED"),
+    ],
+)
+async def test_a_preload_the_server_refuses_fails_the_run(
+    answer: dict[str, Any] | None,
+    reason: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+
+    async def call(*_: Any, **__: Any) -> Answer:
+        return Answer(200, answer) if answer else Answer(422, None, "VALIDATION_FAILED")
+
+    monkeypatch.setattr(load.client, "call", call)
+    with pytest.raises(RuntimeError, match=reason):
+        await load.preload(16, 1, 1, lambda _plan: [])
+    await load.client.close()
+
+
+async def test_the_preload_writes_in_every_scope_a_fault_erases(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """At the workload's rate a scope may get no write before its erasure is sent, and an
+    erasure of nothing shows nothing."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+
+    async def call(_url: str, op: str, body: dict[str, Any], **_: Any) -> Answer:
+        entries = body.get("entries", ())
+        if op == "knowledge.bulk_add":
+            made = [{"source_uri": e["source_uri"], "chunks_created": 4} for e in entries]
+            return Answer(200, {"written": made})
+        made = [{"memory_key": e["memory_key"], "version": 1} for e in entries]
+        return Answer(200, {"version": 1, "memory_id": "m-1", "written": made})
+
+    monkeypatch.setattr(load.client, "call", call)
+    monkeypatch.setattr(load, "_meetings", list)
+    told = await load.preload(16, 100, 4, lambda _plan: [])
+    await load.client.close()
+    assert told["chunks"] >= 100 and told["not_acknowledged"] == 0
+    for fault in schedule.DURING:
+        for scope_type, (org, value) in schedule.during_scopes(fault).items():
+            if scope_type == "session":
+                value = json.dumps({"namespace": schedule.NAMESPACES[0], "session_id": value})
+            erasure = Erasure(1, scope_type, org, value, math.inf)
+            held = {w.op for w in load.ledger.writes if erasure.covers(w)}
+            assert held >= {"conversation.append"}, value
+            assert scope_type == "session" or held >= {"memory.set", "memory.bulk_set"}, value
+            assert scope_type != "namespace" or "knowledge.upsert" in held, value

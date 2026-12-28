@@ -201,6 +201,9 @@ class Erasure:
     # The saga's id once known, and its last census (erasure.status `census`).
     ref: str = ""
     census: dict[str, int] = field(default_factory=dict)
+    # The fault it was sent during, and when a server took the request.
+    fault: str = ""
+    accepted: float | None = None
 
     def open(self) -> bool:
         """Whether the saga may still complete: under way, or failed at a step, which the
