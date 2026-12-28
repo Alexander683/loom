@@ -284,15 +284,21 @@ def test_the_fallback_may_be_a_parameter_or_come_from_destructuring() -> None:
         _check({**_FILES, _TARGET: source}, _QUERY, (_CALLER,), links=_LINKS)
 
 
-def test_a_generated_branch_table_does_not_expand_the_source_index() -> None:
-    arms = "    if region.mounted: return region.root, local\n" * 129
-    source = "def roots(region):\n    local = region.location\n" + arms + "    return None, local\n"
-    _check({**_FILES, _TARGET: source}, _QUERY, (), links=_LINKS)
+@pytest.mark.parametrize("arms,expected", [(63, (_CALLER,)), (64, ())])
+def test_a_generated_branch_table_does_not_expand_the_source_index(
+    arms: int, expected: tuple[str, ...]
+) -> None:
+    # Each if and its return count as two statements, plus setup and the fallback.
+    body = "".join(f"    if region.mounted{i}: return region.root, local\n" for i in range(arms))
+    source = "def roots(region):\n    local = region.location\n" + body + "    return None, local\n"
+    _check({**_FILES, _TARGET: source}, _QUERY, expected, links=_LINKS)
 
 
 @pytest.mark.parametrize(
     "guards",
     [
+        'alias = mode\n    if mode == "remote":\n        if alias != "remote":\n            return region.root, local',
+        'alias = mode\n    if mode == "remote":\n        return region.root, local\n    if alias != "remote":\n        return region.other, local',
         'if mode == "remote":\n        if mode != "remote":\n            return region.root, local',
         'if mode == "remote":\n        return region.root, local\n    if mode != "remote":\n        return region.remote, local',
         'if region.mode == "remote":\n        if region.mode == "local":\n            return region.root, local',
@@ -314,3 +320,11 @@ def test_spacing_does_not_let_a_filename_override_the_condition() -> None:
     _check(files, question, ("lib/queue.py",), links=_LINKS)
     files["lib/queue.py"] = files["lib/queue.py"].replace("root is None", "root is not None")
     _check(files, question, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\x1f", "\t", "\n"])
+def test_normalization_does_not_hide_unsupported_input(space: str) -> None:
+    query = _QUERY.replace("default cache", f"default{space}cache")
+    catalog = _catalog(_FILES, _LINKS)
+    assert not catalog.source_paths_for(query, expected_commit=_REV)
+    _check(_FILES, query, (), links=_LINKS)

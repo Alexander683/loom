@@ -87,7 +87,12 @@ def _key(subject: str, base: str, field: str) -> bytes:
 
 
 def needs_join(catalog: FileCatalog, query: str) -> bool:
-    if len(query) > 256 or " and " not in query.lower():
+    if (
+        len(query) > 256
+        or not query.isascii()
+        or not query.isprintable()
+        or " and " not in query.lower()
+    ):
         return False
     text = " ".join(query.lower().split())
     return bool(
@@ -158,7 +163,7 @@ def _roots(helper: ast.FunctionDef, arg: str) -> bool:
     if (
         writes[local] != 1
         or len(writes) > 128
-        or sum(isinstance(n, ast.stmt) for n in ast.walk(helper)) > 128
+        or sum(isinstance(n, ast.stmt) and n is not helper for n in ast.walk(helper)) > 128
     ):
         return False
     # Track the names that have a value on entry to each arm. A binding
@@ -180,8 +185,11 @@ def _roots(helper: ast.FunctionDef, arg: str) -> bool:
                         values = value.elts
                     else:
                         values = [value]
-                    if not all(map(_name, targets)) or not all(
-                        _path_value(v, bound, writes) for v in values
+                    # An alias can hide a second test of the same operand.
+                    # Only track values obtained from attributes or calls.
+                    if not all(_name(t) and writes[_name(t)] == 1 for t in targets) or not all(
+                        not isinstance(v, ast.Name) and _path_value(v, bound, writes)
+                        for v in values
                     ):
                         return False
                     bound.update(map(_name, targets))
