@@ -221,6 +221,18 @@ def guarded_action(
     return None
 
 
+def _generic_options(objects: tuple[_Words, ...], terms: Callable[[str], Iterator[bytes]]) -> bool:
+    # Only a generic options mapping can inherit its domain from the class.
+    # An explicit protocol on the operand takes precedence over the owner.
+    if len(objects) != 1 or _exact(b"setdefault") not in objects[0]:
+        return False
+    names = "args kwargs options opts params settings config defaults"
+    allowed = "self setdefault dump load encode decode render format " + names
+    return bool(objects[0] & _spellings(names.encode())) and objects[0] <= (
+        set(terms(allowed)) | _spellings(allowed.encode())
+    )
+
+
 class Question(NamedTuple):
     owner: _Declaration
     action: str
@@ -263,7 +275,7 @@ class Question(NamedTuple):
                         decision[2].isupper()
                         and subject
                         <= (set(terms(self.owner.name)) | _spellings(self.owner.name.encode()))
-                        and bool(objects[0].intersection(terms("setdefault")))
+                        and _generic_options(objects, terms)
                     )
                 )
                 and mode.intersection(guard)

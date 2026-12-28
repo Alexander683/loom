@@ -616,3 +616,27 @@ def test_a_guard_keeps_the_exact_protocol_on_its_operand(protocol: str) -> None:
             query = f"Where does RequestLogger decide to log the {label} request in debug mode? {_REPORT}"
             expected = (_PAIR[1],) if label == protocol.upper() else ()
             assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize("owner, protocol", [("HTTP", "https"), ("HTTPS", "http")])
+@pytest.mark.parametrize("generic", [True, False])
+def test_an_explicit_domain_takes_precedence_over_the_owner(
+    owner: str, protocol: str, generic: bool
+) -> None:
+    name = "options" if generic else f"{protocol}_options"
+    service = f"""class {owner}Logger:
+    def emit(self, {name}):
+        if self.debug:
+            {name}.setdefault("log", True)
+"""
+    files = {**_FILES, _PAIR[1]: service}
+    catalog = _catalog(_listing(files))
+    for local in (
+        catalog.with_sources(files, expected_commit=_COMMIT),
+        catalog.defer_sources(Mock(return_value=files), expected_commit=_COMMIT),
+    ):
+        assert local
+        for label in ("HTTP", "HTTPS"):
+            query = f"Where does {owner}Logger decide to log {label} in debug mode? {_REPORT}"
+            expected = (_PAIR[1],) if label == (owner if generic else protocol.upper()) else ()
+            assert local.shortlist(query, expected_commit=_COMMIT) == expected
