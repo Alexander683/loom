@@ -40,6 +40,17 @@ def location_request(query: str) -> LocationRequest | None:
     return LocationRequest(report, action)
 
 
+_SEPARATOR = re.compile(
+    r"(?:,\s*)?\b(?:and|or|plus|while|when|whenever|once|until|if|since|because|as\s+soon\s+as"
+    r"|assuming|provided|given|in\s+(?:the\s+)?(?:case|event)|on\s+condition|as\s+long\s+as"
+    r"|as\s+well\s+as|as|alongside|(?:along|together)\s+with|in\s+addition\s+to|for"
+    # "to retry" introduces another action. "to the balance" names its object.
+    r"|to(?!\s+(?:a|an|the)\b))\b|,",
+    re.I,
+)
+_TEMPORAL = re.compile(r"\b(?:before|after|during|on|upon)\b", re.I)
+
+
 _PREFACE = re.compile(
     r"^(?:(?:can|could|would|will) you (?:please )?|please |"
     r"i(?:'m| am) (?:trying|looking) to |i(?:'d| would) like to )",

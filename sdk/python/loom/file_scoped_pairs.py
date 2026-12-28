@@ -6,7 +6,14 @@ import re
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import class_roles, paired_locations, sentences
+from loom.file_intent import (
+    _COMMAND,
+    _SEPARATOR,
+    _TEMPORAL,
+    class_roles,
+    paired_locations,
+    sentences,
+)
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
@@ -437,18 +444,30 @@ _MORE_ACTIONS = re.compile(
     re.I,
 )
 _REPORT_REQUEST = re.compile(
-    r"\b(?:please|where|which|what|why|how|who|find|search|show|locate|point|list|trace|tell|"
-    r"explain|describe|inspect|check|identify|review|compare|include|look up|give me|need to)\b",
+    r"[;:!?]|\b(?:please|where|which|what|why|how|who|search|list|inspect|check|identify|review|"
+    r"compare|include|look up|give me|need to|read|open|name)\b",
     re.I,
 )
-_QUALIFIER = re.compile(
-    r"\b(?:before|after|until|while|during|when|once|if|unless|as|because|since|whenever|"
-    r"assuming|provided|given|by|upon|via|using|despite|although|instead|so that)\b",
+_QUALIFIER = re.compile(r"\b(?:by|via|using|despite|although|so that)\b", re.I)
+_MODIFIER = re.compile(
+    r"^(?:(?:always|already|sometimes|still|ever|again|just|first|often|then|now|even|"
+    r"usually|finally|actually|normally|carefully|also|only|really|automatically) +)+",
     re.I,
 )
-_ADVERB = re.compile(
-    r"^(?:(?:[a-z]+ly|always|already|sometimes|still|ever|again|just|first|then) +)+", re.I
-)
+
+
+def _objects(action: str, terms: _Terms) -> _Words:
+    # A condition or a later step cannot supply the requested object.
+    head = _SEPARATOR.split(action, maxsplit=1)[0]
+    head = _TEMPORAL.split(head, maxsplit=1)[0]
+    head = _MODIFIER.sub("", _QUALIFIER.split(head, maxsplit=1)[0], count=1)
+    verb, _, rest = head.partition(" ")
+    if not verb or len(set(terms(head))) < 2:
+        return frozenset()
+    # Exclude the whole predicate in "now check the receipt", without
+    # guessing whether a verb such as "apply" is an adverb.
+    obj = re.split(r"\b(?:an?|the) +", rest, maxsplit=1, flags=re.I)[-1]
+    return frozenset(terms(obj)).difference(terms(verb))
 
 
 def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
@@ -463,6 +482,7 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or _EXCLUSION.search(query)
         or OTHER_CLASS_TARGET.search(query)
         or _REPORT_REQUEST.search(pair.report)
+        or _COMMAND.search(pair.report)
         or any(_MORE_ACTIONS.search(v.action) for v in roles)
         or _requested_count(query)
         or set(_ordered_anchors(query)) - names
@@ -482,16 +502,8 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
     if not report:
         return None
 
-    def focus(action: str, other: _Words) -> _Words:
-        # Neither a generic verb nor a later step supplies the requested object.
-        head = _QUALIFIER.split(action, maxsplit=1)[0]
-        head = _ADVERB.sub("", head, count=1)
-        words = frozenset(terms(head))
-        if len(words) < 2:
-            return frozenset()
-        return words.difference(subjects, other, terms(head.partition(" ")[0]))
-
-    x, y = focus(roles[0].action, right), focus(roles[1].action, left)
+    x = _objects(roles[0].action, terms).difference(subjects, right)
+    y = _objects(roles[1].action, terms).difference(subjects, left)
     if not x or not y:
         return None
     for cls in (a, b):

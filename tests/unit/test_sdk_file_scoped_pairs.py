@@ -625,6 +625,9 @@ def test_a_report_and_its_detail_must_meet_in_one_method(replacement: str) -> No
     "body",
     [
         _STORES.replace("data.manifest", "data.archive", 1),
+        _STORES.replace(
+            "if data.manifest:\n            return data.receipt", "return data.manifest.receipt"
+        ),
         _STORES.replace("data.balance", "data.total"),
         _STORES.replace("data.balance", "data.receipt"),
         _STORES.replace("def apply(", "def balance(").replace("data.balance", "data.other"),
@@ -743,7 +746,9 @@ def test_a_condition_cannot_supply_the_object_of_an_action(qualifier: str) -> No
     assert not _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)
 
 
-@pytest.mark.parametrize("adverb", ["always", "still", "carefully", "already carefully"])
+@pytest.mark.parametrize(
+    "adverb", ["always", "still", "carefully", "already carefully", "now", "even", "regularly"]
+)
 def test_a_qualified_verb_alone_cannot_supply_a_detail(adverb: str) -> None:
     query = _SHARED.replace("check the", f"{adverb} check the")
     code = _STORES.replace("return data.receipt", "return data.check(data.total)")
@@ -754,6 +759,11 @@ def test_a_qualified_verb_alone_cannot_supply_a_detail(adverb: str) -> None:
     "query",
     [
         _SHARED.replace("A damaged manifest arrived.", "Search for the manifest loader."),
+        _SHARED.replace("A damaged manifest arrived.", "Read the manifest parser."),
+        _SHARED.replace(
+            "A damaged manifest arrived.", "A damaged manifest arrived; follow the reader."
+        ),
+        _SHARED.replace("A damaged manifest arrived.", "Name the manifest parser."),
         _SHARED.replace("A damaged manifest arrived.", "Please inspect the manifest."),
         _SHARED.replace("balance?", "balance together with the method for saving a backup?"),
         _SHARED.replace("balance?", "balance as well as the function to fetch an invoice?"),
@@ -767,3 +777,21 @@ def test_a_third_request_keeps_the_shared_source_unread(query: str) -> None:
     assert local
     assert not local.shortlist(query, expected_commit=_COMMIT)
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize("verb", ["apply", "supply", "multiply"])
+def test_a_verb_ending_in_ly_can_introduce_an_object(verb: str) -> None:
+    query = _SHARED.replace("restore the balance", verb + " the balance")
+    assert _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT) == (
+        _PAIR[0],
+    )
+
+
+@pytest.mark.parametrize(
+    "condition", ["in case of", "in the event of", "as soon as", "on condition of"]
+)
+def test_the_object_of_a_subordinate_condition_is_not_a_detail(condition: str) -> None:
+    query = _SHARED.replace(
+        "restore the balance", f"check the invoice {condition} a missing balance"
+    )
+    assert not _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)
