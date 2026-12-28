@@ -432,9 +432,9 @@ and `authors_by_namespace` bind the logins and the namespaces and read each tabl
 rows with `FINAL`.
 
 S4t reads only the speaker keys and the heads' tags, since it runs over every map of a
-namespace. A block runs it once for every source it reads, and not at all for a request
-of upstream or chat member ids alone, which holds no name or local part a label could
-resemble. S4 reads the turn labels for its sample, but only of the maps that hold one of
+namespace. A block runs it once over every source it reads labels of, and not at all for
+a request of upstream or chat member ids alone, which holds no name or local part a label
+could resemble. S4 reads the turn labels for its sample, but only of the maps that hold one of
 the few labels kept, and keeps only those labels, so its memory grows with the labels
 kept. A kept label can still sit in most maps of a namespace, such as the person's own
 label in a daily meeting: S4 then reads the turn labels of those maps.
