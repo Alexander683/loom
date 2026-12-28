@@ -308,6 +308,7 @@ def test_the_observation_must_identify_the_matching_fallback() -> None:
     "guard",
     [
         "if True:\n            return",
+        "if ready:\n            if done:\n                return\n            else:\n                raise LookupError\n            pass\n        else:\n            return",
         "if 1 == 1:\n            raise ValueError",
         "if ready:\n            return\n        else:\n            raise LookupError",
         "if self.ready:\n            return\n        elif self.done:\n            return\n        else:\n            raise LookupError",
@@ -325,3 +326,24 @@ def test_the_operation_cannot_follow_an_unconditional_exit(guard: str) -> None:
     assert not _select(
         query, _CASE, _FALLBACK.replace("best_mirror = next", prefix + "best_mirror = next")
     )
+
+
+@pytest.mark.parametrize("end", ["return", "return None"])
+def test_a_normal_return_preserves_the_fields_already_stored(end: str) -> None:
+    assert _select(_pair(_CASE_ASK, _FALLBACK_ASK), _CASE + f"        {end}\n", _FALLBACK) == _PAIR
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_constructor_checks_share_a_one_mib_source_budget(extra: int) -> None:
+    sources = dict(zip(_PAIR, (_CASE, _FALLBACK), strict=True))
+    remaining = 1024 * 1024 + extra - sum(len(v.encode()) for v in sources.values())
+    for i in range(4):
+        size = remaining // (4 - i)
+        sources[f"src/notes{i}.py"] = "#" * size
+        remaining -= size
+    catalog = _catalog(_listing(sources))
+    query = _pair(_CASE_ASK, _FALLBACK_ASK)
+    assert bool(catalog.source_paths_for(query, expected_commit=_COMMIT)) == (extra == 0)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(query, expected_commit=_COMMIT) == (() if extra else _PAIR)

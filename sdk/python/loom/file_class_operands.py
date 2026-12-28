@@ -195,21 +195,24 @@ def _constant_guard(step: ast.If) -> bool:
     return not any(isinstance(n, ast.Name) for n in ast.walk(step.test))
 
 
-def _stops_here(step: ast.stmt) -> bool:
-    """An exhaustive chain of exits rules out the following statements."""
-    exits = (ast.Return, ast.Raise, ast.Break, ast.Continue)
-    if not isinstance(step, ast.If):
-        return isinstance(step, exits)
-    pending = [step.body, step.orelse]
+def _exits(body: list[ast.stmt]) -> set[ast.stmt]:
+    """Propagate exits from both arms, including nested conditionals and elif."""
+    exits: set[ast.stmt] = set()
+    branches = []
+    pending = body.copy()
     while pending:
-        arm = pending.pop()
-        if any(isinstance(s, exits) for s in arm):
-            continue
-        # An elif is a nested If in the preceding arm's orelse.
-        if not arm or not isinstance(arm[-1], ast.If):
-            return False
-        pending.extend((arm[-1].body, arm[-1].orelse))
-    return True
+        step = pending.pop()
+        if isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+            exits.add(step)
+        elif isinstance(step, (ast.If, ast.For)):
+            if isinstance(step, ast.If) and step.orelse:
+                branches.append(step)
+            pending.extend(step.body)
+            pending.extend(step.orelse)
+    for branch in reversed(branches):
+        if all(any(node in exits for node in arm) for arm in (branch.body, branch.orelse)):
+            exits.add(branch)
+    return exits
 
 
 def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
@@ -224,8 +227,10 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
         if isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load)
     )
     fields: dict[str, set[str]] = {}
-    for step in _body(fn):
-        branch = step
+    body = _body(fn)
+    exits = _exits(body)
+    for branch in body:
+        step = branch
         match step:
             case ast.Assign([target], ast.Call(ast.Attribute(ast.Name(arg), op), [], [])) if (
                 op in ("lower", "upper", "strip", "casefold")
@@ -247,8 +252,8 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
                     if len(step.orelse) != 1:
                         break
                     step = step.orelse[0]
-        if _stops_here(branch):
-            return
+        if branch in exits:
+            break
     for method, arguments in fields.items():
         if len(arguments) >= 2:
             yield _key("fields", method)
@@ -390,6 +395,7 @@ def _selections(fn: ast.FunctionDef, *, builtin_next: bool) -> Iterator[bytes]:
         yield choice
     if not builtin_next or _bindings(fn, namespace_only=True)["next"]:
         return
+    exits = _exits(fn.body)
     pending = [fn.body]
     while pending:
         suite = pending.pop()
@@ -401,7 +407,7 @@ def _selections(fn: ast.FunctionDef, *, builtin_next: bool) -> Iterator[bytes]:
                     yield from _fallback(suite[index - 1], step)
             if isinstance(step, (ast.For, ast.If)):
                 pending.extend((step.body, step.orelse))
-            if _stops_here(step):
+            if step in exits:
                 break
 
 
