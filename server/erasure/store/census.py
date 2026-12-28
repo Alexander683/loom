@@ -210,7 +210,8 @@ class Substrate:
     user_step: str | None
     # The namespace-scope predicate for a table the plain `namespace` column does not
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
-    # asked in the namespace or quoting its memory; None → the namespace predicate.
+    # asked in the namespace or quoting its memory, a bound in time the rows up to it;
+    # None → the namespace predicate.
     ns_pred: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
@@ -220,7 +221,8 @@ class Substrate:
     # `scopes.SESSION_TABLES`, in the derived shadow too for a table of
     # `scopes.SESSION_SHADOW_TABLES`, there alone for one of
     # `scopes.SESSION_SHADOW_ONLY_TABLES`), or org-wide when `ns_pred` is "1", or by
-    # `session_where` for a table that has no session column.
+    # `session_where` for a table that has no session column or whose count is bounded in
+    # time.
     session_step: str = ""
     session_where: str | None = None
     # The rows of the scope no count takes as residue (None: every row is).
@@ -2616,22 +2618,15 @@ _BESIDE_OTHER_ROWS = frozenset(
 )
 
 
-# Census tables a namespace lookup leaves out because no read serves their rows to an
-# owner of the name. A run's record of the namespaces it read is read back only by run
-# key (`run_reads.reads_of`); it holds names, no content, and is kept
-# `run_reads_retention_days`. A read of a name that holds nothing leaves one, so counting
-# it would take the name from the writer who searched it first.
-_NOT_INHERITED = frozenset({"loom.run_reads"})
-
-
 def namespace_tables() -> list[str]:
     """The census tables that hold a namespace's rows under its `namespace` column:
-    the namespace scope's substrates less those with a predicate of their own (counted
-    org-wide, or by the namespace asked in and the memory namespace quoted), those
-    whose rows sit beside rows of the others (`_BESIDE_OTHER_ROWS`) and those no read
-    serves to an owner of the name (`_NOT_INHERITED`)."""
-    left_out = _BESIDE_OTHER_ROWS | _NOT_INHERITED
-    return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in left_out]
+    the namespace scope's substrates less those whose rows sit beside rows of the others
+    (`_BESIDE_OTHER_ROWS`) and those with a predicate of their own: counted org-wide, by
+    the namespace asked in and the memory namespace quoted, or only up to the erasure
+    (`loom.run_reads`). A run's reads are served by run key alone and hold names, no
+    content, and a read of a name that holds nothing leaves one, so counting them would
+    take the name from the writer who searched it first."""
+    return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in _BESIDE_OTHER_ROWS]
 
 
 def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
