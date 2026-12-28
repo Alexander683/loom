@@ -34,7 +34,7 @@ from server.insights.app.provider_credentials import seal_configuration
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
-from server.knowledge.store import vector_copy as knowledge_copy
+from server.knowledge.store import vector_copy as copy_repo
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
@@ -1559,13 +1559,19 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         if site.function != "nearest_sql":
             assert shapes[site.function] in _function_source(site.file, site.function), site.name
     # A mirror's set read ranks only the reader's sets, and is sent only while they cover
-    # less than the fallback share of each mirror.
+    # at most the fallback share of each mirror: `_ranged` alone builds the read that
+    # sends it, and the source search alone calls it.
     assert "WHERE {' AND '.join(terms)}" in _function_source(
         "server/knowledge/store/vector_copy.py", "set_candidates"
     )
-    assert knowledge_copy._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
-    ranged = _function_source("server/knowledge/app/source_search.py", "_ranged")
+    assert copy_repo._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
+    searched = "server/knowledge/app/source_search.py"
+    ranged = _function_source(searched, "_ranged")
     assert "if any(r.fallback for r in ranges.values())" in ranged
+    callers = _named_elsewhere("server.knowledge.store.vector_copy", "set_candidates")
+    assert [f.split(":")[0] for f in callers] == [searched]
+    assert [rel for rel, _tree in _server_files(re.compile(r"\b_Ranged\("))] == [searched]
+    assert (ROOT / searched).read_text().count("_Ranged(") == 1 and "_Ranged(" in ranged
     # The tie group statement ranks what each of its callers' cut binds.
     groups = {
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
@@ -1593,8 +1599,10 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "LIMIT {{top_k:UInt32}}",
     ):
         assert part in scan and part in counted and part in labelled, part
-    # The label count reads the shadows the audience withheld, under the scan's scope.
+    # The label count reads the shadows' rows the audience withheld, under the scan's scope
+    # and at its LIMIT.
     assert "_common_where(_with_cut(q), withheld=True)" in labelled
+    assert 'vector_search_settings(limit=int(q.top_k), table="loom.chunks")' in labelled
     # The count reads at full precision where the scan of those namespaces does.
     assert 'limit=int(q.top_k), quantized=False if exact else None, table="loom.chunks"' in counted
     for caller, callee in (

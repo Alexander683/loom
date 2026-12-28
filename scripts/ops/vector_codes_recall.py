@@ -600,7 +600,10 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         "(`(namespace, set_id) IN {set_ranges}`), in rounds that widen up to the candidate "
         "ceiling, and only while the sets cover at most `vector_access_set_fallback_share` "
         "of each mirror's granules (`SetRanges.fallback`): past it the search reads the "
-        "whole mirror exact",
+        "whole mirror exact. On a mirror past about 20,000 copy rows at the defaults, "
+        "sets near that share hold more rows than the last round rescores, and no probe "
+        "reads a mirror's stamped rows: knowledge_copy measures the same column, codec "
+        "and multiplier on other namespaces' unstamped rows",
     ),
 )
 
@@ -630,8 +633,8 @@ SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
         file="server/knowledge/app/search.py",
         function="_label_nearest",
         table="loom.chunks",
-        reason="knowledge_scan's statement over the readable shadows a request's audience "
-        "withheld for their label; it ranks their chunks to count them under "
+        reason="knowledge_scan's statement over the rows of readable shadows that a "
+        "request's audience withheld for their label; it ranks them to count them under "
         "`withheld.label` and serves none",
     ),
 )
