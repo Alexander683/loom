@@ -214,7 +214,7 @@ def test_a_grant_of_every_source_lets_attach_read_its_cluster() -> None:
         ),
     ],
 )
-def test_attach_refuses_a_user_that_cannot_read_every_source(
+def test_attach_refuses_grants_that_do_not_give_read_on_remote(
     rows: list[dict[str, Any]], problem: str
 ) -> None:
     roles = [
