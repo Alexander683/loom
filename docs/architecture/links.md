@@ -1561,6 +1561,14 @@ it resolves on the next read, with no job:
   keeping the proofs its own end rests on. The `revision` a link names marks the node
   `revised` only when that link's own end found the item the node shows.
 
+The same alias read and head reads also look for the item each namespace asserting a link
+stores at the address the link's rows are read from, by that address's key and stored
+forms. It decides no end: the link's edge is masked under it
+([field classes](sharing.md#field-classes)) when the reader may read it and an item of
+its namespace that asserts the link. Nothing is looked for where the item read alone
+asserts the link, or at the address of an entity, a board, a finding's record or a
+decision. A page whose ends are no items makes the two reads for it.
+
 Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
 keys and a namespace's head addresses are cut to what one form field carries
 (`ch_params.chunks`). The statements of each kind run four at once. The owner
