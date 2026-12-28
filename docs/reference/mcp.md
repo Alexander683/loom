@@ -997,8 +997,8 @@ minus a declared set: the identity and caller fields the server or the client fi
 (`org`, `agent`, `user_id`, `session_id`, `consumer`, `audience`), the options marked
 hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
 schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
-ceilings (more `loom_search` options, on `coding` the `labels` of `memory.set` and
-`working_memory.set` and three options of `decision.record`, and on `atomic` the overflow
+ceilings (more `loom_search` options, on `coding` the `labels` and `per_item_outcome` of
+`memory.set` and `working_memory.set` and three options of `decision.record`, and on `atomic` the overflow
 options of `working_memory.append`), the fixed sets of
 `context` and `recall`, the `include_superseded` of the other roster's `loom_search` on a union
 with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
