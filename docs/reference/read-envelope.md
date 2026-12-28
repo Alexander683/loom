@@ -406,10 +406,12 @@ whenever the vector leg would fill its pool of 200, and otherwise for a search w
 `label` counts the rows of a namespace's derived shadow that a read under an audience
 left out for their label: one that names a namespace the caller reads and the audience
 does not, or the caller's own person entry, which the audience does not hold
-([labels](../architecture/labels.md#reading-a-shadow)). They are counted where `audience`
-is and in the same way: a `memory.search` over the caller's namespaces ranks them with the
-fact leg of its main vector search, and the documents leg's vector leg in one scan beside
-its page; each counts those at or above its page's last row. `memory.record.query` counts
+([labels](../architecture/labels.md#reading-a-shadow)). A search counts them by vector
+reads alone: a `memory.search` over the caller's namespaces ranks them with the fact leg of
+its main vector search, as it ranks the namespaces the audience cut, and the documents leg
+ranks them in one scan beside its vector leg's page, while each of its ranked reads counts
+`audience`. Each counts those at or above its page's last row, in the shadows of the
+namespaces the search reads and of those the audience cut. `memory.record.query` counts
 the records of those labels updated no earlier than the last row of its full page, or
 every one its page could hold when the page is shorter, and `memory.record.history` the
 versions of the record; a record of one user, which neither serves to an audience, leaves

@@ -101,7 +101,7 @@ def test_a_read_that_counted_for_its_audience_reads_partly_only_for_what_went_un
     uncounted one reads searched."""
     with _audience_bound(), coverage_tally.collect() as tally:
         reach.note_withheld("acme-finance")
-        reach.note_uncounted(frozenset({"support~derived"}))
+        reach.note_label_withheld(frozenset({"support~derived"}))
         coverage_tally.add_withheld("label", {("support", "r1")})
         uncounted = present_read_coverage(1, tally=tally)
         coverage_tally.labels_counted({"support~derived"})

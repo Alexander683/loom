@@ -77,7 +77,7 @@ def _loader(scope: LabelScope) -> Any:
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         if scope.withhold:
-            reach.note_uncounted(frozenset(scope.withhold))
+            reach.note_label_withheld(frozenset(scope.withhold))
         return scope
 
     return load
