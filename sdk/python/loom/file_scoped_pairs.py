@@ -197,6 +197,7 @@ class Method(NamedTuple):
     body: _Words
     splits: tuple[Split, ...]
     rejections: tuple[Rejection, ...]
+    conditional: bool
 
     @property
     def identifiers(self) -> _Words:
@@ -576,3 +577,88 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
             return None
     return SharedFile(a.path, a.qualified, b.qualified, x, y, report, modifiers)
+
+
+class RelatedActions(NamedTuple):
+    owners: tuple[str, str]
+    paths: tuple[str, str]
+    details: tuple[_Words, _Words]
+    names: tuple[_Words, _Words]
+    report: _Words
+
+    def supported(self, methods: tuple[Method, ...]) -> bool:
+        """Require separate details, with a reported value used alongside the other subject."""
+        covered: set[str] = set()
+        together = False
+        for method in methods:
+            owner = method.declaration.qualified.rpartition("::")[0]
+            if owner not in self.owners:
+                continue
+            i = self.owners.index(owner)
+            other = self.names[1 - i]
+            details = method.body & self.details[i]
+            # A mention of the second class alone explains neither operation.
+            if not (specific := details - other):
+                continue
+            covered.add(owner)
+            if specific & self.report and details & other:
+                together = True
+        return together and len(covered) == 2
+
+
+def related_actions(catalog: FileCatalog, query: str, terms: _Terms) -> RelatedActions | None:
+    """Bind the two subjects before looking at any method bodies."""
+    if "  " in query or not (pair := paired_locations(query)) or not pair.report:
+        return None
+    roles = class_roles(query)
+    if not roles:
+        return None
+    subjects = {r.name for r in roles}
+    # An article can make a request word an ordinary noun. Only mask
+    # that use when testing whether the report contains another request.
+    report = re.sub(r"\b(an?|the) list\b", r"\1 collection", pair.report, flags=re.I)
+    if (
+        _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _EXCLUSION.search(query)
+        or OTHER_CLASS_TARGET.search(query)
+        or _SEPARATE.search(query)
+        or not simple_report(report)
+        or _SCOPE.search(re.sub(r" in [a-z]+ (?:mode|state)$", "", report))
+        or any(_MORE_ACTIONS.search(r.action) or _SCOPE.search(r.action) for r in roles)
+        or set(_ordered_anchors(query)) - subjects
+        or any(
+            w in catalog._owners and w not in subjects for w in re.findall(r"\b[A-Z]\w*\b", query)
+        )
+        or any(len(re.findall(rf"\b{name}\b", query)) != 1 for name in subjects)
+    ):
+        return None
+    a, b = (indexed_class(catalog, r.name) for r in roles)
+    if not a or not b or a.path == b.path or not _locations(query, (a.path, b.path)):
+        return None
+    # A directory can qualify a request. The requested paths may
+    # themselves contain the class names, including a package name.
+    words = set(re.findall(r"[a-z0-9_-]+", query.lower()))
+    for path in (a.path, b.path):
+        words.difference_update(path.lower().split("/")[:-1])
+    if any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules):
+        return None
+    first, second = (frozenset(terms(r.name)) for r in roles)
+    left, right = (frozenset(terms(r.action.partition(" ")[2])) for r in roles)
+    details = left - right - first, right - left - second
+    seen = frozenset(terms(pair.report)) - first - second
+    if (
+        not details[0] - second
+        or not details[1] - first
+        or not any(
+            item & other and item & seen
+            for item, other in zip(details, (second, first), strict=True)
+        )
+    ):
+        return None
+    for cls in (a, b):
+        if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
+            return None
+    return RelatedActions(
+        (a.qualified, b.qualified), (a.path, b.path), details, (first, second), seen
+    )

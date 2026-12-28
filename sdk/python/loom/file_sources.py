@@ -832,6 +832,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             (
                 file_scoped_pairs.request(catalog, query, _terms) is not None
                 or file_scoped_pairs.shared_file(catalog, query, _terms) is not None
+                or file_scoped_pairs.related_actions(catalog, query, _terms) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
@@ -2107,6 +2108,12 @@ class SourceCatalog:
             and (len(self._documents) == 1 or self._leads(shared.path, query))
         ):
             return (shared.path,)
+        if (
+            self._branches.direct
+            and (related := file_scoped_pairs.related_actions(self.catalog, query, _terms))
+            and related.supported(self._branches.direct)
+        ):
+            return related.paths
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):
