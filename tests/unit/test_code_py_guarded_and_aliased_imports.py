@@ -232,8 +232,12 @@ def test_a_renamed_package_export_cannot_bind_an_unrelated_function(restricted: 
         "app/other.py": b"def fast(): return 3\n",
         "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
     }
+    # A complete name table alone cannot show whether the destination
+    # still exports the function. A direct import supplies that text.
+    assert _package_calls(files, restricted=restricted) == []
+    files["app/main.py"] = b"import pkg.impl\n" + files["app/main.py"]
     assert _package_calls(files, restricted=restricted) == (
-        [] if restricted else [(2, "pkg.impl::canonical", 1.0)]
+        [] if restricted else [(3, "pkg.impl::canonical", 1.0)]
     )
 
 
@@ -441,3 +445,12 @@ def test_bindings_inside_a_lambda_or_comprehension_do_not_replace_the_export(lat
         "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
     }
     assert _package_calls(files) == [(2, "pkg.__init__::helper", 1.0)]
+
+
+def test_an_unread_export_destination_can_change_its_binding() -> None:
+    files = {
+        "pkg/__init__.py": b"from .impl import helper\n",
+        "pkg/impl.py": b"def helper(): return 1\ndef replacement(): return 2\nhelper = replacement\n",
+        "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
+    }
+    assert _package_calls(files) == []

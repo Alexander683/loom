@@ -1554,9 +1554,10 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
     if aliases:
         # The import rung resolves a renamed call by its declared name. Keep the
         # written name too, since a file can call a method with the same name.
-        from server.code.domain.extract.py_member_reads import imported_callees
+        from server.code.domain.extract.py_member_reads import call_bindings
 
-        names.update(imported_callees(pf, aliases))
+        imports = call_bindings(pf.path, pf.source).imports
+        names.update(pair[1] for local, pair in aliases.items() if imports.get(local) == pair)
     if pf.inherits:
         # A derived class's method names, so the base's rows
         # are in the table for the `overrides` edges and `super.m()` calls
@@ -2910,13 +2911,13 @@ class _CallResolver:
             return False
         hits = self._py_call_pairs(name, path)
         if not hits and path in self.py_init_texts:
-            # Only the direct import's text is available at ingest. Follow
-            # one explicit export without guessing among package namesakes.
+            # A second import can supply the destination's text. Without
+            # it a name match cannot rule out a replaced declaration.
             target = self._py_exports(path).imports.get(name)
             if not target:
                 return False
             dest = first_present_candidate(path, target[0], self.py_resolved, self.py_roots)
-            if not dest:
+            if dest not in self.py_init_texts:
                 return False
             hits = self._py_call_pairs(target[1], dest)
         if len(hits) != 1:

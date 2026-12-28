@@ -303,12 +303,6 @@ def call_bindings(path: str, source: str | bytes) -> CallBindings:
     return CallBindings(imports, _definitions(statements, module, children))
 
 
-def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set[str]:
-    """Only expand a renamed direct call with a unique, unshadowed import."""
-    imports = call_bindings(pf.path, pf.source).imports
-    return {pair[1] for local, pair in aliases.items() if imports.get(local) == pair}
-
-
 def _simple_type(text: str) -> str:
     name = text.strip().strip("'\"")
     return name if name.isidentifier() else ""
