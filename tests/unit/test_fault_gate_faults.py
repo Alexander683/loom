@@ -1,15 +1,20 @@
 """The fault gate's steps (scripts/gates/testsupport/fault_gate/faults.py): `stop_times`
 counts each fault's refusals and resumption within its own window, the late-send check
-reads each replica off the loop the workload sends on, and a replica that has not copied
-the only entry of a table's log has not caught up."""
+reads each replica off the loop the workload sends on, a replica that has not copied the
+only entry of a table's log has not caught up, and a heal's wait ends under load."""
 
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from typing import Any, cast
 
+import pytest
+
 from scripts.gates.testsupport.fault_gate.deployment import (
+    CatchUp,
     ClickHouseDeployment,
+    GateError,
     ReplicatedDeployment,
     behind,
 )
@@ -100,18 +105,91 @@ class _Logs(ClickHouseDeployment):
         return self.rows[replica]
 
 
-def test_caught_up_and_owed_read_both_replicas_logs() -> None:
+def test_owed_counts_the_tables_behind_on_both_replicas() -> None:
     replicas = _Logs(_logs((0, 1)))
-    assert not replicas.caught_up(1) and replicas.caught_up(2)
     assert replicas.owed(()) == 1
     replicas.rows = _logs((0, 0))
-    assert replicas.caught_up(1) and replicas.owed(()) == 0
+    assert replicas.owed(()) == 0
 
 
-def test_a_replica_is_judged_on_its_own_rows_while_the_other_does_not_answer() -> None:
-    """The other replica's pointers only add context, so its wait, not this replica's,
-    fails while it does not answer."""
-    replicas = _Logs({1: [("memory", 0, 8, 7)]})
-    assert replicas.caught_up(1) and not replicas.caught_up(2)
-    replicas.rows = {1: [("memory", 1, 8, 7)]}
-    assert not replicas.caught_up(1)
+def _waiting(
+    pointer: int, newest: int, now: int, *entries: tuple[int, str, str], unread: int = 0
+) -> Callable[[str], list[tuple[Any, ...]]]:
+    """A replica whose one table, loom.memory, reads so to `CatchUp`."""
+
+    def query(sql: str) -> list[tuple[Any, ...]]:
+        if "replication_queue" in sql:
+            return [("memory", *e) for e in entries]
+        return [("memory", unread, pointer, newest)] if "system.replicas" in sql else [(now,)]
+
+    return query
+
+
+def test_a_catch_up_waits_for_what_the_log_held_when_it_began() -> None:
+    """The workload logs an entry a moment, so the queue is never empty: the wait ends once
+    the entries logged by its first reading are done, whatever was logged since."""
+    waiting = CatchUp()
+    fetch, late = (99, "GET_PART", ""), (101, "GET_PART", "")
+    assert waiting.left(_waiting(5, 7, 100), {}) == ["memory (log pointer 5 of 7, queued {})"]
+    assert waiting.left(_waiting(8, 7, 101, fetch, late), {}) == [
+        "memory (log pointer 8 of 7, queued {'GET_PART': 1})"
+    ]
+    assert waiting.left(_waiting(9, 12, 102, late), {}) == []
+
+
+def test_a_catch_up_reads_the_log_before_the_clock_and_the_queue() -> None:
+    """Read the other way round, an entry copied from the log in between is in neither."""
+    asked: list[str] = []
+    answer = _waiting(8, 7, 100)
+
+    def query(sql: str) -> list[tuple[Any, ...]]:
+        asked.append(sql)
+        return answer(sql)
+
+    assert CatchUp().left(query, {}) == []
+    assert ["system.replicas" in q for q in asked] == [True, False, False]
+    assert ["replication_queue" in q for q in asked] == [False, False, True]
+
+
+def test_a_catch_up_names_the_error_a_table_is_stuck_on() -> None:
+    stuck = (90, "MUTATE_PART", "Code: 236")
+    assert CatchUp().left(_waiting(8, 7, 100, stuck), {}) == [
+        "memory (log pointer 8 of 7, queued {'MUTATE_PART': 1}, Code: 236)"
+    ]
+
+
+def test_a_catch_up_marks_a_table_once_its_log_can_be_read() -> None:
+    """With no Keeper session a table's log reads as empty, which is no mark to hold it to."""
+    waiting = CatchUp()
+    unread = ["memory (its log cannot be read)"]
+    assert waiting.left(_waiting(0, 0, 100, unread=1), {"memory": 8}) == unread
+    assert waiting.left(_waiting(5, 7, 110), {}) != []
+    assert waiting.left(_waiting(8, 8, 111), {}) == []
+
+
+def test_a_catch_up_waits_for_the_only_entry_of_a_log() -> None:
+    assert CatchUp().left(_waiting(0, 0, 100), {}) == []
+    assert CatchUp().left(_waiting(0, 0, 100), {"memory": 1}) != []
+    assert CatchUp().left(_waiting(1, 0, 100), {"memory": 1}) == []
+
+
+class _Waited(ClickHouseDeployment):
+    """Replica 1 reads as `query`; replica 2 does not answer."""
+
+    def __init__(self, query: Callable[[str], list[tuple[Any, ...]]]) -> None:  # no container
+        self.query = query
+
+    def ch_query(self, replica: int, sql: str, **params: Any) -> list[tuple[Any, ...]]:
+        if replica == 2:
+            raise ConnectionRefusedError("replica 2 does not answer")
+        return self.query(sql)
+
+
+def test_a_wait_that_ends_short_says_what_is_left() -> None:
+    """The error names the tables, or that the replica does not answer. The other replica's
+    pointers only add context: replica 1 caught up while replica 2 is down."""
+    _Waited(_waiting(8, 7, 100)).catch_up(1, 0)
+    with pytest.raises(GateError, match="replica 2 catching up.*1 left: it does not answer"):
+        _Waited(_waiting(8, 7, 100)).catch_up(2, 0)
+    with pytest.raises(GateError, match="replica 1 catching up.*1 left: memory .log pointer 5"):
+        _Waited(_waiting(5, 7, 100)).catch_up(1, 0)
