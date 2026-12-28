@@ -301,7 +301,8 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
                 raise
             # The user's `SHOW GRANTS` passed: it lists a role that is not a default role,
             # and it prints a source's write half alone as it prints a read.
-            raise Refused([_unreadable(await _own_user(ch), e)]) from e
+            hint = "; SHOW GRANTS prints WRITE ON REMOTE alone as REMOTE"
+            raise Refused([_unreadable(await _own_user(ch), e, hint)]) from e
     where = f"cluster {topology.cluster}"
     refusals = []
     out: dict[str, str] = {}
@@ -380,12 +381,11 @@ async def own_refusals(
     return out, per_user
 
 
-def _unreadable(own: str, denied: Exception) -> Refusal:
+def _unreadable(own: str, denied: Exception, hint: str = "") -> Refusal:
     return Refusal(
         f"user {own}",
         f"attach's own user cannot read what the checks read ({error_line(denied)}); a grant "
-        "held only through a role that is not a default role does not reach its sessions, and "
-        "SHOW GRANTS prints WRITE ON REMOTE alone as REMOTE",
+        f"held only through a role that is not a default role does not reach its sessions{hint}",
     )
 
 
