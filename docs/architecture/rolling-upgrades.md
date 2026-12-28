@@ -24870,7 +24870,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_source_duplicates.py` check N's side; the mixed-version gate does
      not check this rule.
 
-1000. **A search's `linked_to` reads a board and matches link attributes** (no
+1000. **Rows whose items left Loom are listed, and deleted by `memory.delete_unreadable`**
+      (migration `498_label_items_gone.sql`, an empty table; worklist kinds
+      `label_item_gone` and `kept_person_inactive` and op `memory.delete_unreadable`
+      added; nothing removed). N-1's namespace erasure has no step for
+      `loom.label_items_gone`, so N's `label_item_upkeep` worker checks no set and writes
+      no row until `machines.fleet_at` says every live process runs migration 498; its
+      pass reads `idle` with `rollout` meanwhile, and `label_item_gone` lists nothing.
+      N-1 names both kinds in `unknown_kinds` and answers the op as an unknown op; the
+      rows those kinds list read for nobody on both builds, since the read check refuses
+      them. `kept_person_inactive` and the op read no row of the table, so they serve on
+      N from the start. Before a rollback, delete the rows of `loom.label_items_gone`,
+      then again once every N process has exited, as rule 48 does: N-1 would keep there
+      the sets of a namespace it erases. The rows hold set ids alone, and a later N's
+      next walk writes them again. `tests/unit/test_label_item_upkeep.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1001. **A search's `linked_to` reads a board and matches link attributes** (no
       migration; wire change; nothing stored). N's `linked_to` takes `attributes`, the
       values a link's attributes hold, with `relations`, and at a board's address,
       `github://<owner>/projects/<n>`, reads the board's links, where no item is stored.
