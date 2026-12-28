@@ -1,0 +1,369 @@
+"""Follow a fluent Java option to the first write on a supplied stream."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING
+
+from loom.file_construction import _created, _instance, _Unit
+from loom.file_endpoints import (
+    _BUDGET,
+    _matches_span,
+    _parser,
+    _statements,
+    _text,
+    _type,
+    _walk,
+)
+from loom.file_fallbacks import _body, _name
+from loom.file_intent import sentences
+from loom.file_selection import _OTHER_INTENT, _locations, _ordered_anchors
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+    from loom.file_catalog import FileCatalog, _Declaration
+
+
+_OPTION = r"(?:@|(?:the|this|that) (?:option|setting|flag))"
+_PREFIX = r"(?:a|the|this|that) prefix"
+_OUTPUT = r"(?:the|my|our) output"
+_ON = rf"(?:i|we) (?:enabled|turned on|switched on) {_OPTION}"
+_SEEN = (
+    rf"(?:{_OUTPUT} (?:starts|begins) with {_PREFIX}"
+    rf"|(?:(?:i|we) (?:see|started seeing)|(?:i(?:'m| am)|we(?:'re| are)) seeing)"
+    rf" {_PREFIX}(?: in {_OUTPUT})?)"
+)
+_REPORT = re.compile(
+    rf"(?:{_ON},? and (?:now )?{_SEEN}|(?:after|since) {_ON}, {_SEEN}|{_SEEN} after {_ON})"
+)
+_ORIGIN = (
+    rf"(?:{_OPTION} from (?:the|my|our) builder|(?:the|my|our) builder (?:option|setting|flag))"
+)
+_TRANSFER = re.compile(rf"(?:(?:trace|follow|track) {_ORIGIN} to |how does {_ORIGIN} reach )")
+_VALUE = rf"(?:it|{_PREFIX})"
+_SITE = r"(?:the (?:code|method|write|call) (?:that|which) )?"
+_WRITE = re.compile(
+    rf"(?:(?:{_SITE}(?:writes?|emits?) {_VALUE}"
+    rf"|(?:(?:the (?:point|place) )?where )?{_VALUE} (?:is|gets) (?:written|emitted))"
+    rf" (?:before|ahead of)|{_SITE}prepends? {_VALUE} to)"
+    r" (?:the |my |our )?([a-z][a-z0-9]+)(?: output)?"
+)
+
+
+def request(catalog: FileCatalog, query: str) -> tuple[str, str] | None:
+    """Bind one named option, a direction and the format of the output."""
+    if (
+        len(query) > 256
+        or "prefix" not in query.lower()
+        or "builder" not in query.lower()
+        or "@" in query
+        or _OTHER_INTENT.search(query)
+    ):
+        return None
+    names = _ordered_anchors(query)
+    if len(names) != 1 or not names[0].isidentifier() or query.count(names[0]) != 1:
+        return None
+    name = names[0]
+    if not name.isascii() or not any(
+        row.path.endswith(".java") for row in catalog._owners.get(name, ())
+    ):
+        return None
+    parts = sentences(query.replace(name, "@"))
+    if len(parts) not in (1, 2):
+        return None
+    for i, part in enumerate(parts):
+        action = part.action.lower()
+        if not (start := _TRANSFER.match(action)) or not (
+            write := _WRITE.fullmatch(action[start.end() :])
+        ):
+            continue
+        if len(parts) == 2:
+            report = parts[1 - i]
+            if report.asked or not _REPORT.fullmatch(report.lower):
+                return None
+        elif "prefix" not in action:
+            return None
+        return name, write[1]
+    return None
+
+
+def _owner(catalog: FileCatalog, path: str) -> _Declaration | None:
+    row = _type(catalog, path.rsplit("/", 1)[-1][:-5])
+    return row if row and row.path == path and row.kind == "class" else None
+
+
+def can_read(catalog: FileCatalog, query: str, name: str) -> bool:
+    rows = catalog._owners[name]
+    if (
+        len(rows) != 1
+        or rows[0].kind != "function"
+        or rows[0].tier != "treesitter"
+        or not (owner := _owner(catalog, rows[0].path))
+        or rows[0].qualified != owner.qualified + "." + name
+    ):
+        return False
+    folder = owner.path.rpartition("/")[0]
+    size = next(m.size_bytes or 0 for m in catalog._modules if m.path == owner.path)
+    return (
+        any(
+            m.path.endswith(".java")
+            and m.path != owner.path
+            and m.path.rpartition("/")[0] == folder
+            and size + (m.size_bytes or 0) <= _BUDGET
+            and (other := _owner(catalog, m.path))
+            and any(
+                d.path == other.path and d.qualified == other.qualified + "." + other.name
+                for d in catalog._owners[other.name]
+            )
+            and _locations(query, (owner.path, other.path))
+            for m in catalog._modules
+        )
+        and _parser() is not None
+    )
+
+
+def _unit(root: Node, owner: _Declaration, peer: str) -> _Unit | None:
+    """Resolve the two types in their common package, including explicit static imports."""
+    items = _statements(root)
+    if (
+        root.has_error
+        or len(items) < 2
+        or not (package := re.fullmatch(r"package ([\w.]+);", _text(items[0])))
+        or not ("/" + owner.path).endswith(
+            "/" + package[1].replace(".", "/") + "/" + owner.name + ".java"
+        )
+    ):
+        return None
+    imports: dict[str, str] = {}
+    reserved = {owner.name, peer, "String", "Writer"}
+    for item in items[1:-1]:
+        match = re.fullmatch(r"import (?:static )?([\w.]+\.(\w+));", _text(item))
+        if not match or match[2] in imports:
+            return None
+        if match[2] in reserved and _text(item) != "import java.io.Writer;":
+            return None
+        imports[match[2]] = match[1]
+    cls = items[-1]
+    reserved.update(imports)
+    if (
+        cls.type != "class_declaration"
+        or _name(cls) != owner.name
+        or not _matches_span(cls, owner)
+        or not {"public", "final"} <= {n.type for n in cls.children[0].children}
+        or any(cls.child_by_field_name(k) for k in ("type_parameters", "superclass", "interfaces"))
+        or any(
+            n.type
+            in {
+                "class_declaration",
+                "record_declaration",
+                "interface_declaration",
+                "enum_declaration",
+                "annotation_type_declaration",
+            }
+            and _name(n) in reserved
+            for n in _body(cls)
+        )
+    ):
+        return None
+    return _Unit(owner, root, cls, _body(cls), set(imports.values()))
+
+
+def _field(unit: _Unit, name: str) -> str:
+    matches = [
+        _text(member)
+        for member in unit.members
+        if member.type == "field_declaration"
+        for var in _statements(member)
+        if var.type == "variable_declarator" and _name(var) == name
+    ]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) -> str:
+    initial = re.fullmatch(rf"boolean {field}(?: = (\w+))?;", _field(builder, field))
+    if not initial or (
+        initial[1] not in (None, "false")
+        and not re.fullmatch(
+            rf"(?:private )?static final boolean {initial[1]} = false;", _field(builder, initial[1])
+        )
+    ):
+        return ""
+    factories, setters = [], []
+    for method in builder.members:
+        if method.type != "method_declaration":
+            continue
+        result = _text(method.child_by_field_name("type"))
+        if result == product.owner.name or _created(method, result) == ["this"]:
+            factories.append(method)
+        if (
+            result == builder.owner.name
+            and len(steps := _body(method)) == 2
+            and _text(steps[0]) == f"this.{field} = true;"
+            and _text(steps[1]) == "return this;"
+        ):
+            setters.append(method)
+    if (
+        len(factories) != 1
+        or len(setters) != 1
+        or _created(factories[0], product.owner.name) != ["this"]
+    ):
+        return ""
+    for method, result in ((factories[0], product.owner.name), (setters[0], builder.owner.name)):
+        if (
+            not _instance(method, result)
+            or _statements(method.child_by_field_name("parameters"))
+            or builder.method(catalog, _name(method)) != method
+        ):
+            return ""
+    name = _name(setters[0])
+    return name if len(catalog._owners.get(name, ())) == 1 else ""
+
+
+def _copied(catalog: FileCatalog, product: _Unit, builder: str, field: str) -> str:
+    if not re.fullmatch(rf"(?:private )?final boolean {field};", _field(product, field)):
+        return ""
+    ctors = product.declarations(catalog, product.owner.name)
+    choices = [c for c in ctors if _statements(c.child_by_field_name("parameters"))]
+    if len(choices) != 1 or len(ctors) > 2:
+        return ""
+    ctor = choices[0]
+    arg = re.fullmatch(rf"\({builder} (\w+)\)", _text(ctor.child_by_field_name("parameters")))
+    if (
+        not arg
+        or ctor.child_by_field_name("type_parameters")
+        or any(n.type == "private" for n in ctor.children[0].children)
+    ):
+        return ""
+    # A syntax tree can still represent two assignments to a final field.
+    if (
+        sum(
+            1
+            for node in _walk(ctor)
+            if node.type == "assignment_expression"
+            and (left := node.child_by_field_name("left"))
+            and (_text(left.child_by_field_name("field")) == field or _text(left) == field)
+        )
+        != 1
+    ):
+        return ""
+    # Before the copy, accept only other field copies. Passing the builder
+    # itself to a call could change the option before it is read.
+    for step in _body(ctor):
+        if value := re.fullmatch(rf"this\.{field} = {arg[1]}\.(\w+);", _text(step)):
+            return value[1]
+        if not re.fullmatch(
+            rf"this\.\w+ = (?:{arg[1]}\.\w+|new \w+<>\({arg[1]}\.\w+\));", _text(step)
+        ):
+            break
+    return ""
+
+
+def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
+    if "java.io.Writer" not in product.imports:
+        return None
+    writers = [
+        m
+        for m in product.members
+        if m.type == "method_declaration"
+        and any(
+            _text(p.child_by_field_name("type")) == "Writer"
+            for p in _statements(m.child_by_field_name("parameters"))
+        )
+    ]
+    if len(writers) != 1:
+        return None
+    method = writers[0]
+    result = _text(method.child_by_field_name("type"))
+    arg = re.fullmatch(r"\(Writer (\w+)\)", _text(method.child_by_field_name("parameters")))
+    steps = _body(method)
+    if (
+        not arg
+        or not re.fullmatch(r"[A-Z]\w+Writer", result)
+        or any(
+            n != method and (_name(n) == result or _text(n.child_by_field_name("type")) == result)
+            for n in product.members
+        )
+        or not _instance(method, result)
+        or product.method(catalog, _name(method)) != method
+        or len(steps) < 3
+        or steps[0].type != "if_statement"
+        or steps[0].child_by_field_name("alternative")
+    ):
+        return None
+    stream = arg[1]
+    guard = re.fullmatch(r"\((?:this\.)?(\w+)\)", _text(steps[0].child_by_field_name("condition")))
+    writes = _statements(steps[0].child_by_field_name("consequence"))
+    if not guard or len(writes) != 1:
+        return None
+    write = re.fullmatch(rf"{stream}\.write\((\w+)\);", _text(writes[0]))
+    wrap = re.fullmatch(rf"{result} (\w+) = new {result}\({stream}\);", _text(steps[1]))
+    if (
+        not write
+        or not wrap
+        or len({guard[1], stream, write[1], wrap[1]}) != 4
+        or not re.fullmatch(
+            rf'(?:private )?static final String {write[1]} = "(?:[^"\\\n]|\\.)+";',
+            _field(product, write[1]),
+        )
+        or _text(steps[-1]) != f"return {wrap[1]};"
+    ):
+        return None
+    for step in steps[2:-1]:
+        if not re.fullmatch(rf"{wrap[1]}\.\w+\([^()]*\);", _text(step)) or any(
+            n.type in ("assignment_expression", "update_expression") or _text(n) == stream
+            for n in _walk(step)
+        ):
+            return None
+    return guard[1], result.removesuffix("Writer").lower()
+
+
+def sites(
+    catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
+) -> dict[bytes, tuple[str, ...]]:
+    """Parse only direct factory pairs with a possible stream write."""
+    targets = {
+        row.name: row
+        for path, text in sources.items()
+        if "java.io.Writer;" in text
+        and ".write(" in text
+        and "final boolean " in text
+        and (row := _owner(catalog, path))
+    }
+    if not targets:
+        return {}
+    pairs = [
+        (owner, targets[name])
+        for path, text in sources.items()
+        if "return this;" in text and " = true;" in text and (owner := _owner(catalog, path))
+        for name in set(re.findall(r"\breturn new (\w+)\(this\);", text))
+        if name in targets
+        and targets[name].path != path
+        and targets[name].path.rpartition("/")[0] == path.rpartition("/")[0]
+    ]
+    paths = {row.path for pair in pairs for row in pair}
+    if (
+        not pairs
+        or len(pairs) > 4
+        or any(
+            "\\u" in sources[path] or "\r" in sources[path].replace("\r\n", "") for path in paths
+        )
+        or sum(len(sources[path].encode()) for path in paths) > _BUDGET
+        or not (parser := _parser())
+    ):
+        return {}
+    roots = {path: parser.parse(sources[path].encode()).root_node for path in paths}
+    found: dict[bytes, tuple[str, ...]] = {}
+    for owner, target in pairs:
+        if (
+            (product := _unit(roots[target.path], target, owner.name))
+            and (builder := _unit(roots[owner.path], owner, target.name))
+            and _text(_statements(product.root)[0]) == _text(_statements(builder.root)[0])
+            and (writer := _writer(catalog, product))
+            and (field := _copied(catalog, product, owner.name, writer[0]))
+            and (option := _setter(catalog, builder, product, field))
+        ):
+            key = digest(option + ":" + writer[1])
+            found[key] = (owner.path, target.path) if key not in found else ()
+    return found
