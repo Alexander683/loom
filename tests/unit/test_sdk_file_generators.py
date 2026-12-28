@@ -565,3 +565,68 @@ def test_an_independent_type_check_can_precede_the_input() -> None:
         )
     )
     _check({**_FILES, _SOURCE: src}, _QUERY.replace("archive", "download"), (_HELPER,), links=_LINK)
+
+
+@pytest.mark.parametrize("variable", ["ready", "alias"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_saved_attribute_is_a_local_for_identity_checks(variable: str, nested: bool) -> None:
+    query = _QUERY
+    src = _FILES[_SOURCE]
+    body = "ready = self.ready\n        alias = ready\n        "
+    if nested:
+        query = query.replace("archive", "download")
+        src = src.replace("Archive", "Response").replace(
+            "yield from self.reader",
+            "if ready is not None:\n                yield from self.reader.read()",
+        )
+        body += f"records = blocks() if {variable} is None else self.cache"
+    else:
+        body += f"if ready is None: raise ValueError\n        records = blocks() if {variable} is None else None"
+    src = src.replace("records = blocks()", body)
+    _check({**_FILES, _SOURCE: src}, query, (), links=_LINK)
+
+
+@pytest.mark.parametrize("place", ["class", "method", "helper"])
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("self.reader", ()),
+        ("self.reader.send()", ()),
+        ("self.reader.read()", (_HELPER,)),
+    ],
+)
+def test_naming_a_download_does_not_supply_the_read(
+    place: str, source: str, expected: tuple[str, ...]
+) -> None:
+    files = {**_FILES, _SOURCE: _FILES[_SOURCE].replace("self.reader", source)}
+    old, new = {
+        "class": ("Archive", "Download"),
+        "method": ("def read(", "def download("),
+        "helper": ("stream_pack_frames", "stream_download_pack_frames"),
+    }[place]
+    files = {p: v.replace(old, new) for p, v in files.items()}
+    _check(files, _QUERY.replace("archive", "download"), expected, links=_LINK)
+
+
+@pytest.mark.parametrize("input_test", ["ready", "active", "not disabled"])
+@pytest.mark.parametrize("nested", [True, False])
+def test_a_validation_parameter_cannot_also_control_the_stream(
+    input_test: str, nested: bool
+) -> None:
+    src = _FILES[_SOURCE].replace("pack_frames=False", "pack_frames=False, ready=None")
+    check = (
+        "if ready is not None and ready: raise ValueError\n        "
+        "active = ready\n        disabled = not active\n        "
+    )
+    query = _QUERY
+    if nested:
+        src = src.replace("Archive", "Response").replace(
+            "yield from self.reader",
+            f"if {input_test}:\n                yield from self.reader.read()",
+        )
+        body = check + "records = blocks()"
+        query = query.replace("archive", "download")
+    else:
+        body = check + f"records = blocks() if {input_test} else None"
+    src = src.replace("records = blocks()", body)
+    _check({**_FILES, _SOURCE: src}, query, (), links=_LINK)

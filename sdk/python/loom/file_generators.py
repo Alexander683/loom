@@ -268,7 +268,8 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
     # A generator reads its closure on iteration. A captured condition
     # can be assigned after the generator is created.
     choices = assigned.copy()
-    if not all(_allows(g, flag, missing, choices) for g in guards):
+    switches = _switches(assigned, producers) if guards else set()
+    if not all(_allows(g, flag, missing, choices, switches) for g in guards):
         return None
     if data in args:
         return data, flag, False
@@ -286,13 +287,33 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
     return (data, flag, False) if supplied else None
 
 
-def _allows(check: ast.If, flag: str, missing: str, choices: dict[str, ast.expr]) -> bool:
+def _switches(assigned: dict[str, ast.expr], producers: dict[str, ast.FunctionDef]) -> set[str]:
+    """Include aliases of every input or producer condition, once each."""
+    pending = [
+        node.test
+        for root in (*assigned.values(), *producers.values())
+        for node in ast.walk(root)
+        if isinstance(node, (ast.If, ast.IfExp))
+    ]
+    names: set[str] = set()
+    while pending:
+        for item in ast.walk(pending.pop()):
+            if isinstance(item, ast.Name) and item.id not in names:
+                names.add(item.id)
+                if item.id in assigned:
+                    pending.append(assigned[item.id])
+    return names - {"self"}
+
+
+def _allows(
+    check: ast.If, flag: str, missing: str, choices: dict[str, ast.expr], switches: set[str]
+) -> bool:
     """The input must survive every validation guard on the way to the call."""
     while True:
         if (
             len(check.body) != 1
             or not isinstance(check.body[0], ast.Raise)
-            or False not in _arms(check.test, flag, missing, choices, validation=True)
+            or False not in _arms(check.test, flag, missing, choices, switches=switches)
         ):
             return False
         _assume(check.test, False, flag, choices)
@@ -344,7 +365,7 @@ def _arms(
     missing: str,
     assigned: Mapping[str, ast.expr],
     *,
-    validation: bool = False,
+    switches: set[str] | None = None,
 ) -> tuple[bool, ...]:
     """Which sides of a choice can supply the input when the caller flag is set?"""
     test = _alias(test, assigned)
@@ -366,7 +387,8 @@ def _arms(
                 case ast.Attribute(ast.Name("self"), field):
                     if field == missing:
                         return (positive == isinstance(op, ast.Is),)
-                    return (True, False)
+                    if isinstance(left, ast.Attribute):
+                        return (True, False)
             # A local's truth value cannot establish its identity.
             return ()
         case ast.Constant(value):
@@ -379,11 +401,11 @@ def _arms(
             ast.Name("hasattr"), [ast.Attribute(ast.Name("self"), field), ast.Constant(str())], []
         ) if field != missing:
             return (True, False)
-        case ast.BoolOp(ast.And(), [first, *_]) if validation and positive:
+        case ast.BoolOp(ast.And(), [first, *_]) if switches is not None and positive:
             # An independent first test can skip the rest of a validation
             # guard. Do not infer a value for the remaining operands.
             if any(
-                (isinstance(n, ast.Name) and (n.id == flag or n.id in assigned))
+                (isinstance(n, ast.Name) and (n.id == flag or n.id in assigned or n.id in switches))
                 or (isinstance(n, ast.Attribute) and n.attr == missing)
                 for n in ast.walk(test)
             ):
@@ -470,8 +492,12 @@ def _inputs(
 
 def _context(cls: str, fn: ast.FunctionDef, helper: str, download: bool, terms: _Terms) -> _Words:
     words = frozenset(terms(f"{cls} {fn.name} {helper}"))
-    if download and set(terms("response stream")) <= words:
-        return words | frozenset(terms("download"))
+    label = frozenset(terms("download"))
+    # A name cannot substitute for a read on the selected path.
+    if not download:
+        return words - label
+    if set(terms("response stream")) <= words:
+        return words | label
     return words
 
 
