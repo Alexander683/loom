@@ -67,12 +67,14 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.facets import FIELD_PATTERN as FACET_FIELD_PATTERN
 from server.knowledge.domain.facets import VALUE_CHARS_MAX as FACET_VALUE_CHARS_MAX
-from server.knowledge.domain.kinds.gdrive import REFERENCE_MAX_CHARS
-from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
-from server.knowledge.domain.kinds.notion import (
+from server.knowledge.domain.kinds.base import (
     LISTING_CADENCE,
     LISTING_CADENCE_MAX_S,
     LISTING_CADENCE_MIN_S,
+)
+from server.knowledge.domain.kinds.gdrive import REFERENCE_MAX_CHARS
+from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
+from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND,
     UNSHARE_BOUND_MAX_S,
     UNSHARE_BOUND_MIN_S,
