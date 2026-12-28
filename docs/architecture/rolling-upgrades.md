@@ -25634,7 +25634,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_revalidation_pass.py` and `tests/unit/test_revalidation_rotation.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1027. **A report sorts a set's documents by the first of several sets that holds each**
+1031. **A report sorts a set's documents by the first of several sets that holds each**
       (no migration; no wire field added; nothing stored). N's `insights.query` accepts
       a `multiIf(source_uri IN docs_<name>, '<label>', ..., '<label>') AS <alias>` field
       in a report over a document set. N-1's parser does not know the form and refuses
