@@ -443,8 +443,10 @@ For a report followed by a single question about Rust code, the SDK
 can also suggest the library root. The first significant word of the
 question must appear in a function name and a call. The expression with
 the call needs two identifiers or parts of identifiers from the report.
-A condition can supply details to either branch. The SDK checks each
-branch separately and skips questions that specify a module or file.
+The check covers a single statement. It uses the tested value in both
+branches of a conditional. If both branches call the same function with
+a value or a conversion of the same input, the value can identify the
+result in either branch. The SDK skips explicit module and file scopes.
 The function must match the indexed declaration and line range.
 This check covers free functions at the root and inside one inline
 module. It uses the optional Rust parser and parses at most

@@ -227,6 +227,8 @@ def test_branches_and_separate_statements_cannot_supply_missing_details(body: st
     "query",
     [
         _QUERY[:-1] + " in the dispatch module?",
+        _QUERY[:-1] + " of the dispatch submodule?",
+        _QUERY[:-1] + " of the dispatch crate?",
         _QUERY[:-1] + " in the policy file?",
         _QUERY[:-1] + " from dispatch?",
         _QUERY[:-1] + " but accepts returns?",
@@ -244,3 +246,36 @@ def test_do_not_discard_scope_or_another_action(query: str) -> None:
     assert not eager.shortlist(query, expected_commit=_HEAD)
     assert not deferred.shortlist(query, expected_commit=_HEAD)
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if let Some(signed_parcel) = courier.other { 0 } else { courier.redirect(courier.expired_deliveries) }",
+        "let signed_parcel = courier.redirect(courier.expired_deliveries); signed_parcel",
+        "if courier.ready { return 0; } else { return 1; } " + _BODY,
+        "if courier.ready && false { " + _BODY + " } else { 0 }",
+        "if courier.ready || true { 0 } else { " + _BODY + " }",
+        "if let Some(signed_parcel) = courier.ready() { drop(signed_parcel) } else { send(redirect(courier)) }",
+        "if let Some(signed_parcel) = courier.ready() { send(other) } else { send(redirect(courier)) }",
+        "if let Some(signed_parcel) = courier.ready() { send(signed_parcel) } else { send(redirect(other)) }",
+        "if let Some(signed_parcel) = courier.ready() { send(signed_parcel) } else { send(redirect(courier.other)) }",
+    ],
+)
+def test_unused_bindings_and_unconditional_exits_do_not_confirm_an_action(body: str) -> None:
+    files = _files(_ROOT.replace(_BODY, body))
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+def test_the_same_result_can_receive_a_value_directly_or_after_a_conversion() -> None:
+    body = """if let Some(signed_parcel) = courier.ready() {
+        queue::send(signed_parcel)
+    } else {
+        queue::send(relay::redirect(courier))
+    }"""
+    files = _files(_ROOT.replace(_BODY, body))
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(_QUERY, expected_commit=_HEAD) == (_LIB,)

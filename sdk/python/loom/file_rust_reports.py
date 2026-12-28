@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_behaviors import _observation
 from loom.file_intent import sentences, simple_report
-from loom.file_rust import _may_exit, _steps
+from loom.file_rust import _code, _steps
 from loom.file_selection import _requested_count
 from loom.file_stage_links import (
     _BUDGET,
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 _Terms = Callable[[str], Iterator[bytes]]
 _Words = frozenset[bytes]
 _SCOPE = re.compile(
-    r"\b(?:files?|paths?|modules?|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies))|"
+    r"\b(?:files?|paths?|(?:sub)?mod(?:ule)?s?|crates?|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies))|"
     r"under|within|inside|outside|below|beneath|underneath|above|over|at|near|in|from|tests?|examples?)\b",
     re.I,
 )
@@ -94,8 +94,8 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Report | None:
     facts = report - ask
     # Only the leading action can bind the function. Matching a later noun
     # such as a parcel in a request to redirect a parcel is insufficient.
-    action = next(terms(pieces[1].action), None)
-    if len(facts) < 2 or not action or action in report:
+    action = next(terms(pieces[1].action))
+    if len(facts) < 2 or action in report:
         return None
     function = None
     for name, rows in catalog._owners.items():
@@ -151,20 +151,19 @@ def _expression(statement: Node, terms: _Terms) -> tuple[_Words, _Words] | None:
         part = pending.pop()
         if part.is_extra or part.type.endswith("_literal"):
             continue
-        if (
-            part.type.endswith("_item")
-            or part.type
-            in (
-                "block",
-                "closure_expression",
-                "macro_invocation",
-                "token_tree",
-                "if_expression",
-                "match_expression",
-                "async_block",
-                "let_chain",
-            )
-            or _constant_branch(part)
+        if part.type.endswith("_item") or part.type in (
+            "block",
+            "closure_expression",
+            "macro_invocation",
+            "token_tree",
+            "if_expression",
+            "match_expression",
+            "async_block",
+            "let_chain",
+            "let_declaration",
+            "binary_expression",
+            "assignment_expression",
+            "compound_assignment_expr",
         ):
             return None
         if part.type == "call_expression" and (target := part.child_by_field_name("function")):
@@ -181,6 +180,37 @@ def _expression(statement: Node, terms: _Terms) -> tuple[_Words, _Words] | None:
     return frozenset(words), frozenset(calls)
 
 
+def _arm(step: Node, field: str) -> Node | None:
+    arm = step.child_by_field_name(field)
+    if arm and arm.type == "else_clause":
+        arm = arm.named_children[-1]
+    if not arm or arm.type != "block":
+        return None
+    steps = _steps(arm)
+    return steps[0] if len(steps) == 1 else None
+
+
+def _converted(condition: Node, direct: Node | None, fallback: Node) -> str:
+    """The same call can take a value directly or a conversion of the same input."""
+    if not direct or direct.type != "call_expression" or fallback.type != "call_expression":
+        return ""
+    match = re.fullmatch(r"let[A-Z]\w*\(([a-z_]\w*)\)=([a-z_]\w*)\.\w+\(\)", _code(condition))
+    if not match:
+        return ""
+    binding, source = match.groups()
+    result = _code(direct.child_by_field_name("function"))
+    if (
+        not re.fullmatch(r"(?:\w+::)*\w+", result)
+        or _code(fallback.child_by_field_name("function")) != result
+        or _code(direct.child_by_field_name("arguments")) != f"({binding})"
+        or not re.fullmatch(
+            rf"\((?:\w+::)*\w+\({source}\)\)", _code(fallback.child_by_field_name("arguments"))
+        )
+    ):
+        return ""
+    return binding
+
+
 def _statements(step: Node, terms: _Terms) -> Iterator[tuple[_Words, _Words]]:
     if step.type != "if_expression":
         if evidence := _expression(step, terms):
@@ -188,20 +218,19 @@ def _statements(step: Node, terms: _Terms) -> Iterator[tuple[_Words, _Words]]:
         return
     if _constant_branch(step) or not (condition := step.child_by_field_name("condition")):
         return
-    if not (guard := _expression(condition, terms)):
+    # Only the tested value is shared. The pattern binds names on success.
+    value = (
+        condition.child_by_field_name("value") if condition.type == "let_condition" else condition
+    )
+    if not value or not (guard := _expression(value, terms)):
         return
-    # The guard applies to both arms. The call and its remaining evidence
-    # must come from one expression in one arm.
-    for field in ("consequence", "alternative"):
-        if not (arm := step.child_by_field_name(field)):
-            continue
-        if arm.type == "else_clause":
-            arm = arm.named_children[-1]
-        if arm.type != "block":
-            continue
-        steps = _steps(arm)
-        if len(steps) == 1 and (evidence := _expression(steps[0], terms)):
-            yield guard[0] | evidence[0], evidence[1]
+    direct = _arm(step, "consequence")
+    if direct and (evidence := _expression(direct, terms)):
+        yield guard[0] | evidence[0], evidence[1]
+    fallback = _arm(step, "alternative")
+    if fallback and (evidence := _expression(fallback, terms)):
+        shared = _converted(condition, direct, fallback)
+        yield guard[0] | evidence[0] | frozenset(terms(shared)), evidence[1]
 
 
 def library_root(catalog: FileCatalog, sources: Mapping[str, str]) -> Node | None:
@@ -220,16 +249,12 @@ def sites(catalog: FileCatalog, root: Node | None, terms: _Terms) -> tuple[Site,
         rows = catalog._owners.get(name, ())
         if len(rows) != 1 or rows[0].qualified != scope + name or not _verified(fn, rows[0], _LIB):
             continue
-        body = fn.child_by_field_name("body")
-        if not body or any(
-            n.type in ("attribute_item", "inner_attribute_item") for n in body.named_children
-        ):
+        # Restrict this check to one statement. An earlier branch can
+        # leave a later call unreachable.
+        steps = _steps(fn.child_by_field_name("body"))
+        if len(steps) != 1:
             continue
-        # Separate statements can refer to unrelated operations.
-        for statement in _steps(body):
-            for words, calls in _statements(statement, terms):
-                if calls and len(words) >= 3:
-                    found.append(Site(rows[0], words, calls))
-            if _may_exit(statement):
-                break
+        for words, calls in _statements(steps[0], terms):
+            if calls and len(words) >= 3:
+                found.append(Site(rows[0], words, calls))
     return tuple(found)
