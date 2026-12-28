@@ -20,6 +20,7 @@ from loom.file_tail import TailIndex, tail_request
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
+    from loom.file_links import Link
 
 _Terms = Callable[[str], Iterator[bytes]]
 _Words = frozenset[bytes]
@@ -106,17 +107,20 @@ def _covers(name: str, initials: frozenset[str]) -> bool:
     return initials <= set(re.findall("[a-z0-9]+", pieces.lower()))
 
 
+def _default_candidate(catalog: FileCatalog, link: Link) -> bool:
+    return (
+        link.kind == "calls"
+        and link.target.kind == "function"
+        and link.caller.kind in ("method", "function")
+        and link.target.path.endswith(".py")
+        and link.caller.path.endswith(".py")
+        and len(catalog._owners[link.target.name]) == 1
+    )
+
+
 def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
     if catalog._links and file_call_defaults.request(query):
-        return any(
-            e.kind == "calls"
-            and e.target.kind == "function"
-            and e.caller.kind in ("method", "function")
-            and e.target.path.endswith(".py")
-            and e.caller.path.endswith(".py")
-            and len(catalog._owners[e.target.name]) == 1
-            for e in catalog._links
-        )
+        return any(_default_candidate(catalog, e) for e in catalog._links)
     if catalog._links and file_conflicts.matches(catalog, query):
         return True
     if catalog._links and (choice := tail_request(query)):
@@ -289,7 +293,7 @@ def handoffs(
     defaults = []
     for link in links:
         a, b = link.caller, link.target
-        if default := returns.default(link):
+        if _default_candidate(catalog, link) and (default := returns.default(link)):
             defaults.append((default, (b.path, a.path)))
         src = (a.path, a.start, a.end, a.name)
         dest = (b.path, b.start, b.end, b.name)

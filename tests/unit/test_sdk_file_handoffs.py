@@ -32,6 +32,7 @@ def _catalog(
     links: tuple[tuple[int, int, int, int], ...] = ((0, 0, 1, 0),),
     *,
     kind: str = "calls",
+    function_kind: str = "function",
 ) -> FileCatalog:
     files: list[dict[str, Any]] = []
     for path, text in sources.items():
@@ -43,7 +44,11 @@ def _catalog(
                         "name": node.name,
                         "qualified_name": path[:-3].replace("/", ".") + "::" + node.name,
                         "tier": "treesitter",
-                        "kind": "class" if isinstance(node, ast.ClassDef) else "function",
+                        "kind": "class"
+                        if isinstance(node, ast.ClassDef)
+                        else function_kind
+                        if not files
+                        else "function",
                         "start_line": node.lineno,
                         "end_line": node.end_lineno,
                     }
@@ -953,6 +958,8 @@ def test_a_literal_alone_cannot_verify_a_call(
     "query",
     [
         _SETTING.replace("I set", "I never set"),
+        _SETTING.replace("I set", "I failed to set"),
+        _SETTING.replace("I set", "I tried to set"),
         _SETTING.replace("I set", "I cannot set"),
         _SETTING.replace("I set", "I didn't set"),
         _SETTING.replace("I set", "After I set").replace("=1.", "=1, show the handler."),
@@ -988,6 +995,8 @@ def test_a_setting_question_must_name_the_checked_option(query: str) -> None:
         _DEFAULT_VALUE.replace("text/html", "x-text/html"),
         _DEFAULT_VALUE.replace("style", "style-header"),
         _DEFAULT_VALUE.replace("uses", "cannot use"),
+        _DEFAULT_VALUE.replace("uses", "fails to use"),
+        _DEFAULT_VALUE.replace("uses", "ignores"),
         _DEFAULT_VALUE.replace("style", "section"),
         _DEFAULT_VALUE.replace("text/html", "image/gif"),
         _DEFAULT_VALUE.replace("new receipt", "new invoice"),
@@ -1057,3 +1066,37 @@ def test_an_inheritance_link_cannot_supply_a_default(query: str) -> None:
     )
     assert len(catalog._links) == 1
     assert not catalog.source_paths_for(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "try:\n        if audit is None: raise ValueError\n    except ValueError:\n        return",
+        "try:\n        if audit is None: return\n    finally:\n        pass",
+        "try:\n        pass\n    finally:\n        if audit is None: return",
+        "try:\n        pass\n    except ValueError: pass\n    else:\n        if audit is None: return",
+    ],
+)
+def test_the_missing_option_must_reach_the_call(before: str) -> None:
+    caller = _CONFIG[_FILES[0]].replace(
+        "trace = read_trace()", before + "\n    trace = read_trace()"
+    )
+    _check({**_CONFIG, _FILES[0]: caller}, _SETTING, ())
+
+
+def test_an_unrelated_failure_after_setting_a_value_can_still_locate_the_call() -> None:
+    _check(
+        _CONFIG,
+        _SETTING.replace("I set", "After I set").replace("=1.", "=1, sending a message fails."),
+        _FILES[::-1],
+    )
+
+
+def test_fixture_links_do_not_supply_a_default_to_either_reader() -> None:
+    src = {
+        **_CONFIG,
+        _FILES[0]: _CONFIG[_FILES[0]].replace("def deliver", "@pytest.fixture\ndef deliver"),
+    }
+    catalog = _catalog(src, function_kind="fixture")
+    assert catalog._links and not catalog.source_paths_for(_SETTING, expected_commit=_REV)
+    _check(src, _SETTING, (), function_kind="fixture")

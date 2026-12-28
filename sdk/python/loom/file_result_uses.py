@@ -577,10 +577,8 @@ class ResultIndex:
         if not src or not dst or dst[1] or not (policy := self._defaults(dst[0])):
             return None
         fn, cls, _ = src
-        name = link.target.name
         if (
-            len(self._catalog._owners[name]) != 1
-            or link.target.path[:-3] + "/__init__.py" in self._sources
+            link.target.path[:-3] + "/__init__.py" in self._sources
             or any(getattr(decl, "type_params", ()) for decl in (cls, fn, dst[0]))
             or self._generator(dst[0])
             or self._catalog._owners[link.caller.name].count(link.caller) != 1

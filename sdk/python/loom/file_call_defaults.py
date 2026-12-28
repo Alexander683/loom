@@ -52,7 +52,8 @@ _SCOPE = re.compile(
     r"repo|repository|tests?|examples?|instead|elsewhere|only|except|excluding|never|not|cannot|also|"
     r"unrelated|another|both|extra|other|using|versus|against|commit|checkout|no|or|"
     r"excludes?|additional|require[sd]?|requested|must|should|needed|mandatory|"
-    r"helpers?|functions?|callers?|files|wrong|different|without|unless|either|neither|nor)\b|n't\b",
+    r"helpers?|functions?|callers?|files|wants?|sought|"
+    r"wrong|different|without|unless|either|neither|nor)\b|n't\b",
     re.I,
 )
 
@@ -94,6 +95,12 @@ def request(query: str) -> Request | None:
             or len(_MEDIA.findall(report)) != 1
         ):
             return None
+        if not re.search(
+            rf"\b{assign[1]} (?:already )?(?:uses|shows|says|reports|has|contains) "
+            rf"{re.escape(values[0])}(?= |,|$)",
+            report,
+        ):
+            return None
         report = report.replace(media[0], "content", 1).replace(values[0], "value", 1)
         report = re.sub(r"\bbefore I read the ([a-z]+)$", r"before reading the \1", report)
         report = report.replace(", yet ", ", ")
@@ -105,6 +112,10 @@ def request(query: str) -> Request | None:
         # Keep imperative clauses visible to the report check. Permit a
         # subject expressed by a gerund after a leading time clause.
         report = report.replace(setting[0], "the setting", 1)
+        if not re.match(
+            r"^(?:(?:After|When) )?(?:I|[Ww]e) (?:set|export) the setting(?:, |$)", report
+        ):
+            return None
         report = re.sub(
             r"^(?:After|When) (?:I|we) (?:set|export) the setting, ",
             "",
@@ -303,7 +314,7 @@ def _passes(step: ast.stmt) -> bool:
     """Before the option check, reject an earlier return on the missing input."""
     if isinstance(step, ast.Try):
         # The call can follow a successful setup even if failure raises.
-        return all(not _stops(stmt) for stmt in (*step.body, *step.orelse, *step.finalbody))
+        return all(_passes(stmt) for stmt in (*step.body, *step.orelse, *step.finalbody))
     if isinstance(step, ast.If) and any(
         isinstance(part, (ast.Return, ast.Raise)) for part in ast.walk(step)
     ):
