@@ -11,6 +11,7 @@ from loom.file_intent import (
     _REPORT_REQUEST,
     _SEPARATOR,
     _TEMPORAL,
+    ClassRole,
     class_roles,
     paired_locations,
     sentences,
@@ -506,10 +507,11 @@ def _object(action: str, terms: _Terms) -> tuple[bytes, _Words] | None:
     return word, modifier
 
 
-def directories_agree(catalog: FileCatalog, query: str, path: str) -> bool:
+def directories_agree(catalog: FileCatalog, query: str, *paths: str) -> bool:
     # A bare directory name can also restrict the search to another subtree.
     words = set(re.findall(r"[a-z0-9_-]+", query.lower()))
-    words.difference_update(path.lower().split("/")[:-1])
+    for path in paths:
+        words.difference_update(path.lower().split("/")[:-1])
     return not any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules)
 
 
@@ -527,7 +529,9 @@ def unscoped_report(text: str) -> bool:
     )
 
 
-def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
+def reported_classes(
+    catalog: FileCatalog, query: str, terms: _Terms
+) -> SharedFile | RelatedActions | None:
     """Find two named classes that can account for both questions in a report."""
     if "  " in query:
         return None
@@ -541,8 +545,6 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or _EXCLUSION.search(query)
         or OTHER_CLASS_TARGET.search(query)
         or _SEPARATE.search(query)
-        or not simple_report(pair.report)
-        or _SCOPE.search(pair.report)
         or any(_MORE_ACTIONS.search(v.action) or _SCOPE.search(v.action) for v in roles)
         or set(_ordered_anchors(query)) - names
         or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))
@@ -550,12 +552,22 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
     ):
         return None
     a, b = (indexed_class(catalog, v.name) for v in roles)
-    if not a or not b or a.path != b.path or max(a.start, b.start) <= min(a.end, b.end):
+    if not a or not b or not _locations(query, (a.path, b.path)):
         return None
-    if not directories_agree(catalog, query, a.path):
+    if not directories_agree(catalog, query, a.path, b.path):
         return None
-    # Count the requests before collapsing the two declarations into one file.
-    if not _locations(query, (a.path, b.path)):
+    for cls in (a, b):
+        if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
+            return None
+    if a.path != b.path:
+        if re.search(r"\bbranch(?:es)?\b", query, re.I):
+            return None
+        return _related_actions(pair.report, roles, a, b, terms)
+    if (
+        not simple_report(pair.report)
+        or _SCOPE.search(pair.report)
+        or max(a.start, b.start) <= min(a.end, b.end)
+    ):
         return None
     subjects = set(terms(a.name + " " + b.name))
     left, right = (frozenset(terms(v.action)) for v in roles)
@@ -573,9 +585,6 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
     if x in subjects or x in right or y in subjects or y in left:
         return None
     modifiers = (first[1] | second[1]).difference(terms(pair.report))
-    for cls in (a, b):
-        if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
-            return None
     return SharedFile(a.path, a.qualified, b.qualified, x, y, report, modifiers)
 
 
@@ -606,47 +615,38 @@ class RelatedActions(NamedTuple):
         return together and len(covered) == 2
 
 
-def related_actions(catalog: FileCatalog, query: str, terms: _Terms) -> RelatedActions | None:
-    """Bind the two subjects before looking at any method bodies."""
-    if "  " in query or not (pair := paired_locations(query)) or not pair.report:
-        return None
-    roles = class_roles(query)
-    if not roles:
-        return None
-    subjects = {r.name for r in roles}
-    # An article can make a request word an ordinary noun. Only mask
-    # that use when testing whether the report contains another request.
-    report = re.sub(r"\b(an?|the) list\b", r"\1 collection", pair.report, flags=re.I)
+def _nouns(text: str) -> str:
+    # An article can make a request word an ordinary noun.
+    return re.sub(r"\b(an?|the) list\b", r"\1 collection", text, flags=re.I)
+
+
+def _details(action: str, terms: _Terms) -> _Words:
+    # Never let a subordinate condition or an additional request supply
+    # a detail. Keep prepositions relating values in the same operation.
+    tail = action.partition(" ")[2]
     if (
-        _OTHER_INTENT.search(query)
-        or _OTHER_OWNER.search(query)
-        or _EXCLUSION.search(query)
-        or OTHER_CLASS_TARGET.search(query)
-        or _SEPARATE.search(query)
-        or not simple_report(report)
-        or _SCOPE.search(re.sub(r" in [a-z]+ (?:mode|state)$", "", report))
-        or any(_MORE_ACTIONS.search(r.action) or _SCOPE.search(r.action) for r in roles)
-        or set(_ordered_anchors(query)) - subjects
-        or any(
-            w in catalog._owners and w not in subjects for w in re.findall(r"\b[A-Z]\w*\b", query)
-        )
-        or any(len(re.findall(rf"\b{name}\b", query)) != 1 for name in subjects)
+        not tail
+        or _SEPARATOR.search(action)
+        or _COMMAND.search(tail)
+        or _REPORT_REQUEST.search(_nouns(tail))
+        or re.search(r"\b(?:you|they|we|i|it|he|she|must|should)\b", tail, re.I)
+        or any(re.match(r" +[a-z]+ing\b", tail[m.end() :]) for m in _TEMPORAL.finditer(tail))
+    ):
+        return frozenset()
+    return frozenset(terms(tail))
+
+
+def _related_actions(
+    report: str, roles: tuple[ClassRole, ClassRole], a: _Declaration, b: _Declaration, terms: _Terms
+) -> RelatedActions | None:
+    if not simple_report(_nouns(report)) or _SCOPE.search(
+        re.sub(r" in [a-z]+ (?:mode|state)$", "", report)
     ):
         return None
-    a, b = (indexed_class(catalog, r.name) for r in roles)
-    if not a or not b or a.path == b.path or not _locations(query, (a.path, b.path)):
-        return None
-    # A directory can qualify a request. The requested paths may
-    # themselves contain the class names, including a package name.
-    words = set(re.findall(r"[a-z0-9_-]+", query.lower()))
-    for path in (a.path, b.path):
-        words.difference_update(path.lower().split("/")[:-1])
-    if any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules):
-        return None
     first, second = (frozenset(terms(r.name)) for r in roles)
-    left, right = (frozenset(terms(r.action.partition(" ")[2])) for r in roles)
+    left, right = (_details(r.action, terms) for r in roles)
     details = left - right - first, right - left - second
-    seen = frozenset(terms(pair.report)) - first - second
+    seen = frozenset(terms(report)) - first - second
     if (
         not details[0] - second
         or not details[1] - first
@@ -656,9 +656,6 @@ def related_actions(catalog: FileCatalog, query: str, terms: _Terms) -> RelatedA
         )
     ):
         return None
-    for cls in (a, b):
-        if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
-            return None
     return RelatedActions(
         (a.qualified, b.qualified), (a.path, b.path), details, (first, second), seen
     )

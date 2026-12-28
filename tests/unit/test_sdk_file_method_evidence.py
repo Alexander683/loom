@@ -169,10 +169,35 @@ def test_an_unrelated_directory_must_not_be_ignored() -> None:
     )
 
 
-def test_unconditional_sites_cannot_be_used_for_a_branch_lookup() -> None:
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("where does Parcel display", "which branch in Parcel displays"),
+        _QUERY.replace("Where does Invoice add", "Which branch in Invoice adds"),
+        _QUERY.replace("address?", "address while you find the invoice loader?"),
+        _QUERY.replace("address?", "address then fetch the bill?"),
+        _QUERY.replace(
+            "display the formatted address", "display the price if the address is formatted"
+        ),
+        _QUERY.replace("display the formatted address", "display the bill when it is formatted"),
+        _QUERY.replace(
+            "display the formatted address", "display the bill after checking the formatted address"
+        ),
+        _QUERY.replace(
+            "display the formatted address", "display the bill before you format the address"
+        ),
+        _QUERY.replace(
+            "display the formatted address", "display the bill while reading the formatted address"
+        ),
+    ],
+)
+def test_a_branch_or_an_extra_request_is_outside_the_direct_lookup(query: str) -> None:
     files = _files()
     catalog = _catalog(_listing(files))
     local = catalog.with_sources(files, expected_commit=_COMMIT)
-    assert local
-    assert not local._branches.scoped
-    assert {m.declaration.name for m in local._branches.direct} == {"show", "emit"}
+    read = Mock(return_value=files)
+    deferred = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local and deferred
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    assert not deferred.shortlist(query, expected_commit=_COMMIT)
+    read.assert_not_called()
