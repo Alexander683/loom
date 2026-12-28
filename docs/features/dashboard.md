@@ -927,6 +927,12 @@ changes** sends it. Empty, the row names the defaults it reads as, and **Use the
 defaults** empties a list. A change applies to decisions mined from then on. Anyone but an
 admin reads the list locked, and **Use the defaults** says that only an admin changes it.
 
+Governance's **Mine uploads**, Off or On, sets whether decisions are
+[mined from the namespace's uploads](knowledge.md#mining-uploads); **Save changes** sends
+it. Its help says what is mined and that the spend counts against the deployment's daily
+mining budget and shows on Health under the uploads' name. Anyone but an admin reads it
+locked, and its help says that only an admin changes it.
+
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
 [proposal policy](memory/writing.md#proposals): the counts of passed and failed graded
@@ -3639,7 +3645,15 @@ with the same badges; a badge whose read fails is hidden.
 
 **Health** answers two questions, one tab each. **Is it working** holds what an admin acts
 on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
-projection failures, for an org admin) and **Repairs**. **Is it good** holds the quality of
+projection failures, for an org admin), **Decision mining spend** (for an org admin) and
+**Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
+decisions from each source cost today and over the last 7 days, in UTC, and its
+**Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
+try's included, whatever model calls it made), with an **All sources** row first, a
+namespace's uploads as `Uploaded files in <namespace>`
+([mining uploads](knowledge.md#mining-uploads)) and "Removed source" for a source the
+registry no longer names ([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
+**Is it good** holds the quality of
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
 agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are
 not counted, and the section says so), **This namespace's memory** and, once the namespace
@@ -3658,9 +3672,9 @@ journal](../architecture/governance-journal.md#verification)). A platform or org
 on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
 The address carries a tab picked other than the one the page opens on (`?tab=good` or
 `?tab=working`), and a value that names no tab or section leaves the address as the page
-opens; `?tab=` naming a section (`workers`,
-`projections`, `repairs`, `extraction`, `opmix`, `namespace` or `consolidations`) opens its
-tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
+opens; `?tab=` naming a section (`workers`, `projections`, `mining_spend`, `repairs`,
+`extraction`, `opmix`, `namespace` or `consolidations`) opens its tab scrolled to it, and
+`?tab=repairs` also unfolds the repairs.
 
 **Sources** (`?tab=sources`) shows to an org or platform admin and to anyone who
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it

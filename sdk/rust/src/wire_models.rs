@@ -3221,6 +3221,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("dry_run", ""),
             ("facet_person_grouping", ""),
             ("label_person_writes", "label_person_writes"),
+            ("mine_uploads", ""),
             ("recall_per_item", "recall_per_item"),
             ("working_for", ""),
         ],
@@ -3329,6 +3330,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("label_person_writes", "label_person_writes"),
             ("link_suggestions", ""),
             ("memory_protection", "memory_protection"),
+            ("mine_uploads", ""),
             ("writer_proposals", "writer_proposals"),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
@@ -3395,6 +3397,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("tags", "card"),
             ("discover_org_wide", ""),
             ("profile", ""),
+            ("mining", ""),
             ("tier", "tier_check"),
             ("tier_override_reason", "tier_check"),
             ("audience", "audience"),
@@ -3442,6 +3445,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("reads_as", "reads_as"),
             ("profile", ""),
             ("dry_run", ""),
+            ("mining", ""),
             ("tier", "tier_check"),
             ("tier_override_reason", "tier_check"),
             ("audience", "audience"),
@@ -5968,6 +5972,8 @@ pub struct SourceCoverage {
     pub last_synced_at: Option<String>,
     #[serde(default = "default_source_coverage_lag_bound_s")]
     pub lag_bound_s: Option<Integer>,
+    #[serde(default = "default_source_coverage_mining_queued")]
+    pub mining_queued: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40634,6 +40640,8 @@ pub struct CollectionEntry {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_entry_decision_categories")]
     pub decision_categories: Option<Vec<String>>,
+    #[serde(default = "default_collection_entry_mine_uploads")]
+    pub mine_uploads: Option<bool>,
     #[serde(default = "default_collection_entry_assistant_default_namespaces")]
     pub assistant_default_namespaces: Vec<String>,
     #[serde(default = "default_collection_entry_attribution_opt_out")]
@@ -40953,6 +40961,8 @@ pub struct CollectionSettingsSetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_settings_set_output_decision_categories")]
     pub decision_categories: Vec<String>,
+    #[serde(default = "default_collection_settings_set_output_mine_uploads")]
+    pub mine_uploads: bool,
     #[serde(default = "default_collection_settings_set_output_attribution_preview")]
     pub attribution_preview: Option<AttributionPreview>,
     #[serde(default = "default_collection_settings_set_output_label_person_writes")]
@@ -41046,6 +41056,12 @@ pub struct CollectionSettingsSetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub mine_uploads: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub assistant_default_namespaces: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -41134,6 +41150,7 @@ impl CollectionSettingsSetInput {
             preferred_namespaces: None,
             archived_down_rank_factor: None,
             decision_categories: None,
+            mine_uploads: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -41197,6 +41214,14 @@ impl CollectionSettingsSetInput {
     }
     pub fn decision_categories_null(mut self) -> Self {
         self.decision_categories = Some(None);
+        self
+    }
+    pub fn mine_uploads(mut self, mine_uploads: bool) -> Self {
+        self.mine_uploads = Some(Some(mine_uploads));
+        self
+    }
+    pub fn mine_uploads_null(mut self) -> Self {
+        self.mine_uploads = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
@@ -76053,6 +76078,185 @@ impl KnowledgeSourceCrawlOptions {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningSelect {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub channels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub projects: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+}
+impl Default for KnowledgeSourceMiningSelect {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeSourceMiningSelect {
+    pub fn new() -> Self {
+        Self {
+            channels: None,
+            projects: None,
+            labels: None,
+        }
+    }
+    pub fn channels(mut self, channels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.channels = Some(Some(channels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn channels_null(mut self) -> Self {
+        self.channels = Some(None);
+        self
+    }
+    pub fn projects(mut self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.projects = Some(Some(projects.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn projects_null(mut self) -> Self {
+        self.projects = Some(None);
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningExclusion {
+    pub facet: String,
+    pub values: Vec<String>,
+}
+impl KnowledgeSourceMiningExclusion {
+    pub fn new(
+        facet: impl Into<String>,
+        values: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            facet: facet.into(),
+            values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceMiningOptionsResetItem {
+    #[serde(rename = "daily_budget_usd")]
+    DailyBudgetUsd,
+    #[serde(rename = "quiet_period_s")]
+    QuietPeriodS,
+    #[serde(rename = "select")]
+    Select,
+    #[serde(rename = "exclude")]
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningOptions {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub daily_budget_usd: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub quiet_period_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub select: Option<Option<KnowledgeSourceMiningSelect>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub exclude: Option<Option<Vec<KnowledgeSourceMiningExclusion>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reset: Option<Vec<KnowledgeSourceMiningOptionsResetItem>>,
+}
+impl Default for KnowledgeSourceMiningOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeSourceMiningOptions {
+    pub fn new() -> Self {
+        Self {
+            daily_budget_usd: None,
+            quiet_period_s: None,
+            select: None,
+            exclude: None,
+            reset: None,
+        }
+    }
+    pub fn daily_budget_usd(mut self, daily_budget_usd: f64) -> Self {
+        self.daily_budget_usd = Some(Some(daily_budget_usd));
+        self
+    }
+    pub fn daily_budget_usd_null(mut self) -> Self {
+        self.daily_budget_usd = Some(None);
+        self
+    }
+    pub fn quiet_period_s(mut self, quiet_period_s: impl Into<Integer>) -> Self {
+        self.quiet_period_s = Some(Some(quiet_period_s.into()));
+        self
+    }
+    pub fn quiet_period_s_null(mut self) -> Self {
+        self.quiet_period_s = Some(None);
+        self
+    }
+    pub fn select(mut self, select: KnowledgeSourceMiningSelect) -> Self {
+        self.select = Some(Some(select));
+        self
+    }
+    pub fn select_null(mut self) -> Self {
+        self.select = Some(None);
+        self
+    }
+    pub fn exclude(mut self, exclude: Vec<KnowledgeSourceMiningExclusion>) -> Self {
+        self.exclude = Some(Some(exclude));
+        self
+    }
+    pub fn exclude_null(mut self) -> Self {
+        self.exclude = Some(None);
+        self
+    }
+    pub fn reset(mut self, reset: Vec<KnowledgeSourceMiningOptionsResetItem>) -> Self {
+        self.reset = Some(reset);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceAddInputKnowledgeSourcePrivateAccessAccess {
@@ -78522,6 +78726,12 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mining: Option<Option<KnowledgeSourceMiningOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub repo: Option<String>,
@@ -78662,6 +78872,7 @@ impl KnowledgeSourceAddInput {
             crawl_options: None,
             credential: None,
             mine_decisions: None,
+            mining: None,
             repo: None,
             kind_options: None,
             members_notified: None,
@@ -78754,6 +78965,14 @@ impl KnowledgeSourceAddInput {
     }
     pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
         self.mine_decisions = Some(mine_decisions);
+        self
+    }
+    pub fn mining(mut self, mining: KnowledgeSourceMiningOptions) -> Self {
+        self.mining = Some(Some(mining));
+        self
+    }
+    pub fn mining_null(mut self) -> Self {
+        self.mining = Some(None);
         self
     }
     pub fn repo(mut self, repo: impl Into<String>) -> Self {
@@ -80153,6 +80372,8 @@ pub struct KnowledgeSourceSync {
     pub cut_reason: String,
     #[serde(default = "default_knowledge_source_sync_pending_extract")]
     pub pending_extract: Integer,
+    #[serde(default = "default_knowledge_source_sync_mining_queued")]
+    pub mining_queued: Integer,
     #[serde(default = "default_knowledge_source_sync_last_extracted_at")]
     pub last_extracted_at: String,
     #[serde(default = "default_knowledge_source_sync_extracted")]
@@ -85574,6 +85795,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub mining: Option<Option<KnowledgeSourceMiningOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub paused: Option<Option<bool>>,
     #[serde(
         default,
@@ -85849,6 +86076,7 @@ impl KnowledgeSourceUpdateInput {
             include: None,
             config: None,
             mine_decisions: None,
+            mining: None,
             paused: None,
             repo: None,
             kind_options: None,
@@ -85963,6 +86191,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn mine_decisions_null(mut self) -> Self {
         self.mine_decisions = Some(None);
+        self
+    }
+    pub fn mining(mut self, mining: KnowledgeSourceMiningOptions) -> Self {
+        self.mining = Some(Some(mining));
+        self
+    }
+    pub fn mining_null(mut self) -> Self {
+        self.mining = Some(None);
         self
     }
     pub fn paused(mut self, paused: bool) -> Self {
@@ -113383,6 +113619,14 @@ pub struct InstructionCopied {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstructionRestricted {
+    pub memory_id: String,
+    pub key: String,
+    pub namespace: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum InstructionsPlanOutputReason {
@@ -113478,6 +113722,8 @@ pub struct InstructionsPlanOutput {
     pub refused: Vec<InstructionRefusal>,
     #[serde(default = "default_instructions_plan_output_copied")]
     pub copied: Vec<InstructionCopied>,
+    #[serde(default = "default_instructions_plan_output_restricted")]
+    pub restricted: Vec<InstructionRestricted>,
     #[serde(default = "default_instructions_plan_output_reason")]
     pub reason: InstructionsPlanOutputReason,
     #[serde(default = "default_instructions_plan_output_refused_namespace")]
@@ -129930,6 +130176,8 @@ pub struct NamespaceGetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_namespace_get_output_decision_categories")]
     pub decision_categories: Option<Vec<String>>,
+    #[serde(default = "default_namespace_get_output_mine_uploads")]
+    pub mine_uploads: Option<bool>,
     #[serde(default = "default_namespace_get_output_assistant_default_namespaces")]
     pub assistant_default_namespaces: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_assistant_max_namespaces")]
@@ -134156,6 +134404,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub mine_uploads: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub assistant_default_namespaces: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -134271,6 +134525,7 @@ impl NamespaceRegisterInput {
             preferred_namespaces: None,
             archived_down_rank_factor: None,
             decision_categories: None,
+            mine_uploads: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -134690,6 +134945,14 @@ impl NamespaceRegisterInput {
     }
     pub fn decision_categories_null(mut self) -> Self {
         self.decision_categories = Some(None);
+        self
+    }
+    pub fn mine_uploads(mut self, mine_uploads: bool) -> Self {
+        self.mine_uploads = Some(Some(mine_uploads));
+        self
+    }
+    pub fn mine_uploads_null(mut self) -> Self {
+        self.mine_uploads = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
