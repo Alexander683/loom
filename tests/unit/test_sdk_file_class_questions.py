@@ -328,6 +328,7 @@ def test_moving_entries_requires_a_write_back_to_the_same_key(
     query = "Where does MoveStack move older entries behind the newer one? My OrderPage returns a receipt."
     assert local
     assert local.shortlist(query, expected_commit=_COMMIT) == ((_PAIR[1],) if accepted else ())
+    assert not local.shortlist(query.replace("newer one", "refunded one"), expected_commit=_COMMIT)
     other = query.replace("older entries", "older refund entries")
     assert not local.shortlist(other, expected_commit=_COMMIT)
     assert not local.shortlist(query.replace("older", "customer"), expected_commit=_COMMIT)
@@ -453,3 +454,35 @@ def test_an_observation_in_a_test_needs_evidence_beyond_the_test_itself() -> Non
     local = c.with_sources(files, expected_commit=_COMMIT)
     assert local
     assert not local.shortlist(f"{_TEST} {_AGAIN}", expected_commit=_COMMIT)
+
+
+def test_a_condition_requires_the_modifier_on_the_same_operand() -> None:
+    source = """class TaxService:
+    def record_charge(self, charge, refund):
+        if refund.pending and charge.completed:
+            return self.save(charge)
+"""
+    files = {**_FILES, _PAIR[1]: source}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(f"{_ASK} {_REPORT}", expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("source_name,accepted", [("items", True), ("other", False)])
+def test_compare_only_keys_selected_from_the_reordered_mapping(
+    source_name: str, accepted: bool
+) -> None:
+    service = f"""class MoveStack:
+    def move(self, entry, item):
+        self.items[entry] = item
+        keys = [key for key in self.{source_name} if len(key) < len(entry)]
+        for header in keys:
+            self.items[header] = self.items.pop(header)
+"""
+    files = {**_FILES, _PAIR[1]: service}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    question = f"Where does MoveStack move shorter entries behind the longer one? {_REPORT}"
+    assert local
+    assert local.shortlist(question, expected_commit=_COMMIT) == ((_PAIR[1],) if accepted else ())

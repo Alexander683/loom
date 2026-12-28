@@ -210,23 +210,22 @@ class _MethodActions:
         self.splits: list[file_scoped_pairs.Split] = []
         self.rejections: list[file_scoped_pairs.Rejection] = []
         self.invocations: dict[Node, tuple[_Words, tuple[_Words, ...]]] = {}
-        self.keys: dict[bytes, set[bytes]] = {}
         self.reordered: set[bytes] = set()
+        self.condition_operands: list[_Words] = []
 
-    def reinserted_keys(self) -> _Words:
-        return frozenset(term for mapping in self.reordered for term in self.keys[mapping])
-
-    def observe(self, node: Node, words: Callable[[str], _Words]) -> None:
+    def observe(self, node: Node, words: Callable[[str], _Words], *, condition: bool) -> None:
+        if (
+            condition
+            and node.type in {"attribute", "identifier"}
+            and (not node.parent or node.parent.type != "attribute")
+        ):
+            self.condition_operands.append(file_class_questions.operand(node, words))
         if node.type == "raise_statement" and (check := file_scoped_pairs.rejection(node, words)):
             self.rejections.append(check)
         elif node.type == "assignment":
             if pair := file_scoped_pairs.split(node, words):
                 self.splits.append(pair)
-            if write := file_class_questions.mapping_write(node):
-                mapping, key, reinsert = write
-                self.keys.setdefault(mapping, set()).update(words(key))
-                if reinsert:
-                    self.reordered.add(mapping)
+            self.reordered.update(file_class_questions.reinserted_keys(node, words))
         elif node.type == "call" and (action := file_scoped_pairs.call(node)):
             verb = words(action)
             self.verbs.update(verb)
@@ -287,7 +286,7 @@ def _branch(
         ):
             compares = True
         if actions:
-            actions.observe(node, words)
+            actions.observe(node, words, condition=guard is not None)
         if node.type.endswith("identifier"):
             parts = words((node.text or b"").decode())
             identifiers.update(parts)
@@ -318,7 +317,8 @@ def _branch(
                     key for branch in guards if (key := file_paired_inputs.guarded(branch, name))
                 ),
                 returned=file_reported_owner.returned(body, words),
-                reinserted_keys=actions.reinserted_keys(),
+                reinserted_keys=frozenset(actions.reordered),
+                condition_operands=tuple(actions.condition_operands),
                 invocations=tuple(actions.invocations.values()),
                 choices=tuple(
                     (predicates[i], *op)

@@ -48,27 +48,61 @@ _EXTRA = re.compile(
 )
 
 
-def mapping_write(node: Node) -> tuple[bytes, str, bool] | None:
-    """Record a simple mapping assignment and whether it moves an existing key."""
+_COMPARISON = (
+    r"(?:older|newer|shorter|longer|smaller|larger|earlier|later|higher|lower|"
+    r"(?:more|less) (?:specific|recent|general|important))"
+)
+_MOVEMENT = re.compile(
+    rf"(?:{_COMPARISON} )?(?:([A-Za-z]+) )?([a-z]+) behind (?:the )?{_COMPARISON} one"
+)
+
+
+def reinserted_keys(node: Node, words: Callable[[str], frozenset[bytes]]) -> frozenset[bytes]:
+    """Keep the key being reinserted, including a key it is ordered against."""
     if node.end_byte - node.start_byte > 512:
-        return None
-    statement = node.text or b""
-    target = re.match(
-        rb"([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)\[\s*([a-zA-Z_]\w*)\s*\]\s*=\s*",
-        statement,
+        return frozenset()
+    move = re.fullmatch(
+        rb"([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)\[\s*([a-zA-Z_]\w*)\s*\]\s*=\s*"
+        rb"\1\.pop\(\s*\2\s*\)",
+        node.text or b"",
     )
-    if not target:
-        return None
-    mapping, key = target.groups()
-    reinsert = re.fullmatch(rb"(.+)\.pop\(\s*([a-zA-Z_]\w*)\s*\)", statement[target.end() :])
-    return mapping, key.decode(), bool(reinsert and reinsert.groups() == (mapping, key))
+    if not move:
+        return frozenset()
+    mapping, key = move.groups()
+    evidence = words(key.decode())
+    # A loop can reinsert keys selected by comparison with a new key.
+    # Require the iterator to come from this same mapping.
+    statement = node.parent
+    block = statement.parent if statement else None
+    loop = block.parent if block else None
+    if (
+        loop
+        and loop.type == "for_statement"
+        and (target := loop.child_by_field_name("left"))
+        and target.text == key
+        and (items := loop.child_by_field_name("right"))
+        and items.type == "identifier"
+        and (source := loop.prev_named_sibling)
+        and source.end_byte - source.start_byte <= 512
+        and (
+            selection := re.fullmatch(
+                rb"(\w+)\s*=\s*\[\s*(\w+) for \2 in ([\w.]+) if "
+                rb"len\(\2\)\s*[<>]=?\s*len\((\w+)\)\s*\]",
+                source.text or b"",
+            )
+        )
+        and selection[1] == items.text
+        and selection[3] == mapping
+    ):
+        evidence |= words(selection[4].decode())
+    return evidence
 
 
 _Words = frozenset[bytes]
 _Invocation = tuple[_Words, tuple[_Words, ...]]
 
 
-def _operand(node: Node, words: Callable[[str], _Words]) -> _Words:
+def operand(node: Node, words: Callable[[str], _Words]) -> _Words:
     """Read a name or a dotted expression without combining separate arguments."""
     parts: set[bytes] = set()
     while node.type == "attribute":
@@ -89,12 +123,12 @@ def call_objects(node: Node, words: Callable[[str], _Words]) -> tuple[_Words, ..
     if not fn or not args:
         return ()
     results = []
-    if name := _operand(fn, words):
+    if name := operand(fn, words):
         results.append(name)
     for arg in args.named_children:
         value = arg.child_by_field_name("value") if arg.type == "keyword_argument" else arg
-        if value and (operand := _operand(value, words)):
-            results.append(operand)
+        if value and (item := operand(value, words)):
+            results.append(item)
     return tuple(results)
 
 
@@ -184,11 +218,7 @@ class Question(NamedTuple):
                 for method in members
                 for guard, operation, objects in method.choices
             )
-        movement = first in {"move", "moves"} and re.fullmatch(
-            r"(?:(?:older|newer|shorter|longer|smaller|larger|earlier|later|higher|lower) )?"
-            r"(?:([A-Za-z]+) )?([a-z]+) behind (?:the )?(?:more )?[a-z]+ one",
-            rest,
-        )
+        movement = first in {"move", "moves"} and _MOVEMENT.fullmatch(rest)
         if movement and (modifier := movement[1]):
             # A qualifier may name the class's domain. Still require the
             # object itself in the method performing the reinsertion.
@@ -240,7 +270,8 @@ def _supports_object(
         return False
     noun = set(terms(phrase.split()[-1]))
     return noun <= method.operation and (
-        requested <= method.operation or any(requested <= guard for guard in method.conditions)
+        requested <= method.operation
+        or any(requested <= guard for guard in method.condition_operands)
     )
 
 
