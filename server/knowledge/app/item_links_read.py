@@ -1505,11 +1505,17 @@ def _page(
     return page, None
 
 
-def _edge(node: str, link: LogicalLink, other: str, hop: int, ix: RelationIndex) -> GraphEdge:
-    """`link` as the node at `node` lists it, served at `hop`."""
+def _edge(
+    seed: SeedRef, link: LogicalLink, end: Resolved, hop: int, ix: RelationIndex
+) -> GraphEdge:
+    """`link` as the node of `seed` lists it, served at `hop`, `end` what its other end
+    names. The edge records where the items whose values mask its attributes are stored
+    (`GraphEdge._masked_under`, from `masked_under`). The one builder of a stored link's
+    edge records them, so every read that serves the edge masks it under the same items."""
     relation, direction = render(link, ix.inverse_of)
+    node, other = seed.address, end.address
     ends = (node, other) if link.direction == "out" else (other, node)
-    return GraphEdge.model_validate(
+    edge = GraphEdge.model_validate(
         {
             "from": ends[0],
             "to": ends[1],
@@ -1523,6 +1529,20 @@ def _edge(node: str, link: LogicalLink, other: str, hop: int, ix: RelationIndex)
             "hop": hop,
         }
     )
+    edge._masked_under = masked_under(seed, link, end)
+    return edge
+
+
+def masked_under(seed: SeedRef, link: LogicalLink, end: Resolved) -> tuple[Address, ...]:
+    """Where the items whose values mask `link`'s attributes are stored, as the node of
+    `seed` lists it and `end` is what its other end names: the item that lists it, its
+    other end when that is an item, and every item that asserts the link, one of which
+    stored the attributes. A board's seed, stored at no address, and an end with no
+    storage namespace (an entity, a board) are no item: `_node` records none for such
+    an end either."""
+    own = [_at(seed)] if seed.source_uri else []
+    stored = [(end.namespace, end.source_uri)] if end.namespace else []
+    return tuple(dict.fromkeys([*own, *stored, *link.owners]))
 
 
 def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
@@ -1927,11 +1947,12 @@ class _Walk:
                     if s.other in ahead.updates:
                         node = node.model_copy(update=ahead.updates[s.other])
                     kinds.append((node, (end.namespace, end.source_uri), end.tags))
-                edge = _edge(s.node, s.link, s.other, hop, self.ix)
+                ref = ref_at[s.point.node]
+                edge = _edge(ref, s.link, end, hop, self.ix)
                 served.append(
                     _Served(s.point, edge, node, link_proofs(read_at[s.point.node], s.link))
                 )
-                served_ends.append(_ServedEnd(s.link, _at(ref_at[s.point.node]), end, edge, node))
+                served_ends.append(_ServedEnd(s.link, _at(ref), end, edge, node))
             if capped:
                 last = served[-1].point if served else after
                 assert last is not None  # a page reaches one node at least before the cap
@@ -2010,7 +2031,7 @@ class _Walk:
                 other = _node(end, found, 1)
                 kinds.append((other, (end.namespace, end.source_uri), end.tags))
             point = WalkPoint(1, seed.node_key, position_of(link, sorted_block=block))
-            edge = _edge(seed.address, link, end.address, 1, self.ix)
+            edge = _edge(seed, link, end, 1, self.ix)
             served.append(_Served(point, edge, other, link_proofs(nl, link)))
         await with_kinds(self.scope.org, kinds)
         ends = [
@@ -2370,7 +2391,7 @@ def _expansion(
     reaching = [link for link in nl.links if nl.resolved[link.link].address in served]
     nodes = _end_nodes(reaching, nl.resolved, kinds)
     linked = [
-        LinkedItem(edge=_edge(seed.address, link, at, 1, ix), node=nodes[at])
+        LinkedItem(edge=_edge(seed, link, nl.resolved[link.link], 1, ix), node=nodes[at])
         for link, at in zip(page, addresses, strict=True)
     ]
     if len(nl.links) <= limit:
@@ -2402,12 +2423,12 @@ async def expand(
     expansion; a hit placed nowhere, or whose address no link can name, has none. The
     entity ends of every hit resolve in one `entity_read.resolve_links` call, as the
     hit's item mentions each (`_with_entities`). Each linked item masks the values of a
-    field class hidden from the request (`field_masking.mask_joint_answers`, in one
-    values read): the node by its own item, and the edge once, by the values of the item
-    the hit was placed at, where that item is stored, and of every item that asserts its
-    link, one of which stored its attributes, taken together. The answer retains the
-    proof of every mirrored copy the expansion rests on: each seed's and those its
-    served links rest on (`_admitted`)."""
+    field class hidden from the request (`field_masking.mask_answers`, in one values
+    read): the node by its own item, and the edge as a graph's is, once, by the values of
+    the items it records (`_edge`): the item the hit was placed at, where that item is
+    stored, its other end and every item that asserts its link, taken together. The
+    answer retains the proof of every mirrored copy the expansion rests on: each seed's
+    and those its served links rest on (`_admitted`)."""
     followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
     if not followed:
         return [_UNEXPANDED] * len(hits)
@@ -2454,16 +2475,12 @@ async def expand(
         for link, item in zip(read[seed].links[:limit], built[at].linked, strict=True)
     ]
     await _with_entities(scope.org, linked)
-    # An edge names no item. It carries attributes that one of the items asserting its
-    # link stored and is listed under the item its links were read from, where the hit
-    # was placed, which a hit placed at a shadow or a copy does not show. It is masked
-    # once under all of them: a pass per item would split a value of one that holds a
-    # value of another.
+    # Each linked item under the item its links were read from, where the hit was placed,
+    # which a hit placed at a shadow or a copy does not show. Its edge is masked as a
+    # graph's is, under the items it records (`_edge`), and its node by its own item.
     items = [item for at in seeds for item in built[at].linked]
-    await field_masking.mask_joint_answers(
-        scope.org,
-        [((s.owner, *s.link.owners), item) for s, item in zip(linked, items, strict=True)],
-        "search",
+    await field_masking.mask_answers(
+        scope.org, [(s.owner, item) for s, item in zip(linked, items, strict=True)], "search"
     )
     # Last, so an expansion that fails serves no linked item and retains no proof.
     source_publication.retain(Proofs(scope.plan, tuple(admitted.values())))

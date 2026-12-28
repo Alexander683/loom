@@ -306,16 +306,19 @@ async def _holding_values(
 ) -> list[LogicalLink]:
     """Those of `links`, read into `got`, whose attributes hold each value of `wanted`
     exactly, or one value of a list, as the reader is served them on an edge: masked
-    under the items of the seed, the link's end and those asserting it, joined
+    under the items the edge records (`item_links_read.masked_under`), joined
     (`field_masking.masked_attributes`), so a value of a field class hidden from the
     reader matches only as `masked`, which is all a links read shows of it. A masking
     that cannot be read refuses the search (`FieldClassesUnavailable`)."""
     allowed = {name: {v} if isinstance(v, str) else set(v) for name, v in wanted.items()}
     # Masking renames nothing, so a link that lacks a name sent never matches.
     named = [link for link in links if allowed.keys() <= link.attributes.keys()]
-    own = [(seed.namespace, seed.source_uri)] if seed.source_uri else []
     served = await field_masking.masked_attributes(
-        org, [((*own, _end(got, link), *link.owners), link.attributes) for link in named]
+        org,
+        [
+            (item_links_read.masked_under(seed, link, got.resolved[link.link]), link.attributes)
+            for link in named
+        ],
     )
     return [
         link
