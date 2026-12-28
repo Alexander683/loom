@@ -79,6 +79,9 @@ def request(query: str, pair: LocationPair) -> Request | None:
         or not simple_report(pair.report)
         or _ordered_anchors(pair.report)
         or _EXCLUSION.search(pair.report)
+        or re.search(
+            r"\b(?:non|outside|inside|excluding|excepting|apart|beyond|unlike)\b", pair.report, re.I
+        )
     ):
         return None
     owner, item, missing = right.groups()
@@ -108,7 +111,9 @@ def _stripped(expr: ast.expr, padding: str) -> str:
     return _name(expr)
 
 
-def _parts(step: ast.stmt, source: str, *, optional: bool) -> tuple[str, str] | None:
+def _parts(
+    step: ast.stmt, source: str, *, optional: bool, exhausted: tuple[str, ...]
+) -> tuple[str, str] | None:
     """Check the two outputs and any fallback for a malformed item."""
     failure: ast.stmt | None = None
     match step:
@@ -119,6 +124,9 @@ def _parts(step: ast.stmt, source: str, *, optional: bool) -> tuple[str, str] | 
             [ast.Tuple([ast.Name(a), ast.Name(b)])],
             ast.Call(ast.Attribute(ast.Name(base), "split"), [ast.Constant(str(sep)), *limit], []),
         ) if base == source and sep and a != b:
+            # A split on every occurrence leaves no copy in any resulting field.
+            if any(mark in sep for mark in exhausted):
+                return None
             match limit:
                 case []:
                     pass
@@ -168,6 +176,7 @@ def fields(fn: ast.FunctionDef, tree: ast.Module) -> tuple[str, str] | None:
     writes = _bindings(fn)
     if writes[items] != 1 or writes["ValueError"] or padding and writes[padding] != 1:
         return None
+    exhausted: tuple[str, ...] = ()
     match chunks:
         case ast.Call(
             ast.Attribute(ast.Name("re"), "split"), [ast.Constant(str(pattern)), ast.Name(src)], []
@@ -183,13 +192,15 @@ def fields(fn: ast.FunctionDef, tree: ast.Module) -> tuple[str, str] | None:
                 )
             ):
                 return None
+            if re.escape(pattern) == pattern:
+                exhausted = (pattern,)
         case ast.Call(ast.Attribute(ast.Name(src), "split"), [ast.Constant(str(sep))], []) if (
             src == arg and sep
         ):
-            pass
+            exhausted = (sep,)
         case _:
             return None
-    if not (parts := _parts(split, part, optional=True)):
+    if not (parts := _parts(split, part, optional=True, exhausted=exhausted)):
         return None
     field, rest = parts
     match build, extras, append:
@@ -208,11 +219,12 @@ def fields(fn: ast.FunctionDef, tree: ast.Module) -> tuple[str, str] | None:
             if (
                 _stripped(head, padding) == field
                 and delimiter
+                and not any(mark in delimiter for mark in exhausted)
                 and writes[item] == 1
                 and tail == rest
                 and dest == obj == item
                 and out == items
-                and _parts(pair, entry, optional=False)
+                and _parts(pair, entry, optional=False, exhausted=(*exhausted, delimiter))
                 == (_stripped(k, padding), _stripped(data, padding))
             ):
                 return key, rest.removesuffix("s")
@@ -222,7 +234,7 @@ def fields(fn: ast.FunctionDef, tree: ast.Module) -> tuple[str, str] | None:
 def _get(expr: ast.expr, row: str) -> str:
     match expr:
         case ast.Call(ast.Attribute(ast.Name(obj), "get"), [ast.Constant(str(key))], []) if (
-            obj == row
+            obj == row and re.fullmatch(r"[a-z]+", key)
         ):
             return key
     return ""
