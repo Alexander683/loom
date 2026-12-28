@@ -89,6 +89,7 @@ from server.memory.domain.redaction_lineage import caller_redaction_reason
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
@@ -1060,6 +1061,10 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     # the verdict `rejected` (a pinned key, a pinned peer, or an agent's pin beside a
     # protected memory); None for any other answer.
     _refusal: dict[str, Any] | None = PrivateAttr(default=None)
+    # Not on the wire: what the write's chunk step does with the value of the row it
+    # stored, or on a dry run would store (`set_chunks.planned`). A bulk write answers it
+    # for an entry it wrote alone.
+    _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
 
 
 class MemoryDeleteInput(_Identity):

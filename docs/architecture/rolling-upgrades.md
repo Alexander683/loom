@@ -553,7 +553,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     they leave the disk within about 4 days (the outbox is read for 3 days and drops a
     day's part once its last row is 3 days old). Rolling forward again, N's worker sends
     none of an erased user's events, because it skips an event whose key has no history
-    left in `loom.memory_versions`, which every build's erasure deletes.
+    left in `loom.memory_versions`, which every build's erasure deletes. The chunks N cuts
+    from a long `memory.import` item are another: an import an N-1 replica serves writes
+    the item with none and answers no `chunked` or `clipped`, which a client reads as 0,
+    and a re-run on N answers the item `skipped` (`unchanged`) and writes none, so the
+    item is found by its excerpt alone until its key is written again. The chunks N
+    writes are a `memory.set` key's, which N-1 serves, retires and erases as its own.
 23. **Assistant-turn learnings** (`memory_extract_agent_learnings`): N-1 does not
     erase `loom.learnings_supporters`, where a user's quotes behind a bot's rule live,
     and on `learnings.review` it promotes an `assistant_turn` candidate as the

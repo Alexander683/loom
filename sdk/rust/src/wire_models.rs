@@ -112509,6 +112509,10 @@ pub struct MemoryImportOutput {
     pub skipped_protected: Vec<String>,
     #[serde(default = "default_memory_import_output_labels_applied")]
     pub labels_applied: Integer,
+    #[serde(default = "default_memory_import_output_chunked")]
+    pub chunked: Integer,
+    #[serde(default = "default_memory_import_output_clipped")]
+    pub clipped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189657,6 +189661,12 @@ fn default_memory_import_output_skipped_protected() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_import_output_labels_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_output_chunked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_output_clipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_import_curated_output_audience() -> Option<String> {

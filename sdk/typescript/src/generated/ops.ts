@@ -22278,6 +22278,8 @@ export interface MemoryImportOutput {
   valid_to_written?: number | null;
   skipped_protected?: string[];
   labels_applied?: number;
+  chunked?: number;
+  clipped?: number;
 }
 
 export interface MemoryImportCuratedInput {

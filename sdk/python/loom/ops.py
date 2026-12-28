@@ -39050,6 +39050,8 @@ class MemoryImportOutput(TypedDict, total=False):
     valid_to_written: NotRequired[Optional[int]]
     skipped_protected: NotRequired[list[str]]
     labels_applied: NotRequired[int]
+    chunked: NotRequired[int]
+    clipped: NotRequired[int]
 
 
 class MemoryImportTotals(TypedDict, total=False):

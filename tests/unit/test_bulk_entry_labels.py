@@ -37,6 +37,7 @@ from server.memory.domain.labels import (
     TargetFacts,
     principal_of,
 )
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.suite_gate import Held
 
 PLAIN = LabelSet((), (), "bot", "service_account")
@@ -104,6 +105,7 @@ def computed(monkeypatch: pytest.MonkeyPatch) -> Calls:
             "ontology_notes": [],
             "_label": None,
             "_refusal": None,
+            "_set_chunks": SetChunks(),  # each value here is short
         }
         if refusal is not None:
             rejected = {"conflict_verdict": "rejected", "next": "verdict=rejected"}

@@ -351,10 +351,10 @@ def _answer_alone(
 ) -> _BulkSetResult:
     """The result of `entry` written alone under `label` (`done`, what the write came to),
     as the batch answers an entry: with the version and id the batch would answer
-    (`_stored`), listed in `out` where the batch lists its verdict; a 4xx refusal of the
-    write, and the one a dry run's pinned rejection stands for, as the batch answers it.
-    Its `next` names the call options (`skipped`) and the entry fields the write alone
-    did not apply."""
+    (`_stored`) and, for a row it stores, what its chunk step does with the value, listed
+    in `out` where the batch lists its verdict; a 4xx refusal of the write, and the one a
+    dry run's pinned rejection stands for, as the batch answers it. Its `next` names the
+    call options (`skipped`) and the entry fields the write alone did not apply."""
     if isinstance(done, _BulkSetResult):
         return done
     if isinstance(done, HTTPException | LoomServerError):
@@ -365,7 +365,7 @@ def _answer_alone(
     dropped = [*skipped, *(f for f in _BATCH_ONLY if f in entry.model_fields_set)]
     note = f"stored alone for its label, without {', '.join(dropped)}" if dropped else ""
     version, memory_id = _stored(done)
-    return _BulkSetResult(
+    result = _BulkSetResult(
         memory_key=entry.memory_key,
         version=version,
         memory_id=memory_id,
@@ -375,6 +375,9 @@ def _answer_alone(
         next=" ".join(n for n in (done.next, note) if n),
         **labels.row_fields(done._label or label, stored=not done.noop),
     )
+    if version:
+        result._set_chunks = done._set_chunks
+    return result
 
 
 def _stored(written: MemorySetOutput) -> tuple[int, str]:

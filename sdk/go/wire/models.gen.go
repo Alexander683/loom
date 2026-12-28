@@ -20170,6 +20170,8 @@ type MemoryImportOutput struct {
 	ValidToWritten   Optional[int64]      `json:"valid_to_written,omitempty"`
 	SkippedProtected *[]string            `json:"skipped_protected,omitempty"`
 	LabelsApplied    *int64               `json:"labels_applied,omitempty"`
+	Chunked          *int64               `json:"chunked,omitempty"`
+	Clipped          *int64               `json:"clipped,omitempty"`
 }
 
 // MemoryImportResult is a model used by Loom operations.

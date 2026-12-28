@@ -53,6 +53,7 @@ from server.memory.app import (
     private_notes,
     scan_ceiling,
     set_after_answer,
+    set_chunks,
     write_notes,
 )
 from server.memory.app import provenance as app_provenance
@@ -1386,9 +1387,12 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
     """What the answer says of what the write stored: its label, the row (none on a noop),
-    the step an agent's pin takes, and, once the row it stored or merged into states its
-    facts (`_set_merge` decides a merge's), its notes and the count of its types."""
+    what its chunk step does with the row's value (a dry run's would do), the step an
+    agent's pin takes, and, once the row it stored or merged into states its facts
+    (`_set_merge` decides a merge's), its notes and the count of its types."""
     out._label = w.label
+    if not out.noop or out.dry_run:
+        out._set_chunks = set_chunks.planned(w.memory_row, w.input.value)
     if not out.noop:
         out._row = w.memory_row
         if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again

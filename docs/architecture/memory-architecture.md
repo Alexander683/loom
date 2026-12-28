@@ -845,11 +845,21 @@ digest of the text, so a guessable text can be confirmed from its key wherever k
 shown. The key axis's automatic probe of key reuse (`key_axis_auto`) leaves import keys out,
 so a large import does not turn the axis off for the namespace's own keys.
 
-The import passes three options to the bulk write. `detect_updates=False`: the value-update
+The import passes four options to the bulk write. `detect_updates=False`: the value-update
 linker never retires a live memory on its behalf. `conflict_check_cap` set to the number of
 entries it writes: the conflict check reaches every entry whatever
 `bulk_conflict_check_max_entries` says. `reinforce=False`: no restatement, merge or identity
-duplicate records an `evidence` event, so a re-run reinforces nothing. Its dry run passes
+duplicate records an `evidence` event, so a re-run reinforces nothing.
+`chunk_long_values=True`: each row the batch stores whose value its excerpt does not hold
+whole is also cut into `memory_chunks` under the key's `memory.set:<key>` session
+(`set_chunks.write_set_chunks_fail_open`, over the stored row's label columns), fail-open
+and beside the batch's follow-ups, as `memory.set` writes a long value's, so search's chunk
+plane lifts the row by a passage past its excerpt; an entry written alone for its label is
+a `memory.set`, which writes its own. The answer's `chunked` and `clipped` count the
+written entries whose chunk step cuts the text (`set_chunks.planned`, also on a dry run,
+which writes no chunk) and those the chunk cap clips. The chunks are a `memory.set` key's
+in every way: a delete, a move and erasure retire them as they retire that key's.
+Its dry run passes
 `dry_run=True`, and the bulk write returns once the verdicts are in and the rows it would
 insert have passed the commit's check of deleted values (`refusals.check_rows`,
 [memory consent](memory-consent.md)): every check has run, and nothing is written but a

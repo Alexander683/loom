@@ -28,7 +28,10 @@ line is listed, and it is never sent. No row's text is printed.
 `--dry-run` sends each batch to memory.import as a dry run, which makes every check and
 writes nothing, then prints the rows, the duplicates (repeats in the file, and items the
 memory already holds), the secret holds with their lines, and the rows that would be
-written, left as stored and refused, by reason. It writes no checkpoint.
+written, left as stored and refused, by reason; then, when there are any, the rows to be
+written whose text runs past the excerpt they are embedded by and would also be cut into
+chunks, and those of them past the chunk cap, whose tail no search finds. It writes no
+checkpoint.
 
 The import sends the rows in batches of at most 200, in file order, each with an
 idempotency key drawn from the run, the file and the batch. After each batch the server
@@ -167,6 +170,10 @@ OUTCOMES: Final = ("written", "held", "skipped", "refused")
 # and refused; a dry run's say what it would do, since it writes nothing.
 _DID: Final = ("written", "left as stored", "refused")
 _WOULD: Final = ("would write", "would leave as stored", "would refuse")
+# The words of a dry run's count of the rows to be written past their excerpt, which are
+# also cut into chunks, and of those past the chunk cap, whose tail no search finds.
+_CHUNKED: Final = "would also chunk"
+_CLIPPED: Final = "past the chunk cap"
 # The answers that mean the memory already holds the row: the same fact or text under
 # another key, or the row's own key holding it.
 DUPLICATE_REASONS: Final = frozenset(
@@ -492,15 +499,18 @@ def _counts_withheld(result: Mapping[str, Any]) -> bool:
 @dataclass(frozen=True, slots=True)
 class Tally:
     """The batches' answers folded: the outcome totals, the reasons by outcome, how many
-    refused rows were printed, the answers that carry notes, and the written rows labelled
+    refused rows were printed, the answers that carry notes, the written rows labelled
     with, or kept apart for, the restricted items they draw on (`withheld`, also counted in
-    `totals`)."""
+    `totals`), and the written rows whose text is also cut into chunks (`chunked`) and,
+    of those, past the chunk cap (`clipped`)."""
 
     totals: Counter[str] = field(default_factory=Counter)
     reasons: Counter[str] = field(default_factory=Counter)
     refused_shown: int = 0
     noted: tuple[Mapping[str, Any], ...] = ()
     withheld: int = 0
+    chunked: int = 0
+    clipped: int = 0
 
     def fold(
         self, batch: Sequence[Row], out: Mapping[str, Any], *, dry_run: bool
@@ -525,7 +535,9 @@ class Tally:
                     refused.append(f"{_line_of(batch, result)}: {verb} ({_escaped(reason)})")
                 shown += 1
         noted = (*self.noted, out) if notes(out) else self.noted
-        return Tally(totals, reasons, shown, noted, withheld), refused
+        chunked = self.chunked + int(out.get("chunked") or 0)
+        clipped = self.clipped + int(out.get("clipped") or 0)
+        return Tally(totals, reasons, shown, noted, withheld, chunked, clipped), refused
 
     def _held_already(self) -> int:
         """The rows the memory already held, under their key or another."""
@@ -839,7 +851,8 @@ def _counted(label: str, total: int, reasons: Mapping[str, int]) -> str:
 
 def summary(p: ImportPlan, tally: Tally, *, dry_run: bool) -> list[str]:
     """The counts: rows, duplicates, secret holds with their lines, then the rows written,
-    left as stored and refused, by reason. Never a row's text."""
+    left as stored and refused, by reason, and in a dry run the rows to be written that
+    would be cut into chunks, those past the chunk cap named. Never a row's text."""
     holds = f"secret holds {len(p.held_line_numbers)}"
     if p.held_line_numbers:
         holds += f" (lines {', '.join(map(str, p.held_line_numbers))}; never sent)"
@@ -849,6 +862,9 @@ def summary(p: ImportPlan, tally: Tally, *, dry_run: bool) -> list[str]:
     if left := tally.left():
         lines.append(_counted(words[1], left, tally.by_reason("held", "skipped")))
     lines.append(_counted(words[2], tally.totals["refused"], tally.by_reason("refused")))
+    if dry_run and tally.chunked:
+        clipped = {_CLIPPED: tally.clipped} if tally.clipped else {}
+        lines.append(_counted(_CHUNKED, tally.chunked, clipped))
     return lines
 
 
@@ -868,6 +884,9 @@ def document(
         "withheld": tally.withheld,
         "reasons": dict(sorted(tally.reasons.items())),
         "checkpoint": None if checkpoint is None else str(checkpoint),
+        # A checkpoint keeps no chunk counts, so only a dry run, which reads every batch's
+        # answer in one run, names them.
+        **({"chunked": tally.chunked, "clipped": tally.clipped} if dry_run else {}),
     }
 
 
