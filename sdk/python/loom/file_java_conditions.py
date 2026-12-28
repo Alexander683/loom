@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_construction import _Unit
-from loom.file_endpoints import _BUDGET, _matches_span, _parser, _statements, _text, _type
+from loom.file_endpoints import _BUDGET, _matches_span, _parser, _statements, _text, _type, _walk
 from loom.file_fallbacks import _body, _name
 from loom.file_intent import sentences, simple_report
 from loom.file_selection import _OTHER_INTENT, _ordered_anchors, _root, _spelling
@@ -38,6 +38,7 @@ _NESTED = re.compile(r"\b(?:nest(?:s|ed|ing)?|deep(?:er|ly)?|levels?)\b")
 _CONFLICT = re.compile(
     r"\b(?:no|not|never|without|neither|except|before|instead|and|or|then|also|only)\b"
 )
+_GETTER_ALIASES = {"error": "err", "value": "val"}
 
 
 class Site(NamedTuple):
@@ -66,12 +67,10 @@ class Condition(NamedTuple):
                 or digest(self.scope) not in site.scopes
             ):
                 return ()
-        # A getter can abbreviate a property by a letter or two.
-        if self.output and not any(
-            digest(self.output[:n]) == site.output
-            for n in range(max(3, len(self.output) - 2), len(self.output) + 1)
-        ):
-            return ()
+        if self.output and digest(self.output) != site.output:
+            alias = _GETTER_ALIASES.get(self.output)
+            if not alias or digest(alias) != site.output:
+                return ()
         return (site.path,)
 
 
@@ -128,19 +127,39 @@ def request(query: str, *, cold: bool = False) -> Condition | None:
     return None
 
 
+def _code(node: Node | None) -> str:
+    """Discard comments and whitespace, preserving boundaries between adjacent names."""
+    pending = [node] if node else []
+    parts: list[str] = []
+    while pending:
+        token = pending.pop()
+        if token.is_extra:
+            continue
+        if token.child_count:
+            pending.extend(reversed(token.children))
+        elif word := _text(token):
+            if parts and re.fullmatch(r"[\w$]{2}", parts[-1][-1] + word[0]):
+                parts.append(" ")
+            parts.append(word)
+    return "".join(parts)
+
+
 def _guard(node: Node, condition: str) -> list[Node]:
     if (
         node.type != "if_statement"
         or node.child_by_field_name("alternative")
-        or _text(node.child_by_field_name("condition")) != f"({condition})"
+        or _code(node.child_by_field_name("condition")) != f"({condition})"
         or not (arm := node.child_by_field_name("consequence"))
     ):
         return []
     return _statements(arm) if arm.type == "block" else [arm]
 
 
-_ADVANCE = re.compile(r"\b(\w+) = \1\.(?:parent|getParent)\(\);")
-_BOUND = re.compile(r"\((\w+) < [1-9]\d{0,8} && (\w+) != null\)")
+_TRIVIA = r"(?:\s++|//[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+"
+_MAY_FIRST = re.compile(rf'First{_TRIVIA}\({_TRIVIA}"[a-z]+"{_TRIVIA}\){_TRIVIA};')
+_MAY_BOUND = re.compile(rf"<{_TRIVIA}[1-9]\d{{0,8}}{_TRIVIA}&&")
+_ADVANCE = re.compile(r"(\w+)=\1\.(?:parent|getParent)\(\);")
+_BOUND = re.compile(r"\((\w+)<[1-9]\d{0,8}&&(\w+)!=null\)")
 
 
 def _walk_input(method: Node) -> tuple[str, str, list[Node]] | None:
@@ -150,9 +169,9 @@ def _walk_input(method: Node) -> tuple[str, str, list[Node]] | None:
     if (
         len(params) != 1
         or params[0].type != "formal_parameter"
-        or _text(method.child_by_field_name("type")) != "boolean"
+        or _code(method.child_by_field_name("type")) != "boolean"
         or len(steps) < 2
-        or _text(steps.pop()) != "return false;"
+        or _code(steps.pop()) != "return false;"
     ):
         return None
     source = _name(params[0])
@@ -161,20 +180,16 @@ def _walk_input(method: Node) -> tuple[str, str, list[Node]] | None:
         branch = steps[0]
         guard = re.fullmatch(
             rf"\({re.escape(source)} instanceof (\w+)\)",
-            _text(branch.child_by_field_name("condition")),
+            _code(branch.child_by_field_name("condition")),
         )
         if branch.child_by_field_name("alternative") or not guard:
             return None
         steps = _statements(branch.child_by_field_name("consequence"))
     if len(steps) == 2:
-        return source, _text(params[0].child_by_field_name("type")), steps
+        return source, _code(params[0].child_by_field_name("type")), steps
     if (
         len(steps) == 3
-        and (
-            decl := re.fullmatch(
-                rf"(\w+) (\w+) = (?:\(\1\) )?{re.escape(source)};", _text(steps[0])
-            )
-        )
+        and (decl := re.fullmatch(rf"(\w+) (\w+)=(?:\(\1\))?{re.escape(source)};", _code(steps[0])))
         and (not guard or guard[1] == decl[1])
     ):
         return decl[2], decl[1], steps[1:]
@@ -187,22 +202,22 @@ def _parent(method: Node) -> Condition | None:
     cursor, typ, (init, loop) = start
     if (
         loop.type not in ("while_statement", "do_statement")
-        or not (counter := re.fullmatch(r"int (\w+) = 0;", _text(init)))
-        or not (bound := _BOUND.fullmatch(_text(loop.child_by_field_name("condition"))))
+        or not (counter := re.fullmatch(r"int (\w+)=0;", _code(init)))
+        or not (bound := _BOUND.fullmatch(_code(loop.child_by_field_name("condition"))))
         or bound.groups() != (counter[1], cursor)
         or len(body := _body(loop)) != 3
-        or not (step := _ADVANCE.fullmatch(_text(body[1])))
+        or not (step := _ADVANCE.fullmatch(_code(body[1])))
         or step[1] != cursor
-        or _text(body[2]) not in (counter[1] + "++;", "++" + counter[1] + ";")
+        or _code(body[2]) not in (counter[1] + "++;", "++" + counter[1] + ";")
     ):
         return None
-    check = _text(body[0].child_by_field_name("condition"))
+    check = _code(body[0].child_by_field_name("condition"))
     if (
         not re.fullmatch(
             rf"\({re.escape(cursor)}(?:\.\w+)*\.{re.escape(_name(method))}\(\)\)", check
         )
         or len(arm := _guard(body[0], check[1:-1])) != 1
-        or _text(arm[0]) != "return true;"
+        or _code(arm[0]) != "return true;"
     ):
         return None
     words = _spelling(_name(method))
@@ -210,19 +225,19 @@ def _parent(method: Node) -> Condition | None:
 
 
 _SELECT = re.compile(
-    r'(?:final )?\w+ (\w+) = (\w+)\.(select|query|find)(?:All)?\("([a-z]+)\[([a-z]+)\]"\);'
+    r'(?:final )?\w+ (\w+)=(\w+)\.(select|query|find)(?:All)?\("([a-z]+)\[([a-z]+)\]"\);'
 )
 
 
 def _fallback(steps: list[Node]) -> Condition | None:
     query, flag, loop, guard = steps
     if (
-        not (match := _SELECT.fullmatch(_text(query)))
-        or not (mark := re.fullmatch(r"boolean (\w+) = false;", _text(flag)))
+        not (match := _SELECT.fullmatch(_code(query)))
+        or not (mark := re.fullmatch(r"boolean (\w+)=false;", _code(flag)))
         or loop.type != "enhanced_for_statement"
-        or _text(loop.child_by_field_name("value")) != match[1]
+        or _code(loop.child_by_field_name("value")) != match[1]
         or len(body := _body(loop)) != 2
-        or _text(body[1]) != f"{mark[1]} = true;"
+        or _code(body[1]) != f"{mark[1]}=true;"
         or len(other := _guard(guard, "!" + mark[1])) != 2
     ):
         return None
@@ -231,29 +246,27 @@ def _fallback(steps: list[Node]) -> Condition | None:
     # Both arms must add the same property to the same collection.
     if (
         not re.fullmatch(
-            rf'\w+ {re.escape(item)} = {receiver}\.{operation}First\("{tag}"\);', _text(other[0])
+            rf'\w+ {re.escape(item)}={receiver}\.{operation}First\("{tag}"\);', _code(other[0])
         )
-        or len(found := _guard(other[1], f"{item} != null")) != 1
-        or _text(found[0]) != _text(body[0])
+        or len(found := _guard(other[1], f"{item}!=null")) != 1
+        or _code(found[0]) != _code(body[0])
         or not (
             write := re.fullmatch(
-                rf"\w+\.(?:add|append)\((?:[\w.]+\((?:\w+, )?)?{re.escape(item)}\.(\w+)\(\)\)\)?;",
-                _text(body[0]),
+                r"(\w+)\.(?:add|append)\((?:[\w.]+\((?:\w+,)?)?"
+                rf"{re.escape(item)}\.(\w+)\(\)\)\)?;",
+                _code(body[0]),
             )
         )
+        or write[1] in (item, match[1])
     ):
         return None
-    getter = re.sub(r"^get(?=[A-Z])", "", write[1]).lower()
+    getter = re.sub(r"^get(?=[A-Z])", "", write[2]).lower()
     return Condition(f"{tag}[{attribute}]", receiver, output=getter)
 
 
 def _constant_guard(node: Node | None) -> bool:
-    while node and node.type in ("parenthesized_expression", "unary_expression"):
-        children = _statements(node)
-        if len(children) != 1:
-            return True
-        node = children[0]
-    return bool(node and node.type in ("true", "false"))
+    # A literal in a compound condition can make the branch or call unreachable.
+    return bool(node and any(part.type in ("true", "false") for part in _walk(node)))
 
 
 def _conditions(method: Node) -> Iterator[Condition]:
@@ -285,6 +298,8 @@ def _tested_calls(caller: Node) -> Iterator[Node]:
             pending = _statements(step.child_by_field_name("condition"))
         else:
             continue
+        if any(_constant_guard(expr) for expr in pending):
+            continue
         while pending:
             node = pending.pop()
             if node.type == "method_invocation":
@@ -295,6 +310,19 @@ def _tested_calls(caller: Node) -> Iterator[Node]:
 
 def _callers(unit: _Unit, catalog: FileCatalog, name: str) -> Iterator[str]:
     """A check can start at a parent supplied by a sibling method."""
+    # A more specific inherited overload can receive an unqualified call.
+    rivals = {
+        d.qualified.rpartition("::")[2].rpartition(".")[0].rpartition(".")[2]
+        for d in catalog._owners.get(name, ())
+        if d.kind in ("method", "function") and d.qualified != f"{unit.owner.qualified}.{name}"
+    }
+    if rivals and any(
+        part.type == "type_identifier" and _text(part) in rivals
+        for field in ("superclass", "interfaces")
+        if (base := unit.cls.child_by_field_name(field))
+        for part in _walk(base)
+    ):
+        return
     for caller in unit.members:
         if caller.type != "method_declaration" or caller.end_byte - caller.start_byte > 8192:
             continue
@@ -305,7 +333,7 @@ def _callers(unit: _Unit, catalog: FileCatalog, name: str) -> Iterator[str]:
                 and (
                     argument := re.fullmatch(
                         r"\((\w+)\.(?:parent|getParent)(?:[A-Z]\w*)?(?:\(\))?\)",
-                        _text(call.child_by_field_name("arguments")),
+                        _code(call.child_by_field_name("arguments")),
                     )
                 )
                 and any(
@@ -349,10 +377,10 @@ def sites(
     candidates = {
         path: source
         for path, source in sources.items()
-        if re.search(r'First\("[a-z]+"\);', source)
+        if _MAY_FIRST.search(source)
         and re.search(r'"[a-z]+\[[a-z]+\]"', source)
-        or _ADVANCE.search(source)
-        and _BOUND.search(source)
+        or re.search(r"\b(?:parent|getParent)\b", source)
+        and _MAY_BOUND.search(source)
     }
     if (
         not candidates

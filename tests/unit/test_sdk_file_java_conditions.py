@@ -515,3 +515,124 @@ public class Policy {
     for subject in ("folder", "invoice"):
         query = _DEPTH.replace("folder", subject)
         assert local.shortlist(query, expected_commit=_HEAD) == (_RULES,)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (" && ", "\n && "),
+        (" < 9 && ", " /* depth */ < /* top */ 9 /* stop */ && "),
+        (" && folder != null", "&&folder/*current*/!=// guard\nnull"),
+        ("folder.rules.", "folder. /* field */ rules\n . "),
+        ("folder.getParent()", "folder /* up */ .getParent ()"),
+        ("depth++;", "++ /* count */ depth;"),
+    ],
+)
+def test_trivia_cannot_break_a_tie_between_parent_walks(before: str, after: str) -> None:
+    other = _WALK.replace("Policy", "Other").replace(before, after)
+    path = "src/net/Other.java"
+    for texts in ({**_SOURCES, path: other}, {path: other, **_SOURCES}):
+        local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+        assert local
+        assert not local.shortlist(_DEPTH, expected_commit=_HEAD)
+    local = _catalog({path: other}).with_sources({path: other}, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(_DEPTH, expected_commit=_HEAD) == (path,)
+
+
+@pytest.mark.parametrize(
+    ("extends", "base"),
+    [
+        ("extends Base", "class Base { boolean allowsAccess(Folder item) {return false;} }"),
+        ("extends net.Base", "class Base { boolean allowsAccess(Folder item) {return false;} }"),
+        (
+            "implements Base",
+            "interface Base { default boolean allowsAccess(Folder item) {return false;} }",
+        ),
+    ],
+)
+def test_a_more_specific_inherited_overload_can_receive_the_call(extends: str, base: str) -> None:
+    source = _WALK.replace(
+        "Policy {",
+        "Policy "
+        + extends
+        + """ {
+      boolean visible(Invoice invoice) { return allowsAccess(invoice.parentFolder); }""",
+    )
+    texts = {_RULES: source, "src/net/Base.java": "package net; public " + base}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_DEPTH.replace("folder", "invoice"), expected_commit=_HEAD)
+    assert local.shortlist(_DEPTH, expected_commit=_HEAD) == (_RULES,)
+
+
+@pytest.mark.parametrize("expression", ["false && %s", "true || %s", "(!(true)) && (%s)"])
+def test_constant_operands_cannot_prove_a_call_or_selector(expression: str) -> None:
+    source = _WALK.replace(
+        "Policy {",
+        "Policy { boolean valid(Invoice invoice) { return "
+        + (expression % "allowsAccess(invoice.parentFolder)")
+        + "; }",
+    )
+    texts = {
+        _RULES: source,
+        _ROUTES: _PICK.replace("group.enabled()", expression % "group.enabled()"),
+    }
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_DEPTH.replace("folder", "invoice"), expected_commit=_HEAD)
+    assert not local.shortlist(_DEFAULT, expected_commit=_HEAD)
+
+
+def test_the_element_itself_cannot_be_the_accumulator() -> None:
+    texts = {**_SOURCES, _ROUTES: _PICK.replace("result.add(", "route.add(")}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_DEFAULT, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(("getter", "other"), [("Mode", "model"), ("Port", "portal")])
+def test_a_getter_prefix_alone_cannot_bind_the_property(getter: str, other: str) -> None:
+    texts = {**_SOURCES, _ROUTES: _PICK.replace("route.address()", f"route.get{getter}()")}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_DEFAULT.replace("an address", "a " + other), expected_commit=_HEAD)
+    exact = _DEFAULT.replace("an address", "a " + getter.lower())
+    assert local.shortlist(exact, expected_commit=_HEAD) == (_ROUTES,)
+
+
+def test_unrelated_base_methods_and_nonconstant_conditions_allow_evidence() -> None:
+    source = _WALK.replace(
+        "Policy {",
+        """Policy extends Base {
+          static boolean valid(Invoice invoice, boolean ready) {
+            return ready && allowsAccess(invoice.parentFolder);
+          }""",
+    ).replace("boolean allowsAccess", "static boolean allowsAccess")
+    texts = {
+        _RULES: source,
+        "src/net/Base.java": _BASE.replace("allowsAccess", "canArchive"),
+        _ROUTES: _PICK.replace("group.enabled()", "group.enabled() && group.ready()"),
+    }
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(_DEFAULT, expected_commit=_HEAD) == (_ROUTES,)
+    assert local.shortlist(_DEPTH.replace("folder", "invoice"), expected_commit=_HEAD) == (_RULES,)
+
+
+def test_trivia_does_not_hide_a_competing_selector() -> None:
+    source = (
+        _PICK.replace("Directory", "Other")
+        .replace("findFirst(", "findFirst /* first */ (\n")
+        .replace("result.add(", "result .add ( ")
+        .replace("found = true", "found=true")
+    )
+    query = "No route is flagged as active. Where is the fallback route picked?"
+    texts = {"src/net/Other.java": source}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(query, expected_commit=_HEAD) == tuple(texts)
+    texts.update(_SOURCES)
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(query, expected_commit=_HEAD)
