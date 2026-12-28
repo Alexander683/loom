@@ -593,9 +593,9 @@ file without a source read.
 
 A question can also come first. In “Where does TaxService record the
 pending charge? My OrderPage returns a receipt.” the second sentence
-describes the observation. The Python source catalog can suggest the
-file that defines TaxService if a direct method contains evidence for
-the action. A reference to a test run can supply context. Asking for
+describes the observation. With local Python sources, `local.shortlist`
+can suggest the file that defines TaxService if a direct method contains
+evidence for the action. A reference to a test run can supply context. Asking for
 the tests themselves still needs a separate search.
 
 When a report names two Python classes, a conditional question can

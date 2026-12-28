@@ -10,7 +10,8 @@ from loom.file_scoped_pairs import (
     OTHER_CLASS_TARGET,
     directories_agree,
     indexed_class,
-    unscoped_report,
+    leading,
+    restricted_location,
 )
 from loom.file_selection import (
     _EXCLUSION,
@@ -68,7 +69,7 @@ def guarded_action(node: Node, words: Callable[[str], frozenset[bytes]]) -> froz
         return frozenset()
     name = (fn.text or b"").decode()
     if name != "setdefault":
-        return words(name)
+        return words(leading(name))
     args = call.child_by_field_name("arguments")
     if (
         args
@@ -103,8 +104,9 @@ class Question(NamedTuple):
         if not asked:
             return False
         if first in {"decide", "decides", "choose", "chooses"}:
-            decision = re.match(
-                r"to ([a-z]+) (?:the |an? )?(?:[a-z]+ )?([A-Za-z]+) in ([a-z]+) (?:mode|state)\b",
+            decision = re.fullmatch(
+                r"to ([a-z]+) (?:the |an? )?(?:[a-z]+ )?([A-Za-z]+) in ([a-z]+) "
+                r"(?:mode|state)(?: when (?:I|we) leave [a-z]+ at (?:the|its) default)?",
                 rest,
             )
             if not decision:
@@ -117,17 +119,23 @@ class Question(NamedTuple):
                 for method in members
                 for guard, operation in method.choices
             )
-        obj = re.split(r" (?:behind|before|after|to|into|with|through|against) ", rest, maxsplit=1)[
-            0
-        ]
-        noun = set(terms(obj.split()[-1]))
+        if re.search(r"\b(?:when|in|at|during|as|until|since|once|unless)\b", rest, re.I):
+            return False
+        obj = re.split(r" (?:behind|to|into|with|through|against) ", rest, maxsplit=1)[0]
+        noun = set(terms(obj.rpartition(" ")[2]))
         observed = set(terms(self.report))
         refers = re.fullmatch(r"(?:this|that|these|those) ([a-z]+)", rest)
         for method in members:
             identifiers = method.identifiers
-            if verb in identifiers and noun & identifiers:
-                # Do not swap the verb with its object in a compound method name.
-                if verb not in method.operation or verb in method.verbs:
+            if noun & identifiers:
+                if verb in method.verbs:
+                    return True
+                # Moving an existing mapping entry can use a pop instead of a move call.
+                if (
+                    first in {"move", "moves"}
+                    and verb in identifiers
+                    and set(terms("pop")) & method.verbs
+                ):
                     return True
             if refers and len(observed & identifiers) >= 2:
                 if (
@@ -142,7 +150,7 @@ class Question(NamedTuple):
 def _observation(report: str, name: str) -> bool:
     # A test can supply the input. A request to locate the test needs another file.
     if class_report(report):
-        return unscoped_report(report)
+        return not restricted_location(report)
     text = re.sub(rf"\b{re.escape(name)}\b", "Component", report)
     if re.match(r"^In (?:an?|the|my|our) Component test, (?=[a-z]+ing )", text):
         text = "The " + text.split(", ", 1)[1]
@@ -173,6 +181,8 @@ def _observation(report: str, name: str) -> bool:
 
 
 def request(catalog: FileCatalog, query: str) -> Question | None:
+    if "  " in query:
+        return None
     parts = sentences(query)
     if len(parts) != 2 or parts[0].asked == parts[1].asked:
         return None

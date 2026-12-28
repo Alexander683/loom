@@ -206,3 +206,51 @@ def test_a_bare_return_is_not_a_guarded_action() -> None:
     assert local
     q = "Where does TaxService decide to store the charge in retail mode? My OrderPage returns a receipt."
     assert not local.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "write  to the log",
+        "deal  with a pending charge",
+        "record a refund when I pay a charge",
+        "record a refund in pending mode",
+        "record a charge for a customer",
+        "record a refund using a charge",
+    ],
+)
+def test_a_modifier_cannot_change_the_requested_object(text: str) -> None:
+    c = _catalog(_listing(_FILES))
+    local = c.with_sources(_FILES, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(f"Where does TaxService {text}? {_REPORT}", expected_commit=_COMMIT) != (
+        _PAIR[1],
+    )
+
+
+def test_a_called_method_has_a_verb_and_an_object() -> None:
+    files = {
+        **_FILES,
+        _PAIR[
+            1
+        ]: "class TaxService:\n    def process(self,item):\n        return self.record_charge(item)\n",
+    }
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    question = f"Where does TaxService record the charge? {_REPORT}"
+    assert local.shortlist(question, expected_commit=_COMMIT) == (_PAIR[1],)
+    assert not local.shortlist(
+        question.replace("record the charge", "charge the record"), expected_commit=_COMMIT
+    )
+
+
+def test_the_first_word_of_a_guarded_call_must_supply_the_verb() -> None:
+    files = {
+        **_FILES,
+        _PAIR[1]: _SERVICE.replace("pending", "retail").replace("self.store", "self.skip_rounding"),
+    }
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    q = "Where does TaxService decide to round the final charge in retail mode? My OrderPage returns a receipt."
+    assert local and not local.shortlist(q, expected_commit=_COMMIT)
