@@ -7,12 +7,12 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import (
-    _COMMAND,
     _SEPARATOR,
     _TEMPORAL,
     class_roles,
     paired_locations,
     sentences,
+    simple_report,
 )
 from loom.file_selection import (
     _EXCLUSION,
@@ -445,26 +445,9 @@ _MORE_ACTIONS = re.compile(
     r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
     re.I,
 )
-_REPORT_REQUEST = re.compile(
-    r"[;:!?]|\b(?:please|where|which|what|why|how|who|search|list|inspect|check|identify|review|"
-    r"compare|include|look up|need|want|read|open|name|display|highlight|summarize|print|"
-    r"get|fetch|pinpoint|track|seek|reveal|provide|browse|determine|return|extract|map|"
-    r"(?:looking|searching|asking|hunting) for|would like|(?:i|we)'d like|"
-    r"report (?:each|every|all))\b",
-    re.I,
-)
 _SEPARATE = re.compile(
-    r"\b(?:file|path|modules?|packages?|directories|directory|locations?|separate|"
+    r"\b(?:files?|paths?|modules?|packages?|(?:sub)?(?:folders?|director(?:y|ies))|locations?|separate|"
     r"different|distinct|other|elsewhere|additional|alternate|unrelated|second|third)\b",
-    re.I,
-)
-# A verb followed by an object or a personal request can introduce a
-# third task. Its result may lie outside the file shared by the classes.
-_OPENING_OBJECT = re.compile(
-    r"^(?:(?:you|can|could|will|would|please)\b|"
-    r"(?!(?:when|as|if|after|before|during|in|on|with|for|while|since)\b)"
-    r"[a-z]+ (?:(?:me|us|down|up|out|for|to|at|about) )*"
-    r"(?:a|an|the|this|that|these|those|my|our|your|both|all|any|each|every|some|either)\b)",
     re.I,
 )
 _QUALIFIER = re.compile(
@@ -523,9 +506,7 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or _EXCLUSION.search(query)
         or OTHER_CLASS_TARGET.search(query)
         or _SEPARATE.search(query)
-        or _REPORT_REQUEST.search(pair.report)
-        or _OPENING_OBJECT.match(pair.report)
-        or _COMMAND.search(pair.report)
+        or not simple_report(pair.report)
         or any(_MORE_ACTIONS.search(v.action) for v in roles)
         or _requested_count(query)
         or set(_ordered_anchors(query)) - names

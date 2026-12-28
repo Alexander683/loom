@@ -580,6 +580,9 @@ def _files(body: str = _STORES, other: str = _OTHER_FILE) -> dict[str, str]:
     [
         _SHARED,
         _SHARED.replace("A damaged manifest arrived.", "I lost a manifest."),
+        _SHARED.replace("A damaged manifest arrived.", "I’ve lost a manifest."),
+        _SHARED.replace("A damaged manifest arrived.", "We're missing a manifest."),
+        _SHARED.replace("A damaged manifest arrived.", "After a restart, the manifest failed."),
         _SHARED.replace("Where does Ticket check", "Which method in Ticket checks"),
         _SHARED.replace("check the receipt", "check the receipt before charging").replace(
             "restore the balance", "restore the balance after charging"
@@ -979,8 +982,18 @@ def test_a_word_in_the_question_opening_cannot_link_the_methods(frame: str) -> N
         "I'm looking for the manifest parser.",
         "I am looking for the manifest parser.",
         "We would like the manifest parser.",
+        "We’re after the manifest parser.",
+        "I'm requesting the manifest parser.",
         "I’d like the manifest parser.",
         "Report every manifest access.",
+        "Look for manifest parsing.",
+        "A damaged manifest arrived, look for its parser.",
+        "After a failure, look for the manifest parser.",
+        "After a failure look for the manifest parser.",
+        "After a failure, bring me the manifest parser.",
+        "A manifest arrived and fetch its parser.",
+        "A manifest arrived, then enumerate its attributes.",
+        "A manifest arrived and enumerate its attributes.",
         "Describe manifest processing.",
         "After a failure, report every manifest access.",
         "This is why I am looking for the manifest parser.",
@@ -991,6 +1004,22 @@ def test_a_request_for_another_location_cannot_supply_the_common_input(report: s
     files = _files(
         other="class Loader:\n    def parse_manifest(self, stream):\n        return stream.read()\n"
     )
+    reader = Mock(side_effect=AssertionError)
+    catalog = _catalog(_listing(files))
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert eager and deferred
+    assert not eager.shortlist(query, expected_commit=_COMMIT)
+    assert not deferred.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "unit", ["folder", "subfolder", "directory", "subdirectory", "folders", "subdirectories"]
+)
+def test_a_different_source_folder_cannot_be_ignored(unit: str) -> None:
+    query = _SHARED.replace("balance?", f"balance in the billing {unit}?")
+    files = {_PAIR[0]: _STORES, "billing/orders.py": _OTHER_FILE}
     reader = Mock(side_effect=AssertionError)
     catalog = _catalog(_listing(files))
     eager = catalog.with_sources(files, expected_commit=_COMMIT)

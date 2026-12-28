@@ -485,7 +485,9 @@ and the 1 MiB limit. The SDK returns the suggestions in preview order.
 Read the methods to verify what they do.
 
 When a report precedes both questions, a local lookup can suggest
-one file that declares both classes. Each class needs a direct method
+one file that declares both classes. Use a plain statement such as
+“A damaged manifest arrived.” The SDK skips unfamiliar openings and
+checks each clause for another request. Each class needs a direct method
 with a condition. Both method bodies must use the same word from the
 report. That word must be absent from both questions and class names.
 Each method needs a distinct object from its question. For example,

@@ -64,6 +64,35 @@ _COMMAND = re.compile(
 )
 
 
+_REPORT_REQUEST = re.compile(
+    r"[;:!?]|\b(?:please|where|which|what|why|how|who|search|list|inspect|check|identify|review|"
+    r"compare|include|look (?:up|for|into|at)|need|want|read|open|name|display|highlight|"
+    r"summarize|print|get|fetch|pinpoint|track|seek|reveal|provide|browse|determine|return|extract|map|"
+    r"(?:looking|searching|asking|hunting) for|would like|(?:i|we)'d like|"
+    r"report (?:each|every|all)|asking|trying to|help|asked for|requesting|"
+    r"(?:am|are|i'm|we're) after|interested in)\b",
+    re.I,
+)
+_REPORT_START = re.compile(
+    r"^(?:a|an|the|this|that|these|those|my|our|its|it(?:'s)?|"
+    r"i(?:'m|'ve)?|(?:we|they)(?:'re|'ve)?|"
+    r"when|while|as|if|after|before|during|since|in|on|with) ",
+    re.I,
+)
+
+
+def simple_report(text: str) -> bool:
+    """A report must not silently absorb another request for a location."""
+    if _COMMAND.search(text) or _REPORT_REQUEST.search(text):
+        return False
+    # Each clause needs a subject or a circumstance. An arbitrary opening
+    # verb could introduce a third task in a different file.
+    return all(
+        _REPORT_START.match(part.strip())
+        for part in re.split(r", *(?:and |then )?| (?:and|or|then) ", text, flags=re.I)
+    )
+
+
 def command_text(query: str) -> str:
     """Drop one request preface before an explicit command, keeping its arguments intact."""
     if len(query) > 256 or not query.isprintable():
