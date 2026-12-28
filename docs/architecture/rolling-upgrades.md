@@ -23825,19 +23825,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      such build either: N-1 reads a `held` row as a build that holds partitions, and with
      no model in it would begin it at once as stale, past `vector_index_builds_in_flight`.
      N names `table` and `part_budget` in the vector search status, which N-1 does not
-     answer.
-     Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
-     `brute_force` every namespace whose status names another table than
-     `chunk_vectors`, which a move off a graph names while that graph serves, and every
-     namespace whose build is held for the part budget (its `build` row `held` with the
-     reason `vector_index_parts`), wait until each state reads `off`, which drops a
-     placed index's partitions in every graph table, before any N-1 process starts, and
-     keep each on `brute_force` until every process runs N again. N-1 would search a
-     placed namespace's index in `loom.chunk_vectors`, and N, after it, in the table its
-     slot names; N-1 erases a namespace's partitions in `loom.chunk_vectors` alone; and
-     N-1 would begin every held build at once, on tables already at the part budget.
-     `vector_index_tables_per_class` at `1` releases no held build: the build still
-     counts the parts of the one table offered, which held it already
+     answer. Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
+     `brute_force` every namespace whose status names a table other than `chunk_vectors`,
+     which a move off a graph names while that graph serves, and every namespace whose
+     build is held for the part budget (its `build` row `held` with the reason
+     `vector_index_parts`), wait until each state reads `off`, which drops a placed
+     index's partitions in every graph table, before any N-1 process starts, and keep each
+     on `brute_force` until every process runs N again. N-1 would search a placed
+     namespace's index in `loom.chunk_vectors`, and N, after it, in the table its slot
+     names; N-1 erases a namespace's partitions in `loom.chunk_vectors` alone; and N-1
+     would begin every held build at once, on tables already at the part budget.
+     `vector_index_tables_per_class` at `1` releases no held build: the build still counts
+     the parts of the one table offered, which held it already
      ([rollback](../operations/upgrades.md#rollback)).
      `tests/unit/test_vector_index_placement.py` checks the gate, that below it no build
      is held and no slot is written, and that `IndexSpec.tables_migration` names the
