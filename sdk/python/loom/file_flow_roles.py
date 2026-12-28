@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom import file_stream_sizes
 from loom.file_intent import LocationPair, simple_report
-from loom.file_lookups import _body
+from loom.file_lookups import _assigned, _body
 from loom.file_selection import _EXCLUSION
 from loom.file_validators import _bindings, _digest, _name
 
@@ -265,13 +265,6 @@ def _integer_inputs(expr: ast.expr, param: str) -> frozenset[bytes]:
             case _:
                 return frozenset()
     return frozenset(map(_digest, fields))
-
-
-def _assigned(node: ast.stmt) -> tuple[str, ast.expr | None]:
-    match node:
-        case ast.AnnAssign(ast.Name(key), _, expr) | ast.Assign([ast.Name(key)], expr):
-            return key, expr
-    return "", None
 
 
 def _scale(
@@ -1148,8 +1141,8 @@ def inspect_call(
     redirected: frozenset[str],
     bindings: Mapping[str, int],
     caller: Frame | None,
-    helper_scope: ast.Module,
     *,
+    measures: Callable[[], bool],
     builtin_len: bool,
 ) -> Use | None:
     """Keep a compact use record only for a single verified import call."""
@@ -1175,7 +1168,7 @@ def inspect_call(
     owner = frozenset(map(_digest, names))
 
     if size := file_stream_sizes.measurement(
-        fn, helper, call, helper_scope, writes, redirected, bindings
+        fn, helper, call, writes, redirected, bindings, measures
     ):
         field, rendered = size
         return Use("measure", frozenset({_digest(field)}), owner, _digest(rendered))

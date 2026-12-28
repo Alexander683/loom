@@ -170,3 +170,35 @@ def test_a_size_question_must_ask_for_the_same_operations(old: str, new: str) ->
 
 def test_the_call_must_be_indexed() -> None:
     _check({_MEASURE: _DIRECT, _USE: _CALLER}, _ASK, (), links=())
+
+
+@pytest.mark.parametrize("where", [_USE, _MEASURE])
+@pytest.mark.parametrize("source", ["import os", "import os as mod", "import os\nmod = os"])
+@pytest.mark.parametrize("replacement", ["SEEK_END = 0", "fstat = stub", "SEEK_END", "fstat"])
+def test_caller_or_helper_can_replace_a_shared_dependency(
+    where: str, source: str, replacement: str
+) -> None:
+    code = {_MEASURE: _FALLBACK, _USE: _CALLER}
+    if where == _MEASURE and source == "import os":
+        code[where] = _FALLBACK.replace("import os", "")
+    name = "os" if source == "import os" else "mod"
+    action = "" if "=" in replacement else "del "
+    code[where] = f"{source}\n{action}{name}.{replacement}\n" + code[where]
+    _check(code, _ASK, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "OSError = AttributeError = KeyError",
+        "from errors import Error as OSError",
+        "def redirect():\n    global AttributeError\n    AttributeError = KeyError",
+    ],
+)
+def test_handlers_need_the_builtin_exception_types(source: str) -> None:
+    _check({_MEASURE: source + "\n" + _FALLBACK, _USE: _CALLER}, _ASK, (), links=_LINK)
+
+
+def test_a_local_name_can_shadow_the_handler_type() -> None:
+    helper = _FALLBACK.replace("channel", "OSError")
+    _check({_MEASURE: helper, _USE: _CALLER}, _ASK, (), links=_LINK)

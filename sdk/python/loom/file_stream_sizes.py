@@ -6,13 +6,11 @@ import ast
 import re
 from typing import TYPE_CHECKING
 
-from loom.file_keyed_records import replacements
-from loom.file_lookups import _body
-from loom.file_subjects import _scope
-from loom.file_validators import _bindings, _name
+from loom.file_lookups import _assigned, _body
+from loom.file_validators import _name
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from loom.file_intent import LocationPair
 
@@ -63,11 +61,7 @@ def candidate(fn: ast.FunctionDef, helper: ast.FunctionDef) -> bool:
     )
 
 
-def _assignment(step: ast.stmt) -> tuple[str, ast.expr | None]:
-    match step:
-        case ast.Assign([ast.Name(name)], value) | ast.AnnAssign(ast.Name(name), _, value):
-            return name, value
-    return "", None
+_ERRORS = {"OSError", "AttributeError", "Exception"}
 
 
 def _safe_try(step: ast.Try) -> bool:
@@ -76,7 +70,8 @@ def _safe_try(step: ast.Try) -> bool:
     exc = step.handlers[0].type
     errors = exc.elts if isinstance(exc, ast.Tuple) else [exc]
     return (
-        any(_name(error) in {"OSError", "AttributeError", "Exception"} for error in errors)
+        bool(errors)
+        and all(_name(error) in _ERRORS for error in errors)
         and not step.orelse
         and not step.finalbody
         and not step.handlers[0].name
@@ -94,8 +89,8 @@ def _measure(steps: list[ast.stmt], stream: str, size: str, os_module: bool) -> 
                     return False
     if len(steps) != 3:
         return False
-    offset, start = _assignment(steps[0])
-    name, end = _assignment(steps[1])
+    offset, start = _assigned(steps[0])
+    name, end = _assigned(steps[1])
     if not offset or name != size or len({offset, size, stream}) != 3:
         return False
     match start, end, steps[2]:
@@ -116,8 +111,8 @@ def _descriptor(steps: list[ast.stmt], stream: str, size: str) -> bool:
     """The fast path must use the same input and produce the same unit."""
     if len(steps) != 2:
         return False
-    fd, value = _assignment(steps[0])
-    result, stat = _assignment(steps[1])
+    fd, value = _assigned(steps[0])
+    result, stat = _assigned(steps[1])
     match value, stat:
         case (
             ast.Call(ast.Attribute(ast.Name(arg), "fileno"), [], []),
@@ -129,8 +124,31 @@ def _descriptor(steps: list[ast.stmt], stream: str, size: str) -> bool:
     return False
 
 
-def _producer(fn: ast.FunctionDef, os_module: bool) -> bool:
+def producer(
+    fn: ast.FunctionDef,
+    target: ast.Module,
+    writes: Mapping[str, int],
+    redirected: frozenset[str],
+    local: Mapping[str, int],
+    replacements: Callable[[], bool],
+) -> bool:
+    """Check the measurement against the names visible in the helper."""
     steps = _body(fn)
+    if isinstance(steps[0], ast.Try) and any(
+        writes.get(name) or name in redirected or local.get(name) for name in _ERRORS
+    ):
+        return False
+    os_module = (
+        writes.get("os") == 1
+        and not local.get("os")
+        and "os" not in redirected
+        and any(
+            isinstance(n, ast.Import)
+            and any(alias.name == "os" and alias.asname is None for alias in n.names)
+            for n in target.body
+        )
+        and not replacements()
+    )
     last = steps[-1]
     if not isinstance(last, ast.Return) or not (size := _name(last.value)):
         return False
@@ -189,7 +207,7 @@ def _consumer(fn: ast.FunctionDef, call: ast.Call) -> tuple[str, str] | None:
     steps = _body(fn)
     if len(steps) < 3:
         return None
-    rendered, data = _assignment(steps[0])
+    rendered, data = _assigned(steps[0])
     match data:
         case ast.Call(ast.Attribute(ast.Name("self"), method), [], []) if method.startswith(
             "render_"
@@ -203,7 +221,7 @@ def _consumer(fn: ast.FunctionDef, call: ast.Call) -> tuple[str, str] | None:
         steps = steps[2:]
     else:
         steps = steps[1:]
-    name, measured = _assignment(steps[0])
+    name, measured = _assigned(steps[0])
     if measured is not call or not name or name in ("self", rendered):
         return None
     match steps[1:]:
@@ -227,10 +245,10 @@ def measurement(
     fn: ast.FunctionDef,
     helper: ast.FunctionDef,
     call: ast.Call,
-    target: ast.Module,
     writes: Mapping[str, int],
     redirected: frozenset[str],
     bindings: Mapping[str, int],
+    measures: Callable[[], bool],
 ) -> tuple[str, str] | None:
     if not candidate(fn, helper):
         return None
@@ -242,15 +260,4 @@ def measurement(
     fields = _consumer(fn, call)
     if not fields:
         return None
-    os_module = (
-        any(
-            isinstance(n, ast.Import)
-            and any(alias.name == "os" and alias.asname is None for alias in n.names)
-            for n in target.body
-        )
-        and _bindings(target)["os"] == 1
-        and not _bindings(helper)["os"]
-        and "os" not in _scope(target).redirected
-        and not replacements(target).intersection({("os", "fstat"), ("os", "SEEK_END")})
-    )
-    return fields if _producer(helper, os_module) else None
+    return fields if measures() else None
