@@ -25,11 +25,23 @@ a graph's. Its refusals are a graph's, its shares weighed against the copy's row
 scope; while a process below the copies' migration is live it is scanned
 (`unverified`).
 
+A request that reads a readable shadow beside its namespace takes the same path when
+the shadow's derived scope serves its clusters (`shadow_clusters`, its build `ready`
+under the target's current reset): beside the keys of the namespace's graph or copy,
+the shadow's copy rows of the scope propose theirs, read within the key ranges of the
+label sets the reader holds there (`access_sets.shadow_ranges`), set 0 whole, each
+clustered set within its fresh tier and the clusters nearest the query
+(`shadow_clusters.routed`), every other set whole, nothing for a shadow with no
+readable set, codes first; and the fact statement ranks every key's rows of the
+namespace and the shadow under its label condition. A read of the shadow that fails is
+answered by the scan (`failed`).
+
 The scan serves, and the leg is named with why, when:
 
 - the request's mode ranks by more than the vector distance or adds a predicate of its
   own, it reads statuses or types the index does not hold, or rows of a namespace
-  beside its own, a readable shadow (`filtered`);
+  beside its own: a readable shadow whose derived scope does not serve its clusters, or
+  while a process below `vector_copy.MEMORY_SHADOW_MIGRATION` is live (`filtered`);
 - the graph is not built (`building`), no `ready` row vouches for it (`unverified`), or
   this process saw a read of it fail in the last 30 s (`failed`);
 - the statement's rows pass half `vector_index_candidate_ceiling`, which a read whose
@@ -94,7 +106,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
-from server.core import instances, label_scope
+from server.core import instances, label_scope, naming
 from server.core.background import gather_or_cancel
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE
 from server.core.ch_errors import error_code as ch_error_code
@@ -102,13 +114,15 @@ from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import MISS, TtlCache
-from server.core.vectors.index import budget, copy_routers, ivf, methods, thresholds
+from server.core.vectors.index import access_sets, budget, copy_routers, ivf, methods, thresholds
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import CHUNKS_SCOPE, Method
 from server.core.vectors.patch_parts import fact_codes_first
 from server.knowledge.app import vector_index_read
 from server.knowledge.app.vector_index_read import LegPlan
+from server.knowledge.domain.shadow_clusters import ShadowClusters
+from server.memory.app import shadow_clusters
 from server.memory.app.retrieval.fact_sql import candidate_params, fact_limit
 from server.memory.app.retrieval.retry import _spanned
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
@@ -121,7 +135,7 @@ from server.memory.domain.search_sql import (
 )
 from server.memory.domain.search_types import SearchQuery, _CHClient
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
+from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION, MEMORY_SHADOW_MIGRATION
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import chunk_vector_index as chunk_repo
 from server.memory.store import vector_copy as copy_repo
@@ -169,6 +183,8 @@ _CountKey = tuple[str, str, str, str, str]
 CHUNK_SCOPE: Final = CHUNKS_SCOPE
 # What this process's caches name a scope's coded copy by, apart from its graph's.
 IVF_SCOPE: Final = "ivf:"
+# What they name the readable shadows' copies of a namespace by.
+SHADOW_SCOPE: Final = "shadows"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -307,10 +323,91 @@ def _request_reason(q: SearchQuery) -> str:
     """Why no graph serves this request, whatever its scope's state; '' when one may."""
     if q.search_mode not in GRAPH_MODES or _widened(q):
         return vi.SKIP_FILTERED
-    # The graph holds the namespace's own rows: a readable shadow's are in no partition.
-    if label_scope.read_names(label_of(q)) != [q.namespace]:
-        return vi.SKIP_FILTERED
     return ""
+
+
+class ShadowRead(NamedTuple):
+    """The readable shadows of a request's namespace, read through their coded copies
+    beside its index: the (shadow, set id) key ranges of the label sets the reader holds
+    there, set 0 among them, the shadows read whole (`access_sets.shadow_ranges`), and
+    the clusters each serves (`shadow_clusters.serving`)."""
+
+    pairs: list[tuple[str, int]]
+    whole: list[str]
+    served: dict[str, ShadowClusters | None]
+
+
+async def _shadow_read(q: SearchQuery) -> ShadowRead | str | None:
+    """How the request's readable shadows are read beside its namespace's index: None
+    when it reads none; `filtered` when it reads rows of another namespace, the label
+    sets of its shadows could not be read, a process below `MEMORY_SHADOW_MIGRATION` is
+    live, or some shadow's derived scope does not serve its clusters: the graph and the
+    copies hold no row of a shadow beside them, so the scan serves."""
+    label = label_of(q)
+    names = label_scope.read_names(label)
+    if names == [q.namespace]:
+        return None
+    shadows = names[1:]
+    if names[:1] != [q.namespace] or any(
+        not naming.is_shadow(n) or naming.target_of(n) != q.namespace for n in shadows
+    ):
+        return vi.SKIP_FILTERED
+    if label.shadows_unread or not await instances.fleet_at_cached(MEMORY_SHADOW_MIGRATION):
+        return vi.SKIP_FILTERED
+    values = await index_state.slot_values(MEMORY_INDEX, q.org)
+    served = await shadow_clusters.serving(q.org, shadows, model=q.embedding_model, values=values)
+    if served is None:
+        return vi.SKIP_FILTERED
+    pairs, whole = access_sets.shadow_ranges(label.shadows, shadows, capped=label.capped)
+    return ShadowRead(pairs, whole, dict(served))
+
+
+async def _beside(q: SearchQuery, plan: MemoryLegPlan, read: ShadowRead) -> MemoryLegPlan:
+    """`plan` with the keys the readable shadows' copy rows of the scope propose beside
+    the namespace's (`ShadowRead`), as many candidates asked for as of the namespace's
+    read, codes first at the largest multiplier their checks settled on; the plan's own
+    when it proposes none. A read that fails is answered by the scan (`failed`), and the
+    shadows of the namespace are read so for `INDEX_SKIP_SECONDS`."""
+    if plan.fact_keys is None or not (read.pairs or read.whole):
+        return plan
+    skip_key = (q.org, q.namespace, f"{IVF_SCOPE}{SHADOW_SCOPE}")
+    if skip_key in _skips:
+        return _scanned(q, plan.scan, vi.SKIP_FAILED)
+    count = plan.leg.count or vi.CANDIDATE_COUNT
+    try:
+        pairs, probed = await shadow_clusters.routed(read.pairs, read.served, q.query_vec)
+        rows = await _spanned(
+            "ch.query.memory_ivf",
+            copy_repo.shadow_candidates(
+                q.org,
+                model=q.embedding_model,
+                scope=q.scope,
+                vector=q.query_vec,
+                pairs=pairs,
+                whole=read.whole,
+                clusters=probed,
+                count=count,
+                multiplier=shadow_clusters.multiplier_of(read.served),
+                seconds=vi.SEARCH_READ_SECONDS,
+            ),
+        )
+    except Exception as e:  # noqa: BLE001 — a failed read of the shadows is answered by the scan
+        log.warning(
+            "memory shadow clustered read failed for org %s; its scope is scanned: %s",
+            log_value(q.org),
+            error_summary(e),
+        )
+        _skips.put(skip_key, True)
+        return _scanned(q, plan.scan, vi.SKIP_FAILED)
+    keys = dict.fromkeys(plan.fact_keys)
+    keys.update(
+        dict.fromkeys(
+            (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+            for r in rows
+        )
+    )
+    full = plan.full or sum(int(r["n"]) for r in rows) >= count
+    return dataclasses.replace(plan, fact_keys=tuple(keys), full=full)
 
 
 def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
@@ -342,7 +439,8 @@ async def plan_leg(
     q: SearchQuery, where: Sequence[str], params: Mapping[str, Any], *, ch: _CHClient
 ) -> MemoryLegPlan:
     """How the fact statement whose WHERE is `where`, with its `params`, ranks the
-    request's scope. An unreadable state serves the scan."""
+    request's scope, its readable shadows read beside it (`_beside`). An unreadable
+    state serves the scan."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
     scan = await _scan(ch)
     serves, reason = _graph_state(state)
@@ -350,6 +448,22 @@ async def plan_leg(
         return _scanned(q, scan, reason)
     if reason := _request_reason(q):
         return _scanned(q, scan, reason)
+    shadows = await _shadow_read(q)
+    if isinstance(shadows, str):
+        return _scanned(q, scan, shadows)
+    plan = await _indexed(q, state, where, params, scan, ch)
+    return plan if shadows is None else await _beside(q, plan, shadows)
+
+
+async def _indexed(
+    q: SearchQuery,
+    state: methods.MethodState,
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    scan: Method,
+    ch: _CHClient,
+) -> MemoryLegPlan:
+    """The plan of a scope whose graph or clusters serve, for a request one may serve."""
     if state.serving == "ivf":
         return await _clustered(q, where, params, scan, ch)
     verified = await index_state.verified_states(MEMORY_INDEX, q.org)

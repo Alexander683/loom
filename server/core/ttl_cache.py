@@ -322,6 +322,7 @@ CACHE_NAMES = frozenset(
         "memory.scan_counts",
         "memory.scope_ended_runs",
         "memory.scope_merged",
+        "memory.shadow_clusters",
         "memory.spelling_failures",
         "memory.summary_entities",
         "memory.user_contradicted",

@@ -2804,7 +2804,12 @@ one of 64 partitions), the sort key leads with `(org, namespace, embedding_model
 then the cluster, and the vector column takes the Quantized codec. What differs is below.
 
 **Only `ivf` namespaces have copy rows.** The document copy holds every namespace's
-rows; a memory copy holds those of the namespaces whose memory `method` row says `ivf`.
+rows; a memory copy holds those of the namespaces whose memory `method` row says `ivf`,
+and `memory_ivf` also the derived shadow's of each namespace whose
+`method/memory/derived` row says `ivf`, each row in its memory's label set (`set_id`),
+which its own build clusters within each set
+([the shadow's memory clusters](vector-index-methods.md#the-shadows-memory-clusters));
+every other row is in set 0.
 A write sends the copy rows of a batch first, before its index rows and the batch, at
 the same sites (`vector_index.write_index_rows`, `chunk_vector_index.write_index_rows`),
 whatever the memory budget, always into the fresh tier, so no write files a row under a
@@ -2857,17 +2862,22 @@ them by key once they pass `DEAD_ROWS_SHARE` of the copy
   namespaces' builds and every clustered read of them. After `SEARCH_HOLD_SECONDS` and a
   second wait for the fills, it deletes every copy row and memory centroid of those
   namespaces, then writes the second reset, which begins each build again from the rows
-  the erasure left. The namespace step waits out the fills and deletes the namespace's
+  the erasure left. A derived shadow is erased with its target: the resets and the
+  waits are the target's, which holds the shadow's build, and the copy rows of both go.
+  The namespace step waits out the fills and deletes the namespace's
   copy rows and memory centroids before `memory_chunk_vectors.drop` and
   `memory_vectors.drop`.
 - A redaction, a decision purge and a label erasure write the memory index's or the
-  chunk index's `purge` row after their delete, as for the graphs. The `ivf` build that
+  chunk index's `purge` row after their delete, as for the graphs, and of a derived
+  shadow its target's `purge/memory/derived` row. The `ivf` build that
   reads one newer than its start empties its `generation` row, deletes its centroids,
   since a mean may hold a removed vector, and begins again; its fill deletes the dead
   rows.
 - The build's hourly sweep deletes the copy rows, centroids and `generation` row of a
   namespace whose method has left `ivf`, once no write and no read takes the row it
-  replaced.
+  replaced. A derived shadow's copy is its build's to retire while its target holds a
+  `build/memory/derived` row, and swept so, with the target's centroids of the scope
+  `derived`, once none is left.
 - A provider rebuild publishes both copies empty (`derive_copy`), empties the memory
   `generation` rows and resets every `ivf` namespace, whose builds fill the copies again
   from the new vectors.

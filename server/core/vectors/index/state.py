@@ -1661,10 +1661,27 @@ async def request_purge(
     index is turned off for the deployment: the build then drops every partition. Nor
     for a namespace the org's state gives no `method` row and no graph asked for: no
     writer copies a row into it (`_has_method`). An unreadable state writes the
-    request. A failed write raises, so the caller's delete is not answered as done."""
+    request. A derived shadow's is its build unit's under its target (`_shadow_purge`).
+    A failed write raises, so the caller's delete is not answered as done."""
+    if naming.is_shadow(namespace):
+        await _shadow_purge(spec, org, namespace, actor=actor, ch=ch)
+        return
     if not await _has_method(spec, org, namespace):
         return
     await _write_purge(spec, org, namespace, actor=actor, ch=ch)
+
+
+async def _shadow_purge(
+    spec: IndexSpec, org: str, shadow: str, *, actor: str, ch: _CHClient | None
+) -> None:
+    """A purge request of a derived shadow's copy, written as its build unit's own under
+    its target (`IndexSpec.shadow_unit`), since no row is written under a shadow's name,
+    and answered by that build at its next turn: nothing for an index whose plane builds
+    no shadow, or while the index is turned off for the deployment. A windowed request
+    is one of these too: a shadow's build reads no window."""
+    if not spec.shadow_slots or switched_off():
+        return
+    await _write_purge(spec.shadow_unit, org, naming.target_of(shadow), actor=actor, ch=ch)
 
 
 async def _write_purge(
@@ -1699,7 +1716,11 @@ async def request_purge_within(
     cannot be read writes a `purge` row, which the next audit answers: a window it could
     not read may have closed with its rebuild still owed. Of a spec with scopes, whose
     purge rows are the namespace's, nothing only when every scope that reads a `method`
-    row has such a request pending. A failed write raises."""
+    row has such a request pending. A derived shadow's is a purge request of its build
+    unit (`_shadow_purge`). A failed write raises."""
+    if naming.is_shadow(namespace):
+        await _shadow_purge(spec, org, namespace, actor=actor, ch=ch)
+        return
     if not await _has_method(spec, org, namespace):
         return
     try:

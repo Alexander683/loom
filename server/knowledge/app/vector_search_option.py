@@ -40,7 +40,9 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   off. Memory's `ivf` waits for the migration of its coded copies too
   (`vector_copy.MEMORY_COPY_MIGRATION`), which a process below it does not write, and a
   derived shadow's for the migration from which every erasure drops its clusters
-  (`vector_copy.SHADOW_CLUSTERS_MIGRATION`).
+  (`vector_copy.SHADOW_CLUSTERS_MIGRATION`), memory's also for the one from which every
+  writer copies a shadow's memories into their label sets and every erasure deletes
+  them with the clusters (`vector_copy.MEMORY_SHADOW_MIGRATION`).
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
@@ -186,10 +188,11 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_index as repo
 from server.memory.app import class_index_build
+from server.memory.app import shadow_clusters as memory_shadow_clusters
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
-from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
+from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION, MEMORY_SHADOW_MIGRATION
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, state_spec
 from server.observability import degradations
 from server.operations.base import Role
@@ -578,30 +581,40 @@ def _ivf_build(
     return (reason if reason in _IVF_REASONS else ""), checked, facts
 
 
-async def _derived_ivf_fields(org: str, namespace: str) -> dict[str, Any]:
-    """The fields of the documents scope `derived` configured or serving `ivf`, from its
-    target's rows of the scope (`shadow_clusters`): the generation its `generation` row
-    names, with the clusters, probes and recall its check settled on and its label sets'
-    fresh tiers as last counted (`shadow_clusters.fresh_rows`), whether a delete outside
-    the lease left clusters to re-centre, and its build's reason (why it failed or what
-    it waits for) and recall. A build row of another method's build is no state of it."""
+# A class's derived scope's `ivf` rows under its target: its `build`, `generation` and,
+# for documents, `recentre` rows, and the fresh tiers a generation's sets hold.
+_DERIVED_IVF: Final[Mapping[VectorClass, tuple[str, str, str]]] = {
+    "documents": (
+        methods.SHADOW_BUILD_SLOT,
+        methods.SHADOW_GENERATION_SLOT,
+        methods.SHADOW_RECENTRE_SLOT,
+    ),
+    "memory": (methods.MEMORY_SHADOW_BUILD_SLOT, methods.MEMORY_SHADOW_GENERATION_SLOT, ""),
+}
+
+
+async def _derived_ivf_fields(org: str, namespace: str, cls: VectorClass) -> dict[str, Any]:
+    """The fields of the documents or memory scope `derived` configured or serving
+    `ivf`, from its target's rows of the scope (`shadow_clusters`): the generation its
+    `generation` row names, with the clusters, probes and recall its check settled on
+    and its label sets' fresh tiers as last counted (`shadow_clusters.fresh_rows`),
+    whether a delete outside the lease left documents clusters to re-centre, and its
+    build's reason (why it failed or what it waits for) and recall. A build row of
+    another method's build is no state of it."""
+    build_slot, generation_slot, recentre_slot = _DERIVED_IVF[cls]
     rows = {
         str(r["slot"]): r
         for r in await index_state.read_slots(
-            DOCUMENT_INDEX,
-            [
-                methods.SHADOW_BUILD_SLOT,
-                methods.SHADOW_GENERATION_SLOT,
-                methods.SHADOW_RECENTRE_SLOT,
-            ],
+            state_spec(cls),
+            [slot for slot in (build_slot, generation_slot, recentre_slot) if slot],
             org=org,
             namespace=namespace,
         )
     }
-    row = rows.get(methods.SHADOW_GENERATION_SLOT) or {}
+    row = rows.get(generation_slot) or {}
     generation = methods.generation_of(str(row.get("value") or ""))
     served = row["detail"] if generation else {}
-    held = rows.get(methods.SHADOW_BUILD_SLOT) or {}
+    held = rows.get(build_slot) or {}
     built = held["detail"] if held and held["detail"].get("method") == vi.IVF else {}
     reason, checked, facts = _ivf_build(
         str(held["value"]) if built else "",
@@ -609,17 +622,14 @@ async def _derived_ivf_fields(org: str, namespace: str) -> dict[str, Any]:
         served,
         read=rules.ivf_read(generation, label_sets=True),
     )
+    fresh = (memory_shadow_clusters if cls == "memory" else shadow_clusters).fresh_rows
     out: dict[str, Any] = {
         "detail_facts": facts,
         "recall": _recall(checked.get("recall")),
         "clusters": int(served["clusters"]) if served.get("clusters") else None,
         "generation": generation,
-        "fresh_rows": (
-            sum(shadow_clusters.fresh_rows(served, built, generation).values()) if generation else 0
-        ),
-        "recentre_due": bool(
-            generation and (rows.get(methods.SHADOW_RECENTRE_SLOT) or {}).get("value")
-        ),
+        "fresh_rows": sum(fresh(served, built, generation).values()) if generation else 0,
+        "recentre_due": bool(generation and (rows.get(recentre_slot) or {}).get("value")),
         "ivf": VectorIvfStatus(
             probes=max(settings.vector_ivf_probes, int(served.get("probes") or 0))
         ),
@@ -703,11 +713,12 @@ async def _scope(
         if checking:
             fields.update(_move_check(docs.index))
         facts = fields.pop("detail_facts", {})
-    elif (cls, scope) == ("documents", DERIVED_SCOPE) and vi.IVF in (
-        state.serving,
-        state.configured,
+    elif (
+        scope == DERIVED_SCOPE
+        and cls in _DERIVED_IVF
+        and vi.IVF in {state.serving, state.configured}
     ):
-        fields.update(await _derived_ivf_fields(org, namespace))
+        fields.update(await _derived_ivf_fields(org, namespace, cls))
         facts = fields.pop("detail_facts", {})
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
@@ -878,9 +889,9 @@ async def _mirror_scope(org: str, namespace: str, *, admin: bool) -> ScopeStatus
 
 async def _derived_scope(org: str, namespace: str, cls: VectorClass, *, admin: bool) -> ScopeStatus:
     """The scope `derived` of the class: the namespace's derived shadow, whose method
-    row is the namespace's under that scope (`methods.state_address`); memory's has none
-    and names its reason (`rules.READ_ONLY`). The documents scope configured or serving
-    `ivf` also holds its clusters and its build's reason (`_derived_ivf_fields`). An
+    row is the namespace's under that scope (`methods.state_address`). The documents or
+    memory scope configured or serving `ivf` also holds its clusters and its build's
+    reason (`_derived_ivf_fields`). An
     admin's also holds the shadow's vectors of the class (`_shadow_rows`, null while
     unread) and the methods it refuses whatever its size, a graph."""
     refused = {m: text for m, (_, text) in rules.DERIVED_REFUSALS.items()} if admin else {}
@@ -910,11 +921,16 @@ async def _shadow_rows(org: str, namespace: str, cls: VectorClass) -> int:
     return await class_index_build.graph_rows(cls, org, shadow)
 
 
-async def _shadow_set_rows(org: str, namespace: str) -> dict[int, int]:
-    """The rows of each label set of the namespace's derived shadow's documents copy
-    at the serving model, set 0 among them: a set clusters on its own rows alone
-    (`shadow_clusters`)."""
-    sizes = await copy_repo.set_sizes(org, shadow_of(namespace), model=get_embedder().model_name)
+async def _shadow_set_rows(org: str, namespace: str, cls: VectorClass) -> dict[int, int]:
+    """The rows of each label set of the namespace's derived shadow's copy at the
+    serving model, set 0 among them: a set clusters on its own rows alone
+    (`shadow_clusters`). Memory's are those its build copies, a value row and a key row
+    of each live memory (`memory_shadow_clusters.source_set_rows`): its copy holds none
+    before the set."""
+    model = get_embedder().model_name
+    if cls == "memory":
+        return await memory_shadow_clusters.source_set_rows(org, namespace, model=model)
+    sizes = await copy_repo.set_sizes(org, shadow_of(namespace), model=model)
     return {set_id: sum(by.values()) for set_id, by in sizes.items()}
 
 
@@ -1070,7 +1086,8 @@ async def _dry_run(
     (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more, but
     for a derived shadow's, which states the scan of the shadow's own vectors. A derived
     shadow's clusters are planned over its copy rows of each label set, as its build
-    plans them (`_shadow_set_rows`). A cleared override whose class default is a graph
+    plans them, memory's over the rows its build copies (`_shadow_set_rows`). A cleared
+    override whose class default is a graph
     or clusters costs the class's scan, which reads the scope
     (`reference.unbuilt_default`), but where it leaves the documents default's graph
     asked for, or the namespace's graph that fills the scope's partition
@@ -1088,7 +1105,9 @@ async def _dry_run(
     if change.scope == DERIVED_SCOPE:
         rows = await _shadow_rows(org, namespace, cls)
         if method == vi.IVF:
-            set_rows = await _shadow_set_rows(org, namespace)
+            set_rows = await _shadow_set_rows(org, namespace, cls)
+            if cls == "memory":
+                rows = sum(set_rows.values())
     elif method in _INDEXED and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(
             org, namespace, change.scope, chunks=bool(_rebuilt(change))
@@ -1247,8 +1266,11 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
                 needed = max(needed, MEMORY_COPY_MIGRATION)
         if scope == DERIVED_SCOPE and change.value == vi.IVF:
             # A process below it deletes a shadow's copy rows on an erasure and leaves its
-            # clusters' centroids.
+            # clusters' centroids; below memory's, it writes a shadow's memories with no
+            # copy row too.
             needed = max(needed, vector_copy.SHADOW_CLUSTERS_MIGRATION)
+            if cls == "memory":
+                needed = max(needed, MEMORY_SHADOW_MIGRATION)
         if change.default_graph_gated:
             needed = max(needed, vi.DEFAULT_GRAPH_MIGRATION)
         await machines.require_fleet(get_client(), needed)

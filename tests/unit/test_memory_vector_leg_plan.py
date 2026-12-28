@@ -3,9 +3,11 @@
 
 A defect these fail on: a scope whose method is not `hnsw` whose statement changes, or
 a scan named otherwise than the statement reads it; a graph read for a mode that ranks
-by more than the distance, a widened status or type, a readable shadow, an unbuilt,
-unvouched or failing graph, a statement whose rows pass half the candidate ceiling or
-rows past the rescoring bound; filters or label removals that keep a small share of the
+by more than the distance, a widened status or type, a readable shadow whose derived
+scope is scanned, an unbuilt, unvouched or failing graph, a statement whose rows pass
+half the candidate ceiling or rows past the rescoring bound; a readable shadow's
+clusters read outside the label sets the reader holds there, or a failed read of them
+served; filters or label removals that keep a small share of the
 scope's index rows read through the graph, removals named as filters, a count that
 found no row or failed read as a share, one past its time limit that turns the graph
 off rather than serve it with the filtered candidate count and the scan behind a short
@@ -32,9 +34,10 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import instances, label_scope, naming
 from server.core.vectors import patch_parts
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_read
 from server.knowledge.app.vector_index_read import LegPlan
@@ -147,7 +150,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
     }
 
     async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
-        return index_state.SlotValues(held["values"])
+        return index_state.SlotValues(held["values"], clustered=held.get("clustered", ()))
 
     async def verified_states(spec: Any, org: str) -> Any:
         return held["verified"]
@@ -317,6 +320,98 @@ async def test_a_failed_read_is_scanned_and_the_scope_skipped_a_while(
     assert len(world["reads"]) == 1
     # Another scope of the namespace is read.
     assert (await _plan(_q(scope="private", agent="*"))).leg.method == "hnsw"
+
+
+SHADOW = naming.shadow_of(NS)
+# A reader of label set 3 of the namespace's derived shadow.
+SHADOW_READER = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (3,)})
+SHADOW_KEYS = [("bot", "u-9", "-", "rollout_note")]
+
+
+@pytest.fixture
+def shadow(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch):
+    """The namespace's derived scope `ivf`, its build `ready` of the current reset and
+    served as one cluster, every process past the shadow clusters' migration, and a
+    shadow copy that proposes `SHADOW_KEYS`."""
+    built = (NS, methods.MEMORY_SHADOW_BUILD_SLOT)
+    world["values"] = {
+        **world["values"],
+        (NS, methods.MEMORY_SHADOW_METHOD_SLOT): vi.IVF,
+        built: vi.READY,
+    }
+    world["clustered"] = [built]
+    held: dict[str, Any] = {"reads": [], "fail": None, "fleet": True}
+
+    async def shadow_candidates(org: str, **kw: Any) -> list[dict[str, Any]]:
+        held["reads"].append(kw)
+        if held["fail"] is not None:
+            raise held["fail"]
+        return [
+            {"agent": a, "user_id": u, "session_id": s, "memory_key": k, "n": 2}
+            for a, u, s, k in SHADOW_KEYS
+        ]
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return held["fleet"]
+
+    monkeypatch.setattr(leg.copy_repo, "shadow_candidates", shadow_candidates)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    yield held
+
+
+async def test_a_readable_shadow_s_clusters_propose_keys_beside_the_graph(
+    world: dict[str, Any], shadow: dict[str, Any]
+) -> None:
+    """The shadow's copy rows of the scope are read within the key ranges of set 0 and
+    the sets the reader holds there, and their keys join the graph's."""
+    plan = await _plan(_q(label=SHADOW_READER))
+
+    assert (plan.leg.method, plan.leg.skipped) == ("hnsw", None)
+    assert plan.fact_keys == (*KEYS, *SHADOW_KEYS)
+    (read,) = shadow["reads"]
+    assert (read["scope"], read["pairs"], read["whole"], read["clusters"]) == (
+        "shared",
+        [(SHADOW, 0), (SHADOW, 3)],
+        [],
+        [],
+    )
+    assert read["multiplier"] == settings.vector_ivf_codes_multiplier
+    assert read["count"] == world["reads"][0]["count"]
+
+
+@pytest.mark.parametrize("case", ["scan", "older_reset", "fleet", "unread"])
+async def test_a_readable_shadow_without_clusters_it_may_read_is_scanned(
+    world: dict[str, Any], shadow: dict[str, Any], case: str
+) -> None:
+    """A shadow whose derived scope is a scan, whose build is of an older reset, beside a
+    process below the shadow clusters' migration, or whose label sets were not read:
+    neither the graph nor the copies hold its rows, so the scan serves."""
+    label = SHADOW_READER
+    if case == "scan":
+        world["values"][(NS, methods.MEMORY_SHADOW_METHOD_SLOT)] = "exact"
+    elif case == "older_reset":
+        world["clustered"] = []
+    elif case == "fleet":
+        shadow["fleet"] = False
+    else:
+        label = dataclasses.replace(SHADOW_READER, shadows_unread=True)
+
+    plan = await _plan(_q(label=label))
+
+    assert (plan.leg.skipped, plan.fact_keys) == (vi.SKIP_FILTERED, None)
+    assert world["reads"] == [] and shadow["reads"] == []
+
+
+async def test_a_failed_read_of_a_shadow_is_scanned_and_its_shadows_skipped_a_while(
+    world: dict[str, Any], shadow: dict[str, Any]
+) -> None:
+    shadow["fail"] = TimeoutError("past the limit")
+    assert (await _plan(_q(label=SHADOW_READER))).leg.skipped == vi.SKIP_FAILED
+    shadow["fail"] = None
+    assert (await _plan(_q(label=SHADOW_READER))).leg.skipped == vi.SKIP_FAILED
+    assert len(shadow["reads"]) == 1
+    # A request that reads no shadow is served by the graph.
+    assert (await _plan(_q())).leg.method == "hnsw"
 
 
 async def test_filters_that_keep_a_small_share_are_scanned(

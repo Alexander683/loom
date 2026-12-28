@@ -3,7 +3,10 @@ version of `loom.memory_embeddings` in a namespace whose memory scopes are `ivf`
 key vector beside it as a second row (`leg` 'key'), and `loom.memory_chunk_ivf`, a row for
 each chunk row of `loom.memory_chunks` in a namespace whose `chunks` scope is `ivf`. Each
 row is filed under a cluster (`cid`) of its namespace's serving generation, or in the
-fresh tier (`cid` 0), which every read probes.
+fresh tier (`cid` 0), which every read probes. A derived shadow's memories are copied
+too while its target's scope `derived` is `ivf`, each row in its memory's label set
+(`set_id`, `vi.copy_set_id`), so a reader's label sets are key ranges of the copy; every
+other namespace's rows are in set 0.
 
 A copy proposes keys and distances, as the graph tables do, and the base table decides
 what a search serves: a version a revision replaced keeps its row in its old cluster
@@ -18,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
+from server.core.vectors.index.domain import copy_set_id
 from server.memory.domain.chunk_vector_index import COPIED_COLUMNS as CHUNK_COPIED_COLUMNS
 from server.memory.domain.vector_index import COPIED_COLUMNS, servable
 
@@ -27,6 +31,13 @@ from server.memory.domain.vector_index import COPIED_COLUMNS, servable
 # process is live (`instances.fleet_at`). tests/unit/test_memory_vector_copy.py ties it to
 # the file.
 MEMORY_COPY_MIGRATION: Final = 465
+# The migration from which a write copies a derived shadow's memories, in their label sets,
+# and an erasure that reaches them deletes the clusters its target holds of them. A
+# process below it writes a shadow's memories with no copy row and leaves those
+# centroids, so no set of `ivf` on memory's scope `derived` is accepted, no build
+# clusters a shadow and no search reads a shadow's clusters while one is live
+# (`instances.fleet_at`). tests/unit/test_memory_shadow_clusters.py ties it to the file.
+MEMORY_SHADOW_MIGRATION: Final = 500
 
 COPY_TABLE: Final = "loom.memory_ivf"
 CHUNK_COPY_TABLE: Final = "loom.memory_chunk_ivf"
@@ -48,6 +59,11 @@ def cluster_key(row: Mapping[str, Any]) -> ClusterKey:
     return (str(row["org"]), str(row["namespace"]), str(row["embedding_model"]))
 
 
+def _set_of(row: Mapping[str, Any]) -> int:
+    """The set a base row's copy rows are in (`vi.copy_set_id`)."""
+    return copy_set_id(str(row["namespace"]), label_set_id=int(row.get("label_set_id") or 0))
+
+
 def copy_rows(
     rows: Iterable[Mapping[str, Any]],
     *,
@@ -61,7 +77,8 @@ def copy_rows(
     when its key vector has the value vector's width. A row whose (org, namespace, model)
     is in `clusters` takes the next of its cluster ids, value and key rows in their order,
     as the writer's assignment gave them (`vectors_to_assign`); any other row the fresh
-    tier. `ch.insert` stamps the retention columns, as it stamps the source row's;
+    tier. Each row is in its memory's set (`vi.copy_set_id`): a shadow's label set, else
+    0. `ch.insert` stamps the retention columns, as it stamps the source row's;
     `part_key` is the table's default."""
     clusters = clusters or {}
     taken: dict[ClusterKey, int] = {}
@@ -77,13 +94,14 @@ def copy_rows(
         if key_leg and len(key_vector) == len(r["embedding"]) == r.get("memory_key_embedding_dim"):
             legs.append(("key", key_vector))
         key = cluster_key(r)
+        set_id = _set_of(r)
         for leg, vector in legs:
             cid = 0
             ids = clusters.get(key)
             if ids is not None:
                 cid = int(ids[taken.get(key, 0)])
                 taken[key] = taken.get(key, 0) + 1
-            out.append({**copied, "embedding": vector, "leg": leg, "set_id": 0, "cid": cid})
+            out.append({**copied, "embedding": vector, "leg": leg, "set_id": set_id, "cid": cid})
     return out
 
 
@@ -124,7 +142,7 @@ def chunk_copy_rows(
             cid = int(ids[taken.get(key, 0)])
             taken[key] = taken.get(key, 0) + 1
         copied = {column: r[column] for column in CHUNK_COPIED_COLUMNS}
-        out.append({**copied, "set_id": 0, "cid": cid})
+        out.append({**copied, "set_id": _set_of(r), "cid": cid})
     return out
 
 

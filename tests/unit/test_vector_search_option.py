@@ -2143,7 +2143,6 @@ _TEMPLATES = [
     rules.BUDGET_UNREAD,
     rules.LABEL_PREDICATE,
     rules.NO_DERIVED_SCOPE,
-    rules.MEMORY_SHADOW_FIXED,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
     reference.BUDGET_MOST,
@@ -2192,7 +2191,6 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
         vi.DELETES_UNAPPLIED,
         rules.REASON_DELETES_PENDING,
         rules.REASON_FOLLOWS_MEMORY,
-        rules.REASON_MEMORY_SCAN,
     }
     for reason in reasons:
         assert rules.detail(reason, serving="codes_first", limit="x"), reason

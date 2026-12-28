@@ -9,9 +9,8 @@ is `''` (the whole namespace) for every class but memory, or `agent:<agent>` for
 conversations; memory's are `private` and `shared`, and its status lists `chunks` beside
 them, which follows them and no set writes (`READ_ONLY`). Documents, memory and
 conversations also take `derived`, the namespace's derived shadow, whose rows a reader
-reads by their label set: it takes no graph (`derived_refusal`), the documents scope
-takes clusters trained within its label sets besides a scan, and memory's is its fact
-statement's, which no set writes (`READ_ONLY`).
+reads by their label set: it takes no graph (`derived_refusal`), and the documents and
+memory scopes take clusters trained within their label sets besides a scan.
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -145,23 +144,19 @@ NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror 
 # namespaces, each read only by a reader its label set admits. A document shadow's rows
 # are read through the coded copy by the reader's label sets as key ranges, scanned or
 # through clusters trained within each label set: a graph would rank them before that
-# per-reader predicate. A memory search ranks a shadow's memories in the statement that
-# ranks the namespace's, by its own scan, so memory's takes no set.
+# per-reader predicate. A memory shadow's are read so too, through its memories' coded
+# copy, beside the namespace's index, or scanned in the statement that ranks the
+# namespace's.
 REASON_LABEL_PREDICATE: Final = "label_predicate"
 REASON_NO_DERIVED_SCOPE: Final = "no_derived_scope"
 LABEL_PREDICATE: Final = (
     "A derived shadow takes no graph: its rows are read through a per-reader label "
     "predicate, which a graph cannot apply. Use an exact or compressed scan, or IVF on "
-    "documents (docs/architecture/vector-index-methods.md)."
+    "documents or memory (docs/architecture/vector-index-methods.md)."
 )
 NO_DERIVED_SCOPE: Final = (
     "The {cls} class has no derived shadow: only documents, memory and conversations "
     "are written to a derived shadow."
-)
-REASON_MEMORY_SCAN: Final = "memory_scan"
-MEMORY_SHADOW_FIXED: Final = (
-    "A derived shadow's memories are ranked by the memory scan, in the statement that "
-    "ranks the namespace's own; this scope has no method to set."
 )
 # The methods a derived shadow's scope does not take, each with the reason and the
 # sentence a set of it is refused with. A class that serves no `ivf` refuses it on the
@@ -316,10 +311,6 @@ DETAIL: Final[Mapping[str, str]] = {
         "Mirrored sources are always read by compressed scan with a per-row access check; "
         "they take no other method in this release."
     ),
-    REASON_MEMORY_SCAN: (
-        "Ranked by the memory scan, in the statement that ranks the namespace's own "
-        "memories, which reads at full precision where the memory default is an exact scan."
-    ),
 }
 # Why an `ivf` build failed, by the reason its `build` row names, then what its searches
 # read meanwhile (`{read}`, `ivf_read`).
@@ -406,7 +397,6 @@ class ReadOnly(NamedTuple):
 READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
     ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
     ("documents", MIRROR_SCOPE): ReadOnly(REASON_MIRROR_REMEDY, MIRROR_FIXED),
-    ("memory", DERIVED_SCOPE): ReadOnly(REASON_MEMORY_SCAN, MEMORY_SHADOW_FIXED),
 }
 
 
@@ -434,7 +424,7 @@ def derived_refusal(cls: VectorClass, requested: str) -> tuple[str, str] | None:
     """The `reason` and the sentence a set of the scope `derived` to `requested` is
     refused with: `no_derived_scope` for a class no derived shadow holds rows of,
     `label_predicate` for a graph; None for a scan, clusters, `brute_force` or
-    `default`, which memory's scope then refuses as read-only (`READ_ONLY`)."""
+    `default`."""
     if cls not in SHADOWED_CLASSES:
         return REASON_NO_DERIVED_SCOPE, NO_DERIVED_SCOPE.format(cls=cls)
     return DERIVED_REFUSALS.get(requested)

@@ -66,13 +66,13 @@ import logging
 import secrets
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import numpy as np
 
-from server.core import governance_journal, instances, org_registry
+from server.core import governance_journal, instances, naming, org_registry
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
@@ -80,6 +80,7 @@ from server.core.logging_config import log_value
 from server.core.vectors.index import budget, build, ivf, methods, thresholds, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.embedding import get_embedder
 from server.memory.domain.vector_copy import CHUNK_SCOPE, MEMORY_COPY_MIGRATION
@@ -243,6 +244,23 @@ class _Turn:
         )
 
 
+class CopyTurn(Protocol):
+    """What the copy's back-fill, dead-row delete and row moves take of a turn: a
+    namespace's, or a derived shadow's, whose state is its target's
+    (`server/memory/app/shadow_clusters.py`)."""
+
+    env: Pass
+    kind: Kind
+    org: str
+    # The namespace whose copy rows the turn fills and moves.
+    namespace: str
+    detail: dict[str, Any]
+
+    async def stamp_start(self, value: str = vi.CLUSTERING) -> bool: ...
+
+    def log(self, what: str, **facts: Any) -> None: ...
+
+
 def batch_rows(dim: int) -> int:
     """The rows of a rewrite batch of `dim`-value vectors."""
     return max(1, min(BATCH_ROWS_MAX, BATCH_VALUES // max(dim, 1)))
@@ -321,11 +339,11 @@ async def _phases(t: _Turn) -> str:
             return done
 
 
-async def back_fill(t: _Turn, after: str, *, value: str) -> tuple[str, bool]:
+async def back_fill(t: CopyTurn, after: str, *, value: str) -> tuple[str, bool]:
     """Copy the heads the copy lacks into its fresh tier, a range of the base table at a
     time from the cursor `after`, each batch that copies one stamped first with the build
     row left as `value`, until the pass's budget is spent: the cursor reached, and
-    whether the walk ended. A reset since the build began stops it (`_Stopped`)."""
+    whether the walk ended. A reset since the build began stops it (`Stopped`)."""
     env, kind = t.env, t.kind
     while not env.spent():
         upto, last = await copy_repo.batch_end(
@@ -337,7 +355,7 @@ async def back_fill(t: _Turn, after: str, *, value: str) -> tuple[str, bool]:
             kind.copy, t.org, t.namespace, model=env.model, after=after, upto=upto
         ):
             if not await t.stamp_start(value):
-                raise _Stopped
+                raise Stopped
             await copy_repo.fill(
                 kind.copy,
                 t.org,
@@ -353,11 +371,11 @@ async def back_fill(t: _Turn, after: str, *, value: str) -> tuple[str, bool]:
     return after, False
 
 
-class _Stopped(Exception):
+class Stopped(Exception):
     """A newer reset or another method asks for no more of the build."""
 
 
-async def delete_dead(t: _Turn, *, every: bool) -> int:
+async def delete_dead(t: CopyTurn, *, every: bool) -> int:
     """Delete the copy's dead rows by key, in batches of at most `DEAD_BATCH_KEYS` keys a
     scope, until none is read or the pass's budget is spent: with `every`, whatever their
     count; else once they pass `DEAD_ROWS_SHARE` of the copy. The rows deleted. The
@@ -395,7 +413,7 @@ async def _fill(t: _Turn) -> str | None:
     d = t.detail
     try:
         cursor, ended = await back_fill(t, str(d.get(_CURSOR) or ""), value=vi.CLUSTERING)
-    except _Stopped:
+    except Stopped:
         return "waiting"
     d[_CURSOR] = cursor
     if not ended:
@@ -511,23 +529,32 @@ async def _train(t: _Turn) -> str | None:
 
 
 async def move_rows(
-    t: _Turn, cents: ivf.Centroids, ids: tuple[int, int], *, value: str
+    t: CopyTurn,
+    cents: ivf.Centroids,
+    ids: tuple[int, int],
+    *,
+    value: str,
+    read: Callable[[int], Awaitable[list[dict[str, Any]]]] | None = None,
 ) -> bool | None:
     """Move every copy row outside the id range `ids` into its cluster of `cents`, a
     batch at a time, each batch stamped first with the build row left as `value`: True
     once none is left, False when the pass's budget ran out first, None when a reset
     stopped it. A batch's rows are inserted again under their cluster, but those a
     stopped turn inserted already, then their former rows deleted by key and former
-    cluster, applied before the next batch reads."""
+    cluster, applied before the next batch reads. `read` gives the next batch of a
+    number of rows, the copy's rows outside `ids` in key order by default."""
     env, kind = t.env, t.kind
     size = batch_rows(env.dim)
     while not env.spent():
         if not await t.stamp_start(value):
             return None
         began = time.monotonic()
-        rows = await copy_repo.rewrite_rows(
-            kind.copy, t.org, t.namespace, model=env.model, dim=env.dim, ids=ids, rows=size
-        )
+        if read is not None:
+            rows = await read(size)
+        else:
+            rows = await copy_repo.rewrite_rows(
+                kind.copy, t.org, t.namespace, model=env.model, dim=env.dim, ids=ids, rows=size
+            )
         if not rows:
             return True
         keys = [copy_repo.key_of(kind.copy, r) for r in rows]
@@ -624,7 +651,7 @@ async def check_recall(t: _Turn, cents: ivf.Centroids, *, spent: Callable[[], bo
             return Recall(probes, multiplier, recall, PASSED)
         if multiplier < MAX_CODES_MULTIPLIER:
             multiplier = min(MAX_CODES_MULTIPLIER, multiplier * 2)
-        elif _widens(cents, probes):
+        elif widens(cents, probes):
             probes = min(len(cents.ids), probes * 2)
         else:
             return Recall(probes, multiplier, recall, vi.FAILED)
@@ -670,7 +697,7 @@ async def _recall(
     return {leg: vi.recall(hits[leg], wanted[leg]) for leg in wanted}
 
 
-def _widens(cents: ivf.Centroids, probes: int) -> bool:
+def widens(cents: ivf.Centroids, probes: int) -> bool:
     """Whether twice the probes are more clusters the clamp would not cut."""
     empty = set(cents.empty)
     routed = [int(c) for c in cents.ids if int(c) not in empty]
@@ -817,7 +844,7 @@ async def _upkeep(t: _Turn) -> str:
         return vi.READY
     try:
         _cursor, ended = await back_fill(t, "", value=vi.READY)
-    except _Stopped:
+    except Stopped:
         return "waiting"
     await delete_dead(t, every=False)
     if not ended:
@@ -838,7 +865,7 @@ def _owns(state: IndexState) -> bool:
     return state.move() is None
 
 
-def _turn_order(state: IndexState) -> tuple[int, int]:
+def turn_order(state: IndexState) -> tuple[int, int]:
     """Builds under way first, then the settled ones, then the queued oldest first."""
     if state.build in (vi.CLUSTERING, vi.VERIFYING):
         return (0, 0)
@@ -852,11 +879,20 @@ def _turn_order(state: IndexState) -> tuple[int, int]:
 async def sweep(kind: Kind, states: Sequence[IndexState]) -> int:
     """Delete the copy rows, the centroids and the `generation` row of every namespace
     holding copy rows whose `method` row no longer says `ivf`, once every write and
-    every read that took the row it replaced has ended. How many it cleared."""
+    every read that took the row it replaced has ended. A derived shadow's copy is its
+    build's to retire while its target holds a `build/memory/derived` row
+    (`shadow_clusters`); one that holds none, of a target whose derived `method` row no
+    longer says `ivf`, is swept so, with its target's centroids of the scope `derived`.
+    How many it cleared."""
     hold_ms = max(build.whole_after_ms(), build.unread_after_ms())
     by_ns = {(s.org, s.namespace): s for s in states}
+    held = await copy_repo.namespaces(kind.copy)
+    shadows = await _shadow_rows(kind) if any(naming.is_shadow(ns) for _o, ns in held) else {}
     swept = 0
-    for org, namespace in await copy_repo.namespaces(kind.copy):
+    for org, namespace in held:
+        if naming.is_shadow(namespace):
+            swept += await _sweep_shadow(kind, org, namespace, shadows, hold_ms)
+            continue
         state = by_ns.get((org, namespace))
         if state is not None and (state.method == vi.IVF or state.method_age_ms < hold_ms):
             continue
@@ -878,6 +914,38 @@ async def sweep(kind: Kind, states: Sequence[IndexState]) -> int:
             )
         swept += 1
     return swept
+
+
+async def _shadow_rows(kind: Kind) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """The derived `method` and `build` rows of every target, by (org, target, slot)."""
+    rows = await index_state.read_slots(
+        kind.spec, [methods.MEMORY_SHADOW_METHOD_SLOT, methods.MEMORY_SHADOW_BUILD_SLOT]
+    )
+    return {(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows}
+
+
+async def _sweep_shadow(
+    kind: Kind,
+    org: str,
+    shadow: str,
+    rows: dict[tuple[str, str, str], dict[str, Any]],
+    hold_ms: int,
+) -> int:
+    """Sweep a derived shadow's copy rows and its target's centroids of the scope
+    `derived` (`sweep`); 1 when it did."""
+    target = naming.target_of(shadow)
+    method = rows.get((org, target, methods.MEMORY_SHADOW_METHOD_SLOT)) or {}
+    built = rows.get((org, target, methods.MEMORY_SHADOW_BUILD_SLOT)) or {}
+    young = bool(method) and int(method.get("age_ms") or 0) < hold_ms
+    if method.get("value") == vi.IVF or young or built.get("value"):
+        return 0
+    pass_context.check_stop()
+    with governance_journal.not_journalled("vector_index.ivf_build"):
+        await copy_repo.delete_namespace(kind.copy, org, shadow)
+        await vector_centroids.delete_other_generations(
+            org, target, _CLASS, DERIVED_SCOPE, generation=0
+        )
+    return 1
 
 
 async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
@@ -912,7 +980,7 @@ async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
         flights=await after.flights(),
         started=after.started,
     )
-    for state in sorted(scopes, key=_turn_order):
+    for state in sorted(scopes, key=turn_order):
         try:
             outcome[f"{kind.prefix}{await turn(state, env)}"] += 1
         except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their turn

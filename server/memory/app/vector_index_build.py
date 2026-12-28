@@ -22,7 +22,8 @@ and purge rows (`IndexSpec.own_slots`).
 A namespace whose memory `method` row says `ivf` takes the `ivf` build of its coded
 copies instead (`vector_ivf_build`): each plane's pass runs it after its `hnsw` turns, in
 the same budget, the memory plane's for `loom.memory_ivf` and the chunk plane's for
-`loom.memory_chunk_ivf`.
+`loom.memory_chunk_ivf`. The memory plane's then builds the clusters of each derived
+shadow whose target's `method/memory/derived` row says `ivf` (`shadow_clusters`).
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.identity.app import retention_stamp
-from server.memory.app import vector_ivf_build
+from server.memory.app import shadow_clusters, vector_ivf_build
 from server.memory.domain import chunk_vector_index as chunk_index
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, MEMORY_INDEX
@@ -52,6 +53,13 @@ WORKER = MEMORY_INDEX.worker
 
 def _model() -> str:
     return get_embedder().model_name
+
+
+async def _after_memory_pass(after: build.AfterPass) -> dict[str, int]:
+    """The memory plane's other builds over its pass's state read: the `ivf` turns of
+    the namespaces, then those of the derived shadows, in the same budget."""
+    outcome = await vector_ivf_build.run_facts(after)
+    return {**outcome, **await shadow_clusters.run_once(after)}
 
 
 HOOKS = build.BuildHooks(
@@ -76,7 +84,7 @@ MEMORY = build.Plane(
     worn=memory_index.worn,
     indexes=INDEX_SPECS,
     indexed=repo.indexed,
-    after_pass=vector_ivf_build.run_facts,
+    after_pass=_after_memory_pass,
     leg_of=memory_index.leg_of,
 )
 

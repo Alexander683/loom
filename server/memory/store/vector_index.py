@@ -423,18 +423,19 @@ class Targets(NamedTuple):
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index and copy targets of the orgs of a batch of `loom.memory_embeddings`
     rows, from each org's cached state (`index_state.index_targets`,
-    `copy_writes.ivf_namespaces`), the orgs read concurrently, and, when one takes rows,
-    the key leg's gate (`key_leg`). While a process that builds each namespace whole is
-    live (`index_state.whole_builds_live`, read once for the batch and only when an org
-    has a scope whose method is `hnsw`), a scope with no target of its own takes the one
-    of the graph that process serves for it, so that process's searches propose the
-    batch's keys too. An org whose state cannot be read takes none: the build's walk, and
-    the `ivf` build's audit, copy its rows. With the index turned off for the deployment
-    the copies' targets alone are read. A caller that holds locks to write the batch
-    reads these once before it takes them, to warm the caches, and again inside them
-    right before the index insert, which reads no state of its own."""
+    `copy_writes.ivf_namespaces`, derived shadows among the copies'), the orgs read
+    concurrently, and, when one takes rows, the key leg's gate (`key_leg`). While a
+    process that builds each namespace whole is live (`index_state.whole_builds_live`,
+    read once for the batch and only when an org has a scope whose method is `hnsw`), a
+    scope with no target of its own takes the one of the graph that process serves for
+    it, so that process's searches propose the batch's keys too. An org whose state
+    cannot be read takes none: the build's walk, and the `ivf` build's audit, copy its
+    rows. With the index turned off for the deployment the copies' targets alone are
+    read. A caller that holds locks to write the batch reads these once before it takes
+    them, to warm the caches, and again inside them right before the index insert, which
+    reads no state of its own."""
     orgs = sorted({str(r["org"]) for r in rows})
-    copies = await copy_writes.ivf_namespaces(orgs)
+    copies = await copy_writes.ivf_namespaces(orgs, derived=True)
     targets: dict[str, dict[tuple[str, str], tuple[str, int]]] = {}
     if not switched_off():
         found = await asyncio.gather(
@@ -457,7 +458,8 @@ async def write_index_rows(
     the batch itself: every row that meets the row predicate, of a build unit `targets`
     names, with its key row when `targets` takes the key leg (`read_targets`,
     `vector_index.index_rows`, `vector_copy.copy_rows`). Copy rows go in the fresh tier,
-    which the namespace's `ivf` build moves into its clusters."""
+    which the namespace's `ivf` build moves into its clusters, a derived shadow's in
+    their label sets."""
     if targets.copies:
         copies = copy_rows(rows, namespaces=targets.copies, key_leg=targets.key_leg)
         await copy_writes.insert_copy_rows(COPY_TABLE, copies, ch=ch)
