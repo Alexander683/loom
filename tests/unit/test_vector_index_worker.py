@@ -232,14 +232,13 @@ class _CH:
         self.searches: dict[tuple[str, str], int] = {}
         # Each namespace's graph slot, the graph table its index was placed in; the rows
         # of a graph table other than a namespace's own, by (table, namespace); each
-        # graph table's active parts and the org's of them, by table; whether the
-        # deployment is a managed service and its active parts over every table.
+        # graph table's active parts and the org's of them, and the max_parts_in_total
+        # its own settings name ('' for none: the server's 100,000), by table.
         self.slots: dict[tuple[str, str], str] = {}
         self.strays: dict[tuple[str, tuple[str, str]], list[Key]] = {}
         self.table_parts: dict[str, int] = {}
         self.org_parts: dict[str, int] = {}
-        self.managed = False
-        self.service_parts = 0
+        self.part_limits: dict[str, str] = {}
 
     # -- what a test sets up --
     def method(self, value: str, *, age_s: float = 3600, scope: tuple[str, str] = SCOPE) -> None:
@@ -605,10 +604,9 @@ class _CH:
         if sql == budget.PARTS:
             assert f"loom.{p['table']}" in GRAPHS, "a part count of a graph table"
             return {"parts": self.table_parts.get(f"loom.{p['table']}", 0)}
-        if sql == budget.LEDGER_ENGINE_SQL:
-            return {"engine": "SharedMergeTree" if self.managed else "MergeTree"}
-        if sql == budget.SERVICE_PARTS:
-            return {"parts": self.service_parts}
+        if sql == budget.MAX_PARTS:
+            assert f"loom.{p['table']}" in GRAPHS, "the part limit of a graph table"
+            return {"own": self.part_limits.get(f"loom.{p['table']}", ""), "server": 100_000}
         if sql == budget.ORG_PARTS:
             assert p["org"] == ORG
             return {"parts": self.org_parts.get(f"loom.{p['table']}", 0)}
@@ -4137,7 +4135,6 @@ async def test_every_table_at_the_part_budget_holds_a_first_build_before_its_pla
         "vector_index_part_budget",
     )
     assert written[1][vi.PARTS] == dict.fromkeys(GRAPHS, 100)
-    assert vi.SERVICE_PARTS not in written[1]
     assert (
         ch.slots == {}
         and _drops(ch) == 0
@@ -4148,23 +4145,47 @@ async def test_every_table_at_the_part_budget_holds_a_first_build_before_its_pla
     assert ch.slots == {SCOPE: GRAPHS[2]} and sorted(ch.index[SCOPE]) == _doc(1)
 
 
-async def test_a_managed_service_at_four_budgets_holds_a_first_build(
+async def test_a_first_build_is_held_at_half_each_tables_own_part_limit(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a managed service a first build is also held while every table together
-    holds four times the budget, though each table has room."""
+    """A graph table ClickHouse holds to fewer than twice vector_index_part_budget's
+    parts is at its budget at half its limit, so its inserts keep room under it: with
+    every table there a first build is held, and the table that falls under takes it."""
     monkeypatch.setattr(settings, "vector_index_part_budget", 100)
-    ch.managed, ch.service_parts = True, 400
     ch.add(1)
     ch.method(vi.HNSW)
+    ch.part_limits = dict.fromkeys(GRAPHS, "120")
+    ch.table_parts = dict.fromkeys(GRAPHS, 60)
 
     assert (await build.run_once())[vi.HELD] == 1
     held = ch.state().detail
-    assert (held[vi.LIMIT], held[vi.SERVICE_PARTS]) == ("vector_index_part_budget", 400)
+    assert (held[vi.LIMIT], held[vi.PARTS]) == ("vector_index_part_budget", ch.table_parts)
     assert ch.slots == {}
-    ch.service_parts = 399
+    ch.table_parts[GRAPHS[3]] = 59
     await _until(ch, vi.READY)
-    assert ch.slots == {SCOPE: GRAPHS[0]}
+    assert ch.slots == {SCOPE: GRAPHS[3]}
+
+
+async def test_a_held_row_that_names_the_service_parts_reads_as_held_for_the_part_budget(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build the release before this one held with its service's parts in the row
+    is held for the part budget as any other: the key is not read, the row is not
+    written again while every table is at its budget, and a table with room takes the
+    build."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 100)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.table_parts = dict.fromkeys(GRAPHS, 100)
+    detail = {"reason": vi.REASON_PARTS, vi.LIMIT: "vector_index_part_budget", "reset": 0}
+    detail |= {vi.PARTS: dict.fromkeys(GRAPHS, 10), "service_parts": 400}
+    ch._row(SCOPE).update(build=vi.HELD, build_detail=json.dumps(detail), build_age_ms=60_000)
+
+    assert (await build.run_once())[vi.HELD] == 1
+    assert ch.builds == [] and ch.state().unplaced()
+    ch.table_parts[GRAPHS[1]] = 99
+    await _until(ch, vi.READY)
+    assert ch.slots == {SCOPE: GRAPHS[1]} and sorted(ch.index[SCOPE]) == _doc(1)
 
 
 async def test_an_org_at_its_share_of_the_parts_is_held_and_another_is_placed(

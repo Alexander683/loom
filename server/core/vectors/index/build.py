@@ -1248,7 +1248,7 @@ async def _placement(turn: _Turn) -> placement.Placement | None:
     chosen = await placement.choose(
         spec, turn.state.org, fleet_ready=env.tables_ready, counted=env.counted
     )
-    budget.note_parts(chosen.parts)
+    budget.note_parts(chosen.parts, chosen.budgets)
     return chosen
 
 
@@ -1276,24 +1276,20 @@ async def _place(turn: _Turn, table: str) -> None:
 
 async def _hold_unplaced(turn: _Turn, chosen: placement.Placement) -> str:
     """Hold a build before it is placed (`vi.REASON_PARTS`): every graph table it could
-    take is at the part budget, or at the org's share of it (`chosen.limit`), or the
-    managed service's tables together are at four times the budget. It holds no
-    partition, and no writer copies a row for it (`domain.copy_tables`). Searches of the
-    namespace read its fallback (`methods.fallback_of`). The row records each table's
-    active parts (`PARTS`), the service's when they held it (`SERVICE_PARTS`), and the
-    reset it is of, and is written again only when another limit holds it or a newer
-    reset asks for the build."""
+    take is at its part budget, or at the org's share of it (`chosen.limit`). It holds
+    no partition, and no writer copies a row for it (`domain.copy_tables`). Searches of
+    the namespace read its fallback (`methods.fallback_of`). The row records each
+    table's active parts (`PARTS`) and the reset it is of, and is written again only
+    when another limit holds it or a newer reset asks for the build."""
     state = turn.state
     limit = chosen.limit
-    service = chosen.service_parts is not None
-    held = state.detail.get(vi.LIMIT), vi.SERVICE_PARTS in state.detail, state.detail.get("reset")
-    if state.unplaced() and held == (limit, service, state.reset):
+    held = state.detail.get(vi.LIMIT), state.detail.get("reset")
+    if state.unplaced() and held == (limit, state.reset):
         return vi.HELD
     turn.detail = {
         "reason": vi.REASON_PARTS,
         vi.LIMIT: limit,
         vi.PARTS: dict(chosen.parts),
-        **({vi.SERVICE_PARTS: chosen.service_parts} if service else {}),
         "reset": state.reset,
     }
     _log_waiting(turn, vi.HELD, limit)
