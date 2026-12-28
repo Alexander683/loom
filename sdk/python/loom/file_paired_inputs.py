@@ -43,7 +43,7 @@ def _key(*parts: str) -> bytes:
 def _update(node: Node, first: str, mode: str, method: str) -> bytes | None:
     """An update must write to the value produced by the named factory."""
     previous = node.prev_named_sibling
-    write = re.match(r"(\w+) (?:\||\+)?= ", first)
+    write = re.match(r"(\w+) [|+]= ", first)
     if not write or not previous or previous.end_byte - previous.start_byte > 512:
         return None
     items = _items(previous)

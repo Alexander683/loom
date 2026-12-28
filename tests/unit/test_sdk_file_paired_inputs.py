@@ -68,6 +68,8 @@ def test_both_owners_need_source_evidence(query: str) -> None:
         (_SETTINGS, "normalize(decoded.label)", "normalize(raw.label)"),
         (_SETTINGS, 'mode == "packing_slip"', 'mode != "packing_slip"'),
         (_SETTINGS, "current_printer |=", "current_paper |="),
+        (_SETTINGS, "current_printer |= options()", "current_printer = None"),
+        (_SETTINGS, "current_printer |= options()", "current_printer = options()"),
         (_SETTINGS, "default_printer()", "printer()  # default_printer()"),
         (_SETTINGS, "def render(", "def print("),
         (_SETTINGS, "default_printer()", "default_paper()"),
