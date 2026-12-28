@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from loom import (
     file_aggregate_errors,
     file_field_writes,
+    file_java_conditions,
     file_paired_inputs,
     file_rust_reports,
     file_scoped_pairs,
@@ -821,6 +822,8 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if file_java_conditions.needs_condition(catalog, query):
+        return bool(file_java_conditions.request(query, cold=True) and _locations(query, paths[:1]))
     if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
         return bool(order)
     if needs_recovery(query, catalog):
@@ -1183,6 +1186,7 @@ def source_catalog(
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _fallbacks=java_fallbacks(catalog, java, _digest),
         _constructions=MappingProxyType(construction_sites(catalog, java, _digest)),
+        _java_conditions=MappingProxyType(file_java_conditions.sites(catalog, java, _digest)),
         _writer_flags=MappingProxyType(file_writer_flags.sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
         _recoveries=recovery_sites(catalog, scripts),
@@ -1707,6 +1711,7 @@ class SourceCatalog:
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _fallbacks: tuple[Fallback, ...] = field(repr=False)
     _constructions: Mapping[bytes, Construction | None] = field(repr=False)
+    _java_conditions: Mapping[bytes, str] = field(repr=False)
     _writer_flags: Mapping[bytes, tuple[str, ...]] = field(repr=False)
     _intervals: Mapping[bytes, str] = field(repr=False)
     _strings: Mapping[bytes, str] = field(repr=False)
@@ -2111,6 +2116,25 @@ class SourceCatalog:
                 return (shared.path,)
         return None
 
+    def _specific_paths(self, query: str) -> tuple[str, ...] | None:
+        """A recognized condition, writer flag or string request requires source evidence."""
+        if file_java_conditions.needs_condition(self.catalog, query):
+            condition = file_java_conditions.request(query)
+            if not condition or not (path := self._java_conditions.get(_digest(condition.key))):
+                return ()
+            positions = next(d.positions for d in self._documents if d.path == path)
+            if not set(_terms(condition.context)).issubset(positions) or (
+                condition.report and next(_terms(condition.report), b"") not in positions
+            ):
+                return ()
+            return _locations(query, (path,))
+        if writer := file_writer_flags.request(self.catalog, query):
+            return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
+        if (part := string_request(self.catalog, query)) is not None:
+            chosen = self._strings.get(_digest(part))
+            return _locations(query, (chosen,)) if chosen else ()
+        return None
+
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Check declarations, then source evidence for one path or a linked pair."""
         if type(query) is not str or expected_commit != self.catalog.commit:
@@ -2120,11 +2144,8 @@ class SourceCatalog:
         if paths:
             return paths
         query = source_command(query, self.catalog._owners)
-        if writer := file_writer_flags.request(self.catalog, query):
-            return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
-        if (part := string_request(self.catalog, query)) is not None:
-            chosen = self._strings.get(_digest(part))
-            return _locations(query, (chosen,)) if chosen else ()
+        if (specific := self._specific_paths(query)) is not None:
+            return specific
         if needs_recovery(query, self.catalog):
             link = recovery_call(query, self.catalog)
             return (

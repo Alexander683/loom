@@ -468,6 +468,16 @@ value. Both characters must occur in one branch chain. A mode in the
 question must select the lookup table in that chain. Without the Java
 parser this check supplies no suggestion.
 
+With the same parser, a Java-only source catalog can locate a fallback
+such as “No route is marked active. Where is the default route picked?”
+The client checks that a loop over the filtered results sets a flag.
+When the flag stays clear, the code must take the first unfiltered
+match from the same receiver and add the same property to the same
+collection. For a question about how far up a tree a check looks, the
+client looks for a counter that bounds a loop over parent links.
+Both checks require one matching method and its indexed line range.
+They parse at most 128 KiB of candidate files in total.
+
 For Python classes with the same name, `include_links=True` lets the
 source index check a constructor call across files. For example, “Where
 does `GroupCode` insert its default check before custom rules, and why
