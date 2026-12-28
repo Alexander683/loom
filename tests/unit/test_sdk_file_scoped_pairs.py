@@ -276,9 +276,71 @@ def test_a_method_can_match_a_call_or_a_declared_action() -> None:
 def test_a_numeric_example_cannot_supply_a_missing_operand() -> None:
     first = _FIRST.replace("request[:4], request[4:]", "request[:2], request[2:].strip()")
     query = _REQUEST.replace("contents,", "contents before trying smaller headers,").replace(
-        "total.", "total like 7.5."
+        "total.", "total like -7.5."
     )
     assert _local(first=first).shortlist(query, expected_commit=_COMMIT) == _PAIR
     assert not _local(first=first).shortlist(
         query.replace("invoice total", "total"), expected_commit=_COMMIT
     )
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        " along with the method for closing the account",
+        " together with the code for issuing a refund",
+        " before deleting rows for the invoice",
+        " before deleting earlier invoices",
+        " before trying smaller cards",
+    ],
+)
+def test_an_additional_request_cannot_hide_behind_the_last_operand(tail: str) -> None:
+    reader = Mock(side_effect=AssertionError)
+    catalog = _catalog(_listing(dict(zip(_PAIR, (_FIRST, _SECOND), strict=True))))
+    local = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_REQUEST[:-1] + tail + ".", expected_commit=_COMMIT)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "check",
+    ["invoice is None", "invoice.invalid", "receipt.total < 0", "invoice.total > 0"],
+)
+def test_a_different_condition_in_the_right_method_is_not_a_match(check: str) -> None:
+    second = _SECOND.replace("invoice.total < 0", check)
+    assert not _local(second=second).shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+def test_a_compound_target_cannot_supply_both_halves_of_a_split() -> None:
+    first = _FIRST.replace("header, contents", "header_contents, footer")
+    assert not _local(first=first).shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("name", ["cancelSend", "doNotSend", "do_not_send", "canSend"])
+@pytest.mark.parametrize("declaration", [False, True])
+def test_only_the_leading_verb_of_the_name_counts(name: str, declaration: bool) -> None:
+    first = (
+        _FIRST.replace("unpack", name)
+        if declaration
+        else _FIRST.replace("return header, contents", f"return self.{name}(header, contents)")
+    )
+    query = _REQUEST.replace("separates", "sends")
+    assert not _local(first=first).shortlist(query, expected_commit=_COMMIT)
+
+
+def test_a_guard_can_use_the_same_expression_as_the_failing_assignment() -> None:
+    second = """class Basket:
+    def process(self, row):
+        try:
+            self._quantities = tuple(map(float, row.split(',')))
+        except ValueError:
+            if '' in row.split(','):
+                raise RuntimeError()
+            raise
+"""
+    query = _REQUEST.replace("a negative invoice total", "empty quantities")
+    assert _local(second=second).shortlist(query, expected_commit=_COMMIT) == _PAIR
+    for unrelated in ("other.split(',')", "row.split(':')", "row.parts()"):
+        wrong = second.replace("in row.split(',')", "in " + unrelated)
+        assert not _local(second=wrong).shortlist(query, expected_commit=_COMMIT)

@@ -20,12 +20,13 @@ _OPEN = re.compile(r"^(?i:(?:find|show|locate|identify|point) (?:me )?(?:to )?(?
 _STEP = re.compile(
     r"(?i:(?:the|which|what) (?:part|code|method|branch) (?:of|in|inside|within) )"
     r"([A-Z][a-zA-Z]+) (?:that |which )?([a-z]+s) ([a-z]+(?:[ -][a-z]+)*)"
-    r"(?: like [0-9][0-9.]*[0-9])?"
+    r"(?: like -?\d+(?:\.+\d+)*)?"
 )
 _OTHER = re.compile(
     r"\b(?:not|no|never|cannot|without|instead|except|excluding|unless|neither|nor|or|only|"
     r"also|else|another|caller|callee|reference|definition|trace|follow|plus|alongside|"
     r"where|who|why|which|what|how|then|rather|but|whose|that|it|they|as|if|"
+    r"(?:along|together) with|in addition|as well|followed|besides|"
     r"while|when|after|by|against|via|to|since|because|once|including)\b"
 )
 
@@ -50,8 +51,10 @@ def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
     body, _, order = rest.partition(" before ")
     operation = next(terms(verb), b"")
     words = frozenset(terms(body)).difference(terms(name), (operation,))
-    if order and not words.intersection(terms(order.split()[-1])):
-        return None
+    if order:
+        alternative = re.fullmatch(r"(?:trying|matching|checking|testing) [a-z]+er ([a-z]+)", order)
+        if not alternative or not words.intersection(terms(alternative[1])):
+            return None
     if not operation or len(words) < 2:
         return None
     return _Location(name, owners[0].path, operation, words)
@@ -85,7 +88,7 @@ class Method(NamedTuple):
     owner: str
     verbs: _Words
     identifiers: _Words
-    splits: tuple[_Words, ...]
+    splits: tuple[tuple[_Words, _Words], ...]
     rejections: tuple[_Words, ...]
 
 
@@ -157,47 +160,85 @@ def _separates(node: Node) -> bool:
     return b[1] == a[1][1:] + b":"
 
 
+def _protected_target(guard: Node, call: Node) -> str:
+    """A handler may check the same expression as the assignment that failed."""
+    block = guard.parent
+    handler = block.parent if block else None
+    if not handler or handler.type != "except_clause" or call.type != "call":
+        return ""
+    attempt = handler.parent
+    body = attempt.child_by_field_name("body") if attempt else None
+    if not body or body.named_child_count != 1:
+        return ""
+    stmt = body.named_children[0]
+    if stmt.type != "expression_statement" or stmt.named_child_count != 1:
+        return ""
+    assignment = stmt.named_children[0]
+    target = assignment.child_by_field_name("left")
+    value = assignment.child_by_field_name("right")
+    if assignment.type != "assignment" or not value or not target:
+        return ""
+    if target.type == "attribute":
+        target = target.child_by_field_name("attribute")
+    if not target or target.type != "identifier":
+        return ""
+    pending = [value]
+    while pending:
+        part = pending.pop()
+        if part.type == "call" and part.text == call.text:
+            return (target.text or b"").decode()
+        if part.type in ("call", "argument_list"):
+            pending.extend(part.named_children)
+    return ""
+
+
 def rejection(node: Node, words: Callable[[str], _Words]) -> _Words:
     """Keep the operands of the condition that leads to this raise."""
     block = node.parent
     guard = block.parent if block else None
-    if not guard or guard.type not in ("if_statement", "elif_clause") or not node.named_child_count:
-        return frozenset()
     if (
-        not block
+        not guard
+        or guard.type not in ("if_statement", "elif_clause")
+        or not node.named_child_count
+        or not block
         or block.named_child_count != 1
         or not (test := guard.child_by_field_name("condition"))
     ):
         return frozenset()
     found: set[bytes] = set()
+    if test.type == "comparison_operator" and test.child_count == 3:
+        left, op, right = test.children
+        if right.text == b"0" and op.type in ("<", ">"):
+            found.update(words("negative" if op.type == "<" else "positive"))
+        if op.type == "in" and left.text in (b'""', b"''"):
+            found.update(words("empty"))
+            if name := _protected_target(guard, right):
+                found.update(words(name))
     pending = [test]
     while pending:
         part = pending.pop()
         if part.type == "identifier":
             found.update(words((part.text or b"").decode()))
-        elif part.type == "string":
-            if (
-                part.text in (b'""', b"''")
-                and part.parent
-                and part.parent.type == "comparison_operator"
-            ):
-                found.update(words("empty"))
-        elif part.type in ("lambda", "true", "false"):
+        elif part.type in ("lambda", "true", "false", "not_operator"):
             return frozenset()
-        elif part.type != "comment":
+        elif part.type not in ("comment", "string"):
             pending.extend(part.named_children)
     return frozenset(found)
 
 
-def split(node: Node, words: Callable[[str], _Words]) -> _Words:
+def split(node: Node, words: Callable[[str], _Words]) -> tuple[_Words, _Words] | None:
     if not _separates(node) or not (left := node.child_by_field_name("left")):
-        return frozenset()
-    return frozenset(
-        w
-        for term in left.named_children
-        if term.type == "identifier"
-        for w in words((term.text or b"").decode())
-    )
+        return None
+    a, b = left.named_children
+    if a.type != "identifier" or b.type != "identifier":
+        return None
+    return words((a.text or b"").decode()), words((b.text or b"").decode())
+
+
+def leading(name: str) -> str:
+    """Find the verb before dropping common words such as 'can'."""
+    first = re.match(r"_*([A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|_|$))", name)
+    return first[1] if first else ""
 
 
 def call(node: Node) -> str:
@@ -205,7 +246,7 @@ def call(node: Node) -> str:
     if target and target.type == "attribute":
         target = target.child_by_field_name("attribute")
     if target and target.type == "identifier" and target.text:
-        return target.text.decode().lstrip("_").partition("_")[0]
+        return leading(target.text.decode())
     return ""
 
 
@@ -215,13 +256,17 @@ def _supports(action: _Location, other: _Location, method: Method, terms: _Terms
     words = method.identifiers & action.words
     if action.verb in terms("separate split unpack"):
         return any(
-            len(pair & action.words) >= 2 and pair & (action.words - other.words)
-            for pair in method.splits
+            a & (action.words - b)
+            and b & (action.words - a)
+            and (a | b) & (action.words - other.words)
+            for a, b in method.splits
         )
     if action.verb in terms("reject raise"):
+        sign = action.words.intersection(terms("positive negative"))
+        modifiers = sign | action.words.intersection(terms("empty"))
         return any(
-            guard & action.words
-            and len(hits := (guard & action.words) | words) >= 2
+            modifiers <= guard
+            and len(hits := (action.words & guard) - sign) >= 2
             and hits - other.words
             for guard in method.rejections
         )
