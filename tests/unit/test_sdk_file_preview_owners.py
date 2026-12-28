@@ -728,7 +728,7 @@ _OBSERVED = {
     def __init__(self, envelope):
         if envelope:
             names = envelope.names
-            self.lines.append(names)
+            self.message.append(names)
 """,
     "src/other.py": _FILES["src/other.py"],
 }
@@ -785,6 +785,7 @@ async def test_the_condition_and_its_action_can_identify_a_constructor(
         _REPORT.replace("region", "subnet") + _DECISION,
         _MIXED + _TWO_ACTIONS.replace("error", "option"),
         _MIXED + _TWO_ACTIONS.replace("names", "totals"),
+        _MIXED + _TWO_ACTIONS.replace("message", "archive"),
         _MIXED + _TWO_ACTIONS.replace("add", "remove"),
         _MIXED.replace("got", "list") + _TWO_ACTIONS,
         _MIXED.replace("debug", "production") + _TWO_ACTIONS,
@@ -808,7 +809,7 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
         sources[_TWO] = sources[_TWO].replace("if envelope:", "if self.ready:")
     if changed == "implementation":
         sources[_TWO] = sources[_TWO].replace(
-            "self.lines.append(names)", "self.save(names)  # append"
+            "self.message.append(names)", "self.save(names)  # append"
         )
     if changed == "condition":
         sources[_TWO] = sources[_TWO].replace("if envelope:", "if True:  # envelope")
@@ -859,3 +860,40 @@ async def test_an_observation_keeps_a_match_that_tests_the_requested_value(defer
         sources=local,
     )
     assert result.shortlist == (_ONE,)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (_ONE, "enable_envelope_error", "disable_envelope_error"),
+        (_ONE, "enable_envelope_error()", "enable_audit()\n            self.disable_error()"),
+        (_ONE, "enable_envelope_error()", "disable_audit()\n        self.enable_envelope_error()"),
+        (
+            _TWO,
+            "self.message.append(names)",
+            "self.delete(names)\n            self.message.append(envelope.id)",
+        ),
+        (_TWO, "append(names)", "append('names')"),
+        (_TWO, "append(names)", 'append(f"names: {envelope.id}")'),
+    ],
+)
+def test_the_guarded_call_must_use_the_requested_action_and_object(
+    path: str, old: str, new: str
+) -> None:
+    assert old in _OBSERVED[path]
+    src = {**_OBSERVED, path: _OBSERVED[path].replace(old, new)}
+    rows, preview = _evidence(src)
+    local = _catalog(rows).with_sources(src, expected_commit=_PIN)
+    assert local
+    assert not local._check_preview(_MIXED + _TWO_ACTIONS, "org", "code-a", preview)
+
+
+def test_a_formatted_argument_carries_a_reported_name() -> None:
+    src = {
+        **_OBSERVED,
+        _TWO: _OBSERVED[_TWO].replace("append(names)", 'append("found " f"items: {names}")'),
+    }
+    rows, preview = _evidence(src)
+    local = _catalog(rows).with_sources(src, expected_commit=_PIN)
+    assert local
+    assert local._check_preview(_MIXED + _TWO_ACTIONS, "org", "code-a", preview) == (_TWO, _ONE)

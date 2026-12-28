@@ -29,6 +29,8 @@ from loom.file_selection import (
 )
 
 if TYPE_CHECKING:
+    from tree_sitter import Node
+
     from loom.file_catalog import FileCatalog, _Declaration
     from loom.file_scoped_pairs import Method
 
@@ -212,30 +214,83 @@ def _observation(text: str) -> bool:
     return simple_report(report) and not _REQUEST.search(report) and not restricted_location(scope)
 
 
+_Words = frozenset[bytes]
+_Call = tuple[_Words, tuple[_Words, ...]]
+
+
+def _arguments(call: Node, words: Callable[[str], _Words]) -> Iterator[_Words]:
+    """A simple interpolation passes its expression, not the surrounding prose."""
+    args = call.child_by_field_name("arguments")
+    if not args:
+        return
+    for arg in args.named_children:
+        parts = arg.named_children if arg.type == "concatenated_string" else [arg]
+        for part in parts:
+            if part.type != "string":
+                continue
+            for child in part.named_children:
+                if child.type == "interpolation" and (
+                    value := child.child_by_field_name("expression")
+                ):
+                    if value.type == "identifier" and value.text:
+                        yield words(value.text.decode())
+
+
+def observed_calls(
+    guard: Node, calls: dict[Node, _Call], words: Callable[[str], _Words]
+) -> Iterator[_Call]:
+    """Keep calls in the guarded block separate, including formatted arguments."""
+    block = guard.child_by_field_name("consequence")
+    if not block:
+        return
+    for stmt in block.named_children:
+        if stmt.type in {"comment", "import_statement", "import_from_statement"}:
+            continue
+        if stmt.type != "expression_statement" or not (expr := stmt.named_child(0)):
+            return
+        if expr.type == "assignment":
+            continue
+        if expr in calls:
+            label, objects = calls[expr]
+            yield label, objects + tuple(_arguments(expr, words))
+
+
 class _Observation(NamedTuple):
     method: _Declaration
     action: frozenset[bytes]
     context: frozenset[bytes]
     verbs: frozenset[bytes]
+    argument: bool = False
+    destination: _Words = frozenset()
 
     def supported(self, site: Method) -> bool:
-        if site.declaration is not self.method:
+        if site.declaration is not self.method or (
+            self.destination and self.destination.isdisjoint(site.body)
+        ):
             return False
         # The report must describe a condition and the question must add
         # a detail from the body. A class name alone supports neither.
         observed = self.context & site.body
-        objects = self.action & site.body
-        if (
-            not objects
-            or objects != self.action
-            or not any(observed & test for test in site.conditions)
-        ):
-            return False
-        if self.verbs:
-            return bool(site.verbs & self.verbs and objects & observed and observed - objects)
-        return len(observed) >= 2 and any(
-            objects - test and (observed - objects) & test for test in site.conditions
-        )
+        if not self.verbs:
+            return (
+                len(observed) >= 2
+                and self.action <= site.body
+                and any(
+                    self.action - test and (observed - self.action) & test
+                    for test in site.conditions
+                )
+            )
+        for test, verb, objects in site.guarded_calls:
+            if self.verbs.isdisjoint(verb) or not (observed - self.action) & test:
+                continue
+            # Name an option in the call itself or pass a reported object
+            # to the operation. A different call cannot supply the object.
+            if self.argument:
+                if any(self.action <= arg for arg in objects[1:]):
+                    return True
+            elif len(observed) >= 2 and self.action <= objects[0]:
+                return True
+        return False
 
 
 class Observations(NamedTuple):
@@ -254,10 +309,12 @@ def _check_action(
     # A decision can name an outcome, or the value of a specific field.
     # Keep the object separate from the decision verb and generic "value".
     if verb in ("decide", "choose", "determine"):
+        predicate = ""
         if details.startswith("to "):
             prefix = re.match(r"to (?:use|choose|select|set|enable|apply) (?:for )?", details)
             if not prefix:
                 return None
+            predicate = prefix[0].split()[1]
             details = details[prefix.end() :]
         details = re.sub(r"^(?:the |an? )?(?:missing |special |default )?", "", details)
         details = details.removesuffix(" value")
@@ -269,21 +326,31 @@ def _check_action(
         ):
             return None
         obj = frozenset(terms(details))
-        if not obj:
-            return None
         # A report may qualify the outcome. Its noun must occur in code.
         noun = frozenset(terms(details.split()[-1]))
         if not noun or not obj - noun <= context:
             return None
-        return _Observation(method, noun, context, frozenset())
+        # A decision about what to use can be an assignment. Other
+        # explicit actions need a call that names the operation.
+        verbs = frozenset(terms("enable attach" if predicate == "enable" else predicate))
+        if not verbs and predicate not in ("", "use"):
+            return None
+        return _Observation(method, noun, context, verbs)
     # A demonstrative refers to objects already described in the report.
-    direct = re.fullmatch(r"(?:these|those|that) ([a-z]+)(?: to its [a-z]+)?", details)
+    direct = re.fullmatch(r"(?:these|those|that) ([a-z]+)(?: to its ([a-z]+))?", details)
     if not direct:
         return None
     objects = frozenset(terms(direct[1]))
     verbs = frozenset(terms("add append" if verb == "add" else verb))
     if verbs and objects and objects <= context:
-        return _Observation(method, objects, context, verbs)
+        dest = direct[2]
+        if not dest:
+            return _Observation(method, objects, context, verbs, argument=True)
+        destination = frozenset(terms("msg message" if dest == "message" else dest))
+        if destination:
+            return _Observation(
+                method, objects, context, verbs, argument=True, destination=destination
+            )
     return None
 
 
@@ -347,10 +414,6 @@ def observed_methods(
         checks.append(observed)
     checks.sort(key=lambda m: tuple(files).index(m.method.path))
     paths = tuple(m.method.path for m in checks)
-    if (
-        len(set(paths)) != len(paths)
-        or not _locations(query, paths)
-        or not directories_agree(catalog, query, *paths)
-    ):
+    if not _locations(query, paths) or not directories_agree(catalog, query, *paths):
         return None
     return Observations(tuple(checks))

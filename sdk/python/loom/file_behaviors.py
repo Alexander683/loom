@@ -8,7 +8,13 @@ from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom import file_class_questions, file_paired_inputs, file_reported_owner, file_scoped_pairs
+from loom import (
+    file_class_questions,
+    file_paired_inputs,
+    file_preview_owners,
+    file_reported_owner,
+    file_scoped_pairs,
+)
 from loom.file_absence import absent_keys
 from loom.file_callbacks import shared_snapshot, snapshot_question
 from loom.file_filters import filter_key, filter_owners
@@ -325,6 +331,13 @@ def _branch(
                 ),
                 condition_operands=tuple(actions.condition_operands),
                 invocations=tuple(actions.invocations.values()),
+                guarded_calls=tuple(
+                    (predicates[i], verb, objects)
+                    for i, branch in enumerate(guards)
+                    for verb, objects in file_preview_owners.observed_calls(
+                        branch, actions.invocations, words
+                    )
+                ),
                 choices=tuple(
                     (predicates[i], *op)
                     for i, branch in enumerate(guards)

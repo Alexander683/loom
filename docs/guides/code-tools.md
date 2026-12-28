@@ -665,8 +665,8 @@ and noticed the region had no limit. Where does Ticket decide what to
 use for the missing region value?” asks about Ticket. The SDK checks a
 direct method in the live preview against the local catalog. A condition
 must use a word from the report and the method body must use the object
-in the question. When the question names two classes, each must have
-its own matching method. Use the suggestion to inspect the file and
+in the question. For an explicit operation, the SDK checks the guarded
+call and its object. Each requested class needs its own matching method. Use the suggestion to inspect the file and
 verify the behavior.
 
 When a report precedes both questions, a local lookup can suggest
