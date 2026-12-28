@@ -699,7 +699,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.discussion_turns:source_document_count",
             "server.knowledge.store.discussion_turns:source_max_version",
             "server.knowledge.store.discussion_turns:unlinked_keys",
-            "server.knowledge.store.documents:shared_items",
             "server.knowledge.store.item_derive:behind_uris",
             "server.knowledge.store.item_derive:keys_at",
             "server.knowledge.store.item_derive:live_count",
@@ -740,6 +739,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.store_check:transcripts_at",
         ),
         _SOURCE,
+    ),
+    "server.knowledge.store.documents:shared_items": (
+        "a sync turn's count of the items two registrations of one upstream both hold: it "
+        "serves no row, `knowledge.source.inspect` names the other registration only where "
+        "the caller reads its namespace, and a count against copies read per item goes only "
+        "to a caller shown mirror figures"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
