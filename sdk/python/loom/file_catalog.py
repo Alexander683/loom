@@ -16,6 +16,7 @@ from loom.file_headers import response_header
 from loom.file_intent import (
     _COMMAND,
     _PAIR_HEAD,
+    _PREFACE,
     Sentence,
     inline_names,
     sentences,
@@ -56,9 +57,9 @@ _SHA = re.compile("(?!0{40})[0-9a-f]{40}")
 _REQUEST = re.compile(rf"\b(?:{_QUESTION_START.pattern}|{_COMMAND.pattern})", re.I)
 # An embedded question about a separator or a member named "where"
 # cannot start another request for a file.
-_TARGET_BREAK = re.compile(r",? +and +|[;,] +", re.I)
+_TARGET_BREAK = re.compile(r"(?:^|,? +)and +|[;,] +", re.I)
 _TARGET_START = re.compile(
-    rf"(?<!\S)(?!how to )(?:{_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )", re.I
+    rf"(?:in )?(?!how to )(?:{_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )", re.I
 )
 _DEFINITION_INTENT = re.compile(
     rf"\b{_DEFINITION_REQUEST.format(name=r'.+?')}"
@@ -351,17 +352,19 @@ def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
     """Each independent request must supply its own declaration."""
     if not 2 <= len(anchors) <= 3:
         return False
-    targets = []
+    targets: list[tuple[str, ...]] = []
     for part in sentences(query):
+        before = len(targets)
         for clause in _TARGET_BREAK.split(part.text):
-            if not (names := _ordered_anchors(clause)):
-                continue
-            # A lead-in can precede a location request. A name in that
-            # lead-in describes the report and is not a requested file.
-            start = _TARGET_START.search(clause)
-            if not start or _ordered_anchors(clause[: start.start()]):
+            action = _PREFACE.sub("", clause, count=1)
+            names = _ordered_anchors(clause)
+            if _TARGET_START.match(action):
+                # Keep an empty target so an unaddressed question vetoes the pair.
+                targets.append(names)
+            elif names or _REQUEST.match(action):
                 return False
-            targets.append(names)
+        if part.asked and len(targets) == before:
+            return False
     return targets == [(name,) for name in anchors]
 
 

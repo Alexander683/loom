@@ -480,6 +480,27 @@ def test_two_questions_with_no_independent_targets_cannot_use_report_names() -> 
     )
 
 
+def test_embedded_questions_and_missing_targets_cannot_establish_two_locations() -> None:
+    for query in (
+        "I know where ParcelItem is formatted. Which formatter determines the order of label_names?",
+        "Where does ParcelItem load its data? Where is label_names stored? Which formatter sets the order?",
+        "Where does ParcelItem load its data? Where is label_names stored? Why does the formatter change the order?",
+        "Where does ParcelItem load its data? Where is label_names stored? Does the formatter set the order?",
+    ):
+        _check(
+            "class ParcelItem: pass\n",
+            query,
+            rival="class Release:\n    def label_names(self): pass\n",
+            reads=0,
+        )
+    _check(
+        "class PackageName: pass\n",
+        "I know how the archive's hyphenated PackageName is built. Which dot separates the code from ReleaseTag?",
+        rival="class ReleaseTag: pass\n",
+        reads=0,
+    )
+
+
 def test_a_reported_operand_is_not_an_independent_location() -> None:
     _check(
         "class Package:\n    def package_name(self): pass\n",
