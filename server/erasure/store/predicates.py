@@ -615,9 +615,7 @@ RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND {_READ_BY_THEN})"
 # The same of a namespace's and of a session's: a reader who still asks for an erased name
 # finds nothing in it, and each ask records a read.
 RUN_READ_NS_UP_TO = f"({NS_EQ} AND {_READ_BY_THEN})"
-RUN_READ_SESSION_UP_TO = (
-    f"({session_pred('session_id', namespace_column='session_namespace')} AND {_READ_BY_THEN})"
-)
+RUN_READ_SESSION_UP_TO = f"({table_session_pred('loom.run_reads')} AND {_READ_BY_THEN})"
 # A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.

@@ -10,8 +10,9 @@ LOOM_PG_DSN."""
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ import pytest
 from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.erasure.store import org_scope, steps_pg
+from server.erasure.store.mutations import recorded_scope
 from server.memory.app import run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.store import run_reads_pg
@@ -124,6 +126,27 @@ async def test_a_sweep_deletes_expired_rows_and_keeps_a_fresh_one(
         deleted, _ = await run_reads_pg.sweep_expired(100)
         assert deleted == 1
         assert await admin.fetchval("SELECT array_agg(run_key) FROM loom.run_reads") == ["run:new"]
+
+
+async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader who goes on asking for an erased name records a read behind the step each
+    time; one recorded in the erasure's own second is still its residue."""
+    asked = datetime(2030, 1, 1, 12, 0, 0, 500_000, tzinfo=UTC)
+    scopes = [
+        ("namespace", "r1"),
+        ("session", json.dumps({"namespace": "team", "session_id": "s1"})),
+        ("user_id", "sa:x"),
+    ]
+    async with _authority(monkeypatch) as admin:
+        await run_reads_pg.insert([_read("run:a", "r1", session="s1")])
+        for recorded, left in ((asked + timedelta(seconds=1), 0), (asked, 1)):
+            await admin.execute("UPDATE loom.run_reads SET first_read_at = $1", recorded)
+            with recorded_scope(asked):
+                for scope_type, value in scopes:
+                    counts = await steps_pg.pg_residue("acme", scope_type, value)
+                    assert counts["pg:loom.run_reads"] == left, scope_type
 
 
 async def test_the_erasure_steps_leave_none_of_their_scope(monkeypatch: pytest.MonkeyPatch) -> None:
