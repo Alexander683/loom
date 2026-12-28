@@ -620,7 +620,8 @@ def class_report(text: str) -> bool:
     if re.search(
         r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
         r"necessary|needed|needs|wanted|desired|expected|mandatory|to be|"
-        r"source|definitions?|implementations?|locations?|included|shown|listed|provided)\b",
+        r"code|sources?|definitions?|declarations?|implementations?|locations?|requirements?|"
+        r"first|second|last|included|shown|listed|provided)\b",
         text,
         re.I,
     ):
@@ -630,16 +631,15 @@ def class_report(text: str) -> bool:
     masked = re.sub(r"\b\w+\b", lambda m: "Identifier" if m[0] in anchors else m[0], text)
     # A bare class name or two names that share one predicate form
     # a subject. A separate following command still has to be rejected.
-    if re.fullmatch(
-        r"(?:(?:the|an?|our|my|this|that|these|those|and|class|classes|identifier) )+"
-        r"(?:identifier|class|classes)",
+    plural = re.search(r"Identifier and (?:the )?Identifier ([a-z]+)\b", masked)
+    if not plural and not re.search(
+        r"\b(?:is|are|was|were|had|has|have|(?!(?:class|classes)\b)[a-z]{2,}(?:s|ed))\b",
         masked,
-        re.I,
     ):
         return False
     if masked.startswith("Identifier "):
         masked = "The " + masked
-    masked = masked.replace("Identifier and Identifier ", "Identifier ")
+    masked = re.sub(r"Identifier and (?:the )?Identifier ", "Identifier ", masked)
     return simple_report(masked)
 
 
