@@ -462,6 +462,11 @@ hub, ranked entity or community, no memory by a shared entity, and no graph-mode
 boost of a search. Its identity answers each name as written, and `entity.decide` answers 503 `identity_unavailable`
 ([labels](../architecture/labels.md#derived-rows)).
 
+A row whose label carries a per-item item and a row kept for a person because it drew on one are such labelled rows
+([per-item entries](../architecture/labels.md#per-item-entries)). Neither adds a name, alias, pair or relation to the
+graph, so `loom entity-export`, which reads the store under no reader's check and writes a file anyone it is handed to
+reads, holds nothing drawn from either, with `--all` and `--no-identity` too.
+
 The `entity_communities` worker, `loom entity-export` and `memory.consolidate` read the namespace's whole identity:
 every join of the alias map and every decision in force, the decisions read with sequential consistency in the
 read-your-writes window after a decision. The communities pass reads each pair between the display names of its two
@@ -528,7 +533,8 @@ owned_by bob` from `acme` is a `subject`.
 - **As stored.** A verb the namespace does not register, one whose stored form two registered spellings share
   ([how the graph is built](#how-the-graph-is-built), step 4), and every verb of a namespace with no registered verb
   are served as stored, with the statements those reads run with no registry. A read that cannot read the namespace's
-  ontology serves the verbs as stored too and lists `<op>: ontology_unread` in `degraded`.
+  ontology serves the verbs as stored too and lists `<op>: ontology_unread` in `degraded`, except a closure, which
+  fails instead: it walks only a relation it reads as transitive.
 - **Recall.** The graph leg of `memory.search` matches a query's verb against its aliases' facts too, never its
   inverse's: a query triple binds each end to its side.
 
@@ -565,8 +571,10 @@ type always lies in the filter. An entity with no type passes no filter.
   or entity" for a list. Only the names a filter tests count: the type of a row's other end, or of `facts.related`'s
   entity, is read apart, as a read with no filter reads it.
 - **Refusals.** A spelling that names no accepted type, or names a retired, hidden or ambiguous one, is refused with
-  `entity_type_unknown`, and a pending type with `entity_type_pending`; each refusal lists up to 20 accepted types. A
-  filtered read whose vocabulary or entity types cannot be read is refused with a 503 (`ontology_unread`,
+  `entity_type_unknown`, and a pending type with `entity_type_pending`; each refusal lists up to 20 accepted types.
+  `loom facts` prints either refusal with each way out it names as a `loom ontology` command, as
+  `loom memory-search --entity-type` does ([memories of one entity type](memory/search-and-ask.md#memories-of-one-entity-type)).
+  A filtered read whose vocabulary or entity types cannot be read is refused with a 503 (`ontology_unread`,
   `entity_types_unread`, `retry_after_s: 10`): a filtered read never answers unfiltered.
 - **Searches.** `memory.search` and `search.query` take `entity_type` and keep the memory rows naming an entity of the
   type ([memories of one entity type](memory/search-and-ask.md#memories-of-one-entity-type)). They match the names a
