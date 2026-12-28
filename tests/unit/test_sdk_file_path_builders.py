@@ -203,3 +203,28 @@ def test_the_checkout_can_confirm_the_file_suggested_by_its_name() -> None:
     caller = "lib/queue.py"
     files = {caller if p == _CALLER else p: text for p, text in _FILES.items()}
     _check(files, _QUERY, (caller,), links=_LINKS)
+
+
+def test_two_named_declarations_keep_their_precedence_without_reading_source() -> None:
+    query = "Where does Queue.default_cache_dir build the default cache directory from the root and where does lib.config.roots select that root?"
+    catalog = _catalog(_FILES, _LINKS)
+    read = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(read, expected_commit=_REV)
+    local = catalog.with_sources(_FILES, expected_commit=_REV)
+    assert lazy and local
+    for lookup in (catalog, lazy, local):
+        assert lookup.shortlist(query, expected_commit=_REV) == (_CALLER, _TARGET)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize("test", ["root is None", "None is root", "root == None"])
+def test_a_name_known_to_be_missing_does_not_show_a_present_root(test: str) -> None:
+    source = f"""def roots(region):
+    local = region.location
+    root = region.root
+    if {test}:
+        return root, local
+    return None, local
+"""
+    question = "Which method assembles the default cache path from the root and the queue's label?"
+    _check({**_FILES, _TARGET: source}, question, (), links=_LINKS)

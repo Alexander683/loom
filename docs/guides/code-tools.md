@@ -314,7 +314,7 @@ that the function stores the unfiltered list on a cache miss and then
 filters the local value. If the report alone names a file, its name cannot
 establish the order of those operations.
 
-The catalog checks declarations first. In TypeScript, local `shortlist`
+The catalog checks named declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
 named import and suggest both the interface file and the sibling file
 that declares the type. It can also suggest the file where a named
@@ -343,8 +343,10 @@ applies only to that question. To load the checkout before the first
 question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
-above. The original catalog gets the first choice. If it abstains, the
-source index can suggest files for a question of up to 256 ASCII
+above. Named declarations take precedence. For Python questions about
+building a default path from a root and a field, the client checks the
+operands even when a filename matches. Otherwise, if the catalog abstains,
+the source index can suggest files for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.

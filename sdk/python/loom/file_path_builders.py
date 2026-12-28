@@ -93,6 +93,7 @@ def needs_join(catalog: FileCatalog, query: str) -> bool:
     return bool(
         _PATH.search(text)
         and _BUILD.search(text)
+        and not _ordered_anchors(query)
         and re.search(r"\b(?:from|using|with) (?:[a-z]+ ){1,4}and ", text)
         and all(m.path.endswith(".py") for m in catalog._modules)
     )
@@ -108,7 +109,6 @@ def paths(
         not (loc := location_request(query))
         or not (goal := _PATH.search(loc.action.lower()))
         or _OTHER_INTENT.search(query)
-        or _ordered_anchors(query)
         or _separate_request(query)
     ):
         return ()
@@ -158,6 +158,13 @@ def _roots(helper: ast.FunctionDef, arg: str) -> bool:
             return False
         for node in ast.walk(step):
             match node:
+                case ast.If(ast.Compare(lhs, [test], [rhs]), _, other_branch) if any(
+                    isinstance(x, ast.Constant) and x.value is None for x in (lhs, rhs)
+                ) and (isinstance(test, (ast.Is, ast.Eq)) or other_branch):
+                    # A return in the missing-value branch cannot establish a root.
+                    return False
+                case ast.Assign(_, ast.Constant(None)):
+                    return False
                 case (
                     ast.If(ast.Attribute() | ast.Compare() | ast.Call() | ast.Name()) | ast.Assign()
                 ):
