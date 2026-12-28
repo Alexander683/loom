@@ -491,8 +491,9 @@ For two “where” questions, the words in the report cannot by themselves
 confirm the first operation. For example, a report about invoices can
 precede questions about rejecting orders and storing receipts.
 
-For a simple report and two explicit actions, the SDK can check all
-three preview rows. Two functions must match the operations in word
+The SDK can check all three preview rows for a simple report followed
+by two “where does” questions with generic subjects such as “the
+service” and “it”. Two functions must match the operations in word
 order and agree with the names and line ranges in the catalog. Both
 bodies must fit in the preview. Each file must rank first on its own
 action in the checkout, and the two files must lead together. The SDK

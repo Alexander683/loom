@@ -492,13 +492,13 @@ def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
     return _SourceQuery(parts, modifiers, terms, anchor, prose, repeated)
 
 
-def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
+def _stage_terms(query: str, *, allow_report: bool = False) -> tuple[set[bytes], set[bytes]] | None:
     stages = _stages(query)
     if not stages:
         return None
     # A report may repeat either operation. Count the words that
     # distinguish the requests before using the report for ranking.
-    if not _ordered_anchors(query) and (actions := _plain_actions(query)):
+    if allow_report and not _ordered_anchors(query) and (actions := _plain_actions(query)):
         stages = actions
     left, right = (set(_terms(stage)) for stage in stages)
     # Each file must support two terms and add something to the other stage.
@@ -859,7 +859,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     # A live pair can use source even when a single-file hint cannot.
-    if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
+    if len(paths) >= 2 and _stage_terms(query, allow_report=True) and _locations(query, paths[:2]):
         return True
     return _can_use_local(query, paths, catalog)
 
@@ -1327,7 +1327,12 @@ def _action_words(clause: str, catalog: FileCatalog) -> tuple[bytes, ...]:
     # Only demand a literal verb from a generic actor.
     if not match["article"] and match["actor"].lower() not in _GENERIC_SUBJECTS:
         return ()
-    return tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", match["action"])))
+    action = match["action"]
+    # "The checkout service" can take a generic head noun, too.
+    word, _, rest = action.partition(" ")
+    if match["article"] and word.lower() in _GENERIC_SUBJECTS and rest:
+        action = rest
+    return tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", action)))
 
 
 _PLACEHOLDER = re.compile(rb"(?:not[ _-]*implemented|unimplemented|\btodo\b|\bfixme\b)", re.I)
@@ -1344,14 +1349,14 @@ def _substantive(node: Node, *, guarded: bool = False) -> bool:
             if (child := node.child_by_field_name(branch))
         )
     if node.type in ("throw_statement", "raise_statement"):
-        return guarded and not _PLACEHOLDER.search(node.text or b"")
+        return guarded
     value = next((n for n in node.named_children if not n.is_extra), None)
     if not value or node.type not in ("return_statement", "expression_statement"):
         return False
     # Go wraps even a single return value in an expression list.
     if value.type == "expression_list":
         value = value.named_child(0) if value.named_child_count == 1 else None
-    if not value or _PLACEHOLDER.search(value.text or b""):
+    if not value:
         return False
     if node.type == "return_statement" and value.type in (
         "identifier",
@@ -1400,7 +1405,9 @@ def _implemented(parser: Parser, row: Mapping[str, Any], name: str) -> bool:
     ):
         return False
     body = functions[0].child_by_field_name("body")
-    return bool(body and _substantive(body))
+    # A statement before a stub, for example logging before an explicit
+    # "not implemented" error, cannot turn it into an implementation.
+    return bool(body and not _PLACEHOLDER.search(body.text or b"") and _substantive(body))
 
 
 def _reported_pair(
@@ -1444,7 +1451,7 @@ def _pair_request(
     catalog: FileCatalog, query: str, files: Mapping[str, str], preview: Mapping[str, Any]
 ) -> _Pair | None:
     """Reject a pair using only the declarations and the existing live reply."""
-    if not (stages := _stage_terms(query)):
+    if not (stages := _stage_terms(query, allow_report=True)):
         return None
     paths = _locations(query, tuple(files)[:2])
     if not paths:
@@ -1458,14 +1465,17 @@ def _pair_request(
     anchors = set(_ordered_anchors(query))
     # "Trace how" is a command even in a project with a function named Trace.
     # Keep any later occurrence and every explicit identifier in the request.
+    anchor_text = query
     first, _, rest = query.partition(" ")
     if (first in {"For", "In", "With"} and rest.startswith(("a ", "an ", "the "))) or (
         first.istitle()
         and _COMMAND.match(query)
         and rest.startswith(("how ", "why ", "what ", "which ", "where "))
     ):
-        query = rest
-    anchors.update(name for name in re.findall(r"\b[A-Z]\w*\b", query) if name in catalog._owners)
+        anchor_text = rest
+    anchors.update(
+        name for name in re.findall(r"\b[A-Z]\w*\b", anchor_text) if name in catalog._owners
+    )
     for name in anchors:
         # A declaration outside the pair can own a named operation.
         owners = catalog._matches(name)
@@ -1478,6 +1488,11 @@ def _pair_request(
             return _Pair(
                 live, stages, anchors, actions if ordered == live else (actions[1], actions[0])
             )
+        # Without a verified pair keep the original overlap veto. The report
+        # could have supplied every term in the second request.
+        if not (ordinary := _stage_terms(query)):
+            return None
+        stages = ordinary
     return _Pair(paths, stages, anchors)
 
 
@@ -1935,6 +1950,8 @@ class SourceCatalog:
                 ):
                     return False
                 hits.intersection_update(words)
+                if len(words) <= 3 and words[-1] in part and words[-1] not in hits:
+                    return False
             return len(hits) >= 2 and not hits.isdisjoint(distinct)
 
         orders = (pair, pair[::-1])

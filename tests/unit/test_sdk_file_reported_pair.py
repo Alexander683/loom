@@ -493,3 +493,53 @@ async def test_no_phrase_can_span_the_two_questions(order: tuple[int, ...]) -> N
     )
     paths = tuple((a, b, c)[idx] for idx in order)
     assert await _select(_page(files, paths), _QUERY, files) == tuple(p for p in paths if p != c)
+
+
+@pytest.mark.parametrize(
+    ("language", "body"),
+    [
+        (
+            "py",
+            "def reject_duplicate_orders(orders):\n    _ = orders\n    raise NotImplementedError",
+        ),
+        ("py", "def reject_duplicate_orders(orders):\n    log(orders)\n    return NotImplemented"),
+        (
+            "ts",
+            'function rejectDuplicateOrders(orders:string[]){ console.log(orders); throw new Error("Not implemented") }',
+        ),
+    ],
+)
+async def test_an_earlier_statement_cannot_hide_a_placeholder(language: str, body: str) -> None:
+    files = _files(language)
+    a, b, c = files
+    files[a] = body
+    assert not await _select(_page(files, (b, c, a)), _QUERY, files)
+
+
+async def test_a_modified_generic_subject_does_not_supply_a_verb() -> None:
+    files = _files("py")
+    _, b, c = files
+    files[c] = (
+        "def nightly_invoice_reconciliation(service, duplicate):\n    return render(service, duplicate)"
+    )
+    query = _QUERY.replace("the service", "the checkout service")
+    assert not await _select(_page(files, (b, c)), query, files)
+
+
+@pytest.mark.parametrize("damage", ["absent", "clipped", "lexical"])
+@pytest.mark.parametrize(
+    "lead", [_REPORT, "The nightly invoice reconciliation fails to store delivery receipts. "]
+)
+async def test_a_report_cannot_turn_a_different_object_into_a_match(damage: str, lead: str) -> None:
+    files = _files("py")
+    a, b, c = files
+    files[c] = (
+        "def reject_duplicate_invoices(invoice):\n    return nightly_invoice_reconciliation.reject(invoice)"
+    )
+    page = _page(files, (b, c) if damage == "absent" else (b, c, a))
+    if damage == "clipped":
+        row = page["results"][2]
+        row["body"] = row["body"].splitlines()[0] + "\n"
+    if damage == "lexical":
+        page["results"][2]["via"] = "lexical"
+    assert not await _select(page, lead + _BOTH, files)
