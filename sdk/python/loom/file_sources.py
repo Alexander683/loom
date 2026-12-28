@@ -2068,6 +2068,36 @@ class SourceCatalog:
                     return ()
         return paths
 
+    def _class_paths(self, query: str) -> tuple[str, ...] | None:
+        """An empty match vetoes further search for a recognized sequence request."""
+        if (
+            ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
+        ) is not None:
+            return ordered
+        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
+            return pair
+        if self._branches.scoped and (
+            pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
+            or file_paired_inputs.paths(self.catalog, query, self._branches.scoped)
+        ):
+            return pair
+        if self._branches.direct and (
+            shared := file_scoped_pairs.reported_classes(self.catalog, query, _terms)
+        ):
+            if isinstance(shared, file_scoped_pairs.RelatedActions):
+                if shared.supported(self._branches.direct):
+                    return shared.paths
+            elif (
+                shared.supported(self._branches.scoped)
+                and any(
+                    doc.path == shared.path and shared.modifiers.issubset(doc.positions)
+                    for doc in self._documents
+                )
+                and (len(self._documents) == 1 or self._leads(shared.path, query))
+            ):
+                return (shared.path,)
+        return None
+
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Check declarations, then source evidence for one path or a linked pair."""
         if type(query) is not str or expected_commit != self.catalog.commit:
@@ -2106,32 +2136,8 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
-        if (
-            ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
-        ) is not None:
-            return ordered
-        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
-            return pair
-        if self._branches.scoped and (
-            pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
-            or file_paired_inputs.paths(self.catalog, query, self._branches.scoped)
-        ):
-            return pair
-        if self._branches.direct and (
-            shared := file_scoped_pairs.reported_classes(self.catalog, query, _terms)
-        ):
-            if isinstance(shared, file_scoped_pairs.RelatedActions):
-                if shared.supported(self._branches.direct):
-                    return shared.paths
-            elif (
-                shared.supported(self._branches.scoped)
-                and any(
-                    doc.path == shared.path and shared.modifiers.issubset(doc.positions)
-                    for doc in self._documents
-                )
-                and (len(self._documents) == 1 or self._leads(shared.path, query))
-            ):
-                return (shared.path,)
+        if (classes := self._class_paths(query)) is not None:
+            return classes
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
             return pair
         if self._field_writes and (

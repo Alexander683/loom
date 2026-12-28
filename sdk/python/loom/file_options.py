@@ -328,7 +328,7 @@ def _decls(
     result: dict[str, _Decl] = {}
     package = ""
     seen = set()
-    aliases = set()
+    aliases: set[str] = set()
     for path, source in sources.items():
         if variants is None and (
             path.rpartition("/")[2].startswith(".")
@@ -347,8 +347,7 @@ def _decls(
         items = _items(root)
         if not items or items[0].type != "package_clause":
             return {}
-        if not package:
-            package = _text(items[0])
+        package = package or _text(items[0])
         if package != _text(items[0]):
             return {}
         # Importing C imposes the cgo build constraint without a build tag.
