@@ -554,7 +554,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     they leave the disk within about 4 days (the outbox is read for 3 days and drops a
     day's part once its last row is 3 days old). Rolling forward again, N's worker sends
     none of an erased user's events, because it skips an event whose key has no history
-    left in `loom.memory_versions`, which every build's erasure deletes.
+    left in `loom.memory_versions`, which every build's erasure deletes. The chunks N cuts
+    from a long `memory.import` item are another: an import an N-1 replica serves writes
+    the item with none and answers no `chunked` or `clipped`, which a client reads as 0,
+    and a re-run on N answers the item `skipped` (`unchanged`) and writes none, so the
+    item is found by its excerpt alone until its key is written again. The chunks N
+    writes are a `memory.set` key's, which N-1 serves, retires and erases as its own.
 23. **Assistant-turn learnings** (`memory_extract_agent_learnings`): N-1 does not
     erase `loom.learnings_supporters`, where a user's quotes behind a bot's rule live,
     and on `learnings.review` it promotes an `assistant_turn` candidate as the
@@ -24840,27 +24845,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      answered with `access` in `ignored_args` and leaves each source's access as it was.
      N-1's `ignored_args` on a stored add needs a Drive store the gate does not run.
 
-999. **A person preview reads the sources' user directories and answers the step
-     `directory`** (no migration; no wire field removed; the preview record's rows keep
-     their shape). N's `erasure.speaker_preview` asks each served `github`, `linear` and
-     `notion` source, with the source's own credential, which accounts its user directory
-     holds under the person's emails ([speaker erasure](speaker-erasure.md#the-sources-user-directories)),
-     answers each user id found in `matched_ids` with step `directory` and the login or
-     name the directory holds as `current_name`, answers a source whose directory could
-     not be read `directory_unreadable` in place of `no_author_ids`, and answers each name
-     suggestion's `upstream_id`. N-1 reads no directory, so while both builds serve the
-     same preview finds fewer accounts on N-1, which answers `no_author_ids` there. N's
-     record holds the step as text in its ids row, which N-1's receipt and person export
-     read as text, and a request built from N's answer names each id found as an upstream
-     id, which N-1 takes as one given. N-1's dashboard has no words for the step
-     `directory`, so its line of such an account names no step, and it shows no
-     suggestion's `upstream_id`. N-1's Rust crate's `SpeakerMatchedIdStep` is closed and
-     fails to parse an N answer that carries the step, so upgrade Rust clients together
-     with the server; the Python, TypeScript, Go and Ruby clients read the step as a
-     string. No operator step is needed, and a rollback needs none.
-     `tests/unit/test_speaker_preview_added_kinds.py` and
-     `tests/unit/test_person_directory.py` check N's side; the mixed-version gate does not
-     check this rule.
+999. **A connected source stores only what no central copy admits its owner to** (no
+     migration; `source_covering`). N's connected page store and tracker turns skip an
+     item that an active shared source of the same upstream tenant holds and admits the
+     owner to, retire the copy they stored of it under `scope_change`, and count it in
+     the mirror row's sync state (`covered`, with the tenant under `tenant_key`). N-1
+     stores every item, as before: wider storage, never wider reads, since a connected
+     copy reads for its owner alone. Connected turns run in one process at a time, the
+     leader's or the holder of the workers' deployment lease
+     (`leader.runs_deployment_part`), so a roll hands them between builds only as
+     leadership moves; each turn N-1 takes after N fetches and embeds again, within its
+     pass bound, the covered items N retired, and N's next turn retires them again. That churn ends
+     with the roll and widens no read, so no fleet mark gates covering. N keeps a shared
+     source's tenant and an admin's reason in two new keys of a native row's
+     `options_json` (`tenant_key`, `duplicate_reason`); N-1 rewrites a row's options
+     from the keys it knows and drops both, so N learns the tenant again after the
+     source's next turn that ends ok, and the reason is set again with
+     `knowledge.source.update`. An N-1 replica names `duplicate_reason` in `ignored_args`
+     on `knowledge.source.add` and `knowledge.source.update`, answers no `warnings`,
+     `covered` or `overlaps`, and `connection.list` from N-1 answers no `covered`. A
+     rollback needs no step: N-1 ignores the option keys and the `covered`, `overlaps`
+     and tenant keys of the sync state, and a connected source stores the items it had
+     left to a central copy at its next pass. `tests/unit/test_source_covering.py` and
+     `tests/unit/test_source_duplicates.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+1000. **A person preview reads the sources' user directories and answers the step
+      `directory`** (no migration; no wire field removed; the preview record's rows keep
+      their shape). N's `erasure.speaker_preview` asks each served `github`, `linear` and
+      `notion` source, with the source's own credential, which accounts its user directory
+      holds under the person's emails ([speaker erasure](speaker-erasure.md#the-sources-user-directories)),
+      answers each user id found in `matched_ids` with step `directory` and the login or
+      name the directory holds as `current_name`, answers a source whose directory could
+      not be read `directory_unreadable` in place of `no_author_ids`, and answers each name
+      suggestion's `upstream_id`. N-1 reads no directory, so while both builds serve the
+      same preview finds fewer accounts on N-1, which answers `no_author_ids` there. N's
+      record holds the step as text in its ids row, which N-1's receipt and person export
+      read as text, and a request built from N's answer names each id found as an upstream
+      id, which N-1 takes as one given. N-1's dashboard has no words for the step
+      `directory`, so its line of such an account names no step, and it shows no
+      suggestion's `upstream_id`. N-1's Rust crate's `SpeakerMatchedIdStep` is closed and
+      fails to parse an N answer that carries the step, so upgrade Rust clients together
+      with the server; the Python, TypeScript, Go and Ruby clients read the step as a
+      string. No operator step is needed, and a rollback needs none.
+      `tests/unit/test_speaker_preview_added_kinds.py` and
+      `tests/unit/test_person_directory.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 
