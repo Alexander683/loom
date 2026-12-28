@@ -1,0 +1,343 @@
+"""Find the Python generator that forwards its input when a setting is absent."""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections.abc import Callable, Iterator, Mapping
+from functools import cache
+from typing import TYPE_CHECKING, NamedTuple
+
+from loom.file_intent import location_request
+from loom.file_keyed_records import private, replacements
+from loom.file_lookups import _body, _function, _params
+from loom.file_selection import _OTHER_INTENT, _ordered_anchors, _separate_request
+from loom.file_subjects import _direct_import, _module_path, _scope
+from loom.file_validators import _bindings, _digest
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog
+    from loom.file_links import Link
+
+_Terms = Callable[[str], Iterator[bytes]]
+_Words = frozenset[bytes]
+_ABSENT = re.compile(
+    r"\b(?:when|if) (?:the )?([a-z]+) (?:is|was) (?:unset|missing|absent|unknown|unspecified|none)$"
+)
+_FORWARD = re.compile(
+    r"where does (?:the )?([a-z]{3,}er) (?:(?:decide|choose) to )?"
+    r"(pass|yield|forward|return) (?:the )?(original |raw |unmodified )?([a-z]+)"
+    r"( through| unchanged| unmodified)?"
+)
+_ENABLED = re.compile(
+    r"(?:i|we) (?:enabled|selected|requested|turned on) (?:the )?([a-z]+(?: [a-z]+){0,2}?)"
+    r"(?: (?:for|on|during) (?:an? |the )?([a-z]+(?: [a-z]+)?))?"
+    r"(?:,? (?:but|yet) (?:(?:i|we) )?(?:still )?(?:got|received|saw) ([a-z]+))?"
+)
+
+
+class Site(NamedTuple):
+    path: str
+    role: bytes
+    field: bytes
+    items: bytes
+    flag: _Words
+    context: _Words
+    observed: _Words
+
+
+class Request(NamedTuple):
+    role: str
+    field: bytes
+    items: bytes
+    flag: _Words
+    context: _Words
+    observed: bytes
+
+    def candidate(self, link: Link) -> bool:
+        return _eligible(link) and any(_role(w) == self.role for w in link.target.name.split("_"))
+
+    def paths(self, sites: tuple[Site, ...]) -> tuple[str, ...]:
+        role = _digest(self.role)
+        paths = {
+            s.path
+            for s in sites
+            if s.role == role
+            and s.field == self.field
+            and s.items == self.items
+            and (not self.flag or self.flag == s.flag)
+            and (not self.context or not self.context.isdisjoint(s.context))
+            and (not self.observed or self.observed in s.observed)
+        }
+        return tuple(paths) if len(paths) == 1 else ()
+
+
+def _eligible(link: Link) -> bool:
+    return (
+        link.kind == "calls"
+        and link.target.kind == "function"
+        and link.caller.kind in ("function", "method")
+        and link.caller.qualified.count("::") == 2
+    )
+
+
+def _role(verb: str) -> str:
+    return verb.removesuffix("e") + "er"
+
+
+def request(query: str, terms: _Terms) -> Request | None:
+    """The missing setting can be part of either the report or the question."""
+    if (
+        len(query) > 256
+        or "where does" not in query.lower()
+        or not (part := location_request(query))
+    ):
+        return None
+    report, action = part.report.lower(), part.action.lower()
+    if missing := _ABSENT.search(action):
+        action = action[: missing.start()].rstrip()
+    elif missing := _ABSENT.search(report):
+        report = report[: missing.start()].rstrip()
+    else:
+        return None
+    move = _FORWARD.fullmatch(action)
+    if (
+        not move
+        or not (move[3] or move[5])
+        or (move[5] == " through" and move[2] != "pass")
+        or _OTHER_INTENT.search(query)
+        or _ordered_anchors(query)
+        or _separate_request(query)
+    ):
+        return None
+    flag = context = frozenset[bytes]()
+    observed = b""
+    if report:
+        setup = _ENABLED.fullmatch(report)
+        if not setup or re.search(r"\b(?:and|or|not|only|never|also|then|instead|no)\b", report):
+            return None
+        flag = frozenset(terms(setup[1]))
+        context = frozenset(terms(setup[2] or ""))
+        if len(flag) != len(setup[1].split()) or (setup[2] and not context):
+            return None
+        if setup[3]:
+            observed = _digest(setup[3])
+    return Request(move[1], _digest(missing[1]), _digest(move[4]), flag, context, observed)
+
+
+class _Guard(NamedTuple):
+    field: str
+    operation: str
+    observed: bytes
+
+
+def _guard(fn: ast.FunctionDef) -> _Guard | None:
+    """The other branch must transform elements of the same argument."""
+    match _body(fn):
+        case [
+            ast.If(
+                ast.Compare(
+                    ast.Attribute(ast.Name(owner), field), [ast.Is()], [ast.Constant(None)]
+                ),
+                [ast.Expr(ast.YieldFrom(ast.Name(data))), ast.Return(None)],
+                [],
+            ),
+            ast.Assign([ast.Name(receiver)], ast.Call() as factory),
+            ast.For(ast.Name(item), ast.Name(sequence), steps, []),
+            *tail,
+        ] if (
+            _params(fn) == (data, owner)
+            and data == sequence
+            and len({owner, data, receiver, item}) == 4
+        ):
+            pass
+        case _:
+            return None
+    # A factory can return the constructor for this setting.
+    config = factory.func if isinstance(factory.func, ast.Call) else factory
+    match config.args:
+        case [ast.Attribute(ast.Name(obj), attr)] if (obj, attr) == (owner, field):
+            pass
+        case _:
+            return None
+    match steps:
+        case [ast.Expr(ast.Yield(ast.Call() as transform))]:
+            pass
+        case [
+            ast.Assign([ast.Name(result)], ast.Call() as transform),
+            ast.If(ast.Name(test), [ast.Expr(ast.Yield(ast.Name(output)))], []),
+        ] if result == test == output and result not in {receiver, data, item, owner}:
+            pass
+        case _:
+            return None
+    match transform:
+        case ast.Call(ast.Attribute(ast.Name(actor), verb), [ast.Name(arg)], []) if (
+            actor == receiver and arg == item and verb in fn.name.split("_")
+        ):
+            pass
+        case _:
+            return None
+    # Only a direct final call on the same receiver can corroborate
+    # the reported input type after the loop.
+    observed = b""
+    match tail:
+        case [ast.Assign(_, finish) | ast.Expr(ast.Yield(finish)), *_]:
+            match finish:
+                case ast.Call(ast.Attribute(ast.Name(obj), op), [ast.Constant(value)]) if (
+                    obj == receiver and op == verb
+                ):
+                    observed = _digest(type(value).__name__)
+    return _Guard(field, verb, observed)
+
+
+def _caller(fn: ast.FunctionDef, helper: str) -> tuple[str, str] | None:
+    """A nested generator may supply the input. Only the outer method can return it."""
+    match _body(fn):
+        case [
+            *setup,
+            ast.If(
+                ast.Name(flag),
+                [
+                    ast.Assign(
+                        [ast.Name(result)],
+                        ast.Call(ast.Name(name), [ast.Name(data), ast.Name("self")], []),
+                    )
+                ],
+                [],
+            ),
+            ast.Return(ast.Name(output)),
+        ] if name == helper and result == output == data:
+            pass
+        case _:
+            return None
+    args = _params(fn)
+    writes = _bindings(fn, namespace_only=True)
+    if (
+        args[:1] != ("self",)
+        or flag not in args[1:]
+        or len({data, flag, helper, "self"}) != 4
+        or writes[helper]
+        or writes["self"] != 1
+        or writes[flag] != 1
+        or writes[data] != 2
+        or any(map(private, (helper, *writes)))
+    ):
+        return None
+    supplied = data in args
+    for stmt in setup:
+        if isinstance(stmt, ast.FunctionDef):
+            if stmt.decorator_list or stmt.args.defaults or stmt.args.kw_defaults:
+                return None
+            continue
+        if isinstance(stmt, ast.Assign):
+            if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+                return None
+            if stmt.targets[0].id == data:
+                supplied = isinstance(stmt.value, (ast.Name, ast.Attribute, ast.Call, ast.IfExp))
+        elif isinstance(stmt, ast.If):
+            # Argument checks can raise before an input is selected.
+            if any(
+                isinstance(n, ast.stmt) and not isinstance(n, (ast.If, ast.Raise))
+                for n in ast.walk(stmt)
+            ):
+                return None
+        else:
+            return None
+        if any(
+            isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom, ast.NamedExpr))
+            or (isinstance(n, ast.Name) and n.id == helper)
+            for n in ast.walk(stmt)
+        ):
+            return None
+    return (data, flag) if supplied else None
+
+
+def sites(
+    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
+) -> tuple[Site, ...]:
+    if not sources or not catalog._links:
+        return ()
+    paths = set(sources)
+    generators = {p for p, src in sources.items() if "yield" in src}
+    links = [
+        link
+        for link in catalog._links
+        if _eligible(link)
+        and link.target.path in generators
+        and catalog._owners.get(link.target.name) == (link.target,)
+        and all(_module_path(d.path, paths) for d in (link.caller, link.target))
+    ]
+    files = {d.path for link in links for d in (link.caller, link.target)}
+    if sum(len(sources[p]) for p in files) > 1024 * 1024:
+        return ()
+    try:
+        for p in files:
+            if p not in trees:
+                trees[p] = ast.parse(sources[p])
+    except (ValueError, SyntaxError, RecursionError, OverflowError):
+        return ()
+    bindings = cache(_bindings)
+    scope = cache(_scope)
+    changed = cache(replacements)
+    guards = cache(_guard)
+
+    @cache
+    def function_at(path: str, name: str) -> ast.FunctionDef | None:
+        return _function(catalog, trees[path], path, name)
+
+    found = []
+    for link in links:
+        a, b = link.caller, link.target
+        origin, target = trees[a.path], trees[b.path]
+        helper = function_at(b.path, b.name)
+        if not helper or not (guard := guards(helper)):
+            continue
+        _, cls, method = a.qualified.split("::")
+        declaration = catalog._class_owner(cls)
+        owner = next(
+            (c for c in origin.body if isinstance(c, ast.ClassDef) and c.name == cls), None
+        )
+        if (
+            not declaration
+            or not owner
+            or (owner.lineno, owner.end_lineno) != (declaration.start, declaration.end)
+            or declaration.path != a.path
+            or owner.decorator_list
+            or a.qualified != declaration.qualified + "::" + a.name
+            or bindings(owner)[method] != 1
+            or bindings(origin)[cls] != 1
+            or bindings(origin)[b.name] != 1
+            or bindings(target)[b.name] != 1
+            or bindings(origin)["*"]
+            or bindings(target)["*"]
+            or not scope(origin).redirected.isdisjoint((cls, method, b.name))
+            or b.name in scope(target).redirected
+            or (cls, method) in changed(origin)
+        ):
+            continue
+        fn = next(
+            (n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == method), None
+        )
+        if (
+            not fn
+            or (fn.lineno, fn.end_lineno) != (a.start, a.end)
+            or any(getattr(n, "type_params", ()) for n in (owner, fn, helper))
+            or not (call := _caller(fn, b.name))
+            or not _direct_import(origin, link, sources)
+        ):
+            continue
+        data, flag = call
+        if guard.operation not in flag.split("_"):
+            continue
+        found.append(
+            Site(
+                b.path,
+                _digest(_role(guard.operation)),
+                _digest(guard.field),
+                _digest(data),
+                frozenset(terms(flag)),
+                frozenset(terms(f"{cls} {fn.name} {b.name}")),
+                frozenset((guard.observed, _digest(data))),
+            )
+        )
+    return tuple(found)

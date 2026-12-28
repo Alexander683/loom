@@ -1,0 +1,196 @@
+"""Select the generator that leaves a stream unchanged under a missing-value guard."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
+
+_SOURCE = "lib/input.py"
+_HELPER = "lib/filters.py"
+_LINK = ((0, 1, 1, 0),)
+_FILES = {
+    _SOURCE: """from .filters import stream_pack_frames
+
+class Archive:
+    def read(self, pack_frames=False):
+        def blocks():
+            yield from self.reader
+
+        records = blocks()
+        if pack_frames:
+            records = stream_pack_frames(records, self)
+        return records
+""",
+    _HELPER: """def stream_pack_frames(items, archive):
+    if archive.format is None:
+        yield from items
+        return
+
+    packer = make_filter(archive.format)
+    for record in items:
+        packed = packer.pack(record)
+        if packed:
+            yield packed
+    yield packer.pack(b"")
+""",
+    "lib/errors.py": "class MissingFormat(Exception): pass\n",
+}
+_QUERY = (
+    "I enabled frame packing on a streamed archive but still got bytes when the format was unknown. "
+    "Where does the packer decide to pass the original records through?"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY,
+        "Where does the packer pass records through when the format is unset?",
+        "When the format is missing, where does the packer yield the original records?",
+    ],
+)
+def test_only_the_generator_makes_the_decision(query: str) -> None:
+    _check(_FILES, query, (_HELPER,), links=_LINK)
+
+
+def test_the_transform_and_missing_field_come_from_the_code() -> None:
+    files = {
+        k: text.replace("packer", "encoder").replace("pack", "encode").replace("format", "schema")
+        for k, text in _FILES.items()
+    }
+    question = (
+        "We requested frame encoding for the archive when the schema was absent. "
+        "Where does the encoder forward the records unchanged?"
+    )
+    _check(files, question, (_HELPER,), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("if archive.format is None", "if archive.format is not None"),
+        ("if archive.format is None", "if archive.group is None"),
+        ("if archive.format is None", "if other.format is None"),
+        ("if archive.format is None", "items = other\n    if archive.format is None"),
+        ("yield from items", "yield from replacement"),
+        ("yield from items", "yield from sorted(items)"),
+        ("yield from items", "yield items"),
+        ("yield from items", "yield from items\n        yield trailer"),
+        ("yield from items", "def nested():\n            yield from items"),
+        ("        return", "        pass"),
+        ("make_filter(archive.format)", "make_filter(archive.group)"),
+        ("make_filter(archive.format)", "make_filter(other.format)"),
+        ("record in items", "record in others"),
+        ("packer.pack(record)", "packer.unpack(record)"),
+        ("packer.pack(record)", "packer.pack(other)"),
+        ("packer.pack(record)", "other.pack(record)"),
+        ("yield packed", "yield record"),
+        ('yield packer.pack(b"")', 'yield packer.pack("")'),
+        ('yield packer.pack(b"")', 'yield other.pack(b"")'),
+        ('yield packer.pack(b"")', 'def nested(): yield packer.pack(b"")'),
+        ("def stream_pack", "@decorate\ndef stream_pack"),
+    ],
+)
+def test_the_same_input_must_reach_the_guard_and_transform(old: str, new: str) -> None:
+    assert old in _FILES[_HELPER]
+    _check({**_FILES, _HELPER: _FILES[_HELPER].replace(old, new)}, _QUERY, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("from .filters", "from .archive"),
+        ("from .filters", "from ..filters"),
+        ("class Archive", "from .local import *\nclass Archive"),
+        ("class Archive", "stream_pack_frames = other\nclass Archive"),
+        ("class Archive", "@decorate\nclass Archive"),
+        ("def read", "@decorate\n    def read"),
+        ("records = blocks()", "records = None"),
+        ("if pack_frames:", "if not pack_frames:"),
+        ("if pack_frames:", "if enabled:"),
+        ("if pack_frames:", "pack_frames = True\n        if pack_frames:"),
+        ("if pack_frames:", "stream_pack_frames = other\n        if pack_frames:"),
+        ("if pack_frames:", "yield from records\n        if pack_frames:"),
+        ("if pack_frames:", "return records\n        if pack_frames:"),
+        ("if pack_frames:", "self.format = 'text'\n        if pack_frames:"),
+        ("(records, self)", "(other, self)"),
+        ("(records, self)", "(records, other)"),
+        ("return records", "return blocks()"),
+        ("return records", "return records\n\nArchive.read = other"),
+    ],
+)
+def test_a_call_link_alone_cannot_confirm_the_flag_or_argument(old: str, new: str) -> None:
+    assert old in _FILES[_SOURCE]
+    _check({**_FILES, _SOURCE: _FILES[_SOURCE].replace(old, new)}, _QUERY, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("enabled", "disabled"),
+        ("packing", "filtering"),
+        ("frame", "image"),
+        ("streamed archive", "live video"),
+        ("got bytes", "got strings"),
+        ("format", "mode"),
+        ("unknown", "known"),
+        ("the packer", "the reader"),
+        ("original records", "original blocks"),
+        ("pass", "drop"),
+        ("pass", "not pass"),
+        ("through?", "through in tests?"),
+        ("through?", "through and where is the input selected?"),
+        ("through?", "through and record an error?"),
+        ("through?", "through? Show the caller too."),
+        ("I enabled", "Locate the caller. I enabled"),
+    ],
+)
+def test_an_extra_request_or_conflicting_report_stays_open(old: str, new: str) -> None:
+    assert old in _QUERY
+    _check(_FILES, _QUERY.replace(old, new), (), links=_LINK)
+
+
+@pytest.mark.parametrize("links", [(), ((1, 0, 0, 1),)])
+def test_a_missing_or_reversed_call_does_not_read_the_checkout(
+    links: tuple[tuple[int, int, int, int], ...],
+) -> None:
+    catalog = _catalog(_FILES, links)
+    read = Mock(return_value=_FILES)
+    deferred = catalog.defer_sources(read, expected_commit=_REV)
+    assert deferred
+    assert not deferred.shortlist(_QUERY, expected_commit=_REV)
+    read.assert_not_called()
+
+
+def test_competing_generators_leave_the_choice_open() -> None:
+    second = {
+        "lib/saved.py": _FILES[_SOURCE]
+        .replace("Archive", "Backup")
+        .replace(".filters", ".extra")
+        .replace("stream_pack_frames", "stream_pack_saved_frames"),
+        "lib/extra.py": _FILES[_HELPER]
+        .replace("stream_pack_frames", "stream_pack_saved_frames")
+        .replace("yield from", "yield  from"),
+    }
+    _check(_FILES | second, _QUERY, (), links=(*_LINK, (3, 1, 4, 0)))
+
+
+@pytest.mark.parametrize("path", [_SOURCE, _HELPER])
+def test_catalog_line_ranges_must_agree_with_the_checkout(path: str) -> None:
+    catalog = _catalog(_FILES, _LINK)
+    files = {**_FILES, path: "\n" + _FILES[path].removesuffix("\n")}
+    local = catalog.with_sources(files, expected_commit=_REV)
+    assert local
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_direct_yield_and_a_constructor_chosen_by_the_setting() -> None:
+    helper = _FILES[_HELPER].replace("make_filter(archive.format)", "get_packer(archive.format)()")
+    helper = helper.replace(
+        "packed = packer.pack(record)\n        if packed:\n            yield packed",
+        "yield packer.pack(record)",
+    )
+    _check({**_FILES, _HELPER: helper}, _QUERY, (_HELPER,), links=_LINK)

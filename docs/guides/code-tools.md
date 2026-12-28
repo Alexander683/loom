@@ -397,6 +397,12 @@ and call in the checkout. Each action must match a method name, a call or
 a check. The same method must use identifiers from that part of the
 question. Verify the behavior in the suggested files before relying on it.
 
+With `include_links=True`, “Where does the packer pass records through
+when the format is unset?” can point to the Python generator alone.
+The client checks that a flag controls the call and that the caller
+returns the result. The generator must use `yield from` on the records
+when the format is `None` and otherwise pack each record.
+
 With `include_links=True`, a Python question can also follow parsed
 records into a lookup table. For example, “A ticket row contains several
 entries. Where are the codes and fields split and where does the counter
