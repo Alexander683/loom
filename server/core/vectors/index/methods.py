@@ -481,6 +481,22 @@ async def method_for(
     return method_from(await state.slot_values(spec, org), ns, cls, scope)
 
 
+def _method_row(
+    values: state.SlotValues, ns: str, cls: VectorClass, scope: str
+) -> tuple[str, Source]:
+    """The `method` row a scope follows and who wrote it: a scope with no row of its own
+    takes the namespace-wide row, and `vi.DEFAULT` is no override."""
+    method_slot = (ns, slot("method", cls, scope))
+    raw = values.get(method_slot, "")
+    if scope and not raw:
+        method_slot = (ns, slot("method", cls))
+        raw = values.get(method_slot, "")
+    if not raw or raw == vi.DEFAULT:
+        return "", "default"
+    # An admin's choice, or the upgrade's.
+    return raw, "upgrade" if method_slot in values.by_upgrade else "override"
+
+
 def method_from(
     values: state.SlotValues | None, ns: str, cls: VectorClass, scope: str = ""
 ) -> MethodState:
@@ -500,16 +516,7 @@ def method_from(
             source="default",
             reason="state_unread",
         )
-    method_slot = (ns, slot("method", cls, scope))
-    raw = values.get(method_slot, "")
-    if scope and not raw:  # a scope with no row of its own takes the namespace-wide row
-        method_slot = (ns, slot("method", cls))
-        raw = values.get(method_slot, "")
-    if raw == vi.DEFAULT:  # no override, and no namespace-wide fallback
-        raw = ""
-    source: Source = "default"
-    if raw:  # an admin's choice, or the upgrade's
-        source = "upgrade" if method_slot in values.by_upgrade else "override"
+    raw, source = _method_row(values, ns, cls, scope)
     method, reason = _configured(raw, cls)
     serving: Method = method
     phase: MethodPhase = "ready"
