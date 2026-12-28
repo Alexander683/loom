@@ -101,7 +101,13 @@ def ranked(monkeypatch):
     monkeypatch.setattr(handler, "resolve_code_thresholds", AsyncMock(return_value=(0, 0, 0)))
     monkeypatch.setattr(handler, "embedding_coverage_note", AsyncMock(return_value=""))
     monkeypatch.setattr(handler, "_search_embedder", lambda _: (None, "m"))
-    across = SimpleNamespace(applied=None, after=AsyncMock(return_value=data.as_of))
+    across = SimpleNamespace(
+        org="org",
+        ns="ns",
+        repo=handler.CodeRepo(),
+        applied=None,
+        after=AsyncMock(return_value=data.as_of),
+    )
     monkeypatch.setattr(handler, "as_of_watch", AsyncMock(return_value=across))
     monkeypatch.setattr(handler, "schedule_code_trace", lambda **kw: data.traces.append(kw))
     monkeypatch.setattr(search, "search", run)
@@ -155,6 +161,98 @@ async def test_a_cacheable_search_stores_the_answer_under_its_lookup_key(ranked,
     key = lookup.await_args.args[2]
     assert key
     store.assert_called_once_with("org", "ns", key, result, indexed_commit=ranked.as_of["commit"])
+
+
+@pytest.fixture
+def expansion(ranked, monkeypatch):
+    monkeypatch.setattr(settings, "code_search_cursor_enabled", False)
+    model = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(text="process_jobs")))
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: model)
+    cap = AsyncMock(return_value=False)
+    monkeypatch.setattr("server.observability.budget.namespace_over_cap", cap)
+    run = AsyncMock(wraps=search.search)
+    monkeypatch.setattr(search, "search", run)
+    lookup, store = AsyncMock(return_value=None), Mock()
+    monkeypatch.setattr(search_memo, "get", lookup)
+    monkeypatch.setattr(search_memo, "put", store)
+    return SimpleNamespace(complete=model.complete, cap=cap, run=run, lookup=lookup, store=store)
+
+
+@pytest.mark.parametrize("stale", [False, True])
+async def test_a_repeated_search_reuses_the_expanded_ranking(ranked, expansion, stale):
+    request = CodeSearchInput(query=QUERY, annotate=False, bodies="none", expand=True)
+    first = await handler.handle_code_search(request)
+    expansion.complete.assert_awaited_once()
+    assert expansion.run.await_args.kwargs["extra_terms"] == ["process_jobs"]
+    assert first.retrieval_work["llm_query_expand_calls"] == 1
+    assert "query_expand" in ranked.traces[0]["stage_ms"]
+    org, ns, key, answer = expansion.store.call_args.args
+    expansion.lookup.return_value = {
+        "payload": answer.model_dump_json(exclude={"trace_run_id", "as_of"}),
+        "indexed_commit": first.as_of["commit"],
+    }
+    if stale:
+        ranked.as_of.update(commit=COMMIT)
+    replay = await handler.handle_code_search(request)
+    assert expansion.lookup.await_args.args == (org, ns, key)
+    expansion.complete.assert_awaited_once()
+    expansion.run.assert_awaited_once()
+    expansion.store.assert_called_once()
+    assert replay.results == first.results
+    assert replay.route == first.route + "+memo"
+    assert replay.trace_run_id != first.trace_run_id
+    assert replay.as_of["commit"] == ranked.as_of["commit"]
+    assert replay.as_of["memo_commit"] == first.as_of["commit"]
+    assert replay.as_of["memo_stale"] is stale
+    # Counters describe the stored ranking. Timings belong to this call.
+    assert replay.retrieval_work["memo_hit"] == replay.retrieval_work["llm_query_expand_calls"] == 1
+    assert "stage_ms_query_expand" not in replay.retrieval_work
+    assert "query_expand" not in ranked.traces[1]["stage_ms"]
+
+
+async def test_fresh_search_still_expands_and_respects_the_spending_cap(expansion):
+    request = CodeSearchInput(query=QUERY, annotate=False, bodies="none", expand=True, fresh=True)
+    await handler.handle_code_search(request)
+    assert expansion.run.await_args.kwargs["extra_terms"] == ["process_jobs"]
+    expansion.cap.return_value = True
+    capped = await handler.handle_code_search(request)
+    assert expansion.run.await_args.kwargs["extra_terms"] is None
+    assert "llm_query_expand_calls" not in capped.retrieval_work
+    expansion.complete.assert_awaited_once()
+    expansion.lookup.assert_not_awaited()
+    expansion.store.assert_not_called()
+
+
+async def test_a_short_deadline_still_skips_expansion_on_a_miss(expansion):
+    request = CodeSearchInput(
+        query=QUERY, annotate=False, bodies="none", expand=True, deadline_ms=200
+    )
+    result = await handler.handle_code_search(request)
+    expansion.lookup.assert_awaited_once()
+    expansion.complete.assert_not_awaited()
+    assert expansion.run.await_args.kwargs["extra_terms"] is None
+    assert result.partial and "query expansion skipped" in result.partial_reason
+    expansion.store.assert_not_called()
+
+
+async def test_expansion_can_spend_the_budget_for_the_pick(expansion, monkeypatch):
+    from server.code.app.search import rerank
+
+    monkeypatch.setattr(rerank, "_pick_client", lambda *, issue: object() if issue else None)
+    expansion.cap.side_effect = lambda *a, **kw: bool(expansion.complete.await_count)
+    request = CodeSearchInput(
+        query="job errors when a queue is empty",
+        annotate=False,
+        bodies="none",
+        expand=True,
+        rerank="builtin:pick",
+    )
+    await handler.handle_code_search(request)
+    expansion.complete.assert_awaited_once()
+    assert expansion.run.await_args.kwargs["rerank_endpoint"] == "none"
+    stored_key = expansion.store.call_args.args[2]
+    await handler.handle_code_search(request.model_copy(update={"rerank": "none"}))
+    assert expansion.lookup.await_args.args[2] == stored_key
 
 
 async def test_preview_follows_distinct_ranked_files_and_verifies_lines(ranked):

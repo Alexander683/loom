@@ -117,12 +117,12 @@ async def _single_search(
 
     embedder, embedding_model = _search_embedder(input)
 
-    recent_dirs: list[str] = []
     # The transport's read-scope gate pins user_id to a narrowed token's user.
-    if input.user_id and input.user_id != "-":
-        recent_dirs = await _user_recent_dirs(org, input.user_id)
-
-    extra_terms, expand_calls = await _expand_query(input, org, ns, budget)
+    recent_dirs = (
+        await _user_recent_dirs(org, input.user_id)
+        if input.user_id and input.user_id != "-"
+        else []
+    )
 
     # Risk annotations are paid for INSIDE the request budget: reserve their
     # headroom before body-fill so the budget ceiling holds either way, then
@@ -148,11 +148,8 @@ async def _single_search(
     # commit disclosed.
     from server.code.app import search_memo as memo
 
-    rerank = await _request_rerank(input, org, ns)
-    memo_key = None
-    # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
-    if bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids:
-        memo_key = memo.key_for(
+    async def probe(rerank: str) -> tuple[str, dict[str, Any] | None]:
+        key = memo.key_for(
             input.model_copy(update={"bodies": bodies}),
             embedding_model=embedding_model,
             rerank=rerank,
@@ -162,11 +159,27 @@ async def _single_search(
             shipment=across.applied or "",
         )
         with code_span("search.memo_probe"):
-            hit = await memo.get(org, ns, memo_key)
-        if hit is not None:
-            return await _replay_memo_hit(
-                hit, input, across, embedding_model=embedding_model, started=started, scope=scope
-            )
+            return key, await memo.get(org, ns, key)
+
+    memo_key, hit = None, None
+    # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
+    if bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids:
+        rerank = await _request_rerank(input, org, ns)
+        memo_key, hit = await probe(rerank)
+    if hit is None:
+        extra_terms, expand_calls = await _expand_query(input, org, ns, budget)
+        if memo_key is None:
+            rerank = await _request_rerank(input, org, ns)
+        elif expand_calls and input.rerank == BUILTIN_PICK:
+            # Expansion can spend the pick's budget. A capped search shares the unpicked memo.
+            current = await _request_rerank(input, org, ns)
+            if current != rerank:
+                rerank = current
+                memo_key, hit = await probe(rerank)
+    if hit is not None:
+        return await _replay_memo_hit(
+            hit, input, across, embedding_model=embedding_model, started=started, scope=scope
+        )
 
     async with read.prepare_preview(
         org, ns, enabled=bodies == "preview" and budget is None
