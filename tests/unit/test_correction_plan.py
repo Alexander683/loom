@@ -1147,7 +1147,10 @@ _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
 _PAST_NODES = {"nodes": [{"id": f"n{i}"} for i in range(MAX_NODES + 1)]}
 # A graph whose model takes it, of one edge more than a stored graph holds: one object
 # listed over again.
-_PAST_EDGES = {"nodes": [{"id": "n0"}], "edges": [{"src": "n0", "dst": "n0"}] * (MAX_STORED_EDGES + 1)}
+_PAST_EDGES = {
+    "nodes": [{"id": "n0"}],
+    "edges": [{"src": "n0", "dst": "n0"}] * (MAX_STORED_EDGES + 1),
+}
 
 
 @pytest.mark.parametrize(
