@@ -739,7 +739,7 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return (owner, leaf) if re.match(pattern, source.lstrip()) else None
 
 
-def _python_stub(lines: list[str], *, complete: bool) -> bool | None:
+def _python_body(lines: list[str]) -> list[ast.stmt] | None:
     """Check the function's own statements after an optional docstring."""
     try:
         nodes = ast.parse(dedent("\n".join(lines))).body
@@ -749,7 +749,10 @@ def _python_stub(lines: list[str], *, complete: bool) -> bool | None:
     if len(nodes) != 1 or not isinstance(nodes[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
         return None
     function = nodes[0]
-    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    return function.body[1:] if ast.get_docstring(function) is not None else function.body
+
+
+def _python_stub(body: list[ast.stmt], *, complete: bool) -> bool:
     if not body:
         return complete
     if len(body) != 1:
@@ -815,11 +818,10 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
                 lines.pop(0).lstrip(),
             ):
                 return None
-        if (
-            not lines
-            or not lines[0].rstrip().endswith(":")
-            or _python_stub(lines, complete=complete)
-        ):
+        if not lines or not lines[0].rstrip().endswith(":"):
+            return None
+        body = _python_body(lines)
+        if body is not None and _python_stub(body, complete=complete):
             return None
         return _python_names(row)
     if path.endswith(".go"):

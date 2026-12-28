@@ -433,12 +433,17 @@ async def test_a_partial_stub_cannot_trigger_a_source_read(body: str) -> None:
     reader.assert_not_called()
 
 
-async def test_short_names_without_a_branch_do_not_trigger_a_source_read() -> None:
+@pytest.mark.parametrize("suffix", ["", "  # if approved", " or 'if'"])
+async def test_short_names_without_a_branch_do_not_trigger_a_source_read(suffix: str) -> None:
     sources = dict(_FILES)
     sources[_ONE] = sources[_ONE].replace("store_receipt(", "store(")
-    sources[_TWO] = (
-        sources[_TWO].replace("load_balance(", "load(").replace("record.read()", "record.balance")
-    )
+    sources[_ONE] = sources[_ONE].replace("put(receipt)", "put(receipt)" + suffix)
+    if not suffix:
+        sources[_TWO] = (
+            sources[_TWO]
+            .replace("load_balance(", "load(")
+            .replace("record.read()", "record.balance")
+        )
     rows, preview = _evidence(sources)
     reader = Mock(side_effect=AssertionError)
     local = _catalog(rows).defer_sources(reader, expected_commit=_PIN)
@@ -591,18 +596,45 @@ async def test_named_files_do_not_override_a_visible_stub(defer: bool) -> None:
 
 
 @pytest.mark.parametrize("defer", [False, True])
-async def test_a_class_with_the_same_name_as_its_module_is_not_a_method(defer: bool) -> None:
+@pytest.mark.parametrize("nested", [True, False])
+async def test_a_class_with_the_same_name_as_its_module_is_not_a_method(
+    defer: bool, nested: bool
+) -> None:
     paths = ("src/TicketLog.py", "src/AccountData.py")
     data = {
         paths[0]: _FILES[_ONE].replace("Ticket", "TicketLog"),
         paths[1]: _FILES[_TWO].replace("Account", "AccountData"),
     }
     query = _ASK.replace("Ticket", "TicketLog").replace("Account", "AccountData")
+    if nested:
+        data = {
+            p: text + "    class Options:\n        enabled = True\n" for p, text in data.items()
+        }
     rows, preview = _evidence(data)
-    for row in preview["results"]:
+    for file, row in zip(rows, reversed(preview["results"]), strict=True):
         symbol = row["symbol"].rsplit("::", 1)[0]
         cls = symbol.rsplit("::", 1)[1]
-        row.update(kind="class", symbol=symbol, start_line=1, body=f"1\tclass {cls}:\n")
+        if nested:
+            file["declarations"][1]["end_line"] = 3
+            symbol += "::Options"
+            file["declarations"].append(
+                dict(
+                    name="Options",
+                    qualified_name=symbol,
+                    kind="class",
+                    start_line=4,
+                    end_line=5,
+                    tier="treesitter",
+                )
+            )
+            row.update(
+                kind="class_skeleton",
+                symbol=symbol,
+                start_line=4,
+                body="4\t    class Options:\n5\t        enabled = True\n",
+            )
+        else:
+            row.update(kind="class", symbol=symbol, start_line=1, body=f"1\tclass {cls}:\n")
     catalog = _catalog(rows)
     reader = Mock(side_effect=AssertionError)
     local = (

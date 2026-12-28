@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -14,6 +15,7 @@ from loom.file_selection import (
     _OTHER_OWNER,
     _locations,
     _ordered_anchors,
+    _python_body,
     _python_names,
     _python_stub,
 )
@@ -101,8 +103,11 @@ def _match(
     if numbered[0].partition("\t")[0] != str(method.start) or lines[0].lstrip().startswith("@"):
         return None
     complete = len(lines) == method.end - method.start + 1
-    stub = _python_stub(lines, complete=complete)
-    if stub or (complete and stub is None):
+    body = _python_body(lines)
+    if body is None:
+        if complete:
+            return None
+    elif _python_stub(body, complete=complete):
         return None
     # Use the full action vocabulary. Dropping "get" from get_stored_receipt
     # would turn a read into an exact match for "store the receipt".
@@ -120,7 +125,12 @@ def _match(
         ):
             return None
         # Only methods with a branch enter the local syntax index.
-        if complete and not any(re.search(r"\bif\b", line) for line in lines):
+        if complete and not any(
+            isinstance(node, ast.If)
+            for statement in body or ()
+            if not isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            for node in ast.walk(statement)
+        ):
             return None
     return _Member(method, action, details, direct, exact)
 
@@ -136,6 +146,7 @@ def method_roles(query: str, preview: Mapping[str, Any]) -> tuple[ClassRole, Cla
         if row["path"].endswith(".py")
         and implementation_path(row["path"])
         and len(parts := row["symbol"].rsplit("::", 2)) == 3
+        and not (row.get("kind") in ("class", "class_skeleton") and _python_names(row))
     }
     return roles if all(role.name in owners for role in roles) else None
 
