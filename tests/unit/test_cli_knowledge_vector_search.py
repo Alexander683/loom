@@ -10,13 +10,13 @@ status that prints a class with no scope, drops a class default, a scope's warni
 the org's budget line, a progress or cluster count printed where the answer holds none,
 a phase printed for a scope no build waits for, an older server's status read as a
 namespace with no vectors or as the class asked for, a report a server does not serve
-read as a refusal alone, a dry run that drops a figure or a warning's setting, a
-fallback-only set that sends a method (which would queue a failed build again), a set
-that names neither sent at all, a server that ignored the fallback sent the change or
-its apply read as a success, a documents scope line set to `hnsw` without its fallback,
-or one set to another method with it, and a copy line that prints figures or a time for
-a copy in a state other than `backfilling`, or a `backfilling` copy's line without its
-start time or its reason.
+read as a refusal alone, a report text that drops a page's notes, a dry run that drops a
+figure or a warning's setting, a fallback-only set that sends a method (which would queue
+a failed build again), a set that names neither sent at all, a server that ignored the
+fallback sent the change or its apply read as a success, a documents scope line set to
+`hnsw` without its fallback, or one set to another method with it, and a copy line that
+prints figures or a time for a copy in a state other than `backfilling`, or a
+`backfilling` copy's line without its start time or its reason.
 """
 
 from __future__ import annotations
@@ -1037,6 +1037,29 @@ def test_report_prints_the_state_line_and_a_refusal(
     args = _parse_report("--every-org")
     assert args.func(args) == 1
     assert capsys.readouterr().err.startswith("knowledge.vector_search_report → ")
+
+
+def test_the_report_text_ends_with_each_pages_notes_and_the_json_form_prints_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report's text drops the field a server did not apply or a part a
+    page could not read, prints a note twice when every page carries it, prints another
+    standard output for pages that carry them, or when `--json`, whose standard output is
+    the page itself, prints them as lines."""
+    _report_server(monkeypatch, _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY]))
+    args = _parse_report("--org", "acme", "--all")
+    assert args.func(args) == 0
+    plain = capsys.readouterr()
+    assert plain.out and plain.err == ""
+    noted = _page(next_cursor="c1") | NOTED, _page(entries=[MIRROR_ENTRY]) | NOTED
+    _report_server(monkeypatch, *noted)
+    assert args.func(args) == 0
+    assert capsys.readouterr() == (plain.out, NOTES)
+    _report_server(monkeypatch, _page() | NOTED)
+    args = _parse_report("--org", "acme", "--json")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == _page() | NOTED and printed.err == ""
 
 
 THRESHOLD: dict[str, Any] = {
