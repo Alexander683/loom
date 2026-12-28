@@ -2808,7 +2808,7 @@ async def handle_knowledge_source_inspect(
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
         await _fill_inspected_coverage(src, output, detail, viewer, details=details)
-        await _fill_overlaps(src, output, detail, details=details)
+        await _fill_overlaps(src, output, detail, viewer, details=details)
         await _fill_observed(src, output, viewer)
         return output
 
@@ -2835,6 +2835,7 @@ async def _fill_overlaps(
     src: KnowledgeSource,
     output: KnowledgeSourceInspectOutput,
     detail: Mapping[str, Any],
+    viewer: _WorkerViewer,
     *,
     details: bool,
 ) -> None:
@@ -2842,13 +2843,17 @@ async def _fill_overlaps(
     its details: the items a connected source's or an observed source's last turn left to
     a central copy, and the items each other registration of its upstream also holds,
     from the sync state its turns write them to: a mirrored or observed source's own row
-    under its namespace's mirror, else the namespace row's `detail`. A state that does
-    not read leaves them out and is noted."""
+    under its namespace's mirror, else the namespace row's `detail`. An observed source's
+    counts come from its presenters' own listings, so they go only to an administrator of
+    its namespace, as its presenter counts do (`_fill_observed`). A state that does not
+    read leaves them out and is noted."""
     if not details:
         return
     output.duplicate_reason = src.duplicate_reason
     connected = src.credential_mode == "connected"
     if not (connected or source_covering.central(src)):
+        return
+    if domain.is_observed(src) and not await viewer.admin(src):
         return
     try:
         if src.access in domain.MIRROR_ACCESS:

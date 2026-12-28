@@ -1,7 +1,9 @@
 """An add of an upstream another source already reads warns and stores the source with
 its tenant and the reason both are kept; a namespace admin sets that reason alone; and
 inspect answers it with the source's overlaps and, to a connected source's owner, its
-covered items. The registry and its state are fakes."""
+covered items, while an observed source's counts, which come from its presenters' own
+listings, go to an administrator of its namespace alone. The registry and its state are
+fakes."""
 
 from __future__ import annotations
 
@@ -9,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError as InputError
@@ -160,16 +163,55 @@ async def test_inspect_answers_the_reason_overlaps_and_covered_items(
 
     monkeypatch.setattr(app, "_mirror_detail", mirror_detail)
     monkeypatch.setattr(overlap, "shown", shown)
+    viewer = app._WorkerViewer(app._Caller())
     output = KnowledgeSourceInspectOutput.model_construct(covered=None, overlaps=None)
-    await app._fill_overlaps(src, output, {} if connected else counted, details=True)
+    await app._fill_overlaps(src, output, {} if connected else counted, viewer, details=True)
     assert output.overlaps == [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
     assert output.covered == (12 if connected else None)
     assert output.duplicate_reason == ("" if connected else "support only")
     hidden = KnowledgeSourceInspectOutput.model_construct(
         covered=None, overlaps=None, duplicate_reason=""
     )
-    await app._fill_overlaps(src, hidden, counted, details=False)
+    await app._fill_overlaps(src, hidden, counted, viewer, details=False)
     assert (hidden.covered, hidden.overlaps, hidden.duplicate_reason) == (None, None, "")
+
+
+@pytest.mark.parametrize("admin", [False, True])
+async def test_inspect_answers_an_observed_source_s_counts_to_its_administrators_alone(
+    monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    src = KnowledgeSource(
+        ORG,
+        NS,
+        "wiki",
+        "notion",
+        "s1",
+        access=domain.OBSERVED_ACCESS,
+        credential_mode="shared",
+        duplicate_reason="support only",
+    )
+    counted = {overlap.OVERLAPS_KEY: {"s2": 4}, source_covering.COVERED_KEY: 7}
+
+    async def mirror_detail(s: KnowledgeSource) -> dict[str, Any]:
+        return counted
+
+    async def shown(s: KnowledgeSource, detail: dict[str, Any]) -> list[KnowledgeSourceOverlap]:
+        assert detail is counted
+        return [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
+
+    monkeypatch.setattr(app, "_mirror_detail", mirror_detail)
+    monkeypatch.setattr(overlap, "shown", shown)
+    monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
+    output = KnowledgeSourceInspectOutput.model_construct(covered=None, overlaps=None)
+    # Every reader of a shared source is shown its details, so the namespace row's state
+    # is handed in; the counts are read from the source's own row under the mirror.
+    await app._fill_overlaps(src, output, {}, app._WorkerViewer(app._Caller()), details=True)
+    assert output.duplicate_reason == "support only"
+    if admin:
+        assert output.covered == 7
+        assert output.overlaps == [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
+    else:
+        assert (output.covered, output.overlaps) == (None, None)
 
 
 # ---- the CLI ----

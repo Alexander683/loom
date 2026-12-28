@@ -4763,14 +4763,16 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     access_rule: KnowledgeSourceAccessRule | None = None
     # Of a connected source, to its owner whose standing holds: the items its last pass
     # did not store because a central copy of the same upstream holds them and admits the
-    # owner, who reads them there. Of an observed source, to a caller shown its details:
-    # the items its last pass did not store because a collection-wide source of the same
-    # upstream holds them in its collection. None to anyone else and for any other source.
+    # owner, who reads them there. Of an observed source, to an administrator of its
+    # namespace: the items its last pass did not store because a collection-wide source of
+    # the same upstream holds them in its collection. None to anyone else and for any
+    # other source.
     covered: int | None = None
     # To a caller shown the source's details: the items it and each other registration of
     # its upstream tenant both hold, as its last pass counted them, the most first; a
-    # registration in a namespace the caller does not read is shown unnamed. None before
-    # a pass counted them, to anyone else, and for a source whose tenant is unknown.
+    # registration in a namespace the caller does not read is shown unnamed. Of an
+    # observed source, only to an administrator of its namespace. None before a pass
+    # counted them, to anyone else, and for a source whose tenant is unknown.
     overlaps: list[KnowledgeSourceOverlap] | None = None
     # To a caller shown the source's details: why an administrator keeps it beside another
     # registration of its upstream; '' none.

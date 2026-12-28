@@ -22640,9 +22640,26 @@ in ClickHouse as before.
      it read, so a present or stop made on N-1 while a pass runs keeps its row. A
      rollback below N first removes each observed source with its documents while N
      serves (rule 928), which deletes its listing rows; the set rows stay under the
-     mirror, and N-1 ignores them. `tests/unit/test_observed_domain.py` checks that the
-     constant names the migration and `tests/unit/test_access_list.py` that a list naming a
-     set and anything else reads unread; the mixed-version gate does not check this rule.
+     mirror, and N-1 ignores them. Only N reads observed copies: it admits a copy to a
+     reader its presenter set names while that reader's own presenter row is fresh
+     (`source_access.ReadPlan`) and adds `connect_to_read` notes, and N-1 does neither.
+     N's connected turn also leaves to an observed copy an item whose presenter set names
+     the source's owner while the owner's own presenter row there is fresh, and retires
+     the owner's connected copy of it (`source_covering._presented`). N-1's connected turn
+     counts no observed copy, so it fetches and stores the item again: while both serve,
+     their turns alternate between retiring and fetching the item, which spends upstream
+     requests through the owner's connection, and after an N turn the owner reads the
+     item only on N until an N-1 turn stores it again. An N-1 that runs the listing pass
+     covers nothing in it, so it stores the items a collection-wide source holds in the
+     observed source's own collection, fetching them through presenters' accounts, and
+     N's next pass retires those copies (`observed_listing._uncovered`). No gate holds the
+     rollout: the cost is those requests, and it ends once no N-1 replica serves. After a
+     rollback, a connected copy N retired stays missing until the source's next connected
+     turn stores it again. `tests/unit/test_observed_domain.py` checks that the constant
+     names the migration, `tests/unit/test_access_list.py` that a list naming a set and
+     anything else reads unread, and `tests/unit/test_source_covering.py` which observed
+     copies a connected turn leaves its items to; the mixed-version gate does not check
+     this rule.
 
 930. **A collection-wide source's acknowledgement** (`501_collection_wide_ack_gate.sql`,
      statement-free; `exposure.COLLECTION_WIDE_ACK_MIGRATION`). A source read by every
