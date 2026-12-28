@@ -1950,8 +1950,8 @@ keeps no document.
   (`relations.declared_attribute`); another is refused with `attribute_unknown` before any
   read. The attributes are matched as the reader is served them: masked by field class
   (`field_masking.masked_attributes`) under the items an edge of the link records
-  (`item_links_read.masked_under`: the seed's item, the link's end when it is an item
-  and each item asserting it), joined, as a links read or a search's expansion masks the
+  (`item_links_read.masked_under`: the items [field classes](sharing.md#field-classes)
+  lists for a link's edge), joined, as a links read or a search's expansion masks the
   edge. An attribute under a name hidden from the reader, or holding
   a value a hidden class covers, matches only as `masked`, so a filter confirms no value
   the reader is not shown; a masking that cannot be read refuses the search with 503
