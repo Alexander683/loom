@@ -118,23 +118,31 @@ class Question(NamedTuple):
             return False
         if first in {"decide", "decides", "choose", "chooses"}:
             decision = re.fullmatch(
-                r"to ([a-z]+) (?:the |an? )?(?:[a-z]+ )?([A-Za-z]+) in ([a-z]+) "
+                r"to ([a-z]+) (?:the |an? )?(?:final )?((?:[A-Za-z]+ )?[A-Za-z]+) in ([a-z]+) "
                 r"(?:mode|state)(?: when (?:I|we) leave [a-z]+ at (?:the|its) default)?",
                 rest,
             )
-            if not decision:
+            if not decision or not all(tuple(terms(w)) for w in decision[2].split()):
                 return False
             choice, subject, mode = (set(terms(part)) for part in decision.groups())
             return any(
-                subject.intersection(method.identifiers.union(terms(self.owner.name)))
+                subject <= method.identifiers.union(terms(self.owner.name))
                 and mode.intersection(guard)
                 and choice.intersection(operation)
                 for method in members
                 for guard, operation in method.choices
             )
         movement = first in {"move", "moves"} and re.fullmatch(
-            r"(?:[a-z]+er )?(?:[A-Za-z]+ )?([a-z]+) behind (?:the )?(?:more )?[a-z]+ one", rest
+            r"(?:(?:older|newer|shorter|longer|smaller|larger|earlier|later|higher|lower) )?"
+            r"(?:([A-Za-z]+) )?([a-z]+) behind (?:the )?(?:more )?[a-z]+ one",
+            rest,
         )
+        if movement and (modifier := movement[1]):
+            # A qualifier may name the class's domain. Still require the
+            # object itself in the method performing the reinsertion.
+            scope = set(terms(modifier))
+            if not scope or not any(scope <= m.identifiers for m in members):
+                return False
         obj = re.fullmatch(r"(?:(?:the|an?|its|this|that|those|these) )?([a-z]+(?: [a-z]+)?)", rest)
         if not movement and (not obj or not all(tuple(terms(w)) for w in obj[1].split())):
             return False
@@ -147,7 +155,12 @@ class Question(NamedTuple):
             # A mapping can move an entry by popping and reinserting its key.
             if (
                 movement
-                and set(terms(movement[1])) & identifiers
+                and set(terms(movement[2])) & identifiers
+                and (
+                    not movement[1]
+                    or movement[1].isupper()
+                    or set(terms(movement[1])) <= identifiers
+                )
                 and verb in identifiers
                 and method.reinserts
             ):

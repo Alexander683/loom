@@ -581,13 +581,13 @@ A report can name two classes even when the question asks about one.
 For example, “The TicketLog shows a stale balance. Where does
 AccountData load the balance?” asks about AccountData. The SDK can
 check the requested Python class and method against the catalog.
-This check needs two distinct identifiers that stand out in prose,
+The live preview needs two distinct identifiers that stand out in prose,
 such as `TicketLog` and `AccountData`. A single capital at the start of
 `Ticket` or `Account` does not qualify. The report must be a simple
 statement about a named class without a location constraint.
 Use a direct observation such as “shows a stale balance” or a comparison
-such as “TicketLog and AccountData disagree”. The check skips a lead with “I”
-or “we” because it may ask for another location. An exact action
+such as “TicketLog and AccountData disagree”. The live check skips a
+lead with “I” or “we” because it may ask for another location. An exact action
 and a complete implementation in the live preview can identify a single
 file without a source read.
 
@@ -595,8 +595,10 @@ A question can also come first. In “Where does TaxService record the
 pending charge? My OrderPage returns a receipt.” the second sentence
 describes the observation. With local Python sources, `local.shortlist`
 can suggest the file that defines TaxService if a direct method contains
-evidence for the action. A reference to a test run can supply context. Asking for
-the tests themselves still needs a separate search.
+evidence for the action. A direct question can name a class such as
+`Ledger` in a report that also names `OrderPage`. A first-person setup
+sentence or a reference to a test run can supply context. Asking for the
+tests themselves still needs a separate search.
 
 When a report names two Python classes, a conditional question can
 point to one of them. For example, “OrderPage wraps my TaxService

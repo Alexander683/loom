@@ -327,3 +327,17 @@ def test_moving_entries_requires_a_write_back_to_the_same_key(
     query = "Where does MoveStack move older entries behind the newer one? My OrderPage returns a receipt."
     assert local
     assert local.shortlist(query, expected_commit=_COMMIT) == ((_PAIR[1],) if accepted else ())
+    other = query.replace("older entries", "older refund entries")
+    assert not local.shortlist(other, expected_commit=_COMMIT)
+    assert not local.shortlist(query.replace("older", "customer"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("obj,accepted", [("charge amount", True), ("refund amount", False)])
+def test_a_decision_needs_evidence_for_the_whole_object(obj: str, accepted: bool) -> None:
+    service = _SERVICE.replace("pending", "retail").replace("self.store", "self.round")
+    files = {**_FILES, _PAIR[1]: service}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    query = f"Where does TaxService decide to round the {obj} in retail mode? My OrderPage returns a receipt."
+    assert local
+    assert local.shortlist(query, expected_commit=_COMMIT) == ((_PAIR[1],) if accepted else ())
