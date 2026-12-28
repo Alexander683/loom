@@ -476,6 +476,13 @@ live preview against the class names, files and line ranges in the catalog.
 Each method must appear in both search rankings. A matching filename
 alone can miss the second class. Two classes can also share a file.
 
+When a report precedes both questions, a local lookup can suggest
+one file that declares both classes. Each class needs a direct method
+with a condition. Both method bodies must use the same word from the
+report. Each also needs a distinct detail from its question beyond the
+opening verb. The file must rank first locally without a tie. A class
+name in a comment cannot establish a match.
+
 If the names match the actions in order and the preview shows both
 implementations in full, the check needs no local read. For a partial
 match, the client checks identifiers in a direct method with a condition.

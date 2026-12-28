@@ -6,8 +6,15 @@ import re
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import sentences
-from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations
+from loom.file_intent import class_roles, paired_locations, sentences
+from loom.file_selection import (
+    _EXCLUSION,
+    _OTHER_INTENT,
+    _OTHER_OWNER,
+    _locations,
+    _ordered_anchors,
+    _requested_count,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -32,8 +39,13 @@ _OTHER = re.compile(
     r"locations?|methods?|class(?:es)?|functions?|branch(?:es)?|files?|paths?|declarations?|"
     r"(?:part|code|logic|source|implementation) (?:that|for|of|in|which))\b"
 )
-
-
+OTHER_CLASS_TARGET = re.compile(
+    r"n['’]t\b|\b(?:not|no|never|cannot|neither|nor|or|then|except|excluding|instead|without|"
+    r"whether|unless|rather|but|also|alongside|plus|including|another|"
+    r"avoid|avoids|references?|callers?|callees?|helpers?|"
+    r"methods|functions|files|paths|classes|definitions?|declarations?)\b",
+    re.I,
+)
 _WIDTHS = "one two three four five six seven eight nine ten eleven twelve".split()
 
 
@@ -386,3 +398,76 @@ def paths(
         if not any(_supports(action, other, method, terms) for method in evidence):
             return ()
     return tuple(dict.fromkeys(loc.path for loc in pair))
+
+
+class SharedFile(NamedTuple):
+    path: str
+    first: str
+    second: str
+    left: _Words
+    right: _Words
+    report: _Words
+
+    def supported(self, methods: tuple[Method, ...], terms: _Terms) -> bool:
+        # Each method must connect its own detail to the same reported input.
+        left: set[bytes] = set()
+        right: set[bytes] = set()
+        for method in methods:
+            owner = method.declaration.qualified.rpartition("::")[0]
+            if owner not in (self.first, self.second):
+                continue
+            body = method.identifiers.difference(terms(method.declaration.name))
+            if owner == self.first and body & self.left:
+                left.update(self.report & body)
+            if owner == self.second and body & self.right:
+                right.update(self.report & body)
+        return bool(left & right)
+
+
+_ORDER = re.compile(r"\b(?:before|after|until|while|during)\b", re.I)
+
+
+def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
+    """Find two named classes that can account for both questions in a report."""
+    pair = paired_locations(query)
+    if not pair or not pair.report or not (roles := class_roles(query)):
+        return None
+    names = {v.name for v in roles}
+    if (
+        _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _EXCLUSION.search(query)
+        or OTHER_CLASS_TARGET.search(query)
+        or _requested_count(query)
+        or set(_ordered_anchors(query)) - names
+        or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))
+        or any(len(re.findall(rf"\b{name}\b", query)) != 1 for name in names)
+    ):
+        return None
+    a, b = (indexed_class(catalog, v.name) for v in roles)
+    if not a or not b or a.path != b.path or max(a.start, b.start) <= min(a.end, b.end):
+        return None
+    # Count the requests before collapsing the two declarations into one file.
+    if not _locations(query, (a.path, b.path)):
+        return None
+    subjects = set(terms(a.name + " " + b.name))
+    left, right = (frozenset(terms(v.action)) for v in roles)
+    report = frozenset(terms(pair.report)).difference(subjects, left, right)
+    if not report:
+        return None
+
+    def focus(action: str, other: _Words) -> _Words:
+        # Neither a generic verb nor a later step supplies the requested object.
+        head = _ORDER.split(action, maxsplit=1)[0]
+        words = frozenset(terms(head))
+        if len(words) < 2:
+            return frozenset()
+        return words.difference(subjects, other, terms(head.partition(" ")[0]))
+
+    x, y = focus(roles[0].action, right), focus(roles[1].action, left)
+    if not x or not y:
+        return None
+    for cls in (a, b):
+        if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
+            return None
+    return SharedFile(a.path, a.qualified, b.qualified, x, y, report)

@@ -550,3 +550,169 @@ def test_a_class_name_cannot_remove_a_required_modifier(modifier: str, check: st
             _local(second=_SECOND.replace("Basket", name)).shortlist(query, expected_commit=_COMMIT)
             == _PAIR
         )
+
+
+_SHARED = "A damaged manifest arrived. Where does Ticket check the receipt and where does Account restore the balance?"
+_STORES = """class Ticket:
+    def accept(self, data):
+        if data.manifest:
+            return data.receipt
+
+class Account:
+    def apply(self, data):
+        if data.manifest:
+            return data.balance
+"""
+_OTHER_FILE = """class Warehouse:
+    def update(self, order):
+        if order.scheduled:
+            return order.address
+"""
+
+
+def _files(body: str = _STORES, other: str = _OTHER_FILE) -> dict[str, str]:
+    return dict(zip(_PAIR, (body, other), strict=True))
+
+
+@pytest.mark.parametrize("defer", [False, True])
+@pytest.mark.parametrize(
+    "query",
+    [
+        _SHARED,
+        _SHARED.replace("Where does Ticket check", "Which method in Ticket checks"),
+        _SHARED.replace("check the receipt", "check the receipt before charging").replace(
+            "restore the balance", "restore the balance after charging"
+        ),
+    ],
+)
+def test_a_report_can_point_to_two_methods_in_one_file(query: str, defer: bool) -> None:
+    files = _files()
+    catalog = _catalog(_listing(files))
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    reader = Mock(return_value=files)
+    local = (
+        catalog.defer_sources(reader, expected_commit=_COMMIT)
+        if defer
+        else catalog.with_sources(files, expected_commit=_COMMIT)
+    )
+    assert local
+    assert not local.shortlist(query, expected_commit="f" * 40)
+    reader.assert_not_called()
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == catalog.source_paths
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_PAIR[0],)
+    if defer:
+        reader.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "return data.total # receipt",
+        "return data.check(data.total)",
+        "return 'receipt'",
+        "def helper(): return data.receipt",
+        "return data.total\n\n    def check(self, data):\n        if data.ready:\n            return data.receipt",
+    ],
+)
+def test_a_report_and_its_detail_must_meet_in_one_method(replacement: str) -> None:
+    files = _files(_STORES.replace("return data.receipt", replacement))
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_SHARED, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _STORES.replace("data.manifest", "data.archive", 1),
+        _STORES.replace("data.balance", "data.total"),
+        _STORES.replace("data.balance", "data.receipt"),
+        _STORES.replace("def apply(", "def balance(").replace("data.balance", "data.other"),
+        _STORES.replace("data.balance", "data.placeholder")
+        .replace("data.receipt", "data.balance")
+        .replace("data.placeholder", "data.receipt"),
+    ],
+)
+def test_independent_evidence_cannot_cross_the_class_boundary(body: str) -> None:
+    files = _files(body)
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_SHARED, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _SHARED.replace("manifest", "parcel"),
+        _SHARED.replace("manifest", "receipt"),
+        _SHARED.replace("check the receipt", "check the parcel before reading the receipt"),
+        _SHARED.replace("Account", "Mailbox"),
+        _SHARED.replace("restore", "never restore"),
+        _SHARED.replace("restore", "avoid calling"),
+        _SHARED.replace("damaged manifest", "damaged manifest from Warehouse"),
+        _SHARED.replace("balance?", "balance and where does Warehouse update the order?"),
+        _SHARED.replace("balance?", "balance in tests?"),
+    ],
+)
+def test_a_requested_target_or_report_cannot_be_ignored(query: str) -> None:
+    files = _files()
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_a_competing_source_match_keeps_the_lookup_open() -> None:
+    other = _STORES.replace("Ticket", "Backup").replace("Account", "Ledger")
+    other = other.replace("accept(", "check_receipt(").replace("apply(", "restore_balance(")
+    other = other.replace("data", "ticket_account_manifest")
+    files = _files(other=other)
+    catalog = _catalog(_listing(files))
+    local = catalog.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_SHARED, expected_commit=_COMMIT)
+
+
+def test_a_single_module_still_needs_both_bodies() -> None:
+    for code, expected in [
+        (_STORES, (_PAIR[0],)),
+        (_STORES.replace("data.receipt", "data.total"), ()),
+    ]:
+        files = {_PAIR[0]: code}
+        reader = Mock(return_value=files)
+        local = _catalog(_listing(files)).defer_sources(reader, expected_commit=_COMMIT)
+        assert local
+        assert local.shortlist(_SHARED, expected_commit=_COMMIT) == expected
+        reader.assert_called_once()
+
+
+@pytest.mark.parametrize("cause", ["grammar", "missing", "overlap", "duplicate", "size"])
+def test_both_classes_need_verifiable_declarations_before_a_read(
+    cause: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _listing(_files())
+    declarations = rows[0]["declarations"]
+    if cause == "grammar":
+        monkeypatch.setattr("loom.file_behaviors._parser", lambda _: None)
+    elif cause == "missing":
+        declarations.pop()
+    elif cause == "overlap":
+        declarations[0]["end_line"] = declarations[2]["start_line"]
+    elif cause == "duplicate":
+        rows = _listing(_files(other=_STORES))
+    else:
+        # Each file fits, but the catalog exceeds the syntax budget.
+        large = {f"src/extra{i}.py": "#" * (256 * 1024 - 1) for i in range(4)}
+        rows = _listing({**_files(), **large})
+    reader = Mock(side_effect=AssertionError)
+    local = _catalog(rows).defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_SHARED, expected_commit=_COMMIT)
+    reader.assert_not_called()
+
+
+def test_different_parts_of_a_report_do_not_link_the_classes() -> None:
+    files = _files(_STORES.replace("data.manifest", "data.archive", 1))
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    assert local
+    query = _SHARED.replace("damaged manifest", "damaged manifest archive")
+    assert not local.shortlist(query, expected_commit=_COMMIT)

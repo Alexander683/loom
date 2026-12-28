@@ -815,7 +815,10 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and file_subjects.can_locate(catalog, query, _subject_terms)
         )
         or (
-            file_scoped_pairs.request(catalog, query, _terms) is not None
+            (
+                file_scoped_pairs.request(catalog, query, _terms) is not None
+                or file_scoped_pairs.shared_file(catalog, query, _terms) is not None
+            )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
         )
@@ -1752,7 +1755,7 @@ class SourceCatalog:
         )
 
     def _leads(self, path: str, action: str) -> bool:
-        # Rank the operation on its own, without the named class.
+        # Require the strongest match to be unique.
         ranked = self._ranked(action)
         return (
             len(ranked) >= 2
@@ -1824,6 +1827,13 @@ class SourceCatalog:
             pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
         ):
             return pair
+        if (
+            self._branches.scoped
+            and (shared := file_scoped_pairs.shared_file(self.catalog, query, _terms))
+            and shared.supported(self._branches.scoped, _terms)
+            and (len(self._documents) == 1 or self._leads(shared.path, query))
+        ):
+            return (shared.path,)
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):
