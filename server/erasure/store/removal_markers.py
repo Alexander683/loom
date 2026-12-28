@@ -185,10 +185,10 @@ async def mark(
     start holding at most `MARK_SLICE_MAX` receipts, an hour past it alone, the last slice
     running to the time its first insert begins. Each slice is a replica count, one quorum
     insert and its check, each under the delete's deadline class, so the marking of a large
-    scope is bounded by its largest hour.A receipt stamped after the
-    last slice lies in a window no seal holds yet, as a window is sealed
-    `audit_checkpoint_grace_seconds` after it closes, so the delete may take it unmarked, and
-    a reader still active cannot keep the step from finishing.
+    scope is bounded by its largest hour. A receipt stamped after the last slice lies in a
+    window no seal holds yet, as a window is sealed `audit_checkpoint_grace_seconds` after it
+    closes, so the delete may take it unmarked, and a reader still active cannot keep the
+    step from finishing.
 
     Each statement decides which receipts are marked, so none reads the query condition
     cache. After each insert, a sequentially consistent read checks the slice's receipts:

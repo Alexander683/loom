@@ -76,6 +76,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.repo_base import _CHClient
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
@@ -545,12 +546,12 @@ def decision_reads() -> Iterator[None]:
 
 # The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
 # insert: acknowledged once a majority of the table's replicas hold it, where the table has
-# more than one (`removal_quorum`). Its wait ends past
-# Keeper's default session timeout (30 s), by when a replica that died without a clean
-# shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
-# with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
-# TIMEOUT_EXCEEDED), the same block under the same deduplication token. Parallel quorum
-# inserts, so concurrent removals into one table do not refuse each other.
+# more than one (`removal_quorum`). Its wait ends past Keeper's default session timeout
+# (30 s), by when a replica that died without a clean shutdown has lost its `is_active` node;
+# a quorum the replicas cannot form is retried once with the active ones
+# (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT, TIMEOUT_EXCEEDED),
+# the same block under the same deduplication token. Parallel quorum inserts, so concurrent
+# removals into one table do not refuse each other.
 # not a setting: it must outlast Keeper's session timeout, which `is_active` follows
 QUORUM_TIMEOUT_MS: Final = 35_000
 QUORUM_SETTINGS: Final[dict[str, Any]] = {
@@ -576,11 +577,7 @@ TOTAL_REPLICAS = (
 )
 
 
-class _Reads(Protocol):
-    async def query_one(self, sql: str, params: dict[str, Any] | None = ...) -> Any: ...
-
-
-async def removal_quorum(ch: _Reads, table: str) -> dict[str, Any]:
+async def removal_quorum(ch: _CHClient, table: str) -> dict[str, Any]:
     """The quorum settings of a removal's insert into `table`, by the replicas
     `system.replicas` counts of it: a stopped one included, none for a table that is not
     replicated. On one replica, as after a lost one is dropped, `'auto'` can wait for a second
@@ -1850,7 +1847,6 @@ class CHClient:
     # For each kind of proof, the decided answer kept for later requests
     # (`mirror_latch.KeptAnswer`).
     kept_answers: dict[str, Any]
-    _replicated_layout: bool | None = None
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool
@@ -2004,7 +2000,6 @@ class CHClient:
         # Tests and the CLI may connect again to another server or database, so the kept
         # answers go. _reconnect keeps them: a serving process's settings do not change.
         self.kept_answers.clear()
-        self._replicated_layout = None
         proofs = list(self.proof_tasks)
         for proof in proofs:
             proof.cancel()
@@ -2631,7 +2626,7 @@ class CHClient:
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
         block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
-        quorum insert (`_removal_quorum`) unless `settings` names its own quorum. An insert
+        quorum insert (`removal_quorum`) unless `settings` names its own quorum. An insert
         that names its own quorum raises its quorum error (`QUORUM_RETRY_CODES`) without a
         second attempt."""
         if not rows:
@@ -2821,7 +2816,7 @@ class CHClient:
         named_quorum = "insert_quorum" in (settings or {})
         quorum = quorum_writes_var.get() and not named_quorum
         if quorum:
-            settings = {**(settings or {}), **await self._removal_quorum(table)}
+            settings = {**(settings or {}), **await removal_quorum(self, table)}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -3000,21 +2995,6 @@ class CHClient:
                 observe(table, rows)
             except Exception:
                 log.debug("ch insert observer %r failed", observe, exc_info=True)
-
-    async def _removal_quorum(self, table: str) -> dict[str, Any]:
-        """`removal_quorum` for `table`, whose replicas are counted before each batch where
-        the deployment's tables are replicated."""
-        replicated = settings.ch_replicated_mergetree
-        if replicated is None:
-            from server.core.schema.replicated_mergetree import deployment_uses_replicated_mergetree
-
-            # The ledger engine stays fixed for this deployment. The replica count can change.
-            if self._replicated_layout is None:
-                self._replicated_layout = await deployment_uses_replicated_mergetree(self, None)
-            replicated = self._replicated_layout
-        if replicated:
-            return await removal_quorum(self, table)
-        return QUORUM_SETTINGS
 
     async def _active_replicas(self, table: str) -> int:
         """How many replicas of `table` are active; 0 for a table that is not Replicated."""

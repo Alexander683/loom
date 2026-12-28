@@ -139,13 +139,12 @@ Inside `ch.quorum_writes()`:
   `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`. The wait ends past
   Keeper's default session timeout, by when a replica that died without a clean shutdown
   has lost its active node. Parallel quorum inserts let two removals write one table at once.
-- On replicated MergeTree tables each such batch reads the table's `total_replicas` from
-  `system.replicas`. With `LOOM_CH_REPLICATED_MERGETREE` unset the client caches the engine
-  of `_migrations` until it disconnects. A table with exactly one replica uses
-  `insert_quorum = 1`: after a replica is dropped, an automatic quorum can wait for another
-  acknowledgement until the write deadline expires. A stopped replica still counts toward
-  the total. The next batch counts a replacement as soon as it joins. The insert of an
-  erasure's receipt markers counts the replicas once per slice, on every table engine.
+- Each such batch first reads the table's `total_replicas` from `system.replicas`. A table
+  with exactly one replica uses `insert_quorum = 1`: after a replica is dropped, an
+  automatic quorum can wait for another acknowledgement until the write deadline expires.
+  A stopped replica still counts toward the total, and the next batch counts a replacement
+  as soon as it joins. A table that is not replicated counts none and ignores the quorum.
+  The insert of an erasure's receipt markers counts the replicas once per slice.
 - An insert refused with `TOO_FEW_LIVE_REPLICAS` (285), `UNKNOWN_STATUS_OF_INSERT` (319) or
   `TIMEOUT_EXCEEDED` (159) is retried once with `insert_quorum` set to the active replica
   count `system.replicas` reports, the same block under the same deduplication token. A
