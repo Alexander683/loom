@@ -209,8 +209,12 @@ class _MethodActions:
         self.verbs = set(words(file_scoped_pairs.leading(name)))
         self.splits: list[file_scoped_pairs.Split] = []
         self.rejections: list[file_scoped_pairs.Rejection] = []
-        self.invocations: list[tuple[_Words, _Words]] = []
-        self.reinserts = False
+        self.invocations: dict[Node, tuple[_Words, _Words]] = {}
+        self.keys: dict[bytes, set[bytes]] = {}
+        self.reordered: set[bytes] = set()
+
+    def reinserted_keys(self) -> _Words:
+        return frozenset(term for mapping in self.reordered for term in self.keys[mapping])
 
     def observe(self, node: Node, words: Callable[[str], _Words]) -> None:
         if node.type == "raise_statement" and (check := file_scoped_pairs.rejection(node, words)):
@@ -218,12 +222,16 @@ class _MethodActions:
         elif node.type == "assignment":
             if pair := file_scoped_pairs.split(node, words):
                 self.splits.append(pair)
-            self.reinserts = self.reinserts or file_class_questions.reinserts(node)
+            if write := file_class_questions.mapping_write(node):
+                mapping, key, reinsert = write
+                self.keys.setdefault(mapping, set()).update(words(key))
+                if reinsert:
+                    self.reordered.add(mapping)
         elif node.type == "call" and (action := file_scoped_pairs.call(node)):
             verb = words(action)
             self.verbs.update(verb)
             if verb and (objects := file_class_questions.call_objects(node, words)):
-                self.invocations.append((verb, objects))
+                self.invocations[node] = (verb, objects)
 
 
 def _branch(
@@ -310,12 +318,16 @@ def _branch(
                     key for branch in guards if (key := file_paired_inputs.guarded(branch, name))
                 ),
                 returned=file_reported_owner.returned(body, words),
-                reinserts=actions.reinserts,
-                invocations=tuple(actions.invocations),
+                reinserted_keys=actions.reinserted_keys(),
+                invocations=tuple(actions.invocations.values()),
                 choices=tuple(
                     (predicates[i], *op)
                     for i, branch in enumerate(guards)
-                    if (op := file_class_questions.guarded_action(branch, words))
+                    if (
+                        op := file_class_questions.guarded_action(
+                            branch, words, actions.invocations
+                        )
+                    )
                 ),
             )
         )

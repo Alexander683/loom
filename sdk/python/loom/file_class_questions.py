@@ -48,17 +48,20 @@ _EXTRA = re.compile(
 )
 
 
-def reinserts(node: Node) -> bool:
-    """Check that the method puts a popped value back at the same mapping key."""
+def mapping_write(node: Node) -> tuple[bytes, str, bool] | None:
+    """Record a simple mapping assignment and whether it moves an existing key."""
     if node.end_byte - node.start_byte > 512:
-        return False
-    return bool(
-        re.fullmatch(
-            rb"([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)\[\s*([a-zA-Z_]\w*)\s*\]\s*=\s*"
-            rb"\1\.pop\(\s*\2\s*\)",
-            node.text or b"",
-        )
+        return None
+    statement = node.text or b""
+    target = re.match(
+        rb"([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)\[\s*([a-zA-Z_]\w*)\s*\]\s*=\s*",
+        statement,
     )
+    if not target:
+        return None
+    mapping, key = target.groups()
+    reinsert = re.fullmatch(rb"(.+)\.pop\(\s*([a-zA-Z_]\w*)\s*\)", statement[target.end() :])
+    return mapping, key.decode(), bool(reinsert and reinsert.groups() == (mapping, key))
 
 
 def call_objects(node: Node, words: Callable[[str], frozenset[bytes]]) -> frozenset[bytes]:
@@ -80,7 +83,9 @@ def call_objects(node: Node, words: Callable[[str], frozenset[bytes]]) -> frozen
 
 
 def guarded_action(
-    node: Node, words: Callable[[str], frozenset[bytes]]
+    node: Node,
+    words: Callable[[str], frozenset[bytes]],
+    calls: dict[Node, tuple[frozenset[bytes], frozenset[bytes]]],
 ) -> tuple[frozenset[bytes], frozenset[bytes]] | None:
     """A decision can select a call or a literal option on the first line of its branch."""
     block = node.child_by_field_name("consequence")
@@ -100,9 +105,10 @@ def guarded_action(
         fn = fn.child_by_field_name("attribute")
     if not fn or fn.type != "identifier":
         return None
-    name = (fn.text or b"").decode()
-    if name != "setdefault":
-        return words(leading(name)), call_objects(call, words)
+    if call not in calls:
+        return None
+    if fn.text != b"setdefault":
+        return calls[call]
     args = call.child_by_field_name("arguments")
     if (
         args
@@ -113,7 +119,7 @@ def guarded_action(
     ):
         match = re.fullmatch(rb"""['"]([a-z_]+)['"]""", field.text or b"")
         if match:
-            return words(leading(match[1].decode())), call_objects(call, words)
+            return words(leading(match[1].decode())), calls[call][1]
     return None
 
 
@@ -143,7 +149,14 @@ class Question(NamedTuple):
                 return False
             choice, subject, mode = (set(terms(part)) for part in decision.groups())
             return any(
-                subject <= objects.union(terms(self.owner.name))
+                (
+                    subject <= objects
+                    or (
+                        decision[2].isupper()
+                        and subject <= set(terms(self.owner.name))
+                        and bool(objects.intersection(terms("setdefault")))
+                    )
+                )
                 and mode.intersection(guard)
                 and choice.intersection(operation)
                 for method in members
@@ -167,28 +180,18 @@ class Question(NamedTuple):
         refers = re.fullmatch(r"(?:this|that|these|those) ([a-z]+)", rest)
         for method in members:
             identifiers = method.identifiers
-            if obj and verb in method.verbs and set(terms(obj[1])) <= identifiers:
-                noun = set(terms(obj[1].split()[-1]))
-                name = method.declaration.qualified.rpartition("::")[2]
-                if (
-                    verb in terms(leading(name))
-                    and noun <= method.operation
-                    or any(
-                        verb in action and noun <= objects for action, objects in method.invocations
-                    )
-                ):
-                    return True
+            if obj and verb in method.verbs and _supports_object(method, verb, obj[1], terms):
+                return True
             # A mapping can move an entry by popping and reinserting its key.
             if (
                 movement
-                and set(terms(movement[2])) & identifiers
+                and set(terms(movement[2])) & method.reinserted_keys
                 and (
                     not movement[1]
                     or movement[1].isupper()
                     or set(terms(movement[1])) <= identifiers
                 )
                 and verb in identifiers
-                and method.reinserts
             ):
                 return True
             if refers and len(observed & identifiers) >= 2:
@@ -199,6 +202,21 @@ class Question(NamedTuple):
                 ):
                     return True
         return False
+
+
+def _supports_object(
+    method: Method, verb: bytes, phrase: str, terms: Callable[[str], Iterator[bytes]]
+) -> bool:
+    requested = set(terms(phrase))
+    if any(verb in action and requested <= args for action, args in method.invocations):
+        return True
+    name = method.declaration.qualified.rpartition("::")[2]
+    if verb not in terms(leading(name)):
+        return False
+    noun = set(terms(phrase.split()[-1]))
+    return noun <= method.operation and (
+        requested <= method.operation or any(requested <= guard for guard in method.conditions)
+    )
 
 
 def _observation(report: str, name: str) -> bool:

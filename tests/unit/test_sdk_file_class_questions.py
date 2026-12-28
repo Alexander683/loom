@@ -375,3 +375,39 @@ def test_a_report_about_a_test_cannot_hide_a_second_request(extra: str) -> None:
     c = _catalog(_listing(_FILES))
     local = c.with_sources(_FILES, expected_commit=_COMMIT)
     assert local and local.shortlist(f"{report} {_ASK}", expected_commit=_COMMIT) != (_PAIR[1],)
+
+
+@pytest.mark.parametrize(
+    "name,steps,task",
+    [
+        (
+            "ChargeService",
+            "if refund.retail: return self.round_refund(refund)",
+            "decide to round the charge in retail mode",
+        ),
+        (
+            "TaxService",
+            "self.cancel_refund(refund.pending)\n        return self.record_completed_charge(charge)",
+            "record the pending charge",
+        ),
+        (
+            "TaxService",
+            "self.cancel_refund(refund)\n        return self.record_charge_amount(charge.amount)",
+            "record the refund amount",
+        ),
+        (
+            "MoveStack",
+            "for entry in self.moves: self.archive(entry)\n        self.options[key] = self.options.pop(key)",
+            "move older entries behind the newer one",
+        ),
+    ],
+)
+def test_a_qualifier_or_class_cannot_identify_an_unrelated_action(
+    name: str, steps: str, task: str
+) -> None:
+    source = f"class {name}:\n    def process(self, key, charge, refund):\n        {steps}\n"
+    files = {**_FILES, _PAIR[1]: source}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(f"Where does {name} {task}? {_REPORT}", expected_commit=_COMMIT)
