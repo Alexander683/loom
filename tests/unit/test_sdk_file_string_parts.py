@@ -452,6 +452,18 @@ def test_a_sort_field_and_owner_are_not_two_requested_declarations() -> None:
     _check(source, question, (_PATH,), rival=rival, reads=1)
     _check(source.replace("sorted(self.label_names)", "self.label_names"), question, rival=rival)
     _check(source, question.replace("their order", "its order"), rival=rival, reads=0)
+    _check(source, question.replace("str()", "repr()"), rival=rival)
+    _check(source, question.replace("have moved around", "have not moved around"), rival=rival)
+
+
+def test_a_conflicting_archive_report_cannot_be_answered_by_its_field_names() -> None:
+    _check(
+        "class PackageName: pass\n",
+        "Our archive filename has a hyphenated PackageName. "
+        "Which line decides which dot separates the PackageName from the ReleaseTag?",
+        rival="class ReleaseTag: pass\n",
+        reads=0,
+    )
 
 
 def test_two_separate_locations_can_mention_a_formatter_and_an_order() -> None:

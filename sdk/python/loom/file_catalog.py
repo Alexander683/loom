@@ -45,7 +45,7 @@ from loom.file_sources import (
     source_catalog,
     source_paths,
 )
-from loom.file_string_parts import names_formatter, string_request
+from loom.file_string_parts import names_string_parts, string_request
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -306,7 +306,7 @@ class FileCatalog:
             if (
                 contextual_names(query, anchors)
                 or diagnostic_names(query)
-                or names_formatter(parts)
+                or names_string_parts(parts)
             ):
                 return ()
             named = self._linked(anchors)
