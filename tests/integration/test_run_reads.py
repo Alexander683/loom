@@ -144,6 +144,21 @@ async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue
         assert await _residue(org, "session", value) == 0
 
 
+async def test_a_latency_reading_after_an_erasure_was_asked_for_is_not_its_residue(
+    client: Any,
+) -> None:
+    """A slow read of an erased namespace records a reading in `loom.events` under its name,
+    behind the step; one recorded in the erasure's own second is still residue."""
+    org = unique_org("runreads")
+    asked = naive_utc_now().replace(microsecond=500_000) - timedelta(minutes=1)
+    for ts, left in ((asked + timedelta(seconds=1), 0), (asked, 1)):
+        row = {"kind": "budget_violation", "org": org, "namespace": "r1", "ts": ts}
+        await client.insert("loom.events", [row])
+        with recorded_scope(asked):
+            counts = await census.residue_census(org, "namespace", "r1")
+            assert counts["loom.events"] == left
+
+
 async def test_each_erasure_step_leaves_none_of_its_scope(client: Any, raw: Any) -> None:
     org = unique_org("runreads")
     session = json.dumps({"namespace": "team", "session_id": "s1"})

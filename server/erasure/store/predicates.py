@@ -39,7 +39,7 @@ from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK, PROVEN_TRACE
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
-from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM_INCOMPLETE, PARENT
+from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM, ITEM_INCOMPLETE, PARENT
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 from server.memory.domain.trust import (
     ACTOR_SUBJECT,
@@ -614,11 +614,16 @@ RUN_READ_READER = "hasAny(subjects, {spellings:Array(String)})"
 _READ_BY_THEN = "toStartOfSecond(first_read_at) <= {recorded_at:DateTime}"
 RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND {_READ_BY_THEN})"
 # The same of a namespace's and of a session's, whose readers may go on asking: a read
-# after the step records a row again, also where it finds nothing. An erased namespace serves no item, so
-# every item row of it is residue: only a read under way when its documents went can add
-# one behind the step, and the row holds an address.
-RUN_READ_NS_UP_TO = f"({NS_EQ} AND (kind = 'item' OR {_READ_BY_THEN}))"
+# after the step records a row again, also where it finds nothing. Every item row of a
+# namespace is residue, since it holds an address: once its documents and mirrors went, no
+# read serves an item. One can still add a row behind the step while the last of them go,
+# of a held document's mirror too, which is forgotten after the step; the next try deletes it.
+RUN_READ_NS_UP_TO = f"({NS_EQ} AND (kind = '{ITEM}' OR {_READ_BY_THEN}))"
 RUN_READ_SESSION_UP_TO = f"({table_session_pred('loom.run_reads')} AND {_READ_BY_THEN})"
+# What a census counts of a namespace's latency readings (`loom.events`): those of the
+# requests answered up to that second. A slow read of an erased namespace records one more,
+# which names the namespace and the op and holds no content.
+EVENT_NS_UP_TO = f"({NS_EQ} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
 # A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.
@@ -848,12 +853,6 @@ STRATA_PERSON = (
     "(has({spellings:Array(String)}, lowerUTF8(labeller))"
     " OR has({spellings:Array(String)}, lowerUTF8(user_id))"
     f" OR {names_user('actor')})"
-)
-# A presenter row of the user (`loom.knowledge_source_presenters`): the person who
-# presented, as their login handle, which `user_id` repeats.
-PRESENTER_PERSON = (
-    "(has({spellings:Array(String)}, lowerUTF8(person))"
-    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
 # What a census counts of them: the rows stamped up to the second the erasure was recorded
 # in, as for `FEEDBACK_PERSON_UP_TO`: a person who is still labelling keeps adding rows.

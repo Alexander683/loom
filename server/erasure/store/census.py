@@ -67,6 +67,7 @@ from server.erasure.store.predicates import (
     ENTITY_PAIR_PERSON,
     ENTITY_PERSON,
     ENTITY_PERSON_BRANCHES,
+    EVENT_NS_UP_TO,
     FEEDBACK_NS_EQ,
     FEEDBACK_PERSON_UP_TO,
     HANDLE_CALLER_UP_TO,
@@ -83,7 +84,6 @@ from server.erasure.store.predicates import (
     PAYLOAD_UID,
     PERSON_EVENT_ROWS,
     PERSON_TASK_ROWS,
-    PRESENTER_PERSON,
     PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
@@ -898,16 +898,6 @@ _CENSUS: tuple[Substrate, ...] = (
         "org_identity_members.rewrite",
         sequential=True,
     ),
-    # Who presented their own connected account to each observed source: the person's
-    # login handle, their connection id and their listing times, under the source's
-    # collection. Counted with sequential consistency, every version.
-    Substrate(
-        "loom.knowledge_source_presenters",
-        PRESENTER_PERSON,
-        "knowledge_source_presenters.delete",
-        "knowledge_source_presenters.delete",
-        sequential=True,
-    ),
     # A replayed response body quotes whatever the op returned. The rows name the
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
@@ -967,7 +957,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "live_handles.delete",
         "live_handles.delete",
     ),
-    Substrate("loom.events", UID, "events.delete", "events.delete"),
+    Substrate("loom.events", UID, "events.delete", "events.delete", ns_pred=EVENT_NS_UP_TO),
     Substrate("loom.memory_drops", None, "memory_drops.delete", None),
     # memory.delete_version's owed checks: a row's identity and key, 30-day TTL.
     Substrate(
@@ -1611,9 +1601,9 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 #                                       census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # The content writers' batch logs, on the cell's service and keyed by the directory's
-    # ids, not names. The step that deletes a content namespace's rows by (org_id, ns_id)
-    # and an org's by org_id is not built yet; until it is, every row leaves with the
-    # table's 8-day TTL (docs/architecture/content-writers.md#the-batch-log).
+    # ids, not names: a content namespace's drop deletes its rows by (org_id, ns_id), an
+    # org's deletion every row of its org_id, and a document's or a user's rows leave with
+    # the table's 8-day TTL (docs/architecture/content-writers.md#the-batch-log).
     CONTENT_DROP: ("loom.content_batch_logs",),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
@@ -2294,8 +2284,6 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         "Postgres ledger keeps in `person_hashes`"
     ),
     "loom.knowledge_group_members": _GROUP_MEMBERS,
-    # A Loom user's presents of their connected account to observed sources.
-    "loom.knowledge_source_presenters": _PRINCIPALS,
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",
@@ -2640,8 +2628,13 @@ def namespace_tables() -> list[str]:
     the namespace asked in and the memory namespace quoted, or only up to the erasure
     (`loom.run_reads`). A run's reads are served by run key alone and hold names, no
     content, and a read of a name that holds nothing leaves one, so counting them would
-    take the name from the writer who searched it first."""
-    return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in _BESIDE_OTHER_ROWS]
+    take the name from the writer who searched it first. `loom.events`, also counted only
+    up to the erasure, stays: its readings are read back by namespace."""
+    return [
+        s.table
+        for s in _CENSUS
+        if s.ns_pred in (None, EVENT_NS_UP_TO) and s.table not in _BESIDE_OTHER_ROWS
+    ]
 
 
 def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:

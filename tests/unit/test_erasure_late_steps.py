@@ -599,6 +599,15 @@ def test_a_census_counts_the_run_reads_up_to_the_second_the_erasure_was_recorded
     assert bound.format(by_then=by_then) in reads
 
 
+def test_a_namespaces_census_counts_the_latency_readings_up_to_the_erasures_second() -> None:
+    """A read of an erased namespace that runs over its latency budget records a reading
+    under the name, so a count of the later rows would fail the erasure too."""
+    ch = _StubCH(count=0)
+    asyncio.run(erasure_census.table_residue("o", "namespace", "n", ch=ch))
+    [readings] = [sql for sql, _ in ch.counts if "loom.events" in sql]
+    assert "namespace = {ns:String} AND toStartOfSecond(ts) <= {recorded_at:DateTime}" in readings
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_users_census_counts_their_code_calls_up_to_the_second_the_erasure_was_recorded_in(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path

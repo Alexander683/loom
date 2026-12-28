@@ -6281,8 +6281,8 @@ async def _scope_run_reads(
     """A namespace's reads (or their item entries), or those whose `subjects` hold one of a
     user's spellings, recorded up to the second the erasure was, as ClickHouse's census
     counts them (`predicates.RUN_READ_NS_UP_TO`): a reader who goes on asking records more
-    behind the step. An erased namespace serves no item, so each of its item entries
-    counts."""
+    behind the step. Each item entry of a namespace counts: it holds an address, and none
+    is served once the namespace's documents and mirrors went."""
     if scope_type == "namespace":
         pred, value = "namespace = ANY($2::text[])", arg
     else:
