@@ -201,5 +201,9 @@ def test_a_wait_that_ends_short_says_what_is_left() -> None:
             _Waited(done).catch_up(replica, 0)
     with pytest.raises(GateError, match="1 left: replica 2 lists no table"):
         _Waited(done, lambda sql: []).catch_up(1, 0)
+    # An unread log reads as empty, which would hide the only entry replica 1 lacks.
+    empty, unread = _waiting(0, 0, 100), _waiting(0, 0, 100, unread=1)
+    with pytest.raises(GateError, match="1 left: replica 2 cannot read the logs of .'memory'"):
+        _Waited(empty, unread).catch_up(1, 0)
     with pytest.raises(GateError, match="replica 1 catching up.*1 left: memory .log pointer 5"):
         _Waited(short, done).catch_up(1, 0)

@@ -675,14 +675,17 @@ class ReplicatedDeployment(Deployment):
             nonlocal left
             asked = 3 - replica
             try:
-                passed = {table: at for table, _, at, _ in self.ch_query(asked, _LOGS)}
+                other = self.ch_query(asked, _POSITIONS)
+                passed = {table: at for table, _, at, _ in other}
                 asked = replica
                 left = waiting.left(functools.partial(self.ch_query, replica), passed)
             except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
                 left = [f"replica {asked} does not answer: {type(e).__name__}: {str(e)[:200]}"]
             else:
-                if not passed:
+                if not other:
                     left.append(f"replica {3 - replica} lists no table")
+                if unread := [table for table, blocked, *_ in other if blocked]:
+                    left.append(f"replica {3 - replica} cannot read the logs of {unread[:12]}")
             return not left
 
         try:
