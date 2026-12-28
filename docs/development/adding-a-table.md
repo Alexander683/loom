@@ -57,9 +57,10 @@ Erasure is a saga (`server/erasure/app/saga.py`). Its last step is a residue cen
 For a `_CENSUS` table:
 
 - The census counts every row in scope, a tombstoned one too, with no `FINAL`. When readers
-  go on adding rows behind the owner step, each scope's predicate also stops at the second
-  the erasure was recorded in: the `*_UP_TO` predicates of
-  `server/erasure/store/predicates.py`, as `loom.run_reads` takes them.
+  go on adding rows of a scope behind its owner step, that scope's predicate also stops at
+  the second the erasure was recorded in: the `*_UP_TO` predicates of
+  `server/erasure/store/predicates.py`. A row the erased scope can no longer produce still
+  counts whenever it was written, as a namespace's item rows of `loom.run_reads` do.
 - `user_pred` is `user_id = {uid:String}` when the table has a user axis, `None` for a
   namespace-only table (then it is counted only in namespace-scope erasures).
 - `ns_pred` is the namespace-scope predicate for a table the `namespace` column alone does
@@ -71,10 +72,9 @@ For a `_CENSUS` table:
   or org-wide when `ns_pred` is `"1"`; empty means the session scope does not count the table.
 - `session_where` is the session-scope predicate of a table whose rows do not name their
   session in a column or whose count is bounded in time, used in place of `SESSION_TABLES`:
-  a turn's copy in the conversation
-  graph tables leaves `session_id` at `'-'`, and `SESSION_TURN_COPIES`
-  (`server/erasure/store/predicates.py`) finds it by its key. `None` leaves the session's
-  rows to the rule above.
+  a turn's copy in the conversation graph tables leaves `session_id` at `'-'`, and
+  `SESSION_TURN_COPIES` (`server/erasure/store/predicates.py`) finds it by its key. `None`
+  leaves the session's rows to the rule above.
 - `speaker_step` names the owner step in the speaker scope; empty means the speaker scope
   does not count the table.
 - `not_residue` is the predicate of the rows in scope that no count takes as residue.
