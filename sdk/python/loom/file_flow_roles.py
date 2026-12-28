@@ -21,7 +21,7 @@ _QUOTED_VALUE = re.compile(
     r"^(?:[Aa]n?|[Tt]he|[Oo]ur|[Mm]y) [A-Za-z]+(?: [a-z]+)? "
     r"(?:contains?|includes?|sets?|holds?|carries|sends?|provides?|uses?|has|supplies|receives?) "
     r"(?:a |the )?quoted ([a-z]+)"
-    r"(?: in (?:the |an? )?(?:[a-z]+ )?(?i:header|field|value|format|body|record|content-type))?"
+    r"(?: in (?:the |an? )?(?:([a-z]+) )?(?i:header|field|value|format|body|record|content-type))?"
 )
 _FORWARD = re.compile(
     r"[Ww]here does (?:the )?([a-z]+) constructor (?:pass|forward) "
@@ -61,6 +61,7 @@ class Use(NamedTuple):
     action: bytes
     member: bytes = b""
     media: frozenset[bytes] = frozenset()
+    qualifiers: frozenset[bytes] = frozenset()
 
 
 class Request(NamedTuple):
@@ -70,6 +71,7 @@ class Request(NamedTuple):
     action: bytes
     member: bytes = b""
     media: bytes = b""
+    qualifier: bytes = b""
 
     def candidate(self, link: Link) -> bool:
         return (
@@ -88,6 +90,7 @@ class Request(NamedTuple):
             and self.action == use.action
             and self.member == use.member
             and (not self.media or self.media in use.media)
+            and (not self.qualifier or self.qualifier in use.qualifiers)
         )
 
 
@@ -110,6 +113,7 @@ def request(query: str, pair: LocationPair) -> Request | None:
                 _digest(target[1]),
                 _digest(target[2]),
                 media=_digest(media[0]) if media else b"",
+                qualifier=_digest(quoted[2]) if quoted[2] and not media else b"",
             )
         return None
     if not simple_report(report) or re.search(r"\b(?:at|in|from|via)\b", report, re.I):
@@ -338,7 +342,13 @@ def _field(body: list[ast.stmt], item: str, key: str, delimiter: str, *, builtin
 
 
 def _strips(
-    helper: ast.FunctionDef, param: str, key: str, *, builtin_len: bool, encoded: bool
+    helper: ast.FunctionDef,
+    param: str,
+    key: str,
+    *,
+    builtin_len: bool,
+    encoded: bool,
+    isolated: bool,
 ) -> frozenset[bytes] | None:
     """Check a returned value on the input itself or a named part of the input."""
     steps = _body(helper)
@@ -377,6 +387,7 @@ def _strips(
             if (
                 not separator
                 and not media
+                and isolated
                 and key in param.split("_")
                 and (_name(receiver) == param or _trimmed(receiver, param))
                 and _literal(chars) in ('"', "'")
@@ -563,16 +574,24 @@ def _forward(
         param,
         field,
         encoded=isinstance(source, ast.IfExp),
+        isolated=isinstance(source, ast.Name) and field in source.id.split("_"),
         builtin_len=builtin_len and not _bindings(helper)["len"],
     )
     if media is None:
         return None
+    # Prefer the actual input name to a generic helper when the caller
+    # distinguishes several headers. A bare input can take its qualifier
+    # from the helper, as in read_shipping_label(header).
+    name = source.id if isinstance(source, ast.Name) else lookup
+    parts = name.split("_")
+    qualifiers = parts if len(parts) > 1 else helper.name.split("_")
     return Use(
         "forward",
         frozenset({_digest(field)}),
         owner,
         _digest(verb.removesuffix("e") + "er"),
         media=media,
+        qualifiers=frozenset(map(_digest, qualifiers)),
     )
 
 

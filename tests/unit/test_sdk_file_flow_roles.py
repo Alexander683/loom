@@ -650,3 +650,31 @@ def test_an_already_isolated_value_can_be_unquoted_directly() -> None:
         _ORDER,
         links=_LINK,
     )
+
+
+@pytest.mark.parametrize("arg", ["billing_header", "shipping_header"])
+def test_qualified_header_uses_the_argument_actually_forwarded(arg: str) -> None:
+    dest = (
+        _TEXT[_DEST]
+        .replace("self, header", "self, billing_header, shipping_header")
+        .replace("read_shipping_label(header)", f"read_shipping_label({arg})")
+    )
+    for qualifier in ("billing", "shipping"):
+        query = _QUOTES.replace("shipping header", f"{qualifier} header")
+        expected = _ORDER if arg == f"{qualifier}_header" else ()
+        _check({**_TEXT, _DEST: dest}, query, expected, links=_LINK)
+    _check(_TEXT, _QUOTES.replace("shipping header", "billing header"), (), links=_LINK)
+
+
+def test_an_unrelated_argument_does_not_supply_the_isolated_value() -> None:
+    helper = """def read_shipping_label(label):
+    return label.strip('"')
+"""
+    dest = (
+        _TEXT[_DEST]
+        .replace("self, header", "self, label, address")
+        .replace("read_shipping_label(header)", "read_shipping_label(address)")
+    )
+    _check(
+        {_SRC: helper, _DEST: dest}, _QUOTES.replace(" in the shipping header", ""), (), links=_LINK
+    )
