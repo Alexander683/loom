@@ -216,6 +216,40 @@ def _from_imports(nodes: list[ast.AST]) -> dict[str, tuple[str, str] | None]:
     return imports
 
 
+def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set[str]:
+    """Only expand a renamed direct call with a unique, unshadowed import."""
+    try:
+        text = pf.source.decode("utf-8")
+        module = symtable(text, pf.path, "exec")
+        statements = _module_nodes(ast.parse(text))
+    except (SyntaxError, UnicodeDecodeError, RecursionError):
+        return set()
+    bindings = _from_imports(statements)
+    if "*" in bindings:
+        return set()
+    rebound = {
+        item.asname or item.name.partition(".")[0]
+        for statement in statements
+        if isinstance(statement, ast.Import)
+        for item in statement.names
+    }
+    # A file shares one candidate table across its scopes.
+    for scope in _child_scopes(module):
+        for row in scope.get_symbols():
+            if row.is_local() or row.is_imported() or row.is_assigned():
+                rebound.add(row.get_name())
+    return {
+        aliases[local][1]
+        for row in module.get_symbols()
+        if (local := row.get_name()) in aliases
+        and row.is_imported()
+        and not row.is_assigned()
+        and local not in rebound
+        and bindings.get(local) == aliases[local]
+        and not local.startswith("__")
+    }
+
+
 def _simple_type(text: str) -> str:
     name = text.strip().strip("'\"")
     return name if name.isidentifier() else ""

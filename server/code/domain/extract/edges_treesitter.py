@@ -184,24 +184,22 @@ _NOISE_JAVA: frozenset[str] = frozenset({
     "error", "close", "next", "getString", "getInt", "getLong", "setString", "setInt",
     "setLong", "setObject",
 })
-def _import_keys(pf: ParsedFile) -> frozenset[str]:
-    """The local names a TypeScript / JavaScript file imports.
-    A noise-named call (`parse`, `get`) whose bare name or receiver is one of
-    them is a call about the repository's own `parse` — it stays a site and
-    climbs the import rung instead of being dropped as a builtin."""
-    if pf.tree is None:
-        return frozenset()
+def _call_imports(pf: ParsedFile) -> tuple[frozenset[str], dict[str, tuple[str, str]]]:
+    """Imported keys that keep a call out of the noise filter and Python alias targets."""
     if pf.lang == "python":
-        # Every imported name may be the repository's; the
-        # rung itself tells a library's (no present path) from the repo's
         from server.code.domain.extract.lang_python import py_import_bindings
 
-        return frozenset(py_import_bindings(pf))
+        bindings = py_import_bindings(pf)
+        renamed = {
+            local: (spec, member) for local, (spec, member) in bindings.items()
+            if member and member != local
+        }
+        return frozenset(bindings), renamed
     if pf.lang not in ("typescript", "javascript"):
-        return frozenset()
+        return frozenset(), {}
     from server.code.domain.extract.lang_typescript_imports import import_bindings
 
-    return frozenset(k for k, v in import_bindings(pf).items() if _repo_shaped(v))
+    return frozenset(k for k, v in import_bindings(pf).items() if _repo_shaped(v)), {}
 
 
 def _repo_shaped(spec: str) -> bool:
@@ -1521,7 +1519,7 @@ def call_sites(pf: ParsedFile) -> list[tuple[int, str]]:
 
 
 def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set[str]:
-    """Bare callee names referenced in this file — the exact set the caller
+    """Names of callees and their renamed imports — the set the caller
     should look up via CodeRepo.name_candidates() before extract_edges(),
     so per-merge ingest never loads the whole symbol table. `header`: the
     declarations the ingest resolved for this file, so the
@@ -1535,8 +1533,8 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
     if call_node is None:
         return names
     go_aliases = _go_aliases_of(pf)
-    import_keys = _import_keys(pf)
-
+    import_keys, renamed = _call_imports(pf)
+    aliases: dict[str, tuple[str, str]] = {}
     for child in named_descendants(pf.tree.root_node):
         if _is_call(child, call_node, pf.lang):
             name = _call_name(child, source)
@@ -1546,6 +1544,16 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
                 or _import_exempt(_receiver_text(child, source), bare, import_keys)
             ):
                 names.add(bare)
+                if bare in renamed:
+                    fn = child.child_by_field_name("function")
+                    if fn is not None and fn.type == "identifier":
+                        aliases[bare] = renamed[bare]
+    if aliases:
+        # The import rung resolves a renamed call by its declared name. Keep the
+        # written name too, since a file can call a method with the same name.
+        from server.code.domain.extract.py_member_reads import imported_callees
+
+        names.update(imported_callees(pf, aliases))
     if pf.inherits:
         # A derived class's method names, so the base's rows
         # are in the table for the `overrides` edges and `super.m()` calls
