@@ -22,7 +22,6 @@ from loom.file_selection import (
     _OTHER_OWNER,
     _locations,
     _ordered_anchors,
-    _requested_count,
 )
 
 if TYPE_CHECKING:
@@ -522,7 +521,6 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or not simple_report(pair.report)
         or _SCOPE.search(pair.report)
         or any(_MORE_ACTIONS.search(v.action) or _SCOPE.search(v.action) for v in roles)
-        or _requested_count(query)
         or set(_ordered_anchors(query)) - names
         or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))
         or any(len(re.findall(rf"\b{name}\b", query)) != 1 for name in names)
