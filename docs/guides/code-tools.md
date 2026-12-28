@@ -341,6 +341,18 @@ must contain a condition, a matching operation and identifiers from its
 part of the question. A pair of file suggestions does not establish a
 call or verify an example input.
 
+A question can also name the class that creates an object and ask
+about the resulting class. For example, “Where does Shipment create
+a label from a decoded value and where does Label apply printer
+defaults when rendering a packing slip?” The first method must check
+the input before passing it to the constructor or using it to initialize
+an object allocated with `__new__`. The second method must update the
+same value it obtained from the named factory under the requested
+condition. For a question about caching the string representation,
+the SDK checks that `__str__` fills an empty field and returns it.
+The class names must identify separate files. Check the imports before
+inferring a call between them.
+
 A Python lookup can connect a report to a question about the same
 operation. For example, “A value equal to the lower bound fails a `Band`
 check when I set `min_inclusive` to false. Which condition rejects equality?”
