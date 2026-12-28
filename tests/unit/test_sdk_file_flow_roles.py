@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from textwrap import indent
+
 import pytest
 
 from tests.unit.test_sdk_file_handoffs import _check
@@ -950,19 +952,33 @@ def test_a_keyword_handoff_requires_the_indexed_call() -> None:
     _check(_PARAMETERS, _PARAMETER, (), links=())
 
 
+def _guarded_call(
+    guard: str,
+    *,
+    setup: str = "",
+    before: str = "self.fields = dict(fields)",
+    inside: str = "",
+    after: str = "",
+    target: str = "self.result",
+) -> str:
+    prefix, body = _PARAMETERS[_DEST].split("        self.fields = dict(fields)\n")
+    prefix = prefix.replace("fields, content", "fields, content, stream")
+    body = body.replace("self.result =", f"{target} =")
+    return (
+        prefix
+        + indent(f"{before}\n{setup}\nif {guard} is None:\n", "        ")
+        + indent(f"{inside}\n", "            ")
+        + indent(body, "    ")
+        + indent(after, "        ")
+    )
+
+
 @pytest.mark.parametrize("name", ["content", "stream"])
 @pytest.mark.parametrize("encoder", ["encode_parcel", "encode_body"])
 def test_a_lookup_needs_the_body_to_be_available_in_the_calling_branch(
     name: str, encoder: str
 ) -> None:
-    prefix, body = (
-        _PARAMETERS[_DEST]
-        .replace("fields, content", "fields, content, stream")
-        .replace("encode_parcel", encoder)
-        .split("        info =")
-    )
-    indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
-    code = prefix + f"        if {name} is None:\n" + indented + "\n"
+    code = _guarded_call(name).replace("encode_parcel", encoder)
     _check(
         {**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if name == "stream" else (), links=_LINK
     )
@@ -1002,26 +1018,12 @@ def test_a_delimiter_can_name_a_boundary_parameter() -> None:
 @pytest.mark.parametrize("guard", ["alias", "stream"])
 @pytest.mark.parametrize("encoder", ["encode_body", "encode_parcel"])
 def test_a_lookup_cannot_assume_a_local_guard_is_independent(guard: str, encoder: str) -> None:
-    prefix, body = (
-        _PARAMETERS[_DEST]
-        .replace("fields, content", "fields, content, stream")
-        .replace("encode_parcel", encoder)
-        .split("        info =")
-    )
-    indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
-    code = prefix + f"        {guard} = content\n        if {guard} is None:\n" + indented + "\n"
+    code = _guarded_call(guard, setup=f"{guard} = content").replace("encode_parcel", encoder)
     _check({**_PARAMETERS, _DEST: code}, _PARAMETER, (), links=_LINK)
 
 
 def test_a_lookup_can_replace_the_missing_parameter_with_the_result() -> None:
-    prefix, body = (
-        _PARAMETERS[_DEST]
-        .replace("fields, content", "fields, content, stream")
-        .split("        info =")
-    )
-    body = body.replace("self.result =", "stream =")
-    indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
-    code = prefix + "        if stream is None:\n" + indented + "\n        self.result=stream\n"
+    code = _guarded_call("stream", target="stream", after="self.result = stream")
     _check({**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER, links=_LINK)
 
 
@@ -1037,35 +1039,37 @@ def test_a_lookup_can_replace_the_missing_parameter_with_the_result() -> None:
 def test_a_lookup_needs_the_collection_input_on_the_active_branch(
     setup: str, guard: str, valid: bool
 ) -> None:
-    prefix, body = (
-        _PARAMETERS[_DEST]
-        .replace("fields, content", "headers, content, stream")
+    code = (
+        _guarded_call(guard, setup=setup)
+        .replace("fields, content", "headers, content")
         .replace("dict(fields)", "Fields(headers)")
-        .split("        info =")
     )
-    indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
-    code = prefix + f"        {setup}\n        if {guard} is None:\n" + indented + "\n"
     _check({**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if valid else (), links=_LINK)
 
 
 @pytest.mark.parametrize("branch", ["before", "inside", "opposite", "later", "absent"])
 def test_a_lookup_needs_an_initializer_that_runs_on_its_path(branch: str) -> None:
-    prefix, body = (
-        _PARAMETERS[_DEST]
-        .replace("fields, content", "fields, content, stream")
-        .split("        self.fields = dict(fields)\n")
-    )
-    prefix = prefix.replace("class Parcel:", "class Parcel:\n    fields = {}")
-    setup = "        self.fields = dict(fields)\n"
-    if branch == "before":
-        prefix += setup
-    if branch == "inside":
-        body = setup + body
-    if branch == "opposite":
-        prefix += "        if stream is not None:\n    " + setup
-    indented = "\n".join("    " + line for line in body.splitlines())
-    code = prefix + "        if stream is None:\n" + indented + "\n"
-    if branch == "later":
-        code += setup
+    init = "self.fields = dict(fields)"
+    before = {"before": init, "opposite": f"if stream is not None:\n    {init}"}
+    code = _guarded_call(
+        "stream",
+        before=before.get(branch, ""),
+        inside=init if branch == "inside" else "",
+        after=init if branch == "later" else "",
+    ).replace("class Parcel:", "class Parcel:\n    fields = {}")
     wanted = _ORDER if branch in ("inside", "before") else ()
     _check({**_PARAMETERS, _DEST: code}, _PARAMETER, wanted, links=_LINK)
+
+
+@pytest.mark.parametrize("name", ["content", "payload"])
+@pytest.mark.parametrize("case", ["unchanged", "empty", "guarded", "overwritten"])
+def test_a_lookup_needs_the_argument_named_by_the_operation(name: str, case: str) -> None:
+    code = _guarded_call(
+        "content" if case == "guarded" else "stream",
+        setup="content = None" if case == "overwritten" else "",
+    ).replace("encode_parcel", "encode_content")
+    if case == "empty":
+        code = code.replace("content=content", "content=None")
+    query = _PARAMETER.replace("body encoding", f"{name} encoding")
+    files = {**_PARAMETERS, _DEST: code.replace("content", name)}
+    _check(files, query, _ORDER if case == "unchanged" else (), links=_LINK)
