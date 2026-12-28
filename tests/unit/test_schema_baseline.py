@@ -106,6 +106,10 @@ TRANSIENT_TABLES = {
         "pages of a cut live result, unread past expires_at and dropped by TTL within 90"
         " minutes of it; the upstream remains the record"
     ),
+    "knowledge_presenter_listing": (
+        "each presenter's listings of an observed source; a listing past the permission"
+        " bound admits nobody, and the next listing is written again from the upstream"
+    ),
 }
 
 # Objects that are gone and must not come back.
@@ -574,6 +578,7 @@ def test_the_journal_files() -> None:
         "465_list_origin_gate.sql",
         "466_person_listing_gate.sql",
         "467_observed_presenters.sql",
+        "500_observed_listing.sql",
     ]
 
 

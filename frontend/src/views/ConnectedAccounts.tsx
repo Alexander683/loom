@@ -28,7 +28,7 @@ import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
 import { PROVIDER_LABELS } from "../lib/connections";
 import { canCallOwnConnections, isOwnPerson } from "../lib/ownConnections";
-import { utcDate } from "../lib/format";
+import { utcDate, utcTime } from "../lib/format";
 import { coveredWords } from "../lib/sourceCovering";
 import { isAuthDisabled } from "../api";
 
@@ -284,6 +284,25 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
   );
 }
 
+/** Your listing's progress on an observed source: the first listing while it runs or after
+ *  it failed, then when your items became readable and how many are stored or held back. */
+function presenterProgress(row: PresentableSource): string {
+  if (row.presenter_state !== "presenting") return "";
+  if (row.readable_from) {
+    const held = row.held_back_count ?? 0;
+    const parts = [
+      `Readable from ${utcTime(row.readable_from, { day: true })} UTC`,
+      `${row.readable_count ?? 0} readable`,
+    ];
+    if (held > 0) parts.push(`${held} held back: only you can open them, and you did not opt in to storing them`);
+    return parts.join(" · ");
+  }
+  if (row.first_listing_state === "failed")
+    return "Your first listing failed; the next one runs on the source's schedule";
+  if (row.first_listing_state === "in_progress") return "Listing your account for the first time";
+  return "";
+}
+
 const PRESENTER_WORDS: Record<PresenterState, string> = {
   presenting: "Presenting",
   waiting: "Presented, waiting to be listed",
@@ -384,6 +403,9 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
                     state={row.presenter_state === "presenting" ? "success" : "neutral"}
                     size="sm"
                   />
+                  {presenterProgress(row) && (
+                    <p className="m-0 mt-1 text-sm text-text-muted">{presenterProgress(row)}</p>
+                  )}
                 </div>
                 <BusyButton
                   type={joined ? "danger" : "secondary"}

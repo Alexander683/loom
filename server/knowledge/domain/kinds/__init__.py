@@ -91,6 +91,11 @@ def items_take(found: OptionSpec, items: Sequence[Mapping[str, Any]]) -> bool:
     return found.for_items is None or found.for_items(items)
 
 
+def access_takes(found: OptionSpec, access: str) -> bool:
+    """Whether a source of `access` takes the option `found` (`OptionSpec.for_access`)."""
+    return found.for_access is None or access in found.for_access
+
+
 def parse_kind_options(
     kind: str, raw: Mapping[str, Any], *, prior: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -143,7 +148,11 @@ def entry_options(src: KnowledgeSource) -> dict[str, Any] | None:
     found = SPECS.get(src.kind)
     if found is None or not _takes(src):
         return None
-    return {o.key: o.answer(option(src, o.key)) for o in found.options if items_take(o, src.items)}
+    return {
+        o.key: o.answer(option(src, o.key))
+        for o in found.options
+        if items_take(o, src.items) and access_takes(o, src.access)
+    }
 
 
 def author_tags_on(src: KnowledgeSource, item_type: str) -> bool:
@@ -232,6 +241,7 @@ __all__ = [
     "PermissionPaths",
     "Status",
     "Support",
+    "access_takes",
     "answer_attested",
     "answer_withheld",
     "author_after",

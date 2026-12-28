@@ -946,6 +946,21 @@ def test_an_add_below_what_the_sync_turns_hold_is_refused(
     assert _stored(fake).kind_options["unshare_bound_s"] == 4200
 
 
+def test_a_listing_cadence_is_refused_on_a_source_that_lists_no_presenter(
+    fake: _Store, fleet: dict[str, Any], store_answers: list[str]
+) -> None:
+    """Fails when a shared source takes an observed source's listing cadence, which no
+    pass of it would read."""
+    page = [{"type": "page", "id": PAGE}]
+    added = _refusal(_added(page, kind_options={"listing_cadence_s": 1800}))
+    assert (added["code"], added["reason"]) == ("BAD_CONFIG", "kind_options")
+    assert "observed" in added["message"] and not fake.rows
+    asyncio.run(_added(page))
+    updated = _refusal(_update(kind_options={"listing_cadence_s": 1800}))
+    assert (updated["code"], updated["reason"]) == ("BAD_CONFIG", "kind_options")
+    assert "listing_cadence_s" not in _stored(fake).kind_options
+
+
 def test_an_entry_shows_the_pass_against_the_bound(world: Workspace) -> None:
     # A pass that lists the search, in a turn that counts the pages it read before its writes.
     world.now += timedelta(seconds=BOUND // 2)

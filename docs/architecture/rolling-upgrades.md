@@ -22594,7 +22594,7 @@ in ClickHouse as before.
      `source_worker/tests/test_sync_qualification.py` that a worker sends the result only
      to a server that lists the word; the mixed-version gate does not check this rule.
 
-933. **An observed source and its presenters** (`467_observed_presenters.sql`, which
+928. **An observed source and its presenters** (`467_observed_presenters.sql`, which
      creates `loom.knowledge_source_presenters`; `observed.OBSERVED_MIGRATION`, which
      `source_gates.access_gate` names for `access: observed`). N-1 serves no observed
      source. An N-1 whose add takes `access` refuses the value 422. One that takes no
@@ -22620,6 +22620,29 @@ in ClickHouse as before.
      and `tests/unit/test_observed_add.py` that the fleet gate falls between the
      capability and the readiness checks and that a dry run does not wait; the
      mixed-version gate does not check this rule.
+
+929. **An observed source's listing pass** (`500_observed_listing.sql`, which creates
+     `loom.knowledge_presenter_listing` and `loom.knowledge_presenter_sets` and adds
+     `readable_count` and `held_back_count` to `loom.knowledge_source_presenters`;
+     `observed.LISTING_MIGRATION`). An observed source exists only once every live
+     process runs migration 467 (rule 928), and only a build of migration 500 runs its
+     listing pass, writes listing and set rows and stores its copies. A copy's access
+     list names its presenter set (`{"presenters": "<set id>", "unread": false}`), a key
+     N-1's parser does not know: N-1 reads the list as unread and admits nobody to the
+     copy, the closed side, and N-1's sync pass skips an observed source. So while N and
+     N-1 serve side by side, the copies of an observed source are read only on N. N-1
+     ignores both new tables and the two counts, which default to 0. A present N-1
+     answers writes its row without the counts, which read 0 until the next pass counts
+     them, and starts it `presenting` without the rate check, so the next pass lists that
+     person as any other presenter. The `listing_cadence_s` kind option is taken only by
+     N; N-1 keeps a stored key it does not know as stored, and its update refuses the key
+     as unknown. The pass writes a presenter row only where its version is still the one
+     it read, so a present or stop made on N-1 while a pass runs keeps its row. A
+     rollback below N first removes each observed source with its documents while N
+     serves (rule 928), which deletes its listing rows; the set rows stay under the
+     mirror, and N-1 ignores them. `tests/unit/test_observed_domain.py` checks that the
+     constant names the migration and `tests/unit/test_access_list.py` that a list naming a
+     set and anything else reads unread; the mixed-version gate does not check this rule.
 
 ## What checks them
 

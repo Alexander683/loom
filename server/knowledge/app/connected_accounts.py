@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import math
 import secrets
@@ -43,7 +44,12 @@ from server.knowledge.domain.connected_accounts import (
     source_matches,
     stopped,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, is_worker_source
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    is_observed,
+    is_worker_source,
+)
 from server.knowledge.store import connected_accounts as store
 from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 from server.knowledge.store import sources as source_store
@@ -942,19 +948,40 @@ async def token_for(
     request_guard: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[Tokens, ConnectedAccount]:
     """A source-bound, serialized rotation. Access material remains in memory only."""
+    standing = _draft_standing if pending else _source_standing
+    return await _rotated(
+        source.org,
+        source.owner_subject,
+        source.kind,
+        functools.partial(standing, source),
+        deadline=deadline,
+        request_guard=request_guard,
+    )
+
+
+async def _rotated(
+    org: str,
+    subject: str,
+    kind: str,
+    standing: Callable[[ConnectedAccount], Awaitable[Any]],
+    *,
+    deadline: float,
+    request_guard: Callable[[], Awaitable[None]] | None = None,
+) -> tuple[Tokens, ConnectedAccount]:
+    """`subject`'s account of `kind`, its refresh token rotated under the account lease
+    while `standing` admits it, before and after the rotation."""
     if not math.isfinite(deadline) or deadline <= time.monotonic():
         raise unavailable()
-    standing = _draft_standing if pending else _source_standing
-    provider = client(source.kind)
+    provider = client(kind)
     account: ConnectedAccount | None = None
     reservation = ""
     dispatched = False
     try:
-        async with account_lease(source.org, source.owner_subject, source.kind):
-            account = await store.get(source.org, source.owner_subject, source.kind)
+        async with account_lease(org, subject, kind):
+            account = await store.get(org, subject, kind)
             if account is None or account.refresh_id:
                 raise unavailable()
-            await standing(source, account)
+            await standing(account)
             if request_guard is not None:
                 await request_guard()
             credential = unseal(CREDENTIAL_PURPOSE, account.credential_enc, warn=False)
@@ -1008,10 +1035,55 @@ async def token_for(
         raise
     # Credential maintenance is complete. Delivery can still be refused without
     # discarding the owner's valid rotation or stopping unrelated sources.
-    await standing(source, updated)
+    await standing(updated)
     if request_guard is not None:
         await request_guard()
     return tokens, updated
+
+
+async def _presenter_standing(
+    source: KnowledgeSource, person: str, connection_id: str, account: ConnectedAccount
+) -> None:
+    """Refuse unless `account` is `person`'s active account of the observed `source`'s
+    kind that presented through `connection_id`, its generation current and its owner in
+    standing, while the source is observed and mirrors serve."""
+    if (
+        not is_observed(source)
+        or not source.active
+        or account.org != source.org
+        or account.subject != person
+        or account.kind != source.kind
+        or not settings.auth_actually_required()
+        or not await mirror_readiness.serving()
+    ):
+        raise unavailable()
+    if not account.active or account.connection_id != connection_id:
+        raise OwnerUnavailable()
+    await _require_source_fence(account)
+    since = int(account.connected_at.timestamp()) if account.connected_at else 0
+    await _standing(source.org, person, since)
+
+
+async def presenter_access(
+    source: KnowledgeSource, person: str, connection_id: str, *, deadline: float
+) -> CheckedAccess:
+    """A presenter's own connected account, checked out for one listing pass of the
+    observed `source`: `person`'s account of its kind that presented through
+    `connection_id`, rotated as a connected source's is (`_rotated`). Each request through
+    it checks again that the account still stands behind the present. Refused
+    (`unavailable`, `OwnerUnavailable`) when it does not."""
+    standing = functools.partial(_presenter_standing, source, person, connection_id)
+    tokens, _ = await _rotated(source.org, person, source.kind, standing, deadline=deadline)
+
+    async def validate() -> None:
+        current = await store.get(source.org, person, source.kind)
+        if current is None:
+            raise unavailable()
+        await standing(current)
+
+    return CheckedAccess(
+        tokens.access_token, kind=cast(Kind, source.kind), deadline=deadline, validate=validate
+    )
 
 
 async def checked_for(

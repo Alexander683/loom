@@ -10,7 +10,12 @@ as any op addressed by an org-wide id needs, and the person's own role there
 active connected account of the source's kind, whose connection the row records. A stop
 takes no notice and reads no role, so a person with an old tab, or one who lost the
 collection, can always stop. A source the caller may not present to answers as one that
-does not exist."""
+does not exist. A present starts `waiting` while the source's rate cannot list one more
+presenter at its cadence (`observed_listing.join_state`), and its first listing runs at
+the source's next pass once it is `presenting`.
+
+The listing pass, which binds no request auth, asks `still_presents` before each
+presenter's listing: the person's own standing and grants, never the caller's."""
 
 from __future__ import annotations
 
@@ -19,7 +24,7 @@ import logging
 import time
 from typing import Any, Final, cast
 
-from server.auth import authz, reach, sharing
+from server.auth import authz, reach, scim, sharing
 from server.auth.context import current_auth
 from server.auth.sessions import is_primary_session
 from server.core.ch import sequential_reads, set_query_tag
@@ -33,6 +38,7 @@ from server.core.errors import (
 )
 from server.core.read_envelope import Applied
 from server.knowledge.api.models_presenters import (
+    FirstListingStateName,
     KnowledgeSourcePresentable,
     KnowledgeSourcePresenterSetInput,
     KnowledgeSourcePresenterSetOutput,
@@ -104,6 +110,23 @@ async def _reads_collection(org: str, person: str, namespace: str) -> bool:
     return role is not None and role >= Role.VIEWER
 
 
+async def still_presents(src: KnowledgeSource, row: store.PresenterRow) -> bool | None:
+    """Whether the presenter of `row` may still be listed for the observed `src`, read
+    with no request auth from the person's own state: provisioning does not refuse them
+    (`scim.refuses_subject`, the check a sign-in makes) and their own grants give them at
+    least viewer on the source's collection (`sharing.person_role`). False: the pass sets
+    them `stopped` and their account makes no request. None when a read failed: the pass
+    skips them and leaves their row, so their last listing ages past the bound."""
+    try:
+        if await scim.refuses_subject(row.person, org=src.org):
+            return False
+        role = await sharing.person_role(src.org, row.person, src.namespace)
+    except Exception as e:  # noqa: BLE001 — an unread standing skips the presenter, closed
+        log.info("observed listing: a presenter's standing did not read: %s", error_summary(e))
+        return None
+    return role is not None and role >= Role.VIEWER
+
+
 async def _connection(org: str, person: str, kind: str) -> str:
     """The id of `person`'s active, usable connected account of `kind`; 409
     `connection_missing` with none."""
@@ -165,6 +188,14 @@ async def handle_knowledge_source_presenter_set(
                 setting="knowledge_observed_presenters_max",
             )
         row = _presented(src, person, connection, input, prior)
+        if prior is not None and held:
+            state = prior.state  # presenting again keeps their place
+        else:
+            # Imported here: the listing pass imports this module.
+            from server.knowledge.app import observed_listing
+
+            state = (await observed_listing.join_state(src, person)).value
+        row = dataclasses.replace(row, state=state)
         await store.write([row])
     return _answer(row, changed=True)
 
@@ -197,6 +228,8 @@ def _presented(
             complete_pass=prior.complete_pass,
             last_complete_listing_at=prior.last_complete_listing_at,
             listing_failed_at=prior.listing_failed_at,
+            readable_count=prior.readable_count,
+            held_back_count=prior.held_back_count,
         )
     return row
 
@@ -281,12 +314,11 @@ async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceLi
     shown = sorted(
         (s for s in sources if s.namespace in readable), key=lambda s: (s.namespace, s.name)
     )
-    states: dict[str, str] = {}
+    rows: dict[str, store.PresenterRow] = {}
     auth = current_auth()
     if shown and auth is not None and is_primary_session(auth) and auth.org == org:
         person = await reach.login_handle(org, auth.subject)
         rows = await store.own_rows(org, [s.source_id for s in shown], [person])
-        states = {sid: row.state for sid, row in rows.items()}
     # No source entry is listed, so none carries an unresolved report.
     applied = (
         [Applied(field="unresolved", requested=True, served=False, reason="presentable")]
@@ -296,23 +328,40 @@ async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceLi
     return KnowledgeSourceListOutput(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=bool(settings.knowledge_source_self_service_enabled),
-        presentable=[
-            KnowledgeSourcePresentable(
-                id=s.source_id,
-                name=s.name,
-                kind=s.kind,
-                namespace=s.namespace,
-                presenter_state=_state_name(states.get(s.source_id, "")),
-                notice_version=observed.NOTICE_VERSION,
-            )
-            for s in shown
-        ],
+        presentable=[_presentable(s, rows.get(s.source_id)) for s in shown],
         presenter_notice=observed.NOTICE,
         applied=applied,
         # The namespace list's own fields; a presentable answer lists no source of it.
         extractor_defaults=None,
         facet_count_fields_max=None,
     )
+
+
+def _presentable(
+    src: KnowledgeSource, row: store.PresenterRow | None
+) -> KnowledgeSourcePresentable:
+    """`src` as the caller whose row on it is `row` (None: they hold none) is shown it:
+    their state, and while they present, their listing's progress and counts."""
+    entry = KnowledgeSourcePresentable(
+        id=src.source_id,
+        name=src.name,
+        kind=src.kind,
+        namespace=src.namespace,
+        presenter_state=_state_name(row.state if row else ""),
+        notice_version=observed.NOTICE_VERSION,
+    )
+    if row is None:
+        return entry
+    entry.first_listing_state = cast(
+        FirstListingStateName,
+        row.first_listing_state if row.first_listing_state in observed.FirstListingState else "",
+    )
+    entry.single_presenter_opt_in = row.single_presenter_opt_in
+    if row.state == observed.PresenterState.PRESENTING and row.complete_pass:
+        entry.readable_from = row.last_complete_listing_at
+        entry.readable_count = row.readable_count
+        entry.held_back_count = row.held_back_count
+    return entry
 
 
 def _state_name(state: str) -> PresenterStateName:
@@ -325,4 +374,5 @@ __all__ = [
     "list_presentable",
     "presenter_set_audit_namespace",
     "presenter_set_audit_subject",
+    "still_presents",
 ]

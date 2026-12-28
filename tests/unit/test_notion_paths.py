@@ -10,7 +10,7 @@ from __future__ import annotations
 import inspect
 import json
 import typing
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -430,6 +430,20 @@ async def test_a_person_s_listing_holds_exactly_the_pages_their_account_opens(
 
 
 @pytest.mark.asyncio
+async def test_a_listing_keeps_only_the_pages_its_source_reads(fake: PageStore) -> None:
+    """Fails when a page the source's scope leaves out is listed, so its copy would be
+    stored for every presenter who opens it."""
+    _people(fake)
+    kept = {P, ROW}
+    listed = [
+        item.address
+        async for item in notion_paths.list_for(X, keep=lambda page: page.get("id") in kept)
+    ]
+    assert sorted(listed) == sorted([_url(P), _url(ROW, "Row")])
+    assert notion_paths.page_id_of(_url(ROW, "Row")) == ROW
+
+
+@pytest.mark.asyncio
 async def test_a_page_edited_while_the_listing_reads_is_listed_once(
     fake: PageStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -576,7 +590,11 @@ def test_the_listing_functions_keep_their_signatures() -> None:
         )
     }
     assert hints == {
-        "list_for": {"presenter_conn": Credential, "return": AsyncIterator[ListedItem]},
+        "list_for": {
+            "presenter_conn": Credential,
+            "keep": Callable[[Mapping[str, Any]], bool] | None,
+            "return": AsyncIterator[ListedItem],
+        },
         "lookup": {"presenter_conn": Credential, "address": str, "return": bool},
         "private_to_one": {"item": ListedItem, "return": bool | None},
         "fetch": {"presenter_conn": Credential, "address": str, "return": NativeDocument},

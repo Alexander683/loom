@@ -38,6 +38,7 @@ STORED_SAMPLES: dict[str, Any] = {
     "archived": "retire",
     "private_teams": {"access": "namespace"},
     "private_teams_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+    "listing_cadence_s": 1800,
 }
 
 MINUTE, HOUR = 60, 3600
@@ -167,6 +168,18 @@ def test_entry_options_answer_declared_options_alone() -> None:
     assert kinds.entry_options(_source("gdrive", "connected")) is None
     with pytest.raises(KeyError):
         kinds.option(src, "later_option")
+
+
+def test_the_listing_cadence_is_an_option_of_an_observed_source_alone() -> None:
+    """Fails when a source that lists no presenter is shown a listing cadence."""
+    observed = _source("notion", access="observed", kind_options={"listing_cadence_s": 3600})
+    assert kinds.entry_options(observed)["listing_cadence_s"] == 3600  # type: ignore[index]
+    assert kinds.entry_options(_source("notion", access="observed"))["listing_cadence_s"] == 1800  # type: ignore[index]
+    assert "listing_cadence_s" not in (kinds.entry_options(_source("notion")) or {})
+    with pytest.raises(BadConfigError, match=r"listing_cadence_s"):
+        kinds.parse_kind_options("notion", {"listing_cadence_s": 600}, prior={})
+    with pytest.raises(BadConfigError, match=r"listing_cadence_s"):
+        kinds.parse_kind_options("notion", {"listing_cadence_s": True}, prior={})
 
 
 @pytest.mark.parametrize("kind", KINDS)
