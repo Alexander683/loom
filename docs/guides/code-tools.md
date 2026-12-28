@@ -326,6 +326,15 @@ characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
+For a Python question that names two classes independently, the source
+index can suggest a file for each part without a call between them.
+For example, “Which method in Envelope separates the header from the
+contents and which method in Basket rejects a negative invoice total?”
+The Python parser checks the indexed class and method spans. Each method
+must contain a condition, a matching operation and identifiers from its
+part of the question. A pair of file suggestions does not establish a
+call or verify an example input.
+
 A Python lookup can connect a report to a question about the same
 operation. For example, “A value equal to the lower bound fails a `Band`
 check when I set `min_inclusive` to false. Which condition rejects equality?”

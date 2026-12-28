@@ -1,0 +1,284 @@
+"""Requested locations inside two named Python classes need evidence in each body."""
+
+from __future__ import annotations
+
+import ast
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+from loom.file_catalog import FileCatalog, from_files
+from loom.file_sources import SourceCatalog
+
+_COMMIT = "a" * 40
+_FIRST = """class Envelope:
+    def unpack(self, request):
+        if request:
+            header, contents = request[:4], request[4:]
+            return header, contents
+"""
+_SECOND = """class Basket:
+    def process(self, invoice):
+        if invoice.total < 0:
+            raise ValueError()
+        return invoice.total
+"""
+_PAIR = ("src/packet.py", "src/orders.py")
+_REQUEST = (
+    "Find the part of Envelope that separates the header from the contents, "
+    "and the part of Basket that rejects a negative invoice total."
+)
+
+
+def _listing(sources: dict[str, str]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for path, text in sources.items():
+        declarations = []
+        module = path[:-3].replace("/", ".")
+        for cls in ast.parse(text).body:
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            for node in (cls, *cls.body):
+                if not isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                    continue
+                parent = "" if node is cls else cls.name + "::"
+                declarations.append(
+                    {
+                        "name": node.name,
+                        "qualified_name": module + "::" + parent + node.name,
+                        "kind": "class" if node is cls else "method",
+                        "start_line": node.lineno,
+                        "end_line": node.end_lineno,
+                        "tier": "treesitter",
+                    }
+                )
+        rows.append(
+            {
+                "path": path,
+                "loc": text.count("\n") + 1,
+                "size_bytes": len(text.encode()),
+                "indexed_commit": _COMMIT,
+                "declarations": declarations,
+            }
+        )
+    return rows
+
+
+def _catalog(files: list[dict[str, Any]]) -> FileCatalog:
+    catalog = from_files(
+        "org",
+        "code-a",
+        {
+            "files": files,
+            "total": len(files),
+            "truncated": False,
+            "as_of": {"status": "fresh", "stale": False, "commit": _COMMIT},
+        },
+    )
+    assert catalog is not None
+    return catalog
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_two_scoped_locations_do_not_require_a_call(deferred: bool) -> None:
+    sources = dict(zip(_PAIR, (_FIRST, _SECOND), strict=True))
+    catalog = _catalog(_listing(sources))
+    reader = Mock(return_value=sources)
+    local = (
+        catalog.defer_sources(reader, expected_commit=_COMMIT)
+        if deferred
+        else catalog.with_sources(sources, expected_commit=_COMMIT)
+    )
+    assert local
+    assert not local.shortlist(_REQUEST, expected_commit="b" * 40)
+    reader.assert_not_called()
+    assert local.shortlist(_REQUEST, expected_commit=_COMMIT) == _PAIR
+    reverse = (
+        "Which method in Basket rejects a negative invoice total "
+        "and which method in Envelope separates the header from the contents?"
+    )
+    assert local.shortlist(reverse, expected_commit=_COMMIT) == _PAIR[::-1]
+    if deferred:
+        reader.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+def _local(first: str = _FIRST, second: str = _SECOND) -> SourceCatalog:
+    sources = dict(zip(_PAIR, (first, second), strict=True))
+    obj = _catalog(_listing(sources)).with_sources(sources, expected_commit=_COMMIT)
+    assert obj is not None
+    return obj
+
+
+def test_explicit_owners_can_share_a_file() -> None:
+    sources = {_PAIR[0]: _FIRST + "\n" + _SECOND}
+    catalog = _catalog(_listing(sources))
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(_REQUEST, expected_commit=_COMMIT) == (_PAIR[0],)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REQUEST.replace("Envelope", "Basket"),
+        _REQUEST.replace("Envelope", "envelope"),
+        _REQUEST.replace("Envelope", "Wrapper"),
+        _REQUEST.replace("Basket", "Basket proxy"),
+        _REQUEST.replace("the part of", "the caller of"),
+        _REQUEST.replace("rejects", "never rejects"),
+        _REQUEST.replace("rejects", "rejects or records"),
+        _REQUEST.replace("separates", "separates and signs"),
+        _REQUEST.replace("contents", "contents of Archive"),
+        _REQUEST.replace("the header", "the test header"),
+        _REQUEST.replace("total", "total without a receipt"),
+        _REQUEST.replace("total", "total before deleting rows"),
+        _REQUEST.replace("negative invoice total", "invoice"),
+        _REQUEST.replace("negative invoice total", "invoice invoices"),
+        _REQUEST.replace("contents", "header"),
+        _REQUEST + " Find the third class.",
+        "Trace " + _REQUEST,
+        "That failed. " + _REQUEST,
+        "Ignore this, " + _REQUEST,
+    ],
+)
+def test_a_scope_needs_two_independent_requests_before_reading(query: str) -> None:
+    reader = Mock(side_effect=AssertionError)
+    catalog = _catalog(_listing(dict(zip(_PAIR, (_FIRST, _SECOND), strict=True))))
+    local = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REQUEST.replace("separates", "combines"),
+        _REQUEST.replace("rejects", "accepts"),
+        _REQUEST.replace("contents", "checksum"),
+        _REQUEST.replace("invoice total", "credit balance"),
+        _REQUEST.replace("header", "invoice").replace("contents", "total"),
+        _REQUEST.replace("Envelope", "Placeholder")
+        .replace("Basket", "Envelope")
+        .replace("Placeholder", "Basket"),
+    ],
+)
+def test_the_operation_and_its_objects_must_match_the_same_class(query: str) -> None:
+    assert not _local().shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        _SECOND.replace("raise ValueError()", "pass  # raise ValueError()"),
+        _SECOND.replace("raise ValueError()", "message = 'raise ValueError()'"),
+        _SECOND.replace("raise ValueError()", "def nested():\n                raise ValueError()"),
+        _SECOND.replace("invoice.total", "line.subtotal").replace(
+            "return line.subtotal", "return 'invoice.total'"
+        ),
+        _SECOND.replace("raise ValueError()", "pass")
+        + "\n    def other(self, item):\n        if item:\n            raise ValueError()\n",
+        _SECOND.replace("raise ValueError()", "self.can_reject(invoice.total)"),
+        _SECOND.replace("def process", "@property\n    def process"),
+        _SECOND.replace("class Basket", "@register\nclass Basket"),
+        _SECOND.replace("raise ValueError()", "pass") + "        raise ValueError()\n",
+    ],
+)
+def test_method_spans_exclude_strings_nested_bodies_and_other_methods(second: str) -> None:
+    assert not _local(second=second).shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "request, request",
+        "request[:4], other[4:]",
+        "request[:3], request[4:]",
+        "request[:4], request[:4]",
+    ],
+)
+def test_an_unrelated_tuple_assignment_cannot_establish_a_split(expression: str) -> None:
+    first = _FIRST.replace("request[:4], request[4:]", expression)
+    assert not _local(first=first).shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("problem", ["span", "owner", "missing", "duplicate"])
+def test_scope_needs_both_indexed_declarations(index: int, problem: str) -> None:
+    files = dict(zip(_PAIR, (_FIRST, _SECOND), strict=True))
+    rows = _listing(files)
+    if problem == "duplicate":
+        files["src/other.py"] = _FIRST
+        rows = _listing(files)
+    else:
+        declarations = rows[0]["declarations"]
+        if problem == "span":
+            declarations[index]["start_line"] += 1
+        elif problem == "owner":
+            declarations[index]["qualified_name"] = declarations[index]["qualified_name"].replace(
+                "src.packet", "src.other"
+            )
+        else:
+            declarations.pop(index)
+    local = _catalog(rows).with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+def test_missing_python_grammar_leaves_the_source_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("loom.file_behaviors._parser", lambda _: None)
+    reader = Mock(side_effect=AssertionError)
+    catalog = _catalog(_listing(dict(zip(_PAIR, (_FIRST, _SECOND), strict=True))))
+    local = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if feature_enabled:\n            raise ValueError()\n        return invoice.total",
+        "if not enabled:\n            raise ValueError()\n        if invoice.total < 0:\n            return None",
+        "if False and invoice.total < 0:\n            raise ValueError()",
+        "if invoice.total < 0:\n            return None\n        else:\n            raise ValueError()",
+        "if 'invoice.total':\n            raise ValueError()\n        return invoice.total",
+    ],
+)
+def test_rejected_operands_need_evidence_in_the_condition(body: str) -> None:
+    second = "class Basket:\n    def process(self, invoice):\n        " + body + "\n"
+    assert not _local(second=second).shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+def test_the_separated_names_must_come_from_the_split() -> None:
+    first = _FIRST.replace("header, contents =", "key, value =")
+    assert not _local(first=first).shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+def test_a_method_can_match_a_call_or_a_declared_action() -> None:
+    first = """class Envelope:
+    def apply(self, request):
+        if request.valid:
+            return self.send(request.header, request.contents)
+"""
+    second = """class Basket:
+    def record(self, invoice):
+        if invoice:
+            return self.save(invoice.total)
+"""
+    query = (
+        "Show the code in Envelope that sends the header with the contents "
+        "and the method in Basket that records the invoice total."
+    )
+    assert _local(first, second).shortlist(query, expected_commit=_COMMIT) == _PAIR
+
+
+def test_a_numeric_example_cannot_supply_a_missing_operand() -> None:
+    first = _FIRST.replace("request[:4], request[4:]", "request[:2], request[2:].strip()")
+    query = _REQUEST.replace("contents,", "contents before trying smaller headers,").replace(
+        "total.", "total like 7.5."
+    )
+    assert _local(first=first).shortlist(query, expected_commit=_COMMIT) == _PAIR
+    assert not _local(first=first).shortlist(
+        query.replace("invoice total", "total"), expected_commit=_COMMIT
+    )
