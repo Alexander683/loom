@@ -347,7 +347,8 @@ above. Named declarations take precedence. In a Python-only catalog,
 a question about a default path built from a root and a field still
 requires checking the operands when a filename matches. Otherwise, if
 the catalog abstains, the source index can suggest files for a question
-of up to 256 ASCII characters. It compares whole files, 48-term passages\nand declarations.
+of up to 256 ASCII characters. It compares whole files, 48-term passages
+and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
@@ -448,9 +449,12 @@ the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
 
-In a Python-only catalog with `include_links=True`, “Where does the queue\nbuild its default cache directory using the root and its label?” can\nidentify the caller alone. The client checks that the helper returns an optional root and a
-fallback directory. The caller must join the root with the queue label
-when the root is present and use the fallback when it is `None`.
+In a Python-only catalog with `include_links=True`, “Where does the queue
+build its default cache directory using the root and its label?” can
+identify the caller alone. The client checks that the helper returns an
+optional root and a fallback directory. The caller must join the root
+with the queue label when the root is present and use the fallback
+when it is `None`.
 
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks

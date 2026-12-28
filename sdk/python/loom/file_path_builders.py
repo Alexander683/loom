@@ -158,6 +158,9 @@ def _roots(helper: ast.FunctionDef, arg: str) -> bool:
             return False
         for node in ast.walk(step):
             match node:
+                case ast.If(orelse=[_, *_]):
+                    # Two returning arms can make the final fallback unreachable.
+                    return False
                 case ast.Constant(None):
                     # Before the final fallback we need a path, including
                     # after destructuring or testing membership in a tuple.

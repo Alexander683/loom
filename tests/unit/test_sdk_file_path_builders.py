@@ -113,6 +113,7 @@ def test_both_join_calls_must_match_their_respective_tuple_items(old: str, new: 
         ("return region.root, local", "return local, local"),
         ("return region.root, local", "return None, local"),
         ("if region.mounted:", "if False:"),
+        ("return None, local", "else:\n        return region.other, local\n    return None, local"),
         ("if region.mounted:", "return None, local\n    if region.mounted:"),
     ],
 )
