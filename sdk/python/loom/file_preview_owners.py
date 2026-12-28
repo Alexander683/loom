@@ -272,19 +272,21 @@ def comparing_runs(query: str) -> bool:
         ):
             return True
         checked += 1
-    if checked > 1 or (verb == "compared" and re.search(r"\b(?:with|to|and)\b", activity)):
+    if checked > 1:
         return True
-    for link in _COMPARISON.finditer(activity):
-        if link[0] not in {"alongside", "together with", "next to"}:
-            return True
-        # Only identify two bare names as runs with a revision clue.
-        # Descriptions on either side can name inputs to one operation.
-        left, right = activity[: link.start()].strip(), activity[link.end() :].strip()
-        if all(re.fullmatch(r"[\w-]+", name) for name in (left, right)) and re.search(
-            r"\b(?:main|master|trunk|stable|head|develop)\b", activity, re.I
-        ):
-            return True
-    return False
+    # Testing a form against a gateway or two inputs side by side
+    # says nothing about checkouts. Require a revision clue as well.
+    comparison = _COMPARISON.search(activity) or (
+        verb == "compared" and re.search(r"\b(?:with|to|and)\b", activity)
+    )
+    return bool(
+        comparison
+        and re.search(
+            r"\b(?:main|master|trunk|stable|head|develop|v\d+(?:[.-]\w+)*|[0-9a-f]{7,40})\b",
+            activity,
+            re.I,
+        )
+    )
 
 
 def _observation(text: str) -> bool:
@@ -481,7 +483,7 @@ class _Observation(NamedTuple):
             # Name an option in the call itself or pass a reported object
             # to the operation. A different call cannot supply the object.
             if self.argument:
-                if call.operation != call.verb and call.operation != self.action:
+                if call.operation != call.verb and not self.action <= call.operation:
                     continue
                 if self.destination and self.destination.isdisjoint(call.receiver):
                     continue
