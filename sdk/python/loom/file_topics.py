@@ -100,7 +100,7 @@ def topic(
             terms = _spelling(name, all_words=True)
             if name.isalpha() and len(name) >= 4:
                 simple.add(name.lower())
-            if len(terms) == 1 or len(set(_terms(terms))) >= 2:
+            if (kind in ("method", "function") and len(terms) == 1) or len(set(_terms(terms))) >= 2:
                 if len(terms) == 2 and kind in ("class", "struct", "interface", "enum"):
                     types.add((terms[0], terms[1]))
                 spellings.add(terms)

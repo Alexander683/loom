@@ -32,6 +32,9 @@ def _files(language: str) -> dict[str, str]:
         ("Find the method that rejects duplicate orders.", "reject"),
         (_ASK, "_reject"),
         ("Which function logs duplicate orders?", "log"),
+        ("Where does the service log duplicate orders?", "log"),
+        ("Is there a function that rejects duplicate orders?", "reject"),
+        ("Where is there a check to reject duplicate orders?", "reject"),
     ],
 )
 async def test_a_competing_filename_must_support_the_question_itself(
@@ -83,7 +86,9 @@ async def test_the_action_can_name_the_file_or_refer_to_the_report(
 
 
 @pytest.mark.parametrize("language", ["py", "ts"])
-@pytest.mark.parametrize("replacement", ["count", "reject_monthly_batch"])
+@pytest.mark.parametrize(
+    "replacement", ["count", "reject_monthly_batch", "order", "service", "duplicate"]
+)
 def test_an_unrelated_declaration_is_not_a_competing_action(
     language: str, replacement: str
 ) -> None:
@@ -110,3 +115,19 @@ def test_an_unrelated_declaration_is_not_a_competing_action(
     catalog = _catalog(files)
     assert catalog.shortlist(query, expected_commit=_COMMIT) == (invoice,)
     assert shortlist(query, "code-a", _preview(tuple(files), sources=files)) == (invoice,)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+async def test_a_shared_actor_cannot_supply_the_missing_action(language: str) -> None:
+    files = _files(language)
+    name = "src/invoice." + language
+    files[name] = (
+        files[name]
+        .replace("nightly_invoice_reconciliation", "invoice_service")
+        .replace("nightlyInvoiceReconciliation", "invoiceService")
+    )
+    page = _preview(tuple(files), sources=files)
+    query = _REPORT + _ASK
+    assert not _catalog(files).shortlist(query, expected_commit=_COMMIT)
+    assert not shortlist(query, "code-a", page)
+    assert not await _select(page, query, files)

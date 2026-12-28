@@ -345,6 +345,32 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
     return not _mentions_stem(" ".join(subjects), stem)
 
 
+_ROLE_NOUN = r"(?:function|method|helper|check|guard|handler|code|file|module)"
+_OPERATION = re.compile(
+    rf"(?:(?:which|what) {_ROLE_NOUN} |"
+    rf"(?:(?:where )?is (?:there )?)?(?:the|an?) {_ROLE_NOUN} (?:that|which|to) |"
+    r"(?:where|how) (?:does|did) (?:the|an?) (?:service|server|app|client|system|program) )"
+    r"([a-z]{3,}) (.+)",
+    re.I,
+)
+
+
+def _reported_operation(action: str, stem: str, names: set[str] | frozenset[str]) -> str:
+    """Compare an explicit verb, excluding the actor and the name of the file."""
+    match = _OPERATION.fullmatch(action)
+    if (
+        not match
+        or _mentions_stem(action, stem)
+        or re.search(r"\b(?:it|its|they|their|them|this|those|these|there|such)\b", match[2], re.I)
+    ):
+        return ""
+    verb = _root(match[1])
+    objects = {
+        _root(w) for w in re.findall("[a-z]{3,}", match[2].lower()) if w not in _COMMON_WORDS
+    }
+    return verb if objects and names.isdisjoint(objects | {verb}) else ""
+
+
 def _competing_declaration(
     query: str,
     stem: str,
@@ -366,22 +392,14 @@ def _competing_declaration(
     words = set(re.findall("[a-z]{4,}", action.lower())) - _COMMON_WORDS
     details = {_root(w) for w in words if not (len(stem) >= 4 and w.startswith(stem))}
     details.discard(_root(stem))
-    if len(details) < 2 or not details.isdisjoint(names):
-        return False
-    # When the filename comes only from the report, even a short name
-    # such as reject can identify a competing operation in another file.
-    report_only = (
-        len(parts) == 2
-        and parts[1].action == requests[0]
-        and _mentions_stem(parts[0].text, stem)
-        and not _mentions_stem(action, stem)
-        and not re.search(
-            r"\b(?:it|its|they|their|them|this|those|these|there|such)\b", action, re.I
-        )
-    )
-    return any(
-        len(details.intersection(name)) >= 2
-        or (report_only and len(name) == 1 and name[0] in details)
+    compound = len(details) >= 2 and details.isdisjoint(names)
+    verb = ""
+    if len(parts) == 2 and parts[1].action == requests[0] and _mentions_stem(parts[0].text, stem):
+        # A filename from the report can compete with the requested verb
+        # itself. A single shared noun is insufficient.
+        verb = _reported_operation(action, stem, names)
+    return bool(compound or verb) and any(
+        (compound and len(details.intersection(name)) >= 2) or (verb and name == (verb,))
         for name in others
     )
 
