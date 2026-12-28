@@ -471,14 +471,16 @@ An operation's `audience` admits every reader when empty, else a caller holding
 Under an audience that narrows the request, only an operation whose `audience` is empty
 admits (`audience_admits`): the request's audience reads as a viewer and is no subject,
 whatever the caller holds. `admits` refuses a namespace the audience does not read, and
-`cut_for_audience` tells one the caller reads from one it does not: it asks the gate
-(`authz.row_reach`), which notes the namespace withheld for the audience only after the
-caller's own check passed (`reach.withheld_namespaces`), or admits a bot's working
-namespace whatever the audience. In a namespace the caller reads, a leg reads
-`skipped: audience` and a `live.query` call answers it naming no source, so its coverage
-leg tells the asker that the audience withheld live evidence; in one the caller cannot
-read, both read `not_found`, as an operation that does not exist does. The caller reads
-the namespace, so the skip tells it nothing it could not read.
+`cut_for_audience` tells one the caller reads from one it does not: it asks the whole gate
+(`authz.row_reach`) for the caller alone (`reach.caller_only`), a bot's working namespace
+and the namespace's default label included, and notes one the caller reads withheld for
+the audience (`reach.note_withheld`). The narrowed gate notes a namespace before its label
+step, so its note does not show that the caller reads it. In a namespace the caller reads,
+a leg reads `skipped: audience` and a `live.query` call answers it naming no source, so its
+coverage leg tells the asker that the audience withheld live evidence; in one the caller
+cannot read, one whose default label names a namespace the caller does not read included,
+both read `not_found`, as an operation that does not exist does. The caller reads the
+namespace, so the skip tells it nothing it could not read.
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 

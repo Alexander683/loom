@@ -47,6 +47,7 @@ from server.live.domain.model import (
 from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.live.store.specs import ActiveOp
+from server.observability import metrics
 from server.settings import settings
 from tests.fixtures.live.audience import ALONE, CLOSED, GROUP, real_reach
 from tests.fixtures.live.audit import audit_rows, drained
@@ -833,13 +834,17 @@ def own_reach(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("own_reach")
 async def test_under_an_audience_a_call_where_only_the_caller_reads_is_skipped_for_it(
-    store: Store, engine: TableEngine
+    store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`ops` is the caller's and not the audience's. Fails when its call answers as an
-    operation that does not exist, names its source, reads its registration or runs, or
-    when its coverage leg does not say the audience cut it, which leaves the asker no note
-    that the audience was kept from live evidence. An operation that does not exist where
-    both read, and a namespace the caller cannot read, still answer `not_found` alike."""
+    operation that does not exist, names its source, reads its registration or runs, when
+    its coverage leg does not say the audience cut it, which leaves the asker no note that
+    the audience was kept from live evidence, or when the request is counted in
+    `loom.read.audience` as served rather than withheld. An operation that does not exist
+    where both read, and a namespace the caller cannot read, still answer `not_found`
+    alike."""
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
     with auth_reach.bound(GROUP):
         out = await query.handle_live_query(
             _input(
@@ -849,6 +854,7 @@ async def test_under_an_audience_a_call_where_only_the_caller_reads_is_skipped_f
                 _call(f"{CLOSED}/jobs/daily", id="closed"),
             )
         )
+    assert ticks == ["withheld"]
     served, cut, missing, closed = out.calls
     assert (served.status, served.row_count) == ("ok", 1)
     assert (cut.status, cut.reason, cut.source, cut.rewrite) == ("skipped", "audience", None, None)
@@ -858,8 +864,7 @@ async def test_under_an_audience_a_call_where_only_the_caller_reads_is_skipped_f
     )
     assert missing.rewrite is not None and closed.rewrite is not None
     assert (
-        closed.rewrite["text"].replace(f"{CLOSED}/jobs", "team/nowhere")
-        == (missing.rewrite["text"])
+        closed.rewrite["text"].replace(f"{CLOSED}/jobs", "team/nowhere") == missing.rewrite["text"]
     )
     assert ("ops", "jobs") not in store.read and (CLOSED, "jobs") not in store.read
     assert [leg.id for leg in engine.calls] == ["in"]

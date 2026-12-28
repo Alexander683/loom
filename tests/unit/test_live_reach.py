@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz, namespace_labels, working
 from server.auth import reach as auth_reach
 from server.live.app import broker
 from server.live.app.reach import LiveReach
@@ -119,26 +120,43 @@ _GROUP = auth_reach.Reach(
 
 @pytest.fixture
 def gate(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The gate under `_GROUP`, by namespace: `team` admitted; `ops` refused for the
-    audience once the caller passed, and `labelled` for its default label, each noted
-    withheld; `work`, a bot's working namespace, admitted whatever the audience; `closed`
-    refused to the caller, noted nothing; `broken` raises. Returns the namespaces asked."""
+    """The gate (`authz.row_reach`) with its own audience step, by namespace: the caller
+    reads all but `closed`; `work` is a bot's working namespace, admitted whatever the
+    audience; the default label of `labelled` names a namespace the caller reads and
+    `_GROUP` does not, and that of `hidden` one the caller does not read; `broken` raises.
+    Returns the namespaces the gate was asked for."""
     asked: list[str] = []
+    gate_reach = authz.row_reach
 
-    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
         asked.append(namespace)
+        return await gate_reach(org, namespace, role)
+
+    async def working_admits(auth: Any, role: Role, org: str | None, namespace: str | None) -> bool:
+        return namespace == "work"
+
+    async def caller(
+        auth: Any, role: Role, org: str | None, namespace: str | None, **kw: Any
+    ) -> None:
         if namespace == "broken":
             raise RuntimeError("store")
-        if namespace == "ops":
-            auth_reach.note_withheld(namespace, "audience")
-        elif namespace == "labelled":
-            auth_reach.note_withheld(namespace, "labelled_namespace")
-        return namespace in ("team", "work")
+        if namespace == "closed":
+            raise PermissionError("missing")
+
+    async def labels(auth: Any, org: str | None, namespace: str | None, role: Role) -> None:
+        if namespace == "hidden":
+            raise PermissionError("missing")
+        if namespace == "labelled" and auth_reach.narrowed():
+            auth_reach.note_withheld(namespace, namespace_labels.LabelWithheld.reason)
+            raise namespace_labels.LabelWithheld("missing")
 
     async def reads(org: str, audience: Any) -> frozenset[str]:
         return frozenset({"team", "labelled"})
 
-    monkeypatch.setattr("server.auth.authz.row_reach", row_reach)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(working, "working_admits", working_admits)
+    monkeypatch.setattr(authz, "_check_caller", caller)
+    monkeypatch.setattr(namespace_labels, "filter_reach", labels)
     monkeypatch.setattr(auth_reach, "_namespaces", reads)
     return asked
 
@@ -147,17 +165,31 @@ async def test_a_namespace_the_audience_alone_cut_is_told_from_one_the_caller_ca
     gate: list[str],
 ) -> None:
     """Fails when a namespace the caller reads and the audience does not (`ops`, `labelled`,
-    `work`) is not told apart from one the caller cannot read (`closed`) or whose check
-    failed (`broken`), or when the gate is asked more than once for a namespace."""
+    `work`) is not told apart from one the caller cannot read (`closed`, and `hidden`, whose
+    default label the gate decides after the audience) or whose check failed (`broken`),
+    when one is not noted withheld under its reason, or when the cut is read more than once
+    for a namespace."""
     with auth_reach.bound(_GROUP):
         reach = _reach(narrowed=True)
         assert await reach.cut_for_audience("team") is False
         for namespace in ("ops", "labelled", "work"):
             assert await reach.cut_for_audience(namespace) is True, namespace
             assert await reach.cut_for_audience(namespace) is True, namespace
-        assert await reach.cut_for_audience("closed") is False
-        assert await reach.cut_for_audience("broken") is False
-    assert sorted(gate) == ["broken", "closed", "labelled", "ops", "team", "work"]
+        for namespace in ("closed", "hidden", "broken"):
+            assert await reach.cut_for_audience(namespace) is False, namespace
+        assert auth_reach.withheld_namespaces("audience") == {"ops", "work"}
+        assert auth_reach.withheld_namespaces("labelled_namespace") == {"labelled"}
+    # `admits` asks the gate for `team` and `labelled`, which the audience reads.
+    assert sorted(gate) == [
+        "broken",
+        "closed",
+        "hidden",
+        "labelled",
+        "labelled",
+        "ops",
+        "team",
+        "work",
+    ]
 
 
 async def test_no_namespace_is_cut_for_an_audience_that_narrows_nothing(gate: list[str]) -> None:
