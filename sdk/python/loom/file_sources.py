@@ -1513,12 +1513,14 @@ def _preview_request(
     if org != catalog.org or namespace != catalog.namespace:
         return None
     files = _checked_files(namespace, preview)
-    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+    if not files or preview["as_of"]["commit"] != catalog.commit:
         return None
     if roles := method_roles(query, preview):
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
         if members and (members.paths() or _available(catalog) is not None):
             return members
+        return None
+    if len(files) < 2:
         return None
     return _pair_request(catalog, query, files, preview) or behavior_request(
         catalog, query, files, preview, _terms
