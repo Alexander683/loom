@@ -12,7 +12,7 @@ from loom.file_catalog import FileCatalog, from_files
 
 _COMMIT = "a" * 40
 _REQUEST = (
-    "Show me where Courier collects the transfer payload "
+    "Show me where Courier dispatches the transfer payload "
     "and where Ledger stores the invoice balance."
 )
 _FIRST = """from .accounts import Ledger
@@ -91,7 +91,7 @@ def _catalog(files: list[dict[str, Any]]) -> FileCatalog:
     "query",
     [
         _REQUEST,
-        "Where does Courier collect the transfer payload and where does Ledger store the invoice balance?",
+        "Where does Courier dispatch the transfer payload and where does Ledger store the invoice balance?",
     ],
 )
 def test_actions_in_both_named_classes(deferred: bool, query: str) -> None:
@@ -114,34 +114,34 @@ def test_actions_in_both_named_classes(deferred: bool, query: str) -> None:
         read.assert_called_once_with(_COMMIT, catalog.source_paths)
 
 
-def test_declared_base_can_qualify_the_first_class() -> None:
+def test_a_qualified_subject_can_refer_to_a_different_class() -> None:
     first = _FIRST.replace("Courier:", "Courier(Worker):")
     local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)
     assert local is not None
-    for description, expect in [("the Courier worker", True), ("the Courier manager", False)]:
+    for description in ("the Courier worker", "the Courier manager"):
         result = local.shortlist(_REQUEST.replace("Courier", description), expected_commit=_COMMIT)
-        assert bool(result) == expect
+        assert not result
 
 
 @pytest.mark.parametrize(
     "question",
     [
-        _REQUEST.replace("Courier collects", "does the Courier manager collect"),
+        _REQUEST.replace("Courier dispatches", "does the Courier manager dispatch"),
         _REQUEST.replace("Ledger stores", "does the Ledger client store"),
         _REQUEST.replace("invoice", "invoice as well  as refund"),
         _REQUEST.replace("balance", "balance together  with the refund"),
-        _REQUEST.replace("collects", "cannot collect"),
+        _REQUEST.replace("dispatches", "cannot dispatch"),
         _REQUEST.replace("stores", "doesn't store"),
         _REQUEST.replace("stores", "doesn’t store"),
         _REQUEST.replace("stores", "never stores"),
         _REQUEST.replace("stores", "stores or drops"),
         _REQUEST.replace("the invoice", "tests for the invoice"),
-        _REQUEST.replace("Courier collects", "a handler uses Courier to collect"),
-        _REQUEST.replace("Courier collects", "Courier is stored with"),
+        _REQUEST.replace("Courier dispatches", "a handler uses Courier to dispatch"),
+        _REQUEST.replace("Courier dispatches", "Courier is stored with"),
         _REQUEST.replace("Courier", "courier"),
         _REQUEST.replace("Ledger", "Courier"),
         _REQUEST.replace("the transfer", "'missing' transfer"),
-        _REQUEST.replace("collects", "calls collectPayload to process"),
+        _REQUEST.replace("dispatches", "calls dispatchPayload to process"),
         _REQUEST.replace("invoice", "invoice and the shipment"),
         _REQUEST.replace("invoice", "invoice as well as refund"),
         _REQUEST.replace("invoice", "invoice together with the refund"),
@@ -242,13 +242,15 @@ def test_the_index_must_record_a_call_between_the_named_classes(change: str) -> 
     assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
 
 
-@pytest.mark.parametrize("problem", ["too large", "no methods", "not owned"])
+@pytest.mark.parametrize("problem", ["too large", "no methods", "not owned", "caller outside"])
 def test_unusable_class_catalog_does_not_open_checkout(problem: str) -> None:
     files = _listing()
     if problem == "too large":
         for file in files:
             file["size_bytes"] += 135_002
             file["loc"] += 1
+    elif problem == "caller outside":
+        files[0]["declarations"][0]["end_line"] = 3
     elif problem == "no methods":
         files[1]["declarations"].pop()
     else:
@@ -321,7 +323,133 @@ def test_a_python_type_check_counts_once_for_each_spelling() -> None:
     )
     local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)
     assert local is not None
-    question = _REQUEST.replace("collects the transfer payload", "checks a dictionary transfer")
+    question = _REQUEST.replace("dispatches the transfer payload", "checks a dictionary transfer")
     assert local.shortlist(question, expected_commit=_COMMIT) == tuple(_files(first, _SECOND))
-    question = _REQUEST.replace("collects the transfer payload", "checks a dictionary dict")
+    question = _REQUEST.replace("dispatches the transfer payload", "checks a dictionary dict")
     assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("dispatches", "collects"),
+        ("dispatches", "cancels"),
+        ("dispatches", "prevents"),
+        ("dispatches", "sends a billing report using"),
+        ("stores", "deletes"),
+        ("stores", "removes"),
+        ("stores", "ignores"),
+        ("stores", "avoids"),
+    ],
+)
+def test_matching_objects_do_not_establish_the_operation(old: str, new: str) -> None:
+    local = _catalog(_listing()).with_sources(_files(_FIRST, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST.replace(old, new), expected_commit=_COMMIT)
+
+
+def test_a_merge_call_can_combine_two_values_in_an_indexed_method() -> None:
+    first = _FIRST.replace(
+        "Ledger(transfer.payload)", "Ledger(merge_payload(transfer.payload, self.pending))"
+    )
+    local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(
+        _REQUEST.replace("dispatches", "combines"), expected_commit=_COMMIT
+    ) == tuple(_files(first, _SECOND))
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "return Ledger(transfer.payload) if TYPE_CHECKING else None",
+        "return Ledger(transfer.payload) if False else None",
+        "if TYPE_CHECKING and transfer:\n            return Ledger(transfer.payload)",
+        "return False and Ledger(transfer.payload)",
+    ],
+)
+def test_a_type_guard_or_constant_cannot_supply_a_constructor(branch: str) -> None:
+    first = "from typing import TYPE_CHECKING\n" + _FIRST.replace(
+        "return Ledger(transfer.payload)", branch
+    )
+    ast.parse(first)
+    local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("module", "rival"),
+    [
+        (".accounts", "src/accounts/__init__.py"),
+        ("accounts", "accounts.py"),
+        ("accounts", "accounts/__init__.py"),
+    ],
+)
+def test_an_import_with_a_competing_module_cannot_support_the_call(module: str, rival: str) -> None:
+    first = _FIRST.replace(".accounts", module)
+    files = _listing(first)
+    sources = _files(first, _SECOND)
+    sources[rival] = "Ledger = dict\n"
+    files.append(
+        {
+            "path": rival,
+            "loc": 2,
+            "indexed_commit": _COMMIT,
+            "size_bytes": len(sources[rival]),
+            "declarations": [],
+            "links": [],
+        }
+    )
+    local = _catalog(files).with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "def factory(cls=(Ledger := dict)):\n    return cls",
+        "@decorate(Ledger := object)\ndef factory():\n    pass",
+        "class Other((Ledger := dict)):\n    pass",
+    ],
+)
+def test_an_expression_evaluated_at_definition_can_hide_an_import(statement: str) -> None:
+    first = _FIRST.replace("class Courier:", statement + "\n\nclass Courier:")
+    ast.parse(first)
+    local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+def test_constructor_checks_count_each_class_once_per_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from loom import file_subjects
+    from loom.file_validators import _bindings
+
+    second = _SECOND + "\n    def update(self,invoice):\n        return self.store(invoice)\n"
+    files = _listing(_FIRST, second)
+    owner, method = files[1]["declarations"]
+    method["end_line"] = 3
+    files[1]["declarations"].append(
+        {
+            **method,
+            "start_line": 5,
+            "end_line": 6,
+            "name": "update",
+            "qualified_name": owner["qualified_name"] + "::update",
+        }
+    )
+    catalog = _catalog(files)
+    check = Mock(wraps=_bindings)
+    monkeypatch.setattr(file_subjects, "_bindings", check)
+    for round_number in range(1, 3):
+        local = catalog.with_sources(_files(_FIRST, second), expected_commit=_COMMIT)
+        assert local and local.shortlist(_REQUEST, expected_commit=_COMMIT)
+        inspected = [call.args[0] for call in check.call_args_list]
+        assert sum(isinstance(node, ast.Module) for node in inspected) == 2 * round_number
+        assert (
+            sum(isinstance(node, ast.ClassDef) and node.name == "Ledger" for node in inspected)
+            == round_number
+        )

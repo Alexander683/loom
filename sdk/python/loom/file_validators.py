@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -371,6 +371,14 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
         n = pending.pop()
         if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             names[n.name] += 1
+            # Defaults, decorators and bases execute in the containing scope.
+            pending.extend(n.decorator_list)
+            if isinstance(n, ast.ClassDef):
+                pending.extend(n.bases)
+                pending.extend(n.keywords)
+            else:
+                pending.extend(n.args.defaults)
+                pending.extend(d for d in n.args.kw_defaults if d is not None)
             continue
         if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             names[n.id] += 1
@@ -389,10 +397,14 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
 
 
 def _member(
-    tree: ast.Module, cls: _Declaration, row: _Declaration
+    tree: ast.Module,
+    cls: _Declaration,
+    row: _Declaration,
+    *,
+    bindings: Callable[[ast.ClassDef], Counter[str]] = _bindings,
 ) -> tuple[ast.ClassDef, ast.FunctionDef] | None:
     owner = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls.name), None)
-    if not owner or _bindings(owner)[row.name] != 1:
+    if not owner or bindings(owner)[row.name] != 1:
         return None
     fn = next(
         (n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == row.name), None

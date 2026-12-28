@@ -321,13 +321,13 @@ Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
 For a Python checkout with `include_links=True`, two location questions
-can name their classes directly. For example, “Where does Courier collect
+can name their classes directly. For example, “Where does Courier dispatch
 the transfer payload and where does Ledger store the invoice balance?”
 can point to the two class definitions. The index must show a call from
 a method on Courier to the Ledger class. The client checks the import
-and call in the checkout. It looks for words from each operation in the
-identifiers of one method on the corresponding class. This suggests files
-to inspect. Check the code before relying on the behavior or order of calls.
+and call in the checkout. Each action must match a method name, a call or
+a check. The same method must use identifiers from that part of the
+question. Verify the behavior in the suggested files before relying on it.
 
 With `include_links=True`, the source index can also locate a simple
 error check in a nested script function. For example, “Where does
