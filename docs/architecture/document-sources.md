@@ -7153,7 +7153,8 @@ A person's own source is read by its owner alone and is offered no path.
   and what sits under it; a page whose chain of holders leaves what was read, or loops,
   counts under no root (`other`). The exposure is complete while the latest generation
   has ended with nothing left out: once another starts, it is incomplete until that one
-  ends. A page root is titled as its stored copy (`sources.copy_titles`). A data source
+  ends. A page root is titled as its stored copy where the caller's label scope admits
+  that copy, and stays untitled otherwise (`sources.copy_titles`). A data source
   or database root is titled as the store answers it, one request each for the first 20
   (`EXPOSURE_TITLE_READS`); one the store answers not found or refused, which the state
   holds until the sync next opens it, stays untitled. A source that names its pages and
