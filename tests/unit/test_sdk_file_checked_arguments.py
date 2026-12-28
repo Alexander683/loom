@@ -392,3 +392,40 @@ def test_a_different_named_receiver_does_not_trigger_a_local_read() -> None:
     reader.assert_not_called()
     assert lazy.shortlist(_NAMED.replace("record", "account"), expected_commit=_REV)
     reader.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "signature, item, expected",
+    [
+        ("self, /, item", "item", _PAIR),
+        ("self, item, /", "item", _PAIR),
+        ("column, /, self", "column", ()),
+        ("self, *, item", "item", _PAIR),
+        ("*, self, item", "item", ()),
+    ],
+)
+def test_the_stored_callback_must_be_invoked_on_the_instance(
+    signature: str, item: str, expected: tuple[str, ...]
+) -> None:
+    src = (
+        _SETTINGS[_CLIENT]
+        .replace("def encode(self, item):", f"def encode({signature}):")
+        .replace("return self.encoder(item)", f"return self.encoder({item})")
+    )
+    _check({**_SETTINGS, _CLIENT: src}, _NAMED, expected, links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("self.encoder = None\n        self.bind(record)", _PAIR),
+        ("self.bind(record)\n        self.encoder = None", ()),
+        ("bind = self.bind\n        bind(record)\n        self.encoder = None", ()),
+        ("if record:\n            self.bind(record)\n        self.encoder = None", ()),
+    ],
+)
+def test_only_an_initial_empty_slot_can_precede_binding(
+    body: str, expected: tuple[str, ...]
+) -> None:
+    init = "\n    def __init__(self, record):\n        " + body + "\n"
+    _check({**_SETTINGS, _CLIENT: _SETTINGS[_CLIENT] + init}, _NAMED, expected, links=_LINK)
