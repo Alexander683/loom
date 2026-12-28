@@ -556,9 +556,11 @@ hidden value:
   grep line cut around its match, a title a labelled list or a declassification's dry run
   cut to its answer's bound) also masks the part of a value it begins or ends with on each
   cut side, at least three characters, as the cut can split a value in two; a whole value
-  such as a title or a tag masks only whole spellings. A person value also matches its
-  handle, an address its key. When the item's values are more than one read takes, its
-  texts read `masked` whole;
+  such as a title or a tag masks only whole spellings. Spellings that overlap in a text
+  read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
+  and the text is counted under the class of each that does not lie inside another. A
+  person value also matches its handle, an address its key. When the item's values are
+  more than one read takes, its texts read `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -576,7 +578,8 @@ hidden value:
   a fetch, a list's `drafts` and a draft decision's answer; a fetch that answers a
   mirrored copy serves no draft;
 - in a live leg's rows, every cell under a column or JSON key of the field's name, a list
-  as `["masked"]` there too, and each other string by the row's own hidden values;
+  as `["masked"]` there too, and each other string by the row's own hidden values, whole
+  when it holds one longer than 1,024 characters;
 - in the entity record `knowledge.get` of an `entity:` address serves, as in a live row,
   under the names the record's namespace hides: an identity attribute whose name, or the
   column of the catalogue's live operation it is read from, is the field's reads
