@@ -80,9 +80,11 @@ class _CH:
                     "kind": "",
                 }
             ]
+        if "SELECT held, capping" in sql:  # a person's spellings: none tie to the subject
+            return [{"held": [params["sub"]], "capping": []}]
         if "groupArray((namespace, rank, classes))" in sql:  # the grant map (`grant_cache`)
             grants = [(TEAM, 1, [])] if params.get("sub") == CREATOR else []
-            return [{"grants": grants, "spellings": [params.get("sub")]}]
+            return [{"grants": grants}]
         if "namespace_grants" in sql:
             if params.get("ns") not in (None, TEAM):
                 return []

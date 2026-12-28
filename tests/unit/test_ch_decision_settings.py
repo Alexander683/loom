@@ -354,8 +354,9 @@ _MEMBERSHIPS = "deleted, arrayExists(m -> lowerUTF8(trimBoth(m))"
 
 
 class _SettingsRecorder:
-    """A client that answers every read with no rows (a count row of zeros) and records
-    the settings `CHClient` would send with each statement."""
+    """A client that answers every read with no rows (a count row of zeros, and no ties to
+    a grant read's spellings) and records the settings `CHClient` would send with each
+    statement."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, dict[str, Any]]] = []
@@ -373,6 +374,8 @@ class _SettingsRecorder:
         self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
     ) -> dict[str, Any]:
         self._record(sql, settings)
+        if "SELECT held, capping" in sql:
+            return {"held": [params["sub"]], "capping": []}
         return _Counts()
 
     async def execute(

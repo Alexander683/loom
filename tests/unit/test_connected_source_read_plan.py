@@ -24,6 +24,8 @@ from tests.unit.test_connected_source_authority import _auth
 from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
 
 _SID = "11111111-1111-4111-8111-111111111111"
+# The spellings of the reader, a person with a viewer grant on the shared space.
+_READER = frozenset({"reader", "reader@example.com"})
 _MIRROR = "acl-" + "a" * 24
 _URI = "https://docs.example/file#" + _SID
 
@@ -85,13 +87,11 @@ class _World(_AuthorityWorld):
         return await super().query_all(query, params, **kw)
 
     async def query_one(self, query: str, params: dict[str, Any], **kw: Any):
-        if "AS grants" in query and params["sub"] in {"reader", "reader@example.com"}:
+        if "SELECT held, capping" in query and params["sub"] in _READER:  # its spellings
+            return {"held": sorted(_READER), "capping": []}
+        if "AS grants" in query and params["sub"] in _READER:
             assert params["org"] == "team"
-            return {
-                "grants": [("shared-space", grant_rank("viewer"), [])],
-                "spellings": ["reader", "reader@example.com"],
-                "held": ["reader", "reader@example.com"],
-            }
+            return {"grants": [("shared-space", grant_rank("viewer"), [])]}
         if "SELECT role FROM loom.namespace_grants" in query and "reader" in params["subs"]:
             assert params["org"] == "team" and params["ns"] == "shared-space"
             return {"role": "viewer"}

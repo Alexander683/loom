@@ -33,12 +33,13 @@ _UNENDED = {"expires_at": None, "reason": ""}
 
 class _CH:
     """The subject's grant rows (namespace -> (role, status, revoked)) under
-    any spelling, and `loom.revoked_tokens`."""
+    any spelling, and `loom.revoked_tokens`. The spellings read holds the subject, then
+    `capping`: the spellings that tie to it at rank 0."""
 
     def __init__(self) -> None:
         self.grants: dict[str, tuple[str, str, bool]] = {}
         self.revoked: dict[str, dict[str, Any]] = {}
-        self.spellings: list[str] = []
+        self.capping: list[str] = []
         self.grant_reads = 0
         self.exact_reads = 0
         self.acl_versions: list[tuple[str, int]] = []  # loom.acl_versions (org, changes)
@@ -66,7 +67,7 @@ class _CH:
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict | None:
         if "SELECT held, capping" in sql:  # the spellings the cap's grant read takes
-            return {"held": [(params or {})["sub"]], "capping": self.spellings}
+            return {"held": [(params or {})["sub"]], "capping": self.capping}
         if "groupArray((namespace, rank, classes))" in sql:  # the cap's grant read
             self.grant_reads += 1
             grants = [(ns, grant_rank(self._live(ns)), []) for ns in self.grants]
@@ -197,7 +198,7 @@ def test_the_grant_read_folds_every_spelling_of_the_subject(
         return await read(sql, params)
 
     monkeypatch.setattr(ch, "query_one", _recording)
-    ch.spellings = ["alice"]
+    ch.capping = ["alice"]
     asyncio.run(grant_cache.grant_map(ORG, "Alice@X.io"))
     (sql, params), (ranks, ranks_params) = seen
     assert "loom.namespaces" in sql, "every spelling of the registry"
@@ -208,18 +209,19 @@ def test_the_grant_read_folds_every_spelling_of_the_subject(
         "released accounts tie too (tests/integration/test_grant_cache_spellings.py)"
     )
     assert params["sub"] == "alice@x.io"
-    assert "loom.namespace_grants" in ranks and "loom.namespaces " not in ranks
+    assert "loom.namespace_grants" in ranks
+    assert "person_aliases" not in ranks and "loom.namespaces FINAL" not in ranks
     assert (ranks_params["held"], ranks_params["capping"]) == (["alice@x.io"], ["alice"]), (
         "the rows of every spelling the first statement read"
     )
 
 
-@pytest.mark.parametrize("subject", ["sa:ci", "public"])
+@pytest.mark.parametrize("subject", ["sa:ci", "agent:a", "user:u", "group:g", "everyone", "public"])
 def test_a_subject_of_one_spelling_reads_its_grants_alone(
     ch: _CH, monkeypatch: pytest.MonkeyPatch, subject: str
 ) -> None:
-    """A service account or the public principal has no spellings to read: the grant read
-    is the rows statement alone, under the subject itself."""
+    """A service account, a grant principal and the public principal have no spellings to
+    read: the grant read is the rows statement alone, under the subject itself."""
     seen: list[tuple[str, dict[str, Any]]] = []
     read = ch.query_one
 
@@ -463,9 +465,9 @@ def test_a_grant_write_whose_reply_is_lost_still_drops_the_cache(ch: _CH) -> Non
 
 def test_a_grant_write_drops_only_the_entries_that_read_its_subject(ch: _CH) -> None:
     ch.grants["team"] = ("writer", "active", False)
-    ch.spellings = ["alice", "alice@x.io"]
+    ch.capping = ["alice@x.io"]
     asyncio.run(grant_cache.grant_map(ORG, "alice"))
-    ch.spellings = ["bob"]
+    ch.capping = []
     asyncio.run(grant_cache.grant_map(ORG, "bob"))
     reads = ch.grant_reads
     grant_cache.invalidate(ORG, ["Alice@X.io"])  # written under alice's email
@@ -663,7 +665,6 @@ def test_a_read_begun_before_another_process_s_write_is_not_joined(
 
 def test_this_process_s_own_write_keeps_its_other_entries(ch: _CH) -> None:
     _watching(ch)
-    ch.spellings = ["bob"]
     asyncio.run(grant_cache.grant_map(ORG, "bob"))
     reads = ch.grant_reads
     grant_cache.invalidate(ORG, ["alice"])

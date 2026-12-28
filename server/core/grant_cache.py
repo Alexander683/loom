@@ -846,14 +846,14 @@ async def _read(org: str, subject: str) -> GrantMap:
     that cap, never a grant that admits. The person of each held account also holds the
     verified aliases that tie them (`GrantMap`), so a row stored under such an address
     before its proof sets the rank as one under the login handle does. It answers the
-    namespaces' ranks, and every spelling read, for `invalidate`; the `held` it answers is
-    the one read less an address that spells another subject (`account_address_refusal`).
-    Under Postgres it reads the registry's, the links', the aliases' and the grants' heads
-    (`_read_in_postgres`); a subject of one spelling (an agent, a service account, a group)
-    has no ties to read, nor has the public principal: under ClickHouse-only its rows are
-    read without the spellings statement (`_SPELLINGS`). A row under a tied `public` ranks 0
-    for anyone but the public principal: that row is its grant, which opens a collection to
-    every caller (`sharing`), never this subject's."""
+    namespaces' ranks, and every spelling read, for `invalidate`. Its `held` leaves out each
+    held address that spells another subject (`account_address_refusal`). Under Postgres it
+    reads the registry's, the links', the aliases' and the grants' heads
+    (`_read_in_postgres`). A subject `has_aliases` rules out (a service account, an agent, a
+    group, `everyone`) and the public principal have no ties: under ClickHouse-only it sends
+    `_RANKS` alone. A row under a tied `public` ranks 0 for anyone but the public principal:
+    that row is its grant, which opens a collection to every caller (`sharing`), never this
+    subject's."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
@@ -867,9 +867,9 @@ async def _read(org: str, subject: str) -> GrantMap:
             tied = await client.query_one(
                 _SPELLINGS, params={"org": org, "sub": subject, "aliases": _alias_limit()}
             )
-            if tied:
-                held = [str(s) for s in tied["held"]]
-                capping = [str(s) for s in tied["capping"]]
+            assert tied is not None  # a SELECT with no FROM answers one row
+            held = [str(s) for s in tied["held"]]
+            capping = [str(s) for s in tied["capping"]]
         row = await client.query_one(
             _RANKS,
             params={
@@ -899,8 +899,7 @@ def _held(read: list[str]) -> tuple[str, ...]:
 
 
 async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
-    """`_read` under Postgres: one statement (`_pg_read_sql`), whose CTEs Postgres reads
-    once each, where ClickHouse-only sends two (`_SPELLINGS`, `_RANKS`)."""
+    """`_read` under Postgres, in one statement (`_pg_read_sql`)."""
     from server.core import pg
 
     rows = await pg.fetch_rows(_pg_read_sql(), org, subject, human, PUBLIC, _alias_limit())
@@ -1025,8 +1024,8 @@ FROM tied AS t, LATERAL (
 # beside `loom.sso_links`, with the persons of its held accounts (`ties.3`) and the verified
 # aliases that tie them (`aliased`, by the rule `GrantMap` states). The second folds the
 # rows of those spellings per namespace. ClickHouse resolves a `WITH` alias's scalar
-# subqueries again at each use, and `held` holds 11 of them: one statement that read the
-# grants beside the spellings resolved 46.
+# subqueries again at each use, so the fold takes the spellings as parameters rather than
+# as the aliases `held` and `capping`.
 _SPELLINGS = (
     """
             WITH (

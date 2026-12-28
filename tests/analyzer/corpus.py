@@ -161,9 +161,12 @@ class RecordingCH:
         self.inserts: list[tuple[str, int]] = []
 
     def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if self._rows is None:
-            return []
-        return [r if isinstance(r, _Row) else _Row(r) for r in self._rows(sql, params)]
+        rows = self._rows(sql, params) if self._rows is not None else []
+        if not rows and "SELECT held, capping" in sql:
+            # The grant read's spellings select no table, so they answer one row: here the
+            # subject alone.
+            rows = [{"held": [params["sub"]], "capping": []}]
+        return [r if isinstance(r, _Row) else _Row(r) for r in rows]
 
     async def query_all(
         self,
