@@ -383,6 +383,7 @@ class _OneFact:
         return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="fake", model="m")
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_set_from_messages_answers_the_value_updates_its_write_links(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
