@@ -584,7 +584,7 @@ the bot's own check, and the audience step leaves the namespace to the label ste
 
 Nothing is stored for the rule. A build before it withholds the namespace from such a read
 as an audience cut, which is narrower ([rolling upgrades](rolling-upgrades.md), rule
-1034).
+1037).
 
 ## Declassify role
 
