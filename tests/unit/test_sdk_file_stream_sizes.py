@@ -238,7 +238,7 @@ def test_helper_can_replace_a_builtin_in_the_caller(value: str) -> None:
     _check({_MEASURE: helper, _USE: _CALLER}, _ASK, (), links=_LINK)
 
 
-@pytest.mark.parametrize("binding", ["metrics", "ImageEntry", "get_length"])
+@pytest.mark.parametrize("binding", ["metrics", "ImageEntry", "ImageEntry.get_length", "unrelated"])
 def test_a_module_can_change_the_binding_used_by_its_caller(binding: str) -> None:
     helper = (
         _DIRECT
@@ -254,4 +254,5 @@ def install(provider):
         )
         + "\nmetrics.install(Stub)\n"
     )
-    _check({_MEASURE: helper, _USE: use}, _ASK, (), links=_LINK)
+    expected = _PATHS if binding == "unrelated" else ()
+    _check({_MEASURE: helper, _USE: use}, _ASK, expected, links=_LINK)
