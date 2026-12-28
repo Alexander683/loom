@@ -134,6 +134,8 @@ def test_the_same_arguments_and_guarded_fallback_must_supply_the_results(
         (_PREFIX.replace("#.", r"\ud800."), _MATCH),
         (_PREFIX.replace("startswith", "endswith"), _MATCH),
         (_PREFIX.replace("path[2:]", "path[1:]"), _MATCH),
+        (_PREFIX.replace("path[2:]", "path[2.0:]"), _MATCH),
+        (_PREFIX.replace("if not path:", "if True:"), _MATCH),
         (_PREFIX.replace("path[2:]", "other[2:]"), _MATCH),
         (_PREFIX, _MATCH.replace("mask.matches", "other.matches")),
         (_PREFIX, _MATCH.replace("self._routes", "self._aliases")),
@@ -154,6 +156,11 @@ def test_the_prefix_and_matching_mapping_entry_must_govern_the_result(
         "The function that parses mirrors is needed. " + _pair(_CASE_ASK, _FALLBACK_ASK),
         "Our requirements include the mirror validator. " + _pair(_CASE_ASK, _FALLBACK_ASK),
         "The mirror selection helper is mandatory. " + _pair(_CASE_ASK, _FALLBACK_ASK),
+        "Our team wants the function that logs mirror failures. " + _pair(_CASE_ASK, _FALLBACK_ASK),
+        "My request is for the function that logs mirror failures. "
+        + _pair(_CASE_ASK, _FALLBACK_ASK),
+        "The mirror validator is sought. " + _pair(_CASE_ASK, _FALLBACK_ASK),
+        "Our reader chose the shared copy with several mirrors. " + _pair(_CASE_ASK, _FALLBACK_ASK),
         "Open the helper. " + _pair(_CASE_ASK, _FALLBACK_ASK),
         "Our request needs three files. " + _pair(_CASE_ASK, _FALLBACK_ASK),
         "The mirrors in another module are unavailable. " + _pair(_CASE_ASK, _FALLBACK_ASK),
@@ -197,6 +204,7 @@ def test_a_selector_must_receive_candidates_from_the_guarded_collection() -> Non
     assert _select(query, _CASE, code) == _PAIR
     for wrong in (
         code.replace("mirror, mirror.priority", "item, mirror.priority"),
+        code.replace("mirror.priority", "(item := mirror.parent).priority"),
         code.replace("item.mirrors", "other.mirrors"),
         code.replace("select_ready", "report_status"),
         code.replace("def choose(self, item)", "def choose(self, item, next)"),
@@ -233,6 +241,7 @@ def test_a_transformed_prefix_must_come_from_the_argument() -> None:
         (_CASE, _FALLBACK.replace("if mirror.ready", "if item.ready")),
         (_CASE, _FALLBACK.replace("mirror.ready", "any(mirror.ready for mirror in item.nodes)")),
         (_CASE, _FALLBACK.replace("mirror.ready", "(lambda mirror: mirror.ready)(item)")),
+        (_CASE, _FALLBACK.replace("mirror.ready", "(item := mirror.parent).ready")),
         (_CASE, _FALLBACK.replace("yield item, item.local_copy", "return item.local_copy")),
         (_CASE, _FALLBACK + "    choose = another\n"),
     ],
@@ -286,3 +295,10 @@ def test_a_verified_state_decorator_leaves_the_selection_method_intact() -> None
     rows[-1]["declarations"].pop()
     incomplete = _catalog(rows).with_sources(sources, expected_commit=_COMMIT)
     assert incomplete and not incomplete.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_the_observation_must_identify_the_matching_fallback() -> None:
+    report = "Our reader selected the local copy with several mirrors. "
+    query = report + _pair(_CASE_ASK, _FALLBACK_ASK)
+    assert _select(query, _CASE, _FALLBACK) == _PAIR
+    assert not _select(query.replace("several mirrors", "several caches"), _CASE, _FALLBACK)

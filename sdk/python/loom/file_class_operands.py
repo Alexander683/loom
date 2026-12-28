@@ -9,15 +9,14 @@ from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_hooks import _dataclasses
-from loom.file_intent import paired_locations, simple_report
+from loom.file_intent import paired_locations
 from loom.file_lookups import _body
 from loom.file_scoped_pairs import (
     directories_agree,
     indexed_class,
     indexed_method,
-    restricted_location,
 )
-from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations, class_request
+from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations
 from loom.file_validators import _attr, _bindings, _digest, _name
 
 if TYPE_CHECKING:
@@ -67,6 +66,7 @@ class _Action(NamedTuple):
     owner: str
     key: bytes
     guard: str = ""
+    mapping: bool = False
 
 
 class Request(NamedTuple):
@@ -86,40 +86,40 @@ def _constructor(step: str) -> _Action | None:
 
 def _choice(step: str) -> _Action | None:
     if result := _CHOICE.fullmatch(step):
-        return _Action(result[2], _key("mapping", result[1], result[3]), result[3])
+        return _Action(result[2], _key("mapping", result[1], result[3]), result[3], mapping=True)
     if fallback := _FALLBACK.fullmatch(step):
         owner, value, guard = fallback.groups()
         return _Action(owner, _key("fallback", value.replace(" ", "_"), guard), guard)
     return None
 
 
+_SUBJECT = r"(?i:my|our|the|a|an) ([a-z]+)"
+_MAPPING = re.compile(
+    _SUBJECT + r"(?: for pattern)? (?:maps|points|mapped|resolves|resolved) to None"
+    r"(?: and (?:only )?(?:affects|matches) [a-z]+)?"
+)
+_SELECTED = re.compile(
+    _SUBJECT + r" (?:used|picked|selected|chose|uses|selects) (?:the|an?) ([a-z]+(?: [a-z]+)?)"
+    r" (?:despite|with) (?:(?:multiple|several|many|some|the) )?([a-z]+)"
+    r"(?: (?:being |still )?(?:available|present|listed))?"
+)
+
+
 def _observation(report: str, init: _Action, selection: _Action) -> bool:
+    """Accept an observed outcome of the choice, never a third requested location."""
     if not report:
         return True
-    # A wildcard host is input to the prefix check. A qualified name elsewhere
-    # can specify another owner, so leave all other punctuation in place.
+    # A wildcard host describes the prefix, not a second qualified name.
     if init.key == _key("prefix", "*."):
         report = _WILDCARD.sub("pattern", report, count=1)
-    report = re.sub(r" and (?:only )?((?:affects|matches) [a-z]+)$", r" and it \1", report)
-    # A report can describe a mapping or a file type. Outside those
-    # phrases keep the usual checks for a separate or passive request.
-    context = re.sub(r"\b(?:points|maps) to None\b", "resolves", report)
-    context = re.sub(r"\bsource (archive|distribution)\b", r"\1", context)
-    context = re.sub(rf"\b{selection.guard}s? (?:being|were|are) listed$", "options", context)
-    return bool(
-        simple_report(report)
-        and not class_request(context)
-        and not restricted_location(report)
-        and not _OTHER_INTENT.search(report)
-        and not re.search(
-            r"\b(?:need|want|includes?|answers?|"
-            r"callers?|callees?|helpers?|both|too|extra|third|not|never|or|but|also)\b",
-            report,
-            re.I,
+    if mapping := _MAPPING.fullmatch(report):
+        return mapping[1] == selection.guard and selection.mapping
+    if picked := _SELECTED.fullmatch(report):
+        return (
+            picked[3] in (selection.guard, selection.guard + "s")
+            and _key("fallback", picked[2].replace(" ", "_"), selection.guard) == selection.key
         )
-        and not re.search(r"\b(?!None\b)[A-Z]\w*", report.partition(" ")[2])
-        and re.search(rf"\b{selection.guard}s?\b", report)
-    )
+    return False
 
 
 def _eligible(catalog: FileCatalog) -> bool:
@@ -179,7 +179,9 @@ def _prefix(branch: ast.If, inputs: set[str], writes: Counter[tuple[str, str]]) 
     if isinstance(value, ast.Call) and len(value.args) == 1 and not value.keywords:
         value = value.args[0]
     match value:
-        case ast.Subscript(obj, ast.Slice(ast.Constant(2), None, None)):
+        case ast.Subscript(obj, ast.Slice(ast.Constant(start), None, None)) if (
+            type(start) is int and start == 2
+        ):
             if isinstance(source, ast.Attribute) and isinstance(obj, ast.Attribute):
                 if source.attr != obj.attr or writes[(_name(source.value), source.attr)]:
                     return ""
@@ -216,6 +218,8 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
                 receivers.add(name)
             case ast.If():
                 while isinstance(step, ast.If):
+                    if isinstance(step.test, ast.Constant):
+                        break
                     if chars := _prefix(step, receivers, writes):
                         yield _key("prefix", chars)
                     if len(step.orelse) != 1:
@@ -287,6 +291,8 @@ def _candidate(step: ast.stmt) -> tuple[str, str, str] | None:
             pass
         case _:
             return None
+    if any(isinstance(node, ast.NamedExpr) for node in ast.walk(iterator)):
+        return None
     selector = isinstance(iterator, ast.Call)
     if isinstance(iterator, ast.Call):
         if (
