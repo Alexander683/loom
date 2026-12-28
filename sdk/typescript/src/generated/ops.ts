@@ -5356,6 +5356,8 @@ export interface ConnectionEntry {
   account_email?: string | null;
   scopes?: string[];
   connect_url: string;
+  /** The items the caller's connected sources of this provider did not store at their last complete passes because a shared source of the same upstream holds them an */
+  covered?: number | null;
 }
 
 export interface ConnectionListOutput {
@@ -14539,6 +14541,8 @@ export interface KnowledgeSourceAddInput {
   tier?: "production" | "staging" | "development" | null;
   /** Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used on */
   tier_override_reason?: string | null;
+  /** Why the source is kept beside another registration of the same upstream (a second permission path, a segment of its readers), at most 200 characters, shown by i */
+  duplicate_reason?: string | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
@@ -14671,6 +14675,22 @@ export interface TierOverrideView {
   reason?: string | null;
 }
 
+export interface KnowledgeSourceWarning {
+  /** already_registered: an active registration of the same upstream tenant exists in the org, under this credential or another. */
+  code: "already_registered";
+  /** What the warning says, naming no namespace the caller does not read. */
+  message: string;
+  /** The other registrations in namespaces the caller reads. */
+  registrations?: KnowledgeSourceRegistration[];
+  /** The other registrations in namespaces the caller does not read, counted and never named. */
+  hidden?: number;
+}
+
+export interface KnowledgeSourceRegistration {
+  namespace: string;
+  name: string;
+}
+
 export interface KnowledgeSourceAddOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -14708,6 +14728,8 @@ export interface KnowledgeSourceAddOutput {
   applied?: Applied[];
   /** What the source's documents are mined as (meeting, chat, email, issue or document); '' for a source whose documents are never mined. */
   mining_origin?: string;
+  /** What the add stored the source despite, a dry run's included: already_registered when an active registration of the same upstream tenant exists in the org. [] f */
+  warnings?: KnowledgeSourceWarning[];
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -15350,6 +15372,12 @@ export interface KnowledgeSourceDocument {
   time_precision?: string;
 }
 
+export interface KnowledgeSourceOverlap {
+  namespace?: string;
+  name?: string;
+  items?: number;
+}
+
 export interface KnowledgeSourceMiningView {
   mine_decisions?: boolean;
   origin?: string;
@@ -15760,6 +15788,9 @@ export interface KnowledgeSourceInspectOutput {
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
   access_rule?: KnowledgeSourceAccessRule | null;
+  covered?: number | null;
+  overlaps?: KnowledgeSourceOverlap[] | null;
+  duplicate_reason?: string;
   permission_evidence?: string;
   worker_subject?: string;
   reader?: string;
@@ -16815,6 +16846,8 @@ export interface KnowledgeSourceUpdateInput {
   preview_sha256?: string;
   /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
+  /** Namespace admins only, sent with no other change, on a source holding its own credential: why the source is kept beside another registration of the same upstrea */
+  duplicate_reason?: string | null;
   /** Of a mail source, a card field: The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an  */
   mailboxes?: string[] | null;
   /** Of a mail source, a card field: A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdr */
@@ -20382,6 +20415,7 @@ export interface MemoryGetOutput {
   searched?: string;
   namespace?: string;
   coverage?: Coverage | null;
+  applied?: Applied[];
   unchanged?: boolean;
   memory_id?: string;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
@@ -20562,6 +20596,7 @@ export interface MemoryBulkGetOutput {
   results?: Record<string, MemoryGetOutput>;
   missing?: string[];
   coverage?: Coverage | null;
+  applied?: Applied[];
 }
 
 export interface BulkSetEntry {
@@ -21363,6 +21398,20 @@ export interface MemoryDeleteOutput {
   dependents_downgraded?: number;
 }
 
+export interface MemoryDeleteUnreadableInput {
+  /** The org. */
+  org: string;
+  /** The namespace the worklist listed the memory in: its target, or the personal collection it was kept in. */
+  namespace: string;
+  /** The memory. */
+  memory_id: string;
+}
+
+export interface MemoryDeleteUnreadableOutput {
+  /** True when the memory was deleted; false, with nothing changed, for a memory that is not there or that you may not delete. */
+  deleted: boolean;
+}
+
 export interface MemoryDeleteVersionInput {
   org: string;
   namespace: string;
@@ -21596,6 +21645,7 @@ export interface MemoryExportEvidenceOutput {
   next_cursor?: string;
   held_high?: number;
   own?: boolean;
+  applied?: Applied[];
 }
 
 export interface MemoryExposureSummaryInput {
@@ -22287,6 +22337,8 @@ export interface MemoryImportOutput {
   valid_to_written?: number | null;
   skipped_protected?: string[];
   labels_applied?: number;
+  chunked?: number;
+  clipped?: number;
 }
 
 export interface MemoryImportCuratedInput {
@@ -22606,6 +22658,7 @@ export interface MemoryKeyRef {
 export interface MemoryKeysOutput {
   keys: MemoryKeyRef[];
   truncated?: boolean;
+  applied?: Applied[];
 }
 
 export interface MemoryLineageInput {
@@ -23959,6 +24012,7 @@ export interface MemorySearchOutput {
   private_results?: MemorySearchHit[];
   searched?: string;
   coverage?: Coverage | null;
+  applied?: Applied[];
   code_note?: string;
   reader_block?: string;
   reader_instructions?: string;
@@ -32694,6 +32748,7 @@ export type OpName =
   | "memory.definitions.disputes"
   | "memory.definitions.list"
   | "memory.delete"
+  | "memory.delete_unreadable"
   | "memory.delete_version"
   | "memory.demonstrate"
   | "memory.demote"
@@ -33333,6 +33388,7 @@ export interface OpMap {
   "memory.definitions.disputes": { input: MemoryDefinitionsDisputesInput; output: MemoryDefinitionsDisputesOutput };
   "memory.definitions.list": { input: MemoryDefinitionsListInput; output: MemoryDefinitionsListOutput };
   "memory.delete": { input: MemoryDeleteInput; output: MemoryDeleteOutput };
+  "memory.delete_unreadable": { input: MemoryDeleteUnreadableInput; output: MemoryDeleteUnreadableOutput };
   "memory.delete_version": { input: MemoryDeleteVersionInput; output: MemoryDeleteVersionOutput };
   "memory.demonstrate": { input: MemoryDemonstrateInput; output: MemoryDemonstrateOutput };
   "memory.demote": { input: MemoryDemoteInput; output: MemoryDemoteOutput };
@@ -33972,6 +34028,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.definitions.disputes", group: "memory", method: "definitionsDisputes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.definitions.list", group: "memory", method: "definitionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"audience": "audience"} },
   { name: "memory.delete", group: "memory", method: "delete", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false },
+  { name: "memory.delete_unreadable", group: "memory", method: "deleteUnreadable", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.delete_version", group: "memory", method: "deleteVersion", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "memory.demonstrate", group: "memory", method: "demonstrate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, everyAgent: true, appliedFields: {"page": "", "audience": "audience"} },
   { name: "memory.demote", group: "memory", method: "demote", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
