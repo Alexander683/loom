@@ -2921,10 +2921,11 @@ def _auth_context_left_as_found() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _request_repo_left_as_found() -> Iterator[None]:
-    """Start every test with no request repository, client, lineage or branch, and put
-    back what was there: a sync test that publishes one writes the main thread's context,
-    and every later test's search, context.pack and for_file would then leave out what
-    that repository's instruction file carries, or serve another line's scoped rows."""
+    """Start every test with no request repository, repository list, client, lineage or
+    branch, and put back what was there: a sync test that publishes one writes the main
+    thread's context, and every later test's search, context.pack and for_file would then
+    leave out what that repository's instruction file carries, or serve another line's
+    scoped rows."""
     from server.memory.domain import request_repo
 
     tokens = [
@@ -2936,7 +2937,9 @@ def _request_repo_left_as_found() -> Iterator[None]:
             request_repo._REQUEST_BRANCH,
         )
     ]
+    repos_token = request_repo._REQUEST_REPOS.set(())
     yield
+    request_repo._REQUEST_REPOS.reset(repos_token)
     for var, token in reversed(tokens):
         var.reset(token)
 
