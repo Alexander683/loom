@@ -6251,6 +6251,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        replays=False,
     ),
     "memory.publish_request": OpSpec(
         "memory.publish_request",
@@ -6263,6 +6264,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         False,
         False,
+        replays=False,
     ),
     "memory.recall": OpSpec(
         "memory.recall",

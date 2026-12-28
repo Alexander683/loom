@@ -5009,6 +5009,8 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.synthesize",
     "knowledge.vector_search_report",
     "memory.instructions_sync",
+    "memory.publish_decline",
+    "memory.publish_request",
     "namespace.list",
     "org.create",
     "org.delete",

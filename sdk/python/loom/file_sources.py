@@ -39,6 +39,7 @@ from loom.file_behaviors import (
 )
 from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
+from loom.file_callback_recovery import needs_recovery, recovery_call, recovery_sites
 from loom.file_construction import (
     Construction,
     can_construct,
@@ -821,6 +822,8 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
         return bool(order)
+    if needs_recovery(query, catalog):
+        return recovery_call(query, catalog, cold=True) is not None
     if writer := file_writer_flags.request(catalog, query):
         return file_writer_flags.can_read(catalog, query, writer[0])
     if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
@@ -1177,6 +1180,7 @@ def source_catalog(
         _constructions=MappingProxyType(construction_sites(catalog, java, _digest)),
         _writer_flags=MappingProxyType(file_writer_flags.sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
+        _recoveries=recovery_sites(catalog, scripts),
         _operations=operation_sites(catalog, go, _terms),
         _field_writes=MappingProxyType(file_field_writes.sites(catalog, scripts, _digest)),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
@@ -1690,6 +1694,7 @@ class SourceCatalog:
     _operators: Mapping[bytes, OperatorSite | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
+    _recoveries: frozenset[Link] = field(repr=False)
     _operations: tuple[Operation, ...] = field(repr=False)
     _field_writes: Mapping[bytes, file_field_writes.Site | None] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
@@ -2112,6 +2117,11 @@ class SourceCatalog:
         if (part := string_request(self.catalog, query)) is not None:
             chosen = self._strings.get(_digest(part))
             return _locations(query, (chosen,)) if chosen else ()
+        if needs_recovery(query, self.catalog):
+            link = recovery_call(query, self.catalog)
+            return (
+                _locations(query, (link.target.path,)) if link and link in self._recoveries else ()
+            )
         if response_header(query, self.catalog):
             return header_paths(query, self._headers, _digest)
         if needs_copy(query, self.catalog):
