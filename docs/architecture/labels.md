@@ -559,6 +559,33 @@ bot taken out of `working_for` loses the rule once a process reads the settings 
 delegation token carries the bot's role in a claim only the rule reads (`ns_working`,
 [delegation](delegation.md#reach)), so the token admits nothing there once the rule stops.
 
+### A bot's own reads for an audience
+
+A bot's own token, or one of its agents', may read for an audience that narrows it, as a
+scheduled run that answers a group does. On the bot's working namespace the gate then keeps
+the bot's own check, and the audience step leaves the namespace to the label step
+(`working.audience_spares`, asked by `authz.audience_cuts`) for a check at most writer:
+
+- The audience reads the namespace's rows where it reads every namespace of its default
+  label, and a labelled row where it also reads every namespace of the row's label. When
+  it does not read the default label, the namespace is withheld for its label
+  (`withheld.labelled_namespace`), as in a run for a person.
+- The bot's own check decides its role there, live grants and its token's claim included,
+  so what the token cannot read without an audience stays refused under one: an audience
+  still only narrows. A role taken from the token alone, as a delegated run takes
+  `ns_working`, would not hold this: a flat token carries one role for every namespace, so
+  that role alone would admit the namespace under an audience where the same token,
+  without one, reads it as missing.
+- The collections the request reads keep a working collection the same way
+  (`sharing.readable`), and the label step notes it withheld for its label as the gate
+  does.
+- Another bot's token, a person's own token and a check above writer stay with the
+  audience step, which withholds the namespace from them as from any reader.
+
+Nothing is stored for the rule. A build before it withholds the namespace from such a read
+as an audience cut, which is narrower ([rolling upgrades](rolling-upgrades.md), rule
+1037).
+
 ## Declassify role
 
 `declassify_role` names who may declassify the namespace's labelled rows: `admin`, its

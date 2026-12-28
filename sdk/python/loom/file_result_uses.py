@@ -8,7 +8,13 @@ from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_call_defaults, file_flow_roles, file_keyed_records, file_stream_sizes
+from loom import (
+    file_call_defaults,
+    file_encoded_fields,
+    file_flow_roles,
+    file_keyed_records,
+    file_stream_sizes,
+)
 from loom.file_intent import paired_locations, simple_report
 from loom.file_lookups import _body
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _ordered_anchors
@@ -112,8 +118,14 @@ def _encoding(report: str, receiver: str, terms: _Terms) -> Encoding | None:
     return Encoding(frozenset(terms(text)), initials, codec, frozenset(terms(objects)))
 
 
-_Flow = Request | Encoding | file_keyed_records.Request | file_flow_roles.Request
-Evidence = Use | file_keyed_records.Records | file_flow_roles.Use
+_Flow = (
+    Request
+    | Encoding
+    | file_keyed_records.Request
+    | file_flow_roles.Request
+    | file_encoded_fields.Field
+)
+Evidence = Use | file_keyed_records.Records | file_flow_roles.Use | file_encoded_fields.Field
 
 
 def request(query: str, terms: _Terms) -> _Flow | None:
@@ -124,6 +136,8 @@ def request(query: str, terms: _Terms) -> _Flow | None:
         return None if _SCOPE.search(keyed.query) else keyed
     if _ordered_anchors(query):
         return None
+    if field := file_encoded_fields.request(pair):
+        return field
     if flow := file_flow_roles.request(query, pair):
         return flow
     if _ORDER.fullmatch(pair.first) and (decode := _DECODE.fullmatch(pair.second)):
@@ -153,7 +167,9 @@ def request(query: str, terms: _Terms) -> _Flow | None:
 
 
 def candidate(link: Link, req: _Flow, terms: _Terms) -> bool:
-    if isinstance(req, (file_keyed_records.Request, file_flow_roles.Request)):
+    if isinstance(
+        req, (file_keyed_records.Request, file_flow_roles.Request, file_encoded_fields.Field)
+    ):
         return req.candidate(link)
     return (
         link.kind == "calls"
@@ -556,6 +572,8 @@ class ResultIndex:
         self._formats = cache(_formats)
         self._fields = cache(file_keyed_records.fields)
         self._replacements = cache(file_keyed_records.replacements)
+        self._conversion = cache(file_encoded_fields.producer)
+        self._encoder = cache(file_encoded_fields.consumer)
         self._zeros = cache(_zeros)
         self._scope = cache(_scope)
         self._package_names = cache(file_flow_roles.package_names)
@@ -627,6 +645,11 @@ class ResultIndex:
             replaced,
         )
 
+    def _field_scope(self, fn: ast.FunctionDef, tree: ast.Module) -> file_encoded_fields.Scope:
+        return file_encoded_fields.Scope(
+            tree, fn, self._bindings(tree), self._bindings(fn), self._scope(tree).redirected
+        )
+
     def use(self, link: Link) -> Evidence | None:
         caller = self._functions.get(link.caller)
         target = self._functions.get(link.target)
@@ -644,7 +667,44 @@ class ResultIndex:
         owner = cls.name if cls else ""
         use: Evidence | None
         module = ""
-        if fn.decorator_list:
+        if (
+            file_encoded_fields.Field.candidate(link)
+            and _one_argument(target[0])
+            and (field := self._conversion(target[0]))
+            and (encoder := self._encoder(fn, field))
+            and encoder.helper == link.target.name
+        ):
+            if fn.decorator_list and not cls:
+                return None
+            if cls and (
+                cls.decorator_list
+                or cls.keywords
+                or fn.decorator_list
+                and self._bindings(cls)["staticmethod"]
+            ):
+                return None
+            # An instance field such as self.path does not replace os.path.
+            # Keep writes through module aliases and nested attributes.
+            replaced = {
+                attr
+                for scope in (tree, target[2])
+                for receiver, attr in self._replacements(scope)
+                if receiver != "self" or self._bindings(scope)["self"]
+            }
+            if (
+                not replaced.isdisjoint((owner, fn.name))
+                or fn.name in self._scope(tree).redirected
+                or not file_encoded_fields.dependencies(
+                    field,
+                    encoder,
+                    self._field_scope(fn, tree),
+                    self._field_scope(target[0], target[2]),
+                    replaced,
+                )
+            ):
+                return None
+            use = field
+        elif fn.decorator_list:
             if (
                 not cls
                 or cls.decorator_list
