@@ -17,8 +17,7 @@ one load balancer the apply can still reach such a server after another answered
 run, so an apply whose answer ignored either field says where the server applied the
 method instead and exits 1. `status --class` read by a server that ignored the class
 exits 1 the same way. With `--json` each command prints the op's answer, and `report
---all` the pages as one document with every page's `degraded` entries; the text of each
-ends with its answers' notes on standard error.
+--all` the pages as one document with every page's `degraded` entries.
 """
 
 from __future__ import annotations

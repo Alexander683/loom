@@ -1008,21 +1008,24 @@ def test_report_every_org_sends_a_null_org(
 def test_report_all_reads_every_page_and_prints_one_document(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The pages' `degraded` entries are merged sorted and once each, and no note is
+    printed as a line: the document holds them."""
     sent = _report_server(
         monkeypatch,
-        _page(next_cursor="c1", degraded=["knowledge: watch_stale"]),
-        _page(entries=[MIRROR_ENTRY]),
+        _page(next_cursor="c1", degraded=["zz_part"]),
+        _page(entries=[MIRROR_ENTRY], degraded=["knowledge: watch_stale", "zz_part"]),
     )
     args = _parse_report("--org", "acme", "--all", "--json")
     assert args.func(args) == 0
     assert [body.get("cursor") for _, body in sent] == [None, "c1"]
-    merged = json.loads(capsys.readouterr().out)
-    assert merged == {
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == {
         "entries": [ENTRY, MIRROR_ENTRY],
         "last_pass_at": "2026-01-01T00:05:00Z",
         "report_share": 0.8,
-        "degraded": ["knowledge: watch_stale"],
+        "degraded": ["knowledge: watch_stale", "zz_part"],
     }
+    assert printed.err == ""
 
 
 def test_report_prints_the_state_line_and_a_refusal(
@@ -1046,8 +1049,7 @@ def test_the_report_text_ends_with_each_pages_notes_and_its_json_holds_them(
     when every page carries it, changes its standard output for pages that carry a part
     it does not word, or drops the line it words for one of the report's own; when
     `--json`, whose standard output is the page itself, prints the notes as lines; and
-    when the `--all --json` document drops a page's `degraded` entry or holds the key
-    while no page does."""
+    when the `--all --json` document holds `degraded` while no page does."""
     clean = _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY])
     _report_server(monkeypatch, *clean)
     args = _parse_report("--org", "acme", "--all", "--json")
@@ -1074,16 +1076,6 @@ def test_the_report_text_ends_with_each_pages_notes_and_its_json_holds_them(
     assert args.func(args) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == _page(degraded=["zz_part"]) and printed.err == ""
-    _report_server(
-        monkeypatch,
-        _page(next_cursor="c1", degraded=["zz_part"]),
-        _page(entries=[], degraded=["knowledge: watch_stale", "zz_part"]),
-    )
-    args = _parse_report("--org", "acme", "--all", "--json")
-    assert args.func(args) == 0
-    printed = capsys.readouterr()
-    assert json.loads(printed.out)["degraded"] == ["knowledge: watch_stale", "zz_part"]
-    assert printed.err == ""
 
 
 THRESHOLD: dict[str, Any] = {
