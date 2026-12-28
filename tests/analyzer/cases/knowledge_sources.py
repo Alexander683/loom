@@ -1,6 +1,7 @@
 """Checked source metadata, discovery and exact-identity read statements, the item
 link reads, a writer's read-back of its own rows at an end and a source's board state,
-the reads of field-class masking, and the one-column card reads."""
+the reads of field-class masking, the one-column card reads, and the count of the items
+two sources' copies share."""
 
 from __future__ import annotations
 
@@ -20,9 +21,11 @@ from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
     catalog,
+    documents,
     field_classes,
     group_members,
     item_links,
+    presenters,
     slack_removals,
     source_access,
     source_boards,
@@ -247,8 +250,47 @@ async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await sources.copy_titles(ORG, NS, "src:wiki", ["p1", "p2"], ch=ch)
 
 
+async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A mirrored source's copies, addressed past the item, against a namespace source's.
+    await documents.shared_items(
+        ORG,
+        documents.CopySet(_MIRROR, "source-id:" + _SOURCE, "#" + _SOURCE),
+        documents.CopySet(NS, "source:handbook", ""),
+        ch=ch,
+    )
+
+
+async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A person's present to an observed source: the org's observed sources the list
+    reads, the person's own row, the count against the cap, the row written, and the
+    delete of the source's rows when it is removed."""
+    await sources.active_with_access(ORG, "observed", ch=ch)
+    await presenters.own_rows(ORG, [_SOURCE], ["reader@example.com"], ch=ch)
+    await presenters.joined_count(ORG, _SOURCE, besides="reader@example.com", ch=ch)
+    row = presenters.presenter_row(
+        ORG,
+        NS,
+        _SOURCE,
+        "reader@example.com",
+        connection_id="conn-1",
+        consented_at=_DATED,
+        notice_version=1,
+        version=1,
+    )
+    await presenters.write([row], ch=ch)
+    await presenters.delete_of_source(ORG, _SOURCE, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case("source_overlap_count", documents.__name__, _overlap, {}),
+        Case(
+            "observed_presenter_statements",
+            presenters.__name__,
+            _presenters,
+            {"storage_authority": ("clickhouse",)},
+            rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
+        ),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case(
             "item_link_reads",

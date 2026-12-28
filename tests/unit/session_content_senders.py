@@ -21,6 +21,7 @@ _SEND = frozenset(
         "call",
         "_call",
         "_capture_call",
+        "_read",
         "postBounded",
         "postBoundedResult",
         "postFireAndForget",
@@ -28,6 +29,9 @@ _SEND = frozenset(
         "httpFetch",
         "fetch",
         "post_op",
+        "automatic_read",
+        "automaticRead",
+        "ownRead",
     }
 )
 # A send whose op name is not its first argument: the position of that argument.

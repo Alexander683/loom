@@ -35,8 +35,8 @@ from server.clients import linear
 from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
+from server.knowledge.app import source_covering, source_sync_linear_teams
 from server.knowledge.app import source_sync as sync
-from server.knowledge.app import source_sync_linear_teams
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, failures
 from server.knowledge.domain.source_passes import LISTED_ITEMS
@@ -138,6 +138,8 @@ async def _project_turn(
     if trusted:
         result.waits = {k: v for k, v in result.waits.items() if k in files}
     stored = await _stored_copies(src, files, result, whole=trusted)
+    # A connected turn decides which listed documents a central copy covers, a page at a time.
+    await source_covering.prefetch((f["uri"] for f in files.values()), credential=key)
     for f in sync.newest_first(files.values()):
         fetch_and_write = functools.partial(_fetch_and_write, src, key, f, result)
         prior = stored.get(f["id"])

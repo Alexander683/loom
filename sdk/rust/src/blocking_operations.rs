@@ -2520,6 +2520,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSetRulesOutput>, crate::CallFailure> {
         self.call("knowledge.source.set_rules", &request, options)
     }
+    /// Call `knowledge.source.presenter_set`.
+    pub fn knowledge_source_presenter_set(
+        &self,
+        request: crate::KnowledgeSourcePresenterSetInput,
+    ) -> Result<crate::KnowledgeSourcePresenterSetOutput, crate::Error> {
+        self.knowledge_source_presenter_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.presenter_set` with per-request options and metadata.
+    pub fn knowledge_source_presenter_set_with_options(
+        &self,
+        request: crate::KnowledgeSourcePresenterSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourcePresenterSetOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.presenter_set", &request, options)
+    }
     /// Call `knowledge.source.list_org`.
     pub fn knowledge_source_list_org(
         &self,
@@ -9770,7 +9788,7 @@ impl crate::blocking::Client {
     /// Call `task.wont_do`.
     pub fn task_wont_do(
         &self,
-        request: crate::TaskReasonInput,
+        request: crate::TaskWontDoInput,
     ) -> Result<crate::TaskOutput, crate::Error> {
         self.task_wont_do_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
@@ -9779,7 +9797,7 @@ impl crate::blocking::Client {
     /// Call `task.wont_do` with per-request options and metadata.
     pub fn task_wont_do_with_options(
         &self,
-        request: crate::TaskReasonInput,
+        request: crate::TaskWontDoInput,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::TaskOutput>, crate::CallFailure> {
         self.call("task.wont_do", &request, options)
@@ -10431,6 +10449,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::VectorSearchSetOutput>, crate::CallFailure> {
         self.call("knowledge.vector_search_set", &request, options)
+    }
+    /// Call `knowledge.vector_search_report`.
+    pub fn knowledge_vector_search_report(
+        &self,
+        request: crate::VectorSearchReportInput,
+    ) -> Result<crate::VectorSearchReportOutput, crate::Error> {
+        self.knowledge_vector_search_report_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.vector_search_report` with per-request options and metadata.
+    pub fn knowledge_vector_search_report_with_options(
+        &self,
+        request: crate::VectorSearchReportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::VectorSearchReportOutput>, crate::CallFailure> {
+        self.call("knowledge.vector_search_report", &request, options)
     }
     /// Call `knowledge.grep`.
     pub fn knowledge_grep(

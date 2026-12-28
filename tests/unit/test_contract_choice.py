@@ -100,7 +100,7 @@ def _change(
         stored=stored if stored is not None else CardContract(),
         deletion_max_s=DELETION_MAX,
         team_namespace=False,
-        permissioned=False,
+        access="namespace",
         assigned=assigned,
         kind=kind,
         always_withhold=always_withhold,
@@ -387,7 +387,7 @@ def test_an_unreadable_choice_reads_as_none(raw: str) -> None:
         contract.terms,
         stored.choice("documents"),
         team_namespace=False,
-        permissioned=False,
+        access="namespace",
     )
     assert found.computed == Rung("none")
     # A change of the bounds alone leaves the unread choice as stored.

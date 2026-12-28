@@ -155,6 +155,14 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
   A fifth argument, `{ membershipCacheS }`, is how long `agent.audience.checkMembers`
   keeps an answer (0 to 600 seconds, default 600).
+  `agent.automaticRead(name, body, scope)` is `call` for a read no model or person chose,
+  such as a recall before each turn: the body carries `include_per_item` set to the
+  client's `automaticPerItem` and the request `X-Loom-Read: automatic`. The LangChain.js
+  retrievers and the Google ADK memory service read through it, and so do the LangGraph.js
+  store, the OpenAI Agents session, the Mastra storage, the Strands store,
+  `Session.resume` and `Session.history` when they read back their own rows
+  ([per-item content in automatic
+  reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 - **Answering for an audience**
   ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)):
   `agent.withAudience(audience, (scoped) => ...)` runs the callback with an Agent whose
@@ -187,10 +195,27 @@ argument; a content answer that does not echo it rejects with
 `fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
 `redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
 `idempotencyKey`, `requestId`, `signal`, `retry`, `audience` (this call's
-`X-Loom-Audience`, over the client's) and `runId`, which labels the
+`X-Loom-Audience`, over the client's), `automaticRead` (sends `X-Loom-Read: automatic`,
+the mark of a read the client makes on its own) and `runId`, which labels the
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
+
+`automaticPerItem` is what a read the client makes on its own asks of per-item content
+(`agent.automaticRead`): `"own"`, the default, serves no document read through its own
+access list and only the per-item rows the caller wrote; `false` serves none; `true`
+serves every one the caller's per-item check admits, within each collection's
+`recall_per_item` limit. Any other value throws a `LoomError` of category `input` when
+the client is built. A knowledge reader whose answer left out per-item documents the
+caller may read emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`)
+per reader class, or logs a warning where there is no `process`. A store or session whose
+save the answer kept in another namespace, or under another user, than it reads emits a
+process warning of type `LoomKeptWriteWarning` (`KEPT_WRITE_WARNING`) at each such save,
+or logs one
+([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with `keptElsewhere(answer, namespace, userId?)`,
+the `withheld` of each row the answer kept outside that scope (typed `Kept`), and words
+it with `keptMessage(writer, kept)`.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked
@@ -811,12 +836,17 @@ own class answers (`detail` stays what the server sent):
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
 - a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
-  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
-  is `dependency` and retryable when it carries a wait (`retryAfterS` above 0): run the
-  session again after it. With no wait it is not retryable, and has the category the item
-  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
-  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
-  `internal` here;
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes))
+  has the class the server gave the `put_batch` entry that failed, its `category` and
+  `retryable`. With none, from a server that does not send them, as during a rolling
+  upgrade, or for an error the session raised itself, an error that carries a wait
+  (`retryAfterS` above 0) is `dependency` and retryable: run the session again after it.
+  With no wait, `EMPTY_LISTING` (the session named no document) and `PUSH_TURN_EXPIRED`
+  (the session has to be split) are `input`, `PUSH_NOT_DUE` (the source waits for a
+  person) is `configuration`, and `CLAIM_LOST` and `PUSH_FAILED` are `dependency` and
+  retryable: a session run again finds the answered documents stored. An entry the server
+  failed with `CLAIM_LOST` reads the same, whatever class it carries. Any other code is
+  not retryable, and has the category the item above gives it, or `internal`;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable

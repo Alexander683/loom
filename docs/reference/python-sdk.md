@@ -156,7 +156,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
       retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None,
       declare_session_protection=False, auth=None, audience=None, membership_cache_s=600,
-      require_write_labels=False)
+      require_write_labels=False, automatic_per_item="own")
 ```
 
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -174,6 +174,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, and every call made once the run is open is labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `mentor_brief`              | Fetch `mentor.brief` in the background on the first call (or `LOOM_MENTOR_BRIEF=on`); `await bot.mentor()` does it explicitly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `require_write_labels`      | Send `memory.set`, `memory.pin`, `knowledge.upsert`, the working-memory writes and the bulk writes `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` (`loom.ops.STORES_CONTENT`) only once `ops.capabilities` reads `write_labels: enforced`, every replica then storing a write under the label of what it was derived from. Until then such a call raises `NotAppliedError` (`fields` `("write_labels",)`, `stored` False) and sends nothing. `enforced` is kept for the client's life and `pending` for 30 s. Every other write of content (`knowledge.add`, `memory.update`, `memory.update_by_id`) computes no label and is sent and stored unlabelled whatever the option. `Transport`, `Agent`, `Datapack` and `SyncAgent` take the option.                                  |
+| `automatic_per_item`        | What a read the client makes on its own asks of per-item content: a framework adapter's recall callback or knowledge reader, or `agent.automatic_read`. `"own"` serves no document read through its own access list and only the per-item rows the caller wrote; `False` serves none; `True` serves every one the caller's per-item check admits, within each collection's `recall_per_item` limit ([per-item content in automatic reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)). Any other value raises `LoomError`. `Transport`, `Agent`, `Datapack` and `SyncAgent` take the option.                                                                                                                                                                 |
 
 ### Session protection
 
@@ -312,6 +313,17 @@ process.
   and `request_id=` is the id sent as `X-Request-Id`. A path that does not start
   with one `/` raises `ValueError` and nothing is sent, from the transport's `request`,
   `stream`, `post` and `post_with_meta` alike.
+- **A read the client makes on its own.** `await bot.automatic_read(op, body)` is `call`
+  for a read no model or person chose, such as a recall before each turn: it fills the
+  identity as `call` does, sends `include_per_item` with the client's
+  `automatic_per_item` and the header `X-Loom-Read: automatic`, and returns the response
+  dict. The framework adapters' recall callbacks and knowledge readers read through it,
+  and so do the stores, sessions, `Session.resume` and `Session.history` when they read
+  back their own rows
+  ([per-item content in automatic
+  reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+  `loom.per_item.left_out(answer)` is how many per-item documents and rows the caller may
+  read an answer left out by its own `include_per_item`.
 - **Response metadata.** `call_with_meta(...)` returns a `CallResult` with
   `data`, `status`, `request_id` (finds the call in the server's ledger),
   `schema_version`, `server_timing_ms`, `rate_limit`, `attempts`, `hint`
@@ -997,6 +1009,22 @@ SDK's, which writes such numbers differently. The blocking twin is
   the completed turn to `memory.set_from_messages`; install the `[pipecat]`
   extra.
 
+The recall callbacks and knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy,
+CrewAI, AutoGen, AG2, Microsoft Agent Framework, Google ADK and Pipecat adapters read
+through `agent.automatic_read`; a knowledge reader whose answer left out per-item
+documents the caller may read warns once per process with `loom.LoomPerItemWarning`
+([per-item content in automatic
+reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's document
+store and `Session`) read back their own rows through it too, and warn with
+`loom.LoomKeptWriteWarning` of a save the answer kept in another namespace, or under
+another user, than they read. The warning names the first line outside the SDK that led
+to the save, and the default `warnings` filter shows it once for each message and line
+([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with
+`loom.per_item.kept_elsewhere(answer, namespace, user_id=None)`, the `withheld` of each
+row the answer kept outside that scope, and warns as the stores do with
+`loom.per_item.warn_kept(writer, answer, namespace, user_id=None)`.
 The LangGraph and Strands adapters import without their framework installed. See
 [Frameworks](../features/integrations/frameworks.md).
 
@@ -1099,12 +1127,18 @@ whose body has neither, or one the SDK raised itself:
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
 - a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
-  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
-  is `dependency` and retryable when it carries a wait (`.retry_after_s` above 0): run the
-  session again after it. With no wait it is not retryable, and has the category the item
-  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
-  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
-  `internal` here;
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes))
+  has the class the server gave the `put_batch` entry that failed, its `category` and
+  `retryable`. With none, from a server that does not send them, as during a rolling
+  upgrade, or for an error the session raised itself, an error that carries a wait
+  (`.retry_after_s` above 0) is `dependency` and retryable: run the session again after
+  it. With no wait, `EMPTY_LISTING` (the session named no document) and
+  `PUSH_TURN_EXPIRED` (the session has to be split) are `input`, `PUSH_NOT_DUE` (the
+  source waits for a person) is `configuration`, and `CLAIM_LOST` and `PUSH_FAILED` are
+  `dependency` and retryable: a session run again finds the answered documents stored. An
+  entry the server failed with `CLAIM_LOST` reads the same, whatever class it carries. Any
+  other code is not retryable, and has the category the item above gives it, or
+  `internal`;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`, or `BACKEND_UNAVAILABLE`
   with `reason: "idempotency_unavailable"`, the refusal of a keyed call whose idempotency

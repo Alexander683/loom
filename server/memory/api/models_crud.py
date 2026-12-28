@@ -48,7 +48,14 @@ from server.memory.api.models_common import (
 from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
-from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
+from server.memory.api.models_labels import (
+    DerivedFrom,
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
     DecisionPeopleOptional,
@@ -648,7 +655,7 @@ Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
 
-class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
+class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
@@ -723,8 +730,8 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
-    # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`
-    # and `memory.set_aside:` are refused. Not in the MCP listing.
+    # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`,
+    # `memory.set_aside:` and `live.proven:` are refused. Not in the MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -903,7 +910,7 @@ def ontology_notes_field() -> Any:
     return Field(default_factory=list, exclude_if=lambda notes: not notes)
 
 
-class MemorySetOutput(LabelReply, AudienceEcho):
+class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied):
     version: int  # nanosecond version assigned by the server
     # True when the stored row is pinned: a write with `pinned=true`, or a restatement
     # of a pinned row.

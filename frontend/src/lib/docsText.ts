@@ -240,6 +240,10 @@ export const DOCS_TEXT = {
   "ui.settings.body_marks": "Body-only code changes",
   "ui.settings.body_demote": "Demote",
   "ui.settings.body_label": "Label: listed and labelled, not demoted",
+  // A source's deletion action, in its Contract section: the words of the server field's
+  // description (tests/unit/test_frontend_card_mirrors.py).
+  "ui.contract.deletion_lag_action.help":
+    "What reads do once the source's deletion clock is past its bound. Flag (the default) shows the clock behind. Withhold leaves the source's documents out of every read, and searches of its namespace scan instead of reading the vector index, which costs more CPU for each search. A mirrored source or a worker copy always withholds, so Flag is refused for it.",
   // A shared source's repository, in the source dialog.
   "ui.source.repo": "Repository its documents describe",
   "ui.source.repo_hint":
@@ -929,6 +933,7 @@ export const DOCS_TEXT = {
   "ui.structure.export.refs_hidden_one": "1 code ref in a repository you cannot read was left out.",
   "ui.structure.export.unreadable": "{n} terms this server cannot read were left out ({names}).",
   "ui.structure.export.unreadable_one": "1 term this server cannot read was left out ({names}).",
+  "ui.structure.export.past_plan": "The file is {size} MiB, past the {limit} MiB a plan reads: apply it in parts.",
   "ui.structure.files_unsupported": "This server does not support ontology files yet; try again after its upgrade.",
   // Apply file (`namespace.plan_ontology`, then `namespace.apply_ontology`): its dialog, the
   // review table, the status line's sentence and the multi-term actions' toasts.
@@ -958,7 +963,10 @@ export const DOCS_TEXT = {
   "ui.structure.review.reading": "Reading the file…",
   "ui.structure.review.checking": "Checking {file}…",
   "ui.structure.review.nothing": "Nothing to change: every term in the file matches {namespace}.",
-  "ui.structure.review.too_large": "{file} is {size} MiB; the limit is 2 MiB. Split it by kind.",
+  "ui.structure.review.too_large":
+    "{file} is {size} MiB; the limit is {limit} MiB. Split it into parts and apply each without retiring terms not in the file, or each with its own earlier version.",
+  "ui.structure.review.base_too_large":
+    "{file} is {size} MiB; the limit is {limit} MiB. Pick an earlier version that holds only the terms the file holds.",
   "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s",
   "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
   "ui.structure.review.plan_failed": "Could not check the file.",

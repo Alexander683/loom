@@ -850,6 +850,18 @@ keyed read serve them as before. A client of an earlier release that calls one o
 reads over HTTP without the field gets the same documents, and from `knowledge.search` an
 `include_per_item` entry.
 
+The SDKs' framework adapters read on their own through `automatic_read`, which sends
+`include_per_item` set to the client's `automatic_per_item`, `"own"` unless the
+application sets it, and the header `X-Loom-Read: automatic`. Their knowledge readers
+(the LangChain, LlamaIndex, Haystack and DSPy retrievers and the Google ADK memory
+service) then serve no mirrored copy, warn once per process that they left the copies the
+caller may read out, and serve them again with `automatic_per_item=True`
+(`automaticPerItem: true` in TypeScript) within each collection's `recall_per_item`
+limit ([per-item content in automatic
+reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+`loom history list` sends no `include_per_item` and counts the keys it left out; with
+`--include-per-item` it lists them.
+
 No migration runs. During the rollout a replica of the previous build serves the pack's
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.
@@ -1814,6 +1826,21 @@ the check holds for every answer once every replica runs this release. No step i
 
 The chat app's check of a conversation just before it posts an answer holds whatever
 release the server runs: it reads only the platform and the audience the answer echoes.
+
+## Observed sources
+
+Migration 467 adds `loom.knowledge_source_presenters`, which an
+[observed source](../features/knowledge.md#observed-sources) reads its presenters from. An
+older replica serves no observed source: one whose add takes `access` refuses the value,
+and one that takes no `access` names it in `ignored_args` and stores the source for every
+reader of the namespace, which `loom knowledge source add --access observed` reports with
+the command that removes it, exiting 1. So `knowledge.source.add` with
+`access: observed` answers 503 `OVERLOADED`, reason `rollout_incomplete`,
+`retry_after_s` 30, until every live replica runs migration 467; its dry run, which stores
+nothing, does not wait ([rolling upgrades](../architecture/rolling-upgrades.md), rule
+933). No step is needed. Before a rollback below this release, remove each observed
+source with its documents while this release serves: an older build cannot read its
+`access`.
 
 ## Upgrade procedure
 
@@ -4144,11 +4171,15 @@ Follow its lines:
   those threads again with `conversation.update`, which stores a title with no removals,
   declassify or erase the documents the other rows came from, or roll forward instead. Its
   ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
-- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
-  set carries per-item entries. Under the Postgres memory authority it fails while any
-  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
-  Postgres committed. Its ClickHouse reads wait up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S`
-  too. Erase those rows first, or roll forward instead.
+- `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
+  fails while a shadow row's label set carries them: a build below the per-item release
+  serves such a row by its namespaces alone, and a later one below the write release
+  stores its own revision, consolidation, declassification or copy of the row without
+  them, for every reader of its target. Under the Postgres memory authority it fails while
+  any label set carries them, read from Postgres, since ClickHouse may not yet hold every
+  row Postgres committed. Its ClickHouse reads wait up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase those rows first, or roll forward
+  instead.
 - `rollback_per_item_reads`, below the release that records per-item reads, warns while
   any is held. Each names the person who read a mirrored document and the document's
   address. In ClickHouse the older build purges a document without deleting its item
@@ -4169,6 +4200,14 @@ Follow its lines:
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
+- `rollback_task_lines`, below the release that stores task and run lines with their
+  per-item entries (migration 460), fails while a task, a task event, a run, a run intent
+  or a run board row carries such a line: the older build reads no line, so it serves a
+  task outcome, reason, progress note, run board line, final response or run summary kept
+  for its author, or labelled for the readers its items admit, to every reader of the
+  inbox or run. Under the Postgres memory authority it also reads the tasks Postgres holds
+  and the task events its outbox has not sent yet. Erase those tasks and runs first, or
+  roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

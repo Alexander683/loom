@@ -160,6 +160,7 @@ INSPECT_UNPRINTED = (
     "profile",
     "profile_version",
     "unread",
+    "overlaps",
     *NOTE_KEYS,
 )
 # And for `check`, `users_estimated`, which its summary words as "about", and the
@@ -193,13 +194,16 @@ DIGEST_SHOWN = 8
 # page store source's unshare bound and id pass.
 REVOCATION = "revocation"
 UNSHARE = "unshare"
+# How an overlap with a registration in a namespace the caller does not read is named.
+HIDDEN_OVERLAP = "another registration (an org admin can see where)"
 # What sets the smallest unshare bound a source holds, in words (`binds`).
 _UNSHARE_BINDS = {"turns": "sync turns", "rate": "rate budget"}
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
     "assignment, its items and documents, its exclusion list, its transcripts' turn "
-    "times, its mined decisions, its link profile and, to an admin of its namespace, "
+    "times, its mined decisions, its link profile, the items it holds in common with "
+    "other registrations of its upstream and, to an admin of its namespace, "
     "its recent retirements, its archive import jobs, its declared upstream rate and its "
     "budget "
     "(knowledge.source.inspect). "
@@ -402,7 +406,13 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
         for line in _text(_stuck_worded(out), INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
-        for line in _deferred(out) + _retirements(out) + _profile_block(out) + _not_read(out):
+        for line in (
+            _overlaps(out)
+            + _deferred(out)
+            + _retirements(out)
+            + _profile_block(out)
+            + _not_read(out)
+        ):
             print(line)
         for line in waiting(out):
             print(line, file=sys.stderr)
@@ -411,6 +421,25 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     if args.json:
         return _call(args, "knowledge.source.inspect", body, notes=waiting)
     return _call(args, "knowledge.source.inspect", body, show=show)
+
+
+def _overlaps(out: dict[str, Any]) -> list[str]:
+    """The items the source and each other registration of its upstream both hold, as its
+    last pass counted them, a line each in the answer's order (the most first): the
+    registration's namespace and name, or `HIDDEN_OVERLAP` for one in a namespace the
+    caller does not read, then the count; the first `SHOWN_ROWS` and how many more."""
+    rows = [o for o in out.get("overlaps") or () if isinstance(o, dict)]
+    if not rows:
+        return []
+    lines = [f"overlaps: {len(rows)}"]
+    for o in rows[:SHOWN_ROWS]:
+        namespace, name = str(o.get("namespace") or ""), str(o.get("name") or "")
+        who = _one_line(f"{namespace}/{name}") if namespace else HIDDEN_OVERLAP
+        items = o.get("items")
+        lines.append(f"  {who}\t{items if type(items) is int else 0} items")
+    if len(rows) > SHOWN_ROWS:
+        lines.append(f"  and {len(rows) - SHOWN_ROWS} more")
+    return lines
 
 
 def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:

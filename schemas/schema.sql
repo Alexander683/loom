@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 350 tables + 8 views + 29 materialized views.
+-- Counts: 351 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (350)
+-- Tables (351)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -307,6 +307,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_runs
     `used_versions` Array(UInt64) DEFAULT [],
     `summary` String DEFAULT '' CODEC(ZSTD(3)),
     `requirements` String DEFAULT '[]' CODEC(ZSTD(3)),
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
@@ -4768,6 +4770,32 @@ ORDER BY (org, namespace, source_id, ended_at, pass_id)
 TTL toDateTime(ended_at) + toIntervalDay(90)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.knowledge_source_presenters
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_presenters
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `person` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `connection_id` String,
+    `consented_at` DateTime64(3, 'UTC'),
+    `notice_version` UInt16,
+    `single_presenter_opt_in` UInt8 DEFAULT 0,
+    `opt_in_spaces` Array(String),
+    `state` LowCardinality(String),
+    `first_listing_state` LowCardinality(String) DEFAULT 'in_progress',
+    `complete_pass` String DEFAULT '',
+    `last_complete_listing_at` DateTime64(3, 'UTC') DEFAULT toDateTime64(0, 3, 'UTC'),
+    `listing_failed_at` Nullable(DateTime64(3, 'UTC')),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, source_id, person)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.knowledge_source_push
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_push
 (
@@ -5473,7 +5501,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     INDEX files_skip files TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX concepts_skip concepts TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
-    INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -6628,6 +6657,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
     (
         SELECT
@@ -7063,7 +7093,9 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `facet_person_grouping` LowCardinality(String) DEFAULT 'allow',
     `writer_proposals` LowCardinality(String) DEFAULT '',
     `assistant_default_namespaces` Array(String) DEFAULT [],
-    `decision_categories` Array(String) DEFAULT []
+    `decision_categories` Array(String) DEFAULT [],
+    `recall_per_item` LowCardinality(String) DEFAULT '',
+    `bulk_per_item` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -7948,6 +7980,8 @@ CREATE TABLE IF NOT EXISTS loom.run_intents
     `source_class` SimpleAggregateFunction(any, String),
     `branch` SimpleAggregateFunction(anyLast, String),
     `summary` SimpleAggregateFunction(anyLast, String),
+    `item_set_id` SimpleAggregateFunction(anyLast, UInt64) DEFAULT 0,
+    `kept_person` SimpleAggregateFunction(anyLast, String) DEFAULT '',
     `subagent` SimpleAggregateFunction(anyLast, String),
     `first_seen` SimpleAggregateFunction(min, DateTime64(3)) DEFAULT now64(3),
     `last_seen` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3),
@@ -8023,6 +8057,8 @@ CREATE TABLE IF NOT EXISTS loom.run_state
     `last_activity_at` DateTime64(3) DEFAULT now64(3),
     `doing` String DEFAULT '',
     `last_action` String DEFAULT '',
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     `started_at` DateTime64(3) DEFAULT now64(3),
     `updated_at` DateTime64(3) DEFAULT now64(3),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
@@ -8654,6 +8690,8 @@ CREATE TABLE IF NOT EXISTS loom.task_events
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     `source_class` LowCardinality(String) DEFAULT '',
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     INDEX idx_from_subject from_subject TYPE bloom_filter GRANULARITY 4
 )
 ENGINE = MergeTree
@@ -8776,6 +8814,8 @@ CREATE TABLE IF NOT EXISTS loom.tasks
     `q_run_namespace` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'run_namespace'), ''),
     `q_run_id` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'run_id'), ''),
     `q_addressed_to` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'addressed_to'), ''),
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     INDEX q_run_id_bloom_idx q_run_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
@@ -9614,7 +9654,8 @@ FROM
 (
     SELECT
         *,
-        max(sensitivity = 'high') OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS ever_high
+        max(sensitivity = 'high') OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS ever_high,
+        argMax(tombstoned_at IS NOT NULL, version) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS head_deleted
     FROM loom.memory_versions
     FINAL
     WHERE (((org, namespace) IN (
@@ -9637,7 +9678,31 @@ FROM
         FROM restricted
     )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'))
 )
-WHERE status != 'rejected';
+WHERE (status != 'rejected') AND (NOT (head_deleted AND ((org, namespace, agent, user_id, session_id, memory_key) IN (
+    SELECT
+        org,
+        replaceRegexpOne(namespace, '~derived$', ''),
+        agent,
+        user_id,
+        session_id,
+        memory_key
+    FROM loom.memory
+    FINAL
+    WHERE (((org, namespace) IN (
+        SELECT
+            org,
+            concat(namespace, '~derived')
+        FROM scope
+    )) OR (endsWith(namespace, '~derived') AND ((org IN (
+        SELECT org
+        FROM scope
+        WHERE namespace = '*'
+    )) OR ((
+        SELECT count()
+        FROM scope
+        WHERE org = '*'
+    ) > 0)))) AND (tombstoned_at IS NULL)
+))));
 
 -- loom.sql_v1_runs
 CREATE VIEW IF NOT EXISTS loom.sql_v1_runs

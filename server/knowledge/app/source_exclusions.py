@@ -157,10 +157,10 @@ def _require_restorable(input: KnowledgeSourceExcludeInput) -> None:
 async def _copies(src: KnowledgeSource, uris: list[str]) -> dict[str, Exclusion]:
     """The entry of each address among `uris` that holds a live copy of `src` where its
     copies live: the upstream's id from the copy's metadata, the address where it names
-    none, and the copy's title. A mirrored copy's entry names its address alone: the list
-    is read by every reader of the namespace, and the copy's title and upstream id only by
-    the readers its access admits. A mirrored source in a namespace with no mirror holds
-    none."""
+    none, and the copy's title. A mirrored or observed copy's entry names its address
+    alone: the list is read by every reader of the namespace, and the copy's title and
+    upstream id only by the readers its access admits. Such a source in a namespace with
+    no mirror holds none."""
     if not domain.has_home(src):
         return {}
     namespace, tag = domain.home(src)
@@ -169,7 +169,7 @@ async def _copies(src: KnowledgeSource, uris: list[str]) -> dict[str, Exclusion]
     )
     with sequential_reads():  # a replica behind an upload would say not held
         found = await source_store.copies_named(src.org, namespace, uris, **owned)
-    if src.access == domain.MIRRORED_ACCESS:
+    if src.access in domain.MIRROR_ACCESS:
         return {uri: Exclusion(uri, "", "") for uri in uris if uri in found}
     return {
         uri: Exclusion(uri, found[uri][1] or uri, found[uri][0]) for uri in uris if uri in found
@@ -199,9 +199,9 @@ async def handle_knowledge_source_exclude(
             src = await source_ops._source_or_404(input.org, input.namespace, name)
             await source_ops.require_manager(src)
         _require_own_copies(src)
-        if src.access == domain.MIRRORED_ACCESS:
-            # A build before this one enforces no mirrored source's list: one it fetches
-            # writes an excluded copy back.
+        if src.access in domain.MIRROR_ACCESS:
+            # A build before this one enforces no mirrored or observed source's list: one
+            # it fetches writes an excluded copy back.
             await source_rules.require_privacy_fleet()
         src = await mirrors.homed(src)
         add, remove = _addresses(src, input)

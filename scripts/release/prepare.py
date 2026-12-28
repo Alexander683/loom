@@ -110,7 +110,7 @@ CHART = Pin("deploy/helm/loom/Chart.yaml", r"^version: (?P<v>\S+)$")
 # client the server serves as an earlier release's.
 ENTRIES = {
     client: Pin("server/core/client_build.py", rf'^\s*"{client}": "(?P<v>[^"]+)",$')
-    for client in ("loom-py", "loom-ts")
+    for client in ("loom-dashboard", "loom-py", "loom-ts")
 }
 
 

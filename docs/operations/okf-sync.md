@@ -303,6 +303,17 @@ refuses it. Pruning retains version history and does not refuse the removed valu
 later bundle that holds it is written again. Content that must leave the public Loom
 goes through [erasure](../features/memory/retention-and-erasure.md).
 
+## Rows that drew on per-item items
+
+A row whose label carries a [per-item item](../architecture/labels.md#per-item-entries),
+or that was kept for a person because it drew on one, is served only to the readers every
+item's access list admits. A bundle is a file its readers open without that check, so
+every read `loom export` makes sends `include_per_item: false`: the bundle holds no such
+row, none of its raw chunks or session digests and no typed edge to it, and a row the
+export's own token or login wrote is no exception. The bundle is still marked complete, so
+the next `loom import --prune` withdraws the copy of a key whose current version came to
+carry an item since an earlier run, as it withdraws the copy of a deleted row.
+
 ## Network
 
 The NetworkPolicy allows no ingress. Egress is limited to DNS, the private Loom's web pods

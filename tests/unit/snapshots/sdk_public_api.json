@@ -19,9 +19,19 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "Agent.methods": {
+    "automatic_read": [
+      "op",
+      "body",
+      "user_id",
+      "session_id",
+      "run_id",
+      "agent_id",
+      "timeout_s"
+    ],
     "call": [
       "op",
       "body",
@@ -128,7 +138,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -151,7 +162,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "clients": {
     "account": {
@@ -1608,6 +1620,10 @@
               "body",
               "options"
             ],
+            "source_presenter_set": [
+              "body",
+              "options"
+            ],
             "source_push_configure": [
               "body",
               "options"
@@ -1769,6 +1785,10 @@
               "options"
             ],
             "upsert": [
+              "body",
+              "options"
+            ],
+            "vector_search_report": [
               "body",
               "options"
             ],
@@ -3272,7 +3292,8 @@
         "file_catalog": [
           "namespace",
           "path_prefix",
-          "extension"
+          "extension",
+          "include_links"
         ],
         "file_selection": [
           "query",
@@ -3283,7 +3304,8 @@
           "stem",
           "path_prefix",
           "limit",
-          "include_declarations"
+          "include_declarations",
+          "include_links"
         ],
         "first_build": [
           "sha",
@@ -5812,6 +5834,8 @@
     "LabelRefused",
     "Locked",
     "LoomError",
+    "LoomKeptWriteWarning",
+    "LoomPerItemWarning",
     "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",
