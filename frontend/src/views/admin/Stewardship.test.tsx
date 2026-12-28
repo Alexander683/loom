@@ -15,6 +15,7 @@ import {
 import { MemoryInspector } from "../../components/MemoryInspector";
 import { StewardshipDialog } from "../../flows/StewardshipDialog";
 import { ApiError } from "../../lib/errors";
+import { utcDate, utcTime } from "../../lib/format";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { assignRefusal, PROBLEM_LABEL, STATE_LABEL, stateTone } from "../../lib/stewardship";
@@ -1425,6 +1426,10 @@ describe("the stewardship item dialog", () => {
 });
 
 describe("the review", () => {
+  function expectedUTC(instant: string) {
+    return `${utcDate(instant)} at ${utcTime(instant, { seconds: true })} UTC`;
+  }
+
   const HASH_READ = "a".repeat(64);
   const HASH_NOW = "b".repeat(64);
   const memory = (value: string, sha: string, over: Partial<MemoryDetail> = {}): MemoryDetail => ({
@@ -1552,7 +1557,7 @@ describe("the review", () => {
     );
     const box = await open("The stored plan");
     const notice = within(box).getByText(/no remaining period/);
-    expect(notice).toHaveTextContent("Oct 24, 2020 at 00:00:00 UTC");
+    expect(notice).toHaveTextContent(expectedUTC("2020-10-24T00:00:00Z"));
     expect(notice).toHaveTextContent("Check memory history for earlier dates");
     expect(within(box).queryByText(/applied from|Accurate for that period|Still right/)).toBeNull();
     expect(record(box)).toBeDisabled();
@@ -1562,18 +1567,18 @@ describe("the review", () => {
   });
 
   it.each([
-    ["2020-10-25", "2020-10-24", "Oct 25, 2020", "Oct 24, 2020", true],
-    ["2090-01-01", "2090-01-01", "Jan 1, 2090", "Jan 1, 2090", false],
-    ["2091-01-01", "2090-01-01", "Jan 1, 2091", "Jan 1, 2090", false],
-  ] as const)("reviews text when the dates cover no time (%s to %s)", async (start, end, from, to, ended) => {
+    ["2020-10-25", "2020-10-24", true],
+    ["2090-01-01", "2090-01-01", false],
+    ["2091-01-01", "2090-01-01", false],
+  ] as const)("reviews text when the dates cover no time (%s to %s)", async (start, end, ended) => {
     seed("writer");
     vi.mocked(getMemory).mockResolvedValue(
       memory("The desk plan", HASH_READ, { valid_at: start + "T00:00:00Z", valid_to: end + "T00:00:00Z" }),
     );
     const box = await open("The desk plan");
     const notice = within(box).getByText(start === end ? /no remaining period/ : /end is before the start/);
-    expect(notice).toHaveTextContent(from);
-    expect(notice).toHaveTextContent(to);
+    expect(notice).toHaveTextContent(expectedUTC(start + "T00:00:00Z"));
+    expect(notice).toHaveTextContent(expectedUTC(end + "T00:00:00Z"));
     expect(notice).toHaveTextContent(ended ? "Current searches skip it" : "Current searches may still show it");
     expect(within(box).queryByText(/applied from|Accurate for that period|Still right/)).toBeNull();
     await choose(box, "Confirm stored text");
@@ -1587,7 +1592,7 @@ describe("the review", () => {
     );
     const box = await open("The old plan");
     expect(within(box).getByText(/applied from/)).toHaveTextContent(
-      "Oct 18, 2020 at 00:00:00 UTC until Oct 24, 2020 at 00:00:00 UTC",
+      `${expectedUTC("2020-10-18T00:00:00Z")} until ${expectedUTC("2020-10-24T00:00:00Z")}`,
     );
     expect(within(box).getByText(/Current searches skip it/)).toHaveTextContent("choose Needs a correction");
     expect(within(box).getByText(/Review history shows who checked this version/)).toBeVisible();
@@ -1605,7 +1610,7 @@ describe("the review", () => {
       memory("This year's plan", HASH_READ, { valid_to: "2099-04-02T01:10:08+01:00" }),
     );
     const box = await open("This year's plan");
-    expect(within(box).getByText(/applies until/)).toHaveTextContent("Apr 2, 2099 at 00:10:08 UTC");
+    expect(within(box).getByText(/applies until/)).toHaveTextContent(expectedUTC("2099-04-02T00:10:08Z"));
     await choose(box, "Still right");
     expect(record(box)).toBeEnabled();
   });
@@ -1620,7 +1625,7 @@ describe("the review", () => {
     await choose(box, "Accurate for that period");
     await userEvent.click(record(box));
     expect(await within(box).findByText(/review period changed/)).toBeVisible();
-    expect(within(box).getByText(/applied from/)).toHaveTextContent("Oct 21, 2020");
+    expect(within(box).getByText(/applied from/)).toHaveTextContent(utcDate("2020-10-21T00:00:00Z"));
     expect(record(box)).toBeDisabled();
     expect(reviewStewardship).not.toHaveBeenCalled();
     await choose(box, "Accurate for that period");
@@ -1638,7 +1643,7 @@ describe("the review", () => {
     await userEvent.type(within(box).getByRole("textbox"), "The end date is wrong");
     await userEvent.click(record(box));
     expect(await within(box).findByText(/review period changed/)).toBeVisible();
-    expect(within(box).getByText(/applies until/)).toHaveTextContent("Oct 24, 2099");
+    expect(within(box).getByText(/applies until/)).toHaveTextContent(utcDate("2099-10-24T00:00:00Z"));
     expect(record(box)).toBeDisabled();
     expect(reportCorrection).not.toHaveBeenCalled();
     expect(reviewStewardship).not.toHaveBeenCalled();
@@ -1649,7 +1654,7 @@ describe("the review", () => {
       "a new start date",
       { valid_at: "2020-10-18T00:00:00Z" },
       { valid_at: "2020-10-21T00:00:00Z" },
-      "Valid from Oct 21, 2020 at 00:00:00 UTC. No end date is set.",
+      `Valid from ${expectedUTC("2020-10-21T00:00:00Z")}. No end date is set.`,
     ],
     ["a removed end date", { valid_to: "2099-04-02T00:00:00Z" }, {}, "No end date is set."],
   ] as const)("shows %s when the text stays the same", async (_label, before, after, message) => {
@@ -2168,9 +2173,9 @@ describe("the review", () => {
     expect(headers.slice(0, 6)).toEqual(["Item", "Review owner", "State", "Last review", "Next review", "Problems"]);
     const row = within(table).getByRole("row", { name: /refund-window/ });
     expect(row).toHaveTextContent("Due soon");
-    expect(row).toHaveTextContent(/Confirmed, Dec 5, 2030/);
+    expect(row).toHaveTextContent(`Confirmed, ${utcDate("2030-12-05T09:00:00Z")}`);
     expect(row).toHaveTextContent("by ana@example.com");
-    expect(row).toHaveTextContent(/Mar 5, 2031/);
+    expect(row).toHaveTextContent(utcDate("2031-03-05T09:00:00Z"));
     const group = screen.getByRole("group", { name: "State" });
     expect(
       within(group)
