@@ -311,6 +311,13 @@ async def test_preview_can_use_a_duplicate_test_slot_for_the_second_file(dispatc
     [
         "Which file handles dispatch?",
         "Which file handles dispatch and which tests the receipt?",
+        "Which file exercises dispatch with a fake queue and which file saves the receipt?",
+        "Which file checks dispatch against expected output and which file saves the receipt?",
+        "Which file exercises dispatch and which file saves the receipt?",
+        "Which file checks dispatch and which file saves the receipt?",
+        "Which file stubs dispatch and which file saves the receipt?",
+        "Which file prevents dispatch and which file saves the receipt?",
+        "Which file handles dispatch under load and which file saves the receipt?",
         "Which file handles dispatch and which documents the receipt?",
         "Which file handles dispatch or which saves the receipt?",
         "Which file handles dispatch and which saves the receipt instead of saving it?",

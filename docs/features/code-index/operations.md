@@ -969,7 +969,8 @@ ranked files.
 
 For a question such as “Which file handles dispatch and which file saves
 the receipt?”, a test named after the leading function can give up its
-place. The next distinct file must contain a function whose name matches
+place. A request to exercise or check the first operation keeps the
+test. The next distinct file must contain a function whose name matches
 the second part of the question. Both searches must find the functions
 and the test in the same directory. All three must use the same extension.
 Loom can also recognize an abbreviated object in a Go helper name.

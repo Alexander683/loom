@@ -92,7 +92,9 @@ def _file_pair(query: str, model: str) -> PreviewPair | None:
         len(query) > 512
         or not re.fullmatch(r"[A-Za-z ,.-]+\??", query)
         or re.search(
-            r"\.\w|\b(?:only|neither|nor|unless|skips|ignores|excludes|avoids|omits|verify|verifies|asserts)\b",
+            r"\.\w|\b(?:only|neither|nor|unless|skips|ignores|excludes|avoids|omits|"
+            r"prevents|cancels|blocks|stops|verify|verifies|asserts?|checks?|exercises?|"
+            r"fakes?|stubs?|simulates?|validates?|expects?|covers?|reproduces?)\b",
             query,
             re.I,
         )
@@ -103,7 +105,14 @@ def _file_pair(query: str, model: str) -> PreviewPair | None:
     parts = re.split(r"\band\s+which\s+", query, flags=re.I)
     if len(parts) != 2 or not (first := re.search(r"\bwhich\s+file\s+", parts[0], re.I)):
         return None
-    parts[0] = parts[0][: first.start()] + " " + parts[0][first.end() :]
+    # An exercise, an expected outcome or a condition on the first action
+    # can make the test itself one of the files the caller wants.
+    request = parts[0][first.end() :].strip()
+    if not re.fullmatch(
+        r"[a-z]{3,}s (?:an? |the |its )?[a-z]+(?: as (?:an? |the )?[a-z]+)?", request, re.I
+    ):
+        return None
+    parts[0] = parts[0][: first.start()] + " " + request
     if any(_TRACE_EXCLUSION.search(part) for part in parts):
         return None
     # A shared noun alone cannot distinguish saveReceipt from deleteReceipt.
