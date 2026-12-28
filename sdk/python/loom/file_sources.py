@@ -24,6 +24,7 @@ from loom.file_behaviors import (
     Behavior,
     BranchIndex,
     _available,
+    _methods,
     behavior_paths,
     behavior_request,
     branches,
@@ -46,7 +47,16 @@ from loom.file_filters import filter_request
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
-from loom.file_intent import _COMMAND, _SEPARATOR, _TEMPORAL, Sentence, sentences
+from loom.file_intent import (
+    _COMMAND,
+    _SEPARATOR,
+    _TEMPORAL,
+    LocationPair,
+    Sentence,
+    paired_locations,
+    sentences,
+    simple_report,
+)
 from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -69,6 +79,7 @@ from loom.file_selection import (
     _EXCLUSION,
     _QUESTION_START,
     _checked_files,
+    _function_names,
     _locations,
     _ordered_anchors,
     _root,
@@ -91,6 +102,8 @@ from loom.pointers import (
 )
 
 if TYPE_CHECKING:
+    from tree_sitter import Parser
+
     from loom.file_catalog import FileCatalog
 
 _FILE_BYTES = 256 * 1024
@@ -193,7 +206,7 @@ def _subject_terms(text: str) -> Iterator[bytes]:
     return _terms(text, keep_common=True)
 
 
-def _stages(query: str) -> tuple[str, str] | None:
+def _stages(query: str, *, include_context: bool = True) -> tuple[str, str] | None:
     """Two location requests, or a trace from one operation to another."""
     if (
         len(query) > 256
@@ -221,7 +234,8 @@ def _stages(query: str) -> tuple[str, str] | None:
     if locations:
         if len(locations) != 2 or not re.search(r"\band\s+$", query[: locations[1].start()], re.I):
             return None
-        return query[: locations[1].start()], query[locations[1].end() :]
+        start = 0 if include_context else locations[0].start()
+        return query[start : locations[1].start()], query[locations[1].end() :]
     trace = re.fullmatch(
         r"(?:please\s+)?(?:trace|follow)\s+(.+?)\s+from\s+(.+?)\s+(?:to|through)\s+(.+)",
         query,
@@ -1214,6 +1228,7 @@ class _Pair(NamedTuple):
     paths: tuple[str, ...]
     stages: tuple[set[bytes], set[bytes]]
     anchors: set[str]
+    actions: tuple[str, str] | None = None
 
 
 _FILENAME = re.compile(
@@ -1269,6 +1284,80 @@ def _filename_context(
     return (prose, parts) if pairs == {frozenset(paths)} else None
 
 
+_ACTOR = re.compile(
+    r"where does (it|(?:the |an? )?(?:service|app|server|client|system|program)) (.+)", re.I
+)
+
+
+def _action_words(clause: str) -> tuple[bytes, ...]:
+    if not (match := _ACTOR.fullmatch(clause)) or not re.fullmatch("[a-z ]+", match[2]):
+        return ()
+    words = tuple(_subject_terms(re.sub(r"(?:an?|the) ", "", match[2])))
+    return words if len(set(words)) >= 2 else ()
+
+
+def _implemented(parser: Parser, row: Mapping[str, Any], name: str) -> bool:
+    # A preview can include a signature while omitting or clipping its body.
+    lines = row["body"].removesuffix("\n").split("\n")
+    if len(lines) != row["end_line"] - row["start_line"] + 1:
+        return False
+    source = "\n".join(line.partition("\t")[2] for line in lines)
+    root = parser.parse(source.encode()).root_node
+    if root.has_error:
+        return False
+    functions = list(_methods(root))
+    if (
+        len(functions) != 1
+        or not (label := functions[0].child_by_field_name("name"))
+        or label.text != name.encode()
+    ):
+        return False
+    body = functions[0].child_by_field_name("body")
+    return bool(
+        body
+        and any(
+            not n.is_extra and n.type not in ("comment", "pass_statement", "empty_statement")
+            for n in body.named_children
+        )
+    )
+
+
+def _reported_pair(
+    catalog: FileCatalog, question: LocationPair, rows: list[Any]
+) -> tuple[str, str] | None:
+    """A report can displace an implementation from the first two hits."""
+    if not simple_report(question.report):
+        return None
+    left, right = _action_words(question.first), _action_words(question.second)
+    if not left or not right or left == right or not (parser := _available(catalog)):
+        return None
+    by_action: dict[tuple[bytes, ...], str] = {}
+    for row in rows:
+        if not (names := _function_names(row)) or names[0]:
+            continue
+        name = names[1]
+        words = tuple(_subject_terms(name))
+        if words not in (left, right):
+            continue
+        matches = catalog._owners.get(name, ())
+        if (
+            words in by_action
+            or row.get("via") != "both"
+            or len(matches) != 1
+            or matches[0].path != row["path"]
+            or matches[0].qualified != row["symbol"]
+            or matches[0].kind != "function"
+            or matches[0].start != row["start_line"]
+            or matches[0].end != row["end_line"]
+            or not _implemented(parser, row, name)
+        ):
+            return None
+        by_action[words] = row["path"]
+    if len(set(by_action.values())) != 2:
+        return None
+    return by_action[left], by_action[right]
+
+
 def _pair_request(
     catalog: FileCatalog, query: str, files: Mapping[str, str], preview: Mapping[str, Any]
 ) -> _Pair | None:
@@ -1300,6 +1389,14 @@ def _pair_request(
         owners = catalog._matches(name)
         if ("." in name and not owners) or any(d.path not in paths for d in owners):
             return None
+    if not anchors and (pair := paired_locations(query)) and pair.report:
+        rows = [r for r in preview["results"] if r["path"] in files]
+        if ordered := _reported_pair(catalog, pair, rows):
+            live = tuple(p for p in files if p in ordered)
+            actions = (pair.first, pair.second) if ordered == live else (pair.second, pair.first)
+            return _Pair(
+                live, (set(_terms(pair.first)), set(_terms(pair.second))), anchors, actions
+            )
     return _Pair(paths, stages, anchors)
 
 
@@ -1710,17 +1807,31 @@ class SourceCatalog:
         return all(support > _LEAD * score(r.doc) for r in rivals)
 
     def _corroborated(
-        self, pair: tuple[_Document, _Document], stages: tuple[set[bytes], set[bytes]]
+        self, pair: tuple[_Document, _Document], stages: tuple[set[bytes], set[bytes]], query: str
     ) -> bool:
         """Both operations need support. An unrelated edge cannot establish a handoff."""
         left, right = stages
 
-        def supports(doc: _Document, part: set[bytes], other: set[bytes]) -> bool:
+        # Keep a subject or identifier in the ranking. The first request
+        # must still contribute evidence of its own, outside the report.
+        operation = left
+        required = left - right
+        if len(sentences(query)) > 1 and (actions := _stages(query, include_context=False)):
+            required &= set(_terms(actions[0]))
+            # With a generic subject, require two hits on the action and
+            # its objects. A word such as "service" cannot back the choice.
+            request = re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I)
+            if words := _action_words(request):
+                operation = left.intersection(words)
+
+        def supports(doc: _Document, part: set[bytes], distinct: set[bytes]) -> bool:
             hits = part & doc.positions.keys()
-            return len(hits) >= 2 and bool(hits - other)
+            return len(hits) >= 2 and not hits.isdisjoint(distinct)
 
         orders = (pair, pair[::-1])
-        if not any(supports(a, left, right) and supports(b, right, left) for a, b in orders):
+        if not any(
+            supports(a, operation, required) and supports(b, right, right - left) for a, b in orders
+        ):
             return False
         terms = left | right
         if any(doc.names.isdisjoint(terms) for doc in pair):
@@ -1775,13 +1886,22 @@ class SourceCatalog:
             return request.paths(self._branches.scoped, self._leads)
         if isinstance(request, Behavior):
             return behavior_paths(query, request, self._branches.preview)
-        paths, stages, anchors = request
+        paths, stages, anchors, actions = request
+        if actions:
+            query = sentences(query)[-1].text
         ranked = self._ranked(query)
         if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):
             return ()
         pair = ranked[0].doc, ranked[1].doc
-        if {d.path for d in pair} != set(paths) or not self._corroborated(pair, stages):
+        if {d.path for d in pair} != set(paths) or not self._corroborated(pair, stages, query):
             return ()
+        if actions:
+            docs = {d.path: d for d in pair}
+            for path, action in zip(paths, actions, strict=True):
+                if not self._leads(path, action) or not self._supports_part(
+                    tuple(_terms(action)), docs[path]
+                ):
+                    return ()
         for name in anchors:
             for part in name.split("."):
                 if _SPELLED.search(part) and all(

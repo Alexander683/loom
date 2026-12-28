@@ -1,0 +1,215 @@
+"""A shared report cannot stand in for either requested operation."""
+
+from __future__ import annotations
+
+from itertools import permutations
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_sources import _COMMIT, _catalog, _preview, _select
+
+_REPORT = "The nightly invoice reconciliation fails. "
+_FIRST = "Where does the service reject duplicate orders"
+_SECOND = "where does it store delivery receipts?"
+_BOTH = _FIRST + " and " + _SECOND
+_QUERY = _REPORT + _BOTH
+
+
+def _files(language: str) -> dict[str, str]:
+    if language == "py":
+        return {
+            "src/guards.py": "def reject_duplicate_orders(orders):\n    if len(set(orders)) != len(orders):\n        raise ValueError()",
+            "src/storage.py": "def store_delivery_receipts(receipts):\n    return delivery.store(receipts)",
+            "src/outbound.py": "def nightly_invoice_reconciliation():\n    return render(nightly_invoice)",
+        }
+    return {
+        "src/guards.ts": "function rejectDuplicateOrders(orders:string[]){if (new Set(orders).size !== orders.length) throw Error()}",
+        "src/storage.ts": "function storeDeliveryReceipts(receipts:string[]){ return delivery.store(receipts) }",
+        "src/outbound.ts": "function nightlyInvoiceReconciliation(){ return render(nightlyInvoice) }",
+    }
+
+
+def _page(files: dict[str, str], paths: tuple[str, ...]) -> dict[str, Any]:
+    preview = _preview(paths, sources=files)
+    for row in preview["results"]:
+        lines = files[row["path"]].splitlines()
+        row["body"] = "".join(f"{i}\t{line}\n" for i, line in enumerate(lines[:3], 1))
+        row["end_line"] = len(lines)
+    return preview
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+async def test_only_the_two_requested_functions_survive_in_live_order(
+    language: str, order: tuple[int, ...]
+) -> None:
+    files = _files(language)
+    paths = tuple(tuple(files)[x] for x in order)
+    actions = set(tuple(files)[:2])
+    expected = tuple(p for p in paths if p in actions)
+    page = _page(files, paths)
+    assert await _select(page, _QUERY, files) == expected
+    catalog = _catalog(files)
+    read = Mock(return_value=files)
+    deferred = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert deferred
+    assert await deferred._check_preview(_QUERY, "org", "code-a", page) == expected
+    read.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+async def test_the_report_cannot_replace_a_missing_first_action(language: str) -> None:
+    files = _files(language)
+    a, b, c = files
+    for paths in ((b, c), (c, b), (a, c), (c, a)):
+        assert not await _select(_page(files, paths), _QUERY, files)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"via": "lexical"},
+        {"symbol": "src.other::reject_duplicate_orders"},
+        {"end_line": 7},
+        {"body": "1\tdef another(orders):\n"},
+        {"elided": True},
+        {"kind": "class_skeleton"},
+    ],
+)
+async def test_an_unverified_third_result_cannot_replace_a_live_candidate(
+    language: str, change: dict[str, Any]
+) -> None:
+    files = _files(language)
+    a, b, c = files
+    page = _page(files, (b, c, a))
+    page["results"][2].update(change)
+    assert not await _select(page, _QUERY, files)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _BOTH,
+        "Inspect the nightly invoice reconciliation. " + _BOTH,
+        _QUERY.replace("duplicate orders", "duplicate orders in billing"),
+        _QUERY.replace("store delivery receipts", "store delivery receipts and send notices"),
+        _QUERY.replace("reject", "never reject"),
+        _QUERY.replace("delivery receipts", "receipts for delivery"),
+        _QUERY.replace("the service", "InvoiceRunner"),
+        _QUERY.replace("it store", "it delete"),
+    ],
+)
+async def test_a_third_row_needs_two_complete_actions_and_a_simple_report(query: str) -> None:
+    files = _files("py")
+    a, b, c = files
+    assert not await _select(_page(files, (b, c, a)), query, files)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+async def test_a_rival_outside_the_preview_can_prevent_the_choice(language: str) -> None:
+    files = _files(language)
+    a, b, c = files
+    page = _page(files, (b, c, a))
+    files["src/extra." + language] = files[a]
+    assert not await _select(page, _QUERY, files)
+
+
+async def test_a_numbered_python_stub_is_insufficient() -> None:
+    files = _files("py")
+    a, b, c = files
+    files[a] = "def reject_duplicate_orders(orders):\n    pass"
+    assert not await _select(_page(files, (b, c, a)), _QUERY, files)
+
+
+def test_go_package_functions_can_span_the_first_and_last_files() -> None:
+    from loom.file_catalog import from_files
+
+    from tests.unit.test_sdk_file_sources import _row
+
+    sources = {
+        "src/guards.go": "package shop\nfunc RejectDuplicateOrders(orders []Order) { if dup(orders) { reject(orders) } }",
+        "src/storage.go": "package shop\nfunc StoreDeliveryReceipts(receipts []Receipt) { delivery.Store(receipts) }",
+        "src/outbound.go": "package shop\nfunc NightlyInvoiceReconciliation() { render(nightlyInvoice) }",
+    }
+    a, b, c = sources
+    page = _page(sources, (b, c, a))
+    rows = []
+    for item in page["results"]:
+        path = item["path"]
+        text = sources[path]
+        line = text.splitlines()[1]
+        name = line.split("(", 1)[0].split()[1]
+        entry = _row(path, text)
+        symbol = "src.shop::" + name
+        entry["declarations"][0].update(name=name, qualified_name=symbol, start_line=2)
+        rows.append(entry)
+        item.update(symbol=symbol, start_line=2, body="2\t" + line + "\n")
+    catalog = from_files(
+        "org", "code-a", dict(files=rows, total=len(rows), truncated=False, as_of=page["as_of"])
+    )
+    assert catalog
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert local._check_preview(_QUERY, "org", "code-a", page) == (b, a)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+@pytest.mark.parametrize("mismatch", ["stub", "clipped", "comment", "unavailable", "stale"])
+async def test_do_not_add_a_third_file_without_visible_implementation(
+    language: str, mismatch: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    files = _files(language)
+    a, b, c = files
+    if mismatch == "stub":
+        files[a] = (
+            "def reject_duplicate_orders(orders):\n    raise NotImplementedError"
+            if language == "py"
+            else "function rejectDuplicateOrders(orders:string[]) {}"
+        )
+    if mismatch == "comment":
+        files[a] = (
+            "def reject_duplicate_orders(orders):\n    # not implemented"
+            if language == "py"
+            else "function rejectDuplicateOrders(orders:string[]) { /* not implemented */ }"
+        )
+    page = _page(files, (b, c, a))
+    if mismatch == "clipped":
+        row = page["results"][2]
+        row["body"] = (
+            row["body"].partition("\n")[0] + "\n" if language == "py" else row["body"][:-2] + "\n"
+        )
+    if mismatch == "stale":
+        page["as_of"]["commit"] = "f" * 40
+        for row in page["results"]:
+            row["next"] = "code.read expected_commit=" + "f" * 40
+    if mismatch == "unavailable":
+        monkeypatch.setitem(
+            sys.modules,
+            "tree_sitter_python" if language == "py" else "tree_sitter_typescript",
+            None,
+        )
+    assert not await _select(page, _QUERY, files)
+
+
+@pytest.mark.parametrize("arg", ["service", "orders", "duplicate"])
+async def test_one_incidental_word_cannot_turn_the_report_into_a_request(arg: str) -> None:
+    files = _files("py")
+    a, b, c = files
+    files[c] = f"def nightly_invoice_reconciliation({arg}):\n    return render({arg})"
+    page = _page(files, (b, c))
+    assert not await _select(page, _QUERY, files)
+
+
+def test_the_prose_report_need_not_supply_the_method_name() -> None:
+    files = _files("py")
+    a, b, c = files
+    query = "The import fails on the monthly statements. " + _BOTH
+    page = _page(files, (b, c, a))
+    local = _catalog(files).with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert local._check_preview(query, "org", "code-a", page) == (b, a)
