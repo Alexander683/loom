@@ -79,6 +79,23 @@ def test_versioned_and_legacy_outputs_go_to_the_same_sequence(query: str, revers
         (_INDEX, "local_bundles(variants)", "local_bundles(variants, desktop)"),
         (_INDEX, "def local_bundles", "@wrap\ndef local_bundles"),
         (_DESKTOP, "Revision(4, 7)", "Revision(4, 8)"),
+        (
+            _INDEX,
+            "def local_bundles",
+            "from .desktop import OLD_NAMES as legacy\nlegacy.clear()\ndef local_bundles",
+        ),
+        (
+            _INDEX,
+            "def local_bundles",
+            "from .desktop import OLD_NAMES\nOLD_NAMES.clear()\ndef local_bundles",
+        ),
+        (_INDEX, "yield from desktop", "if True: return\n    yield from desktop"),
+        (_DESKTOP, "for variant in variants:", "if True: return\n    for variant in variants:"),
+        (
+            _DESKTOP,
+            "level = Revision",
+            "if parked(variant):\n            continue\n        else:\n            break\n        level = Revision",
+        ),
         (_DESKTOP, "Revision(major, minor)", "Revision(3,0)"),
         (_DESKTOP, "Revision(major, minor)", "Revision(4,0)"),
         (_DESKTOP, "Revision(major, minor)", "Revision(3,minor)"),
@@ -122,6 +139,7 @@ def test_inconsistent_or_shadowed_evidence_stays_open(file: str, old: str, new: 
     "old,new",
     [
         ("blue9", "blue5"),
+        ("blue_4_7", "blue_4_7 and blue5 alongside blue_3_0"),
         ("blue9", "pre-blue9"),
         ("blue_4_7", "blue_4_7-beta"),
         ("blue_4_7", "blue_4_8"),

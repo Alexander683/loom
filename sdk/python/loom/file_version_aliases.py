@@ -66,7 +66,7 @@ def request(query: str, pair: LocationPair) -> Request | None:
     if "alias" not in query or _EXCLUSION.search(query):
         return None
     versions = _VERSIONS.search(pair.report)
-    if not versions:
+    if not versions or _VERSIONS.search(pair.report, versions.end()):
         return None
     cleaned = pair.report.replace(versions[0], "two forms", 1)
     if (
@@ -88,6 +88,12 @@ def request(query: str, pair: LocationPair) -> Request | None:
     return None
 
 
+def _ends_scan(step: ast.stmt) -> bool:
+    return isinstance(step, (ast.Return, ast.Raise, ast.Continue, ast.Break)) or (
+        isinstance(step, ast.If) and _stops(step)
+    )
+
+
 def forwarded(fn: ast.FunctionDef, module: str, target: str) -> bool:
     """A direct yield from retains every item emitted by this particular module."""
     args = {a.arg for a in fn.args.args + fn.args.kwonlyargs}
@@ -95,7 +101,7 @@ def forwarded(fn: ast.FunctionDef, module: str, target: str) -> bool:
     if fn.decorator_list or writes[module]:
         return False
     for stmt in _body(fn):
-        if isinstance(stmt, (ast.Return, ast.Raise)) or isinstance(stmt, ast.If) and _stops(stmt):
+        if _ends_scan(stmt):
             break
         local, value = _assigned(stmt)
         if local and value is not None:
@@ -167,6 +173,20 @@ def _yields(
     return None
 
 
+def _components(args: list[ast.expr]) -> tuple[int | None, int | None] | None:
+    if len(args) != 2:
+        return None
+    parts: list[int | None] = []
+    for arg in args:
+        if isinstance(arg, (ast.Name, ast.Attribute)):
+            parts.append(None)
+        elif isinstance(arg, ast.Constant) and type(arg.value) is int:
+            parts.append(arg.value)
+        else:
+            return None
+    return parts[0], parts[1]
+
+
 def _uses(fn: ast.FunctionDef) -> Iterator[_Use]:
     args = _params(fn)
     if len(args) != 1:
@@ -175,7 +195,7 @@ def _uses(fn: ast.FunctionDef) -> Iterator[_Use]:
     if writes[args[0]] != 1:
         return
     for loop in _body(fn):
-        if isinstance(loop, (ast.Return, ast.Raise)):
+        if _ends_scan(loop):
             return
         if not (
             isinstance(loop, ast.For)
@@ -188,7 +208,7 @@ def _uses(fn: ast.FunctionDef) -> Iterator[_Use]:
         while pending:
             body = pending.pop()
             for index, step in enumerate(body):
-                if isinstance(step, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
+                if _ends_scan(step):
                     break
                 if isinstance(step, ast.For):
                     pending.append(step.body)
@@ -203,28 +223,12 @@ def _uses(fn: ast.FunctionDef) -> Iterator[_Use]:
                     key == declared
                     and not writes[_name(ctor.func)]
                     and isinstance(step.test, ast.Call)
+                    and not step.test.keywords
                     and tuple(map(_name, step.test.args)) == (item, key)
-                    and len(ctor.args) == 2
                     and not ctor.keywords
-                    and all(
-                        isinstance(arg, (ast.Name, ast.Attribute))
-                        or isinstance(arg, ast.Constant)
-                        and type(arg.value) is int
-                        for arg in ctor.args
-                    )
+                    and (parts_of_version := _components(ctor.args))
                 ):
-                    major, minor = ctor.args
-                    yield _Use(
-                        table,
-                        _name(ctor.func),
-                        family,
-                        major.value
-                        if isinstance(major, ast.Constant) and type(major.value) is int
-                        else None,
-                        minor.value
-                        if isinstance(minor, ast.Constant) and type(minor.value) is int
-                        else None,
-                    )
+                    yield _Use(table, _name(ctor.func), family, *parts_of_version)
 
 
 def _entries(mapping: ast.Dict, use: _Use) -> dict[tuple[int, int], str]:
@@ -293,6 +297,12 @@ def table(
     return None
 
 
-def attributes(tree: ast.Module) -> frozenset[str]:
+def referenced_members(tree: ast.Module) -> frozenset[str]:
     # Reading the table through a caller-side alias can change later yields.
-    return frozenset(n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute))
+    members = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            members.add(node.attr)
+        elif isinstance(node, ast.ImportFrom):
+            members.update(item.name for item in node.names)
+    return frozenset(members)

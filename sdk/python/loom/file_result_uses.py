@@ -587,7 +587,7 @@ class ResultIndex:
         self._generator = cache(_generator)
         self._formats = cache(_formats)
         self._fields = cache(file_keyed_records.fields)
-        self._attributes = cache(file_version_aliases.attributes)
+        self._references = cache(file_version_aliases.referenced_members)
         self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
         self._conversion = cache(file_encoded_fields.producer)
@@ -693,7 +693,7 @@ class ResultIndex:
                 helper, source, self._bindings(source), self._scope(source).redirected
             )
         table = self._versions[helper]
-        if not table or table.name in self._attributes(tree):
+        if not table or table.name in self._references(tree):
             return None
         if any(
             name in (helper.name, table.constructor, table.name)
