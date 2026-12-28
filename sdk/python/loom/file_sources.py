@@ -22,6 +22,7 @@ from loom import (
     file_field_writes,
     file_java_conditions,
     file_paired_inputs,
+    file_rust_conditions,
     file_rust_reports,
     file_scoped_pairs,
     file_sequence_order,
@@ -868,6 +869,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_diagnose(catalog, query)
         or can_trace_operator(catalog, query)
         or can_check_integer(catalog, query)
+        or file_rust_conditions.can_check(catalog, query)
         or _rust_report(catalog, query) is not None
         or can_omit(catalog, query)
         or (
@@ -1202,6 +1204,9 @@ def source_catalog(
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _predicates=MappingProxyType(predicate_sites(catalog, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
+        _conditions=MappingProxyType(
+            file_rust_conditions.sites(catalog, library, verified, _digest)
+        ),
         _report_sites=file_rust_reports.sites(catalog, library, lambda s: _cached_terms(s, memo)),
         _copy=copy_site(catalog, rust),
     )
@@ -1726,6 +1731,7 @@ class SourceCatalog:
     _handoffs: tuple[Handoff, ...] = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
+    _conditions: Mapping[bytes, str | None] = field(repr=False)
     _copy: CopySite | None = field(repr=False)
     _report_sites: tuple[file_rust_reports.Site, ...] = field(repr=False)
 
@@ -2131,6 +2137,9 @@ class SourceCatalog:
             return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
         if (part := string_request(self.catalog, query)) is not None:
             chosen = self._strings.get(_digest(part))
+            return _locations(query, (chosen,)) if chosen else ()
+        if rust_key := file_rust_conditions.request(self.catalog, query):
+            chosen = self._conditions.get(_digest(rust_key))
             return _locations(query, (chosen,)) if chosen else ()
         return None
 
