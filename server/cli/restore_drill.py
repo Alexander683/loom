@@ -463,9 +463,10 @@ async def warm_up(
                     continue
                 scope = scope_id(cls, s)
                 start = time.monotonic()
+                table = plane.spec.table_of(s.placed)
                 try:
-                    await build.keep_loaded(store, s.org, s.namespace, model=model)
-                    parts = await store.parts(s.org, s.namespace, model=model)
+                    await build.keep_loaded(store, s.org, s.namespace, model=model, table=table)
+                    parts = await store.parts(s.org, s.namespace, model=model, table=table)
                 except Exception as e:  # noqa: BLE001 — a graph that does not load is a finding of the drill
                     print(
                         f"loom restore-drill: the graphs of {scope} did not load: "
@@ -496,9 +497,8 @@ async def centroids_restored(by_class: Mapping[str, Plane]) -> bool:
     recovery time too, and prints each scope that lacks its centroids to stderr."""
     from server.core.ch import set_query_tag
     from server.core.vectors.index import domain as vi
-    from server.core.vectors.index import methods
+    from server.core.vectors.index import methods, vector_centroids
     from server.core.vectors.index import state as index_state
-    from server.knowledge.store import vector_centroids
 
     plane = by_class.get(IVF_CLASS)
     if plane is None:

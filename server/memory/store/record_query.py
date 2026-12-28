@@ -1,18 +1,24 @@
 """The statements over a namespace's records: memory.record.query's field
-predicates over the typed field rows (one row per record), and the count of its
-active records."""
+predicates over the typed field rows (one row per record), the count of its
+active records, and the check of the records whose writer's memory row the request
+may not read."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
+from uuid import UUID
 
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import label_scope, pg
+from server.core.ch import decision_reads
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain import decision_schema
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
+from server.memory.store import pg_records
+from server.memory.store.reads import label_heads_by_identity_keys
 
 
 def _live_record(alias: str = "") -> str:
@@ -207,13 +213,11 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
 # bound is chosen, and the whole label condition (`/*label*/`) applies to that row:
 # `_build_record_query_at` fills in the request's own (`label_scope.fill`).
 
-# The places of a record's label columns at the bound, each with what fills it while the
-# condition reads them (`LabelScope.reads_labels`): `s` carries them behind its other
-# columns, and `_ROWS_AT_K` names them. A scope with nothing to leave out selects none.
-_LABELS_AT_K = {
-    "/*s_labels*/": ", reach_removed, label_set_id",
-    "/*row_labels*/": ", s.11 AS reach_removed, s.12 AS label_set_id",
-}
+# A record's label columns at the bound, while the condition reads them
+# (`LabelScope.reads_labels`): `s` carries them behind its other columns
+# (`/*label_columns*/`, in `label_scope.DEPENDENT_COLUMNS` order), and `_ROWS_AT_K` names
+# them at `/*row_labels*/`. A scope with nothing to leave out selects none.
+_ROW_LABELS = ", s.11 AS label_set_id, s.12 AS reach_removed"
 
 # Each record of a schema as it stood at the record bound `k`: `s` is its newest row at
 # or below the bound. The columns go through a tuple because `argMax` skips a null
@@ -222,7 +226,7 @@ _LABELS_AT_K = {
 _AS_OF_SOURCE = """
     SELECT namespace, memory_key, record_id,
            argMaxIf(tuple(memory_id, record_json, status, valid_at, valid_to, tombstoned_at,
-                          created_at, version, user_id, source_class/*s_labels*/),
+                          created_at, version, user_id, source_class/*label_columns*/),
                     version, version <= {k:UInt64}) AS s,
            argMax(cityHash64(record_json), version) AS latest_hash,
            min(version) AS first_version,
@@ -260,6 +264,23 @@ _DECIDERS = f"""
     )
     WHERE /*label*/"""
 
+# A decision's versions tile by said time (`decision_current`), and one said before the
+# current version is written after it: the record that applied at `as_of` is the one whose
+# interval holds it, among the key's active or superseded records at the bound, the one
+# that started latest, then first written last. Every other schema takes `_DECIDERS`.
+_DECIDERS_BY_INTERVAL = f"""
+    SELECT * FROM (
+        SELECT * FROM ({_ROWS_AT_K}) AS a
+        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
+          AND a.status IN ('active', 'superseded') AND a.tombstoned_at IS NULL
+          AND (a.valid_to IS NULL OR a.valid_to > {{as_of:DateTime}})
+        ORDER BY coalesce(a.valid_at, a.created_at) DESC, a.first_version DESC,
+                 a.record_id DESC
+        LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
+                                                 toUUID('00000000-0000-0000-0000-000000000000'))
+    )
+    WHERE /*label*/"""
+
 # What `_live_record` serves, at the bound.
 _SERVED_AT_K = _live_record("r.")
 # The decider is served while it holds: a `rejected` or tombstoned one serves nothing,
@@ -288,7 +309,8 @@ def _build_record_query_at(
     """(sql, params) for memory.record.query at the record bound `record_ns`, read from
     the records' version history. With no `world` a record is served when its state at
     the bound is what the query with no time field serves; with one, the record that
-    applied at that world time, one a logical key (`_DECIDERS`). Each row carries the
+    applied at that world time, one a logical key (`_DECIDERS`; a decision's by its
+    interval, `_DECIDERS_BY_INTERVAL`). Each row carries the
     version row chosen, whether a later version exists (`since`, `next_version`), and
     under `world` where its start came from (`valid_basis`). Pure, with every value
     bound, as `_build_record_query` is. `label` is the request's label scope of the
@@ -302,11 +324,13 @@ def _build_record_query_at(
     if world is None:
         source, served, basis = _AT_K, _SERVED_AT_K, "CAST(NULL AS Nullable(String))"
     else:
-        source, served = _DECIDERS, _SERVED_AS_OF
+        deciders = (
+            _DECIDERS_BY_INTERVAL if input.schema_name == decision_schema.SCHEMA_NAME else _DECIDERS
+        )
+        source, served = deciders, _SERVED_AS_OF
         basis = "if(r.valid_at IS NULL, 'first_write', 'stated')"
         params["as_of"] = world
-    for place, columns in _LABELS_AT_K.items():
-        source = source.replace(place, columns if label.reads_labels else "")
+    source = source.replace("/*row_labels*/", _ROW_LABELS if label.reads_labels else "")
     terms = _predicate_terms(input, params)
     fields = ""
     if terms:
@@ -377,6 +401,70 @@ async def record_heads(
         params,
     )
     return {str(r["rid"]): bool(r["retired"]) for r in rows}
+
+
+# The writer and key of each of some records the request reads that is its key's active
+# record, which `hidden_records` judges by its writer's memory row there. `/*label*/` is
+# the request's label condition (`label_scope.fill`), taken after FINAL.
+_ACTIVE_WRITERS = f"""
+SELECT toString(record_id) AS rid, namespace, identity_agent, user_id, session_id, memory_key
+FROM loom.memory_records FINAL
+WHERE org = {{org:String}} AND /*label*/ AND record_id IN {{ids:Array(UUID)}}
+  AND memory_key != '' AND {_live_record()}"""
+
+
+async def hidden_records(
+    org: str, namespace: str, record_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The ids of `record_ids`, as the caller spelled them, of the records the request
+    may not read by their writer's memory row at the key, which memory.record.query and
+    memory.record.history serve no version of: a record stores the removals that row
+    carried when it was written, so it lacks one the row took since. Under Postgres, a
+    record whose head stands is judged so (`pg_records.hidden_heads`). Under ClickHouse,
+    an active record the request reads is judged (`label_scope.admits`) by that row's
+    newest version, deleted or not, which a record write reads its removals from
+    (`label_heads_by_identity_keys`); a record with no key, or whose writer has no row
+    there, by its own label alone. Nothing is read when the scope leaves out no row of
+    the namespace."""
+    if pg.enabled():
+        return await pg_records.hidden_heads(org, namespace, record_ids)
+    if not record_ids:
+        return set()
+    label = await label_scope.scope(org, [namespace])
+    if not label.narrows:
+        return set()
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ids": list(record_ids)}
+    with decision_reads():
+        rows = await ch.query_all(label_scope.fill(_ACTIVE_WRITERS, label, params), params)
+    writers = {
+        UUID(str(r["rid"])): (
+            org,
+            str(r["namespace"]),
+            str(r["identity_agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
+        )
+        for r in rows
+    }
+    heads = await label_heads_by_identity_keys(
+        sorted(set(writers.values())), include_tombstoned=True, ch=ch
+    )
+    hidden = {
+        rid
+        for rid, writer in writers.items()
+        if writer in heads and not label_scope.admits(heads[writer], label)
+    }
+    return {v for v in record_ids if _as_uuid(v) in hidden}
+
+
+def _as_uuid(value: str) -> UUID | None:
+    """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
 
 
 async def active_record_tally(
