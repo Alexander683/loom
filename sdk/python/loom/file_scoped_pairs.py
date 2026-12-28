@@ -577,6 +577,9 @@ def confirmed_paths(
         return paths
     if (
         anchors != {role.name for role in roles}
+        # A decision about whether to act still belongs to its named
+        # class. Other targets can require the second file.
+        or any(hit[0].lower() != "whether" for hit in OTHER_CLASS_TARGET.finditer(query))
         or _SEPARATE.search(query)
         or _OTHER_OWNER.search(query)
         or _OTHER_INTENT.search(query)
@@ -587,16 +590,13 @@ def confirmed_paths(
         not first
         or not second
         or first.path != second.path
-        or first.path not in paths
-        or max(first.start, second.start) <= min(first.end, second.end)
+        or not directories_agree(catalog, query, first.path)
     ):
         return paths
     # Each direct method has already passed both source range checks.
     # A matching word in a second preview file does not make it an owner.
     owners = {
-        m.declaration.qualified.rpartition("::")[0]
-        for m in methods
-        if m.declaration.path == first.path
+        m.declaration.qualified.rpartition("::")[0] for m in methods if m.declaration.path in paths
     }
     return (first.path,) if {first.qualified, second.qualified} <= owners else paths
 

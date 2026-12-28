@@ -725,6 +725,7 @@ If a live pair matches but both requested classes belong to one of
 those files, the client can drop the extra file. Each class must have
 a direct method whose declaration and line range the parser verified.
 A matching action on a different class can explain the extra search hit.
+An explicit request for callers or a competing directory keeps the pair.
 
 If the names match the actions in order and the preview shows both
 implementations in full, the check needs no local read. For a partial

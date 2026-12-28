@@ -1467,11 +1467,18 @@ async def test_long_queries_skip_the_checkout_check(monkeypatch: pytest.MonkeyPa
     assert not await local._check_preview(query, "org", "code-a", preview)
 
 
-def _shared_preview() -> tuple[FileCatalog, dict[str, str], dict[str, Any]]:
+def _shared_preview(
+    other: str = _TWO, *, caller: bool = False
+) -> tuple[FileCatalog, dict[str, str], dict[str, Any]]:
     files = {
         _ONE: _FILES[_ONE],
-        _TWO: "class Ledger:\n    def load_balance(self, account):\n        return self.read(account)\n",
+        other: "class Ledger:\n    def load_balance(self, account):\n        return self.read(account)\n",
     }
+    if caller:
+        files[other] = (
+            "class Ledger:\n    def load_balance(self, ticket: Ticket):\n"
+            "        return ticket.store_receipt(self.read())\n"
+        )
     rows, preview = _evidence(files)
     files[_ONE] += "class Account:\n    def fetch(self):\n        return self.balance\n"
     rows[0].update(loc=7, size_bytes=len(files[_ONE].encode()))
@@ -1535,7 +1542,7 @@ def test_a_competing_request_cannot_be_collapsed_to_the_shared_path(lead: str) -
     cat, files, preview = _shared_preview()
     local = cat.with_sources(files, expected_commit=_PIN)
     assert local
-    assert local._check_preview(lead + _ASK, "org", "code-a", preview) != (_ONE,)
+    assert local._check_preview(lead + _ASK, "org", "code-a", preview) == (_TWO, _ONE)
 
 
 @pytest.mark.parametrize("change", ["commit", "via", "namespace"])
@@ -1552,3 +1559,25 @@ async def test_a_shared_file_still_requires_the_live_pair(change: str) -> None:
     assert deferred
     assert not await deferred._check_preview(_ASK, "org", "code-a", preview)
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "query, other",
+    [
+        ("Callers must be included. " + _ASK, _TWO),
+        (_ASK.replace("the receipt", "the receipt including all callers"), _TWO),
+        (
+            _ASK.replace("the receipt", "the receipt under src").replace(
+                "the balance", "the balance under legacy"
+            ),
+            "legacy/west.py",
+        ),
+    ],
+)
+async def test_explicit_targets_keep_both_live_results(query: str, other: str) -> None:
+    cat, files, preview = _shared_preview(other, caller=True)
+    local = cat.with_sources(files, expected_commit=_PIN)
+    deferred = cat.defer_sources(lambda *_: files, expected_commit=_PIN)
+    assert local and deferred
+    assert local._check_preview(query, "org", "code-a", preview) == (other, _ONE)
+    assert await deferred._check_preview(query, "org", "code-a", preview) == (other, _ONE)
