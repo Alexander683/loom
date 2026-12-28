@@ -29263,7 +29263,6 @@ async def test_shadow_label_ranges(
     carries its text; a reader of both is served it through those ranges (the positive
     control)."""
     from server.core import ch
-    from server.core.retention_stamps import STAMP_COLUMNS
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import methods
     from server.core.vectors.index import state as index_state
@@ -29293,7 +29292,7 @@ async def test_shadow_label_ranges(
     assert label != 0
     # A second copy row of each chunk in set 0, as an older writer leaves one.
     copied = await ch.get_client().query_all(
-        f"SELECT {', '.join((*COPY_COLUMNS, *STAMP_COLUMNS))} FROM loom.chunk_ivf"
+        f"SELECT {', '.join(COPY_COLUMNS)} FROM loom.chunk_ivf"
         " WHERE org = {org:String} AND namespace = {ns:String}",
         params=scope,
     )

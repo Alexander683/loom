@@ -1469,7 +1469,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     never, cond = "never", "conditional"
     assert unmarked == {
         # The observed sources the caller may present to, listed over the org's: a
-        # collection whose grant cannot be read is left out and named in `degraded`.
+        # collection whose grant cannot be read is left out, and `degraded` notes
+        # `identity: presentable sources`, naming no collection.
         ("server/knowledge/app/presenters.py", "list_presentable", never),
         # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
         # in coverage, and the other legs answer.

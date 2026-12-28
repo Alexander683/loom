@@ -4145,8 +4145,8 @@ sign_in_session_required`. With `present: true` it needs:
 | their own active connected account of the source's kind                                     | 409 `PRECONDITION_FAILED`, `reason: connection_missing`                                 |
 | fewer presenters than `LOOM_KNOWLEDGE_OBSERVED_PRESENTERS_MAX` (default 10,000)             | 422 `VALIDATION_FAILED`, `reason: limit_reached`, naming the setting                    |
 
-`single_presenter_opt_in` and `opt_in_spaces` say whether an item only the presenter can
-open is stored, read by them alone; by default it is not. A present answers the row's
+`single_presenter_opt_in` and `opt_in_spaces` say whether an item no other presenter
+can open is stored, read by them alone; by default it is not. A present answers the row's
 `presenter_state`, `notice_version`, `consented_at` and `changed`. With `present: false`
 the call reads no notice and no grant, and no history policy judges it, so a person with
 an old tab, or who lost the collection, can always stop; it answers 404 only when the
