@@ -117,6 +117,7 @@
  "code_tier_failing_error_lag_commits",
  "code_tier_failing_warn_hours",
  "code_tier_failing_warn_passes",
+ "code_tier_far_behind_commits",
  "compliance_export_max_bytes",
  "compliance_export_max_window_days",
  "content_writer_batch_seconds",

@@ -2009,6 +2009,9 @@ class CodeSettings(BaseModel):
     # this many commits behind the fetched tip; the fetch tier, whose lag is unknown,
     # stays a warn.
     code_tier_failing_error_lag_commits: Annotated[int, LIVE] = Field(default=100, ge=1)
+    # An entry whose code-index tier is not failing but trails the fetched tip by more than
+    # this many commits counts in the `code_tier_far_behind` health problem (warn).
+    code_tier_far_behind_commits: Annotated[int, LIVE] = Field(default=100, ge=1)
     # --- code.callers ---
     # code.callers/callees: a bare name with more distinct definitions than
     # this returns `ambiguous` + candidates instead of walking them all.

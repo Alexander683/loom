@@ -3159,6 +3159,12 @@
           "type": "integer",
           "description": "A code-index tier failing this many passes in a row is a `code_tier_failing` health problem (warn); fewer is a transient failure the next pass retries."
         },
+        "code_tier_far_behind_commits": {
+          "default": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "An entry whose code-index tier is not failing but trails the fetched tip by more than this many commits counts in the `code_tier_far_behind` health problem (warn)."
+        },
         "code_trace_log_enabled": {
           "default": true,
           "type": "boolean",

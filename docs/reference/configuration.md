@@ -547,6 +547,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_TIER_FAILING_WARN_PASSES` | `int` | `3` | live | A code-index tier failing this many passes in a row is a `code_tier_failing` health problem (warn); fewer is a transient failure the next pass retries. |
 | `LOOM_CODE_TIER_FAILING_WARN_HOURS` | `float` | `3.0` | live | A code-index tier failing for this many hours is a `code_tier_failing` health problem (warn), however few passes ran in that time. |
 | `LOOM_CODE_TIER_FAILING_ERROR_LAG_COMMITS` | `int` | `100` | live | A `code_tier_failing` health problem is an error when the failing tier is also this many commits behind the fetched tip; the fetch tier, whose lag is unknown, stays a warn. |
+| `LOOM_CODE_TIER_FAR_BEHIND_COMMITS` | `int` | `100` | live | An entry whose code-index tier is not failing but trails the fetched tip by more than this many commits counts in the `code_tier_far_behind` health problem (warn). |
 
 ### code.callers
 
