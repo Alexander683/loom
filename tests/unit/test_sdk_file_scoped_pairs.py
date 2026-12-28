@@ -344,3 +344,41 @@ def test_a_guard_can_use_the_same_expression_as_the_failing_assignment() -> None
     for unrelated in ("other.split(',')", "row.split(':')", "row.parts()"):
         wrong = second.replace("in row.split(',')", "in " + unrelated)
         assert not _local(second=wrong).shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "left", ["the header contents from the checksum", "the checksum from header contents"]
+)
+def test_one_side_of_from_cannot_name_both_destinations(left: str) -> None:
+    query = _REQUEST.replace("the header from the contents", left)
+    assert not _local().shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "join", ["in conjunction with", "paired with", "combined with", "including"]
+)
+def test_a_third_location_in_the_object_prevents_a_read(join: str) -> None:
+    reader = Mock(side_effect=AssertionError)
+    sources = dict(zip(_PAIR, (_FIRST, _SECOND), strict=True))
+    local = _catalog(_listing(sources)).defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    query = _REQUEST[:-1] + " " + join + " the method for closing the account."
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()
+
+
+def test_a_handler_does_not_scan_an_unbounded_assignment_for_each_check() -> None:
+    args = ", ".join(["float(row)"] * 100 + ["row.split(',')"])
+    body = "\n".join(
+        ["            if '' in row.split(','):\n                raise ValueError()"] * 10
+    )
+    second = f"""class Basket:
+    def process(self, row):
+        try:
+            self._quantities = collect({args})
+        except TypeError:
+{body}
+"""
+    assert not _local(second=second).shortlist(
+        _REQUEST.replace("a negative invoice total", "empty quantities"), expected_commit=_COMMIT
+    )

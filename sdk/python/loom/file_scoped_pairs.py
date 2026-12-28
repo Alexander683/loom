@@ -27,7 +27,9 @@ _OTHER = re.compile(
     r"also|else|another|caller|callee|reference|definition|trace|follow|plus|alongside|"
     r"where|who|why|which|what|how|then|rather|but|whose|that|it|they|as|if|"
     r"(?:along|together) with|in addition|as well|followed|besides|"
-    r"while|when|after|by|against|via|to|since|because|once|including)\b"
+    r"while|when|after|by|against|via|to|since|because|once|including|"
+    r"locations?|methods?|class(?:es)?|functions?|branch(?:es)?|files?|paths?|declarations?|"
+    r"(?:part|code|logic|source|implementation) (?:that|for|of|in|which))\b"
 )
 
 
@@ -36,6 +38,7 @@ class _Location(NamedTuple):
     path: str
     verb: bytes
     words: _Words
+    operands: tuple[_Words, _Words] | None
 
 
 def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
@@ -57,7 +60,16 @@ def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
             return None
     if not operation or len(words) < 2:
         return None
-    return _Location(name, owners[0].path, operation, words)
+    operands = None
+    if operation in terms("separate split unpack"):
+        parts = body.split(" from ")
+        if len(parts) != 2:
+            return None
+        a, b = (words.intersection(terms(piece)) for piece in parts)
+        if not a - b or not b - a:
+            return None
+        operands = (a - b, b - a)
+    return _Location(name, owners[0].path, operation, words, operands)
 
 
 def request(catalog: FileCatalog, query: str, terms: _Terms) -> tuple[_Location, _Location] | None:
@@ -168,8 +180,13 @@ def _protected_target(guard: Node, call: Node) -> str:
         return ""
     attempt = handler.parent
     body = attempt.child_by_field_name("body") if attempt else None
-    if not body or body.named_child_count != 1:
+    # Multiple handlers and checks can refer to the same assignment. Bound
+    # both the traversal and the text copied for each comparison.
+    if not body or body.named_child_count != 1 or body.end_byte - body.start_byte > 512:
         return ""
+    if call.end_byte - call.start_byte > 256:
+        return ""
+    expected = call.text
     stmt = body.named_children[0]
     if stmt.type != "expression_statement" or stmt.named_child_count != 1:
         return ""
@@ -185,7 +202,7 @@ def _protected_target(guard: Node, call: Node) -> str:
     pending = [value]
     while pending:
         part = pending.pop()
-        if part.type == "call" and part.text == call.text:
+        if part.type == "call" and part.text == expected:
             return (target.text or b"").decode()
         if part.type in ("call", "argument_list"):
             pending.extend(part.named_children)
@@ -254,12 +271,12 @@ def _supports(action: _Location, other: _Location, method: Method, terms: _Terms
     if method.owner != action.name:
         return False
     words = method.identifiers & action.words
-    if action.verb in terms("separate split unpack"):
+    if action.operands:
+        first, second = action.operands
         return any(
-            a & (action.words - b)
-            and b & (action.words - a)
-            and (a | b) & (action.words - other.words)
-            for a, b in method.splits
+            (first & (a - b)) and (second & (b - a)) and (a | b) & (action.words - other.words)
+            for pair in method.splits
+            for a, b in (pair, pair[::-1])
         )
     if action.verb in terms("reject raise"):
         sign = action.words.intersection(terms("positive negative"))
