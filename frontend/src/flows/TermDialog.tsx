@@ -880,8 +880,8 @@ export function TermDialog({
     const term = { ...entry, sha256: sha.current, inherited_sha256: inheritedSha.current };
     try {
       const preview = () => setInherited(scope, term, "follow", { dryRun: true });
-      const said = { lead: cleared };
-      if (!(await reachConfirmed(scope, entry.name, "follow", preview, setChecking, said)) || !mounted.current) return;
+      const asked = await reachConfirmed(scope, entry.name, "follow", preview, setChecking, { lead: cleared });
+      if (!asked || !mounted.current) return;
       const answer = await setInherited(scope, term, "follow");
       if (!mounted.current) return;
       toast(

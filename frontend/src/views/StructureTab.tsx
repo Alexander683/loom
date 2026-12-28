@@ -1412,8 +1412,8 @@ function Vocabulary({
       setBusyKeys(new Set(busy.current));
       try {
         const preview = () => setInherited(identity, e, "follow", { dryRun: true });
-        const said = { lead: kept, danger: true };
-        if (!(await reachConfirmed(identity, name, "follow", preview, checkingOf(key), said))) return;
+        if (!(await reachConfirmed(identity, name, "follow", preview, checkingOf(key), { lead: kept, danger: true })))
+          return;
         await setInherited(identity, e, "follow");
         toast(docsText("ui.structure.relation_dropped_copy", { name }), "ok");
         refresh();

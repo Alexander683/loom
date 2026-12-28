@@ -786,7 +786,7 @@ async def test_the_org_layers_memory_facts_consequence_counts_no_facts(
 ) -> None:
     """Fails when the org layer's Use or Stop using counts stored facts: the org layer holds
     none, so its dry run would say 0 for facts each namespace that follows the org's use
-    reads differently, above the reach that names those namespaces."""
+    reads differently, above the reach that counts those namespaces."""
     used = await _inherited("use_for_memory_facts", name="caused_by", namespace=ORG_LAYER)
     assert used.consequence == (
         "caused_by is used for memory facts in org acme; facts written as causes read as "

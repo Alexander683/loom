@@ -557,7 +557,7 @@ async def _consequence(input: NamespaceSetInheritedOntologyInput, term: Term, af
     spellings that start or stop reading as the relation, with how many stored facts each
     holds when they can be counted (one read; a failure drops the counts). The org layer
     holds no facts, so its sentence counts none: the facts are each namespace's, and the
-    org op's reach says which namespaces follow the change."""
+    org op's dry run says in its reach how many namespaces the change reaches."""
     words = {"name": input.name, "namespace": onto.scope_words(input.org, input.namespace)}
     if input.action == "show" and after.status == "pending":
         return _TEXT["show_pending"].format(**words)
