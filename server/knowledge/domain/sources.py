@@ -34,7 +34,12 @@ from server.core import github_values
 from server.core.errors import BadConfigError, NotFoundError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
-from server.knowledge.domain import failures, recording_scope, source_probe_state
+from server.knowledge.domain import (
+    audience_admission,
+    failures,
+    recording_scope,
+    source_probe_state,
+)
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Enrolment
 from server.knowledge.domain.native_proof import NATIVE_PERSON_LISTING, NATIVE_PROVEN
@@ -1581,6 +1586,25 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
     return row
 
 
+def accountable_forgotten(
+    src: KnowledgeSource, spellings: Collection[str]
+) -> KnowledgeSource | None:
+    """The row a user erasure leaves of `src` whose audience admission names one of the
+    lower-cased `spellings` as a binding's accountable person: `audience_admission.ERASED`
+    in their place, in the field and, for a worker row, in its history options; the
+    bindings stay and admit nothing. None when no binding names them."""
+    enrolments = audience_admission.accountable_erased(src.audience_admission, spellings)
+    if enrolments == src.audience_admission:
+        return None
+    row = replace(src, audience_admission=enrolments)
+    if (history := src.worker_history) is not None:
+        options = with_option(
+            history.options_json, AUDIENCE_ADMISSION, audience_admission.stored(enrolments)
+        )
+        row = replace(row, worker_history=replace(history, options_json=options))
+    return row
+
+
 def is_assigned(src: KnowledgeSource) -> bool:
     """Whether `src` is a source an administrator assigned to a worker subject, whose
     copies live in the namespace itself, or with `MIRRORED_ACCESS` in its mirror, each
@@ -2913,6 +2937,7 @@ __all__ = [
     "MappedSource",
     "WorkerSourceHistory",
     "access_rule",
+    "accountable_forgotten",
     "backfill_state_at",
     "changed_alone",
     "changed_fields",

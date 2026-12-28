@@ -1867,11 +1867,11 @@ source holding its own credential; its admin renews it after the next upgrade.
 Migration 506 marks the first release that keeps the bots a namespace admin enrolled on a
 source read per item and the group audiences each answers
 ([answering in team channels](../features/knowledge.md#answering-in-team-channels)).
-Until every live replica runs it, `knowledge.source.update` with a non-empty
-`audience_admission` answers 503 `OVERLOADED`, reason `rollout_incomplete`,
+Until every live replica runs it, a `knowledge.source.update` whose
+`audience_admission` adds a binding answers 503 `OVERLOADED`, reason `rollout_incomplete`,
 `retry_after_s` 30, since an older replica's rewrite of a source holding its own
 credential drops the enrolments ([rolling upgrades](../architecture/rolling-upgrades.md),
-rule 931). No step is needed. A rollback leaves the enrolments in each source's options
+rule 931); removing bindings does not wait. No step is needed. A rollback leaves the enrolments in each source's options
 until an older build rewrites the source; check them on the source's card after the next
 upgrade.
 
