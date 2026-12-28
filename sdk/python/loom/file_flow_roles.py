@@ -113,7 +113,11 @@ def request(query: str, pair: LocationPair) -> Request | None:
                 _digest(target[1]),
                 _digest(target[2]),
                 media=_digest(media[0]) if media else b"",
-                qualifier=_digest(quoted[2]) if quoted[2] and not media else b"",
+                qualifier=(
+                    _digest(quoted[2])
+                    if quoted[2] and (not media or quoted.start(2) != media.start())
+                    else b""
+                ),
             )
         return None
     if not simple_report(report) or re.search(r"\b(?:at|in|from|via)\b", report, re.I):
@@ -437,9 +441,16 @@ def _stops(step: ast.stmt) -> bool:
     return not isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
 
 
-def _assigned_calls(body: list[ast.stmt], missing: str = "") -> Iterator[tuple[ast.Call, str, str]]:
+class _Lookup(NamedTuple):
+    name: str = ""
+    key: str = ""
+
+
+def _assigned_calls(
+    body: list[ast.stmt], missing: str = ""
+) -> Iterator[tuple[ast.Call, str, _Lookup]]:
     """Only use a lookup immediately preceding an assignment in the same block."""
-    lookup = ""
+    lookup = _Lookup()
     for step in body:
         match step:
             case ast.Assign(_, ast.Call() as call) | ast.AnnAssign(_, _, ast.Call() as call):
@@ -456,16 +467,18 @@ def _assigned_calls(body: list[ast.stmt], missing: str = "") -> Iterator[tuple[a
         dest, value = _assigned(step)
         match value:
             case ast.Call(
-                ast.Attribute(ast.Attribute(ast.Name("self"), _), "get"), [ast.Constant(str())], []
-            ):
-                lookup = dest
+                ast.Attribute(ast.Attribute(ast.Name("self"), _), "get"),
+                [ast.Constant(str(key))],
+                [],
+            ) if key and key.isascii():
+                lookup = _Lookup(dest, key.lower())
             case _:
-                lookup = ""
+                lookup = _Lookup()
 
 
 class Frame(NamedTuple):
     calls: dict[tuple[str, str], ast.Call | None]
-    forwarded: dict[ast.Call, tuple[str, str, str, str]]
+    forwarded: dict[ast.Call, tuple[str, str, str, _Lookup]]
     parameters: frozenset[str]
     attribute_writes: dict[str, int]
 
@@ -555,7 +568,7 @@ def _forward(
         return None
     source = call.args[0] if call.args else call.keywords[0].value
     receiver, field, missing, lookup = caller.forwarded[call]
-    if not _input(source, caller, bindings, lookup):
+    if not _input(source, caller, bindings, lookup.name):
         return None
     if (
         bindings.get(receiver)
@@ -582,9 +595,16 @@ def _forward(
     # Prefer the actual input name to a generic helper when the caller
     # distinguishes several headers. A bare input can take its qualifier
     # from the helper, as in read_shipping_label(header).
-    name = source.id if isinstance(source, ast.Name) else lookup
+    if isinstance(source, ast.Name):
+        name = source.id
+    else:
+        name = lookup.name if lookup.key == field else lookup.key.replace("-", "_")
     parts = name.split("_")
-    qualifiers = parts if len(parts) > 1 else helper.name.split("_")
+    qualifiers = (
+        helper.name.split("_")
+        if name in {"header", "field", "value", "body", "record"} and name == param
+        else parts
+    )
     return Use(
         "forward",
         frozenset({_digest(field)}),

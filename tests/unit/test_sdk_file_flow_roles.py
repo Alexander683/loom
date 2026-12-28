@@ -504,6 +504,9 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
         .replace(".strip(", ".strip(b")
     )
     _check({_SRC: src, _DEST: dest}, _QUOTES, _ORDER, links=_LINK)
+    billing = dest.replace('fields.get("label")', 'headers.get("billing")')
+    _check({_SRC: src, _DEST: billing}, _QUOTES, (), links=_LINK)
+    _check({_SRC: src, _DEST: billing}, _QUOTES.replace("shipping", "billing"), _ORDER, links=_LINK)
     _check(
         {_SRC: src, _DEST: dest.replace("if header else", "if payload else")},
         _QUOTES,
@@ -678,3 +681,22 @@ def test_an_unrelated_argument_does_not_supply_the_isolated_value() -> None:
     _check(
         {_SRC: helper, _DEST: dest}, _QUOTES.replace(" in the shipping header", ""), (), links=_LINK
     )
+
+
+@pytest.mark.parametrize("names", [("shipping", "billing"), ("shipping_header", "billing_header")])
+@pytest.mark.parametrize("prefix", ["A manifest", "A text/plain manifest"])
+def test_a_media_type_does_not_replace_a_separate_input_name(
+    names: tuple[str, str], prefix: str
+) -> None:
+    src = _TEXT[_SRC].replace(
+        "    for item",
+        '    if not header.startswith("text/plain"):\n        return None\n    for item',
+    )
+    dest = (
+        _TEXT[_DEST]
+        .replace("self, header", f"self, {names[0]}, {names[1]}")
+        .replace("read_shipping_label(header)", f"read_shipping_label({names[1]})")
+    )
+    query = _QUOTES.replace("A manifest", prefix)
+    _check({_SRC: src, _DEST: dest}, query, (), links=_LINK)
+    _check({_SRC: src, _DEST: dest}, query.replace("shipping", "billing"), _ORDER, links=_LINK)
