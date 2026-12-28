@@ -296,6 +296,23 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
         text = "The " + text
     text = re.sub(r"^((?:The|Our|My) Identifier) test ", r"\1 ", text)
     text = re.sub(r"( during (?:a|the) [a-z]+) check\b", r"\1", text)
+    # A second clause can request both classes without spelling either
+    # name again. Accept only observations about what ran or changed.
+    clauses = re.split(
+        r", *| (?:and|or|then|but|so|thus|now|also|next|plus|yet|hence|therefore) ",
+        text,
+        flags=re.I,
+    )
+    if len(clauses) > 1 and not (
+        len(clauses) == 2
+        and re.fullmatch(
+            r"(?:the |its |my |our )[a-z]+(?: [a-z]+){0,2} "
+            r"(?:changes?|differs?|fails?|runs?(?: (?:only )?(?:once|twice|again))?|"
+            r"(?:stays?|remains?) (?:the same|unchanged|fixed|empty))",
+            clauses[1],
+        )
+    ):
+        return False
     return (
         not _OTHER_INTENT.search(text)
         and not restricted_location(
@@ -303,7 +320,7 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
         )
         and not class_request(re.sub(r"^(?:I|We) (?:noticed|saw|observed) ", "", text))
         and not re.search(
-            r"\b(?:target|too|requests?|answers?|includes?|expects?|results?|outputs?)\b",
+            r"\b(?:target|too|questions?|pair|classes|requests?|answers?|includes?|expects?|results?|outputs?)\b",
             text,
             re.I,
         )
@@ -311,9 +328,6 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
             r"\b(?:to|from|for|on|at|with|by|then|before|after|in(?! the [a-z]+ contents of))\b",
             text,
             re.I,
-        )
-        and not re.search(
-            r"(?:,|\b(?:and|but|or|then|so|yet|plus|also)\b).*\bIdentifier\b", text, re.I
         )
         and simple_report(text)
         and (

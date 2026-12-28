@@ -286,6 +286,10 @@ def test_comments_and_defaults_do_not_establish_the_checked_key(key: str) -> Non
     "lead",
     [
         "OrderPage wraps TaxService but my question covers OrderPage as well.",
+        "OrderPage wraps TaxService and my question covers the two classes.",
+        "OrderPage wraps TaxService but my question covers the wrapper as well.",
+        "OrderPage wraps TaxService, the question covers the pair.",
+        "OrderPage wraps TaxService and the wrapper matters too.",
         "OrderPage wraps TaxService, my question covers OrderPage as well.",
         "OrderPage wraps the TaxService beneath legacy.",
         "OrderPage wraps the TaxService below legacy.",
@@ -316,5 +320,31 @@ def test_the_guard_and_its_value_supply_the_inputs(expression: str, expected: bo
     data = _files(body.replace("bill.get('coupons')", "bill.coupons"))
     local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
     assert local and local.shortlist(_QUERY, expected_commit=_COMMIT) == (
+        (_PAIR[1],) if expected else ()
+    )
+
+
+@pytest.mark.parametrize(
+    ("assignment", "expected"),
+    [
+        ("value = bill.discount", True),
+        ("value = bill.fee  # discount", False),
+        ("discount = bill.fee", False),
+        ("value = bill.fee\n        audit = bill.discount", False),
+    ],
+)
+def test_the_guarded_call_must_use_the_computed_input(assignment: str, expected: bool) -> None:
+    result = (
+        "class TaxService:\n"
+        "    def full_amount(self, bill):\n"
+        "        if not bill.coupons:\n"
+        "            return self.amount\n"
+        f"        {assignment}\n"
+        "        return invoice(self.amount, value)\n"
+    )
+    data = _files(result)
+    local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(_QUERY.replace("compute", "build"), expected_commit=_COMMIT) == (
         (_PAIR[1],) if expected else ()
     )

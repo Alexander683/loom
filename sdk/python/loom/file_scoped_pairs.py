@@ -526,19 +526,17 @@ def directories_agree(catalog: FileCatalog, query: str, *paths: str) -> bool:
     return not any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules)
 
 
-def revision_constraint(text: str) -> bool:
+def restricted_location(text: str) -> bool:
     return bool(
-        re.search(
+        _SCOPE.search(text)
+        or _SEPARATE.search(text)
+        or re.search(
             r"\b(?:from|on|against|using|as[ -]+of|checkout|branch|tag|ref|commit|"
             r"revision|version|fork|HEAD)\b",
             text,
             re.I,
         )
     )
-
-
-def restricted_location(text: str) -> bool:
-    return bool(_SCOPE.search(text) or _SEPARATE.search(text) or revision_constraint(text))
 
 
 def unscoped_report(text: str) -> bool:
