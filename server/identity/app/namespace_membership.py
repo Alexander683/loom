@@ -134,7 +134,7 @@ async def handle_namespace_join(
         # After the claim: a grant that landed since the join's read stamps the source.
         from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
-        await collection_wide_ack.stamp_widened(input.org, input.namespace, [subject])
+        await collection_wide_ack.stamp_widened(input.org, input.namespace, [subject], written=True)
     if filed is not None:
         # After the claim, which a slow mail server must not hold.
         await tell_admins(

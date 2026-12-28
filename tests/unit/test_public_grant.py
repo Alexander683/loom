@@ -522,7 +522,7 @@ async def test_a_grant_to_another_subject_previews_only_its_renewal(
 
     written: list[GrantsCreateInput] = []
 
-    async def create_grant(input: GrantsCreateInput, *_: Any) -> GrantsCreateOutput:
+    async def create_grant(input: GrantsCreateInput, *_: Any, **__: Any) -> GrantsCreateOutput:
         written.append(input)
         return GrantsCreateOutput(
             org=input.org, namespace=input.namespace, subject=input.subject, role=input.role

@@ -46,31 +46,29 @@ async def below(org: str, namespace: str) -> list[str]:
     return [namespace, *(await sharing.tree(org)).below(namespace)]
 
 
-async def readers(org: str, namespace: str, *, adding: Sequence[str] = ()) -> Readers:
+async def readers(org: str, namespace: str) -> Readers:
     """The readers of `namespace` through the live grants on its lineage, read past every
-    write a replica acknowledged, with the subjects `adding` granted there too."""
-    return (await readers_in(org, [namespace], adding=adding))[namespace]
-
-
-async def readers_in(
-    org: str, namespaces: Sequence[str], *, adding: Sequence[str] = ()
-) -> dict[str, Readers]:
-    """`readers` of each of `namespaces`, with `adding` granted on each."""
-    return {ns: after for ns, (_, after) in (await widened_in(org, namespaces, adding)).items()}
+    write a replica acknowledged."""
+    return (await widened_in(org, [namespace], ()))[namespace][0]
 
 
 async def widened_in(
-    org: str, namespaces: Sequence[str], adding: Sequence[str]
+    org: str, namespaces: Sequence[str], adding: Sequence[str], *, written_on: str = ""
 ) -> dict[str, tuple[Readers, Readers]]:
     """The readers of each of `namespaces` before and after `adding` is granted there: one
     read of the grants on every lineage, the org's people read once when either grants
-    `everyone`, and the members of every group named once."""
+    `everyone`, and the members of every group named once. `written_on` names the place
+    whose grants to `adding` are written already: the readers before leave those grants
+    out, and `adding` out of the org's people an `everyone` grant counts, so a check after
+    the write still counts the readers it added."""
     lines = {ns: await lineage(org, ns) for ns in namespaces}
     places = sorted({place for line in lines.values() for place in line})
     on: dict[str, set[str]] = {}
     for place, subject, _ in await grants_repo.lineage_grants(org, places):
         on.setdefault(place, set()).add(subject.strip().lower())
     added = {s.strip().lower() for s in adding}
+    if written_on in on:
+        on[written_on] -= added
     held: dict[str, set[str]] = {
         ns: set().union(*(on.get(p, ()) for p in line)) for ns, line in lines.items()
     }
@@ -79,15 +77,21 @@ async def widened_in(
     groups = {s for s in named if s.startswith(GROUP)}
     members = {g.lower(): m for g, m in (await sharing.group_members(org, groups)).items()}
 
-    def admitted(subjects: set[str]) -> Readers:
+    org_before = everyone - added if written_on else everyone
+
+    def admitted(subjects: set[str], org_wide: set[str]) -> Readers:
         people = {s for s in subjects if is_person_subject(s)}
         if subjects & ORG_WIDE:
-            people |= everyone
+            people |= org_wide
         for group in subjects & members.keys():
             people.update(m.lower() for m in members[group] if is_person_subject(m))
         return Readers(frozenset(people), PUBLIC in subjects)
 
-    return {ns: (admitted(subjects), admitted(subjects | added)) for ns, subjects in held.items()}
+    widened = {}
+    for ns, subjects in held.items():
+        before = admitted(subjects, org_before)
+        widened[ns] = (before, admitted(subjects | added, everyone) if added else before)
+    return widened
 
 
 async def opened_publicly(org: str, namespace: str) -> bool:
@@ -103,6 +107,5 @@ __all__ = [
     "lineage",
     "opened_publicly",
     "readers",
-    "readers_in",
     "widened_in",
 ]

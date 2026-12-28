@@ -2120,8 +2120,10 @@ DUPLICATE_REASON_CHARS = 200  # not a setting: a stored reason is a sentence, no
 # The keys of a source's stored options that hold its collection-wide acknowledgement
 # (`KnowledgeSource.collection_wide_ack`), its upstream rights declaration
 # (`KnowledgeSource.upstream_rights`) and when it fell due either
-# (`KnowledgeSource.ack_due_at`), each written only when set, and only once every live
-# process keeps them (`exposure.COLLECTION_WIDE_ACK_MIGRATION`).
+# (`KnowledgeSource.ack_due_at`), each written only when set. They are written before
+# every live process keeps them too (`exposure.COLLECTION_WIDE_ACK_MIGRATION`): until
+# then an add or an assignment that lacks an acknowledgement is stored due rather than
+# refused, and one a person acknowledges over HTTP stores it.
 COLLECTION_WIDE_ACK = "collection_wide_ack"
 UPSTREAM_RIGHTS = "upstream_rights"
 ACK_DUE_AT = "ack_due_at"

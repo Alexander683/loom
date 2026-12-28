@@ -19,8 +19,10 @@ export function refusedFor(e: unknown, reason: "acknowledgement_stale" | "previe
   return e instanceof ApiError && e.status === 409 && e.detail.reason === reason;
 }
 
-/** The confirm's title, by how many sources the renewal names. */
-export function renewTitle(n: number): string {
+/** The confirm's title, by how many sources the renewal names; `truncated` when the
+ *  server listed only the first `n` of more. */
+export function renewTitle(n: number, truncated = false): string {
+  if (truncated) return `Renew the acknowledgement of ${n} or more sources?`;
   return `Renew the acknowledgement of ${n} ${n === 1 ? "source" : "sources"}?`;
 }
 
@@ -59,7 +61,7 @@ export async function renewReaders<T extends RenewalAnswer>(
     // Another renewal landed since the refusal: the grant needs none now.
     if (!renewal?.renewals.length) return await call({});
     const ok = await confirmAction({
-      title: renewTitle(renewal.renewals.length),
+      title: renewTitle(renewal.renewals.length, renewal.renewals_truncated),
       message: renewalMessage(renewal),
       confirmLabel: verb,
     });

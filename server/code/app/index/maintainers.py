@@ -742,7 +742,7 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
             )
         except GrantBusyError as e:  # the later stages are still written; a later sync retries
             busy = busy or e
-    await _stamp_widened(org, [*rewrites, *inserts])
+    await _stamp_widened(org, [*rewrites, *inserts], written=True)
     if busy is not None:
         raise busy
     if written:
@@ -756,13 +756,14 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
     return written
 
 
-async def _stamp_widened(org: str, rows: list[dict[str, Any]]) -> None:
-    """`collection_wide_ack.stamp_widened` over the admin copies `rows` names."""
+async def _stamp_widened(org: str, rows: list[dict[str, Any]], *, written: bool = False) -> None:
+    """`collection_wide_ack.stamp_widened` over the admin copies `rows` names; `written`
+    once they are written."""
     if not rows:
         return
     from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
-    await collection_wide_ack.stamp_by_namespace(org, rows)
+    await collection_wide_ack.stamp_by_namespace(org, rows, written=written)
 
 
 def _stray(row: dict[str, Any], config: list[str], by_key: _Seen) -> bool:

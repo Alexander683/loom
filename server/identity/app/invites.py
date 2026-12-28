@@ -77,6 +77,7 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import mail
 from server.identity.app.grants import (
+    check_grant,
     enforce_principal_target,
     listed_subject,
     public_reserved,
@@ -224,11 +225,21 @@ async def _granted(
     """Grant `subject`, and email `notify`, an address of someone in the org, where the
     role is, as the server sends mail and the mail limits allow; a request with no token
     has no inviter to count them against, and emails nobody. A grant that adds readers to
-    a source read by every reader of its collection renews its acknowledgement first
-    (`collection_wide_ack.renew_for_grant`); a dry run grants and emails nothing."""
+    a source read by every reader of its collection renews its acknowledgement first,
+    after the grant's checks that hold no claim (`collection_wide_ack.renew_for_grant`,
+    `grants.check_grant`); a dry run grants and emails nothing."""
     from server.auth.aliases import canonical_subject
     from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
+    ask = GrantsCreateInput(
+        org=input.org,
+        namespace=input.namespace,
+        subject=subject,
+        role=input.role,
+        expires_at=input.expires_at,
+        reason=input.reason,
+    )
+    await check_grant(ask)
     renewal = await collection_wide_ack.renew_for_grant(
         input.org,
         input.namespace,
@@ -248,16 +259,7 @@ async def _granted(
         )
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
-    granted = await store_grant(
-        GrantsCreateInput(
-            org=input.org,
-            namespace=input.namespace,
-            subject=subject,
-            role=input.role,
-            expires_at=input.expires_at,
-            reason=input.reason,
-        )
-    )
+    granted = await store_grant(ask, checked=True)
     maker = mail_maker()
     emailed = bool(notify and maker) and await _notify(input, maker, notify.lower())
     return GrantsInviteOutput(

@@ -12,15 +12,23 @@ grant that adds no one takes no pair, a confirm after another grant moved the co
 source leaves its count to no renewal. An invitation of someone in the org and the
 approval of a join take the same pair; a join that would add a reader waits for an admin,
 and one that adds none past the count grants at once.
+
+The writes no person confirms stamp the source due: an invitation link accepted above it,
+an adoption and a restore, while an agent's share stamps nothing. Every grant write checks
+again after its write, so of a confirm and an accepted invitation that pass their first
+checks together, the check that runs last stamps the source. A worker source's preview
+offers its Who reads paths, and an update takes no `access`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -155,12 +163,12 @@ async def _acknowledged(org: str, namespace: str) -> int:
     return count
 
 
-async def _stored(org: str, namespace: str) -> Any:
+async def _stored(org: str, namespace: str, name: str = NAME) -> Any:
     from server.core.ch import own_write_reads
     from server.knowledge.store import sources
 
     with own_write_reads():
-        held = await sources.get_source(org, namespace, NAME)
+        held = await sources.get_source(org, namespace, name)
     assert held is not None
     return held
 
@@ -449,3 +457,238 @@ async def _recounted(org: str, namespace: str, readers: int) -> None:
     held = await _stored(org, namespace)
     ack = {**held.collection_wide_ack, "reader_count": readers}
     await sources.insert_assigned_source(exposure.with_ack(held, ack=ack))
+
+
+# -- the writes that stamp: an accepted invitation, an adoption, a restore, an agent share
+
+
+async def _invited(w: Wide, namespace: str, email: str) -> str:
+    """An invitation link to `email` on `namespace`, made by the admin: its secret."""
+    made = await w.ok(
+        w.admin, "grants.invite", {"namespace": namespace, "to": email, "role": "viewer"}
+    )
+    assert made["outcome"] == "invited", made
+    return parse_qs(urlsplit(made["link_path"]).fragment)["invite"][0]
+
+
+async def test_an_invitation_accepted_on_an_ancestor_stamps_the_source_and_renew_counts_it(
+    wide: Wide,
+) -> None:
+    """Fails when an invitation link accepted on a collection above the source adds a
+    reader past its acknowledgement with no due stamp, when the acceptance names a renewal
+    its accepter cannot make, or when the source card's Renew then leaves the accepter out
+    of the count it stores."""
+    w = wide
+    t = await _tree(w)
+    n = t.readers
+    secret = await _invited(w, t.top, "robin@example.com")
+    robin = w.person("robin", "viewer")
+    accepted = await w.ok(robin, "grants.accept_invite", {"namespace": t.top, "secret": secret})
+    assert set(accepted) == {"namespace", "role", "kind"} and accepted["role"] == "viewer"
+    assert (await _grant_of(w.org, t.top, "robin")).role == "viewer"
+    held = await _stored(w.org, t.leaf)
+    assert held.collection_wide_ack["reader_count"] == n and held.ack_due_at
+
+    card = {"namespace": t.leaf, "name": NAME}
+    shown = await w.ok(w.admin, "knowledge.source.update", {**card, "dry_run": True})
+    assert shown["reader_count"] == n + 1 and not shown.get("paths")
+    await w.ok(
+        w.admin, "knowledge.source.update", {**card, "collection_wide_ack": shown["ack_hash"]}
+    )
+    held = await _stored(w.org, t.leaf)
+    assert (held.collection_wide_ack["reader_count"], held.ack_due_at) == (n + 1, "")
+
+
+async def test_adopting_a_namespace_stamps_the_source_its_new_admin_widens(wide: Wide) -> None:
+    """Fails when the adoption of a namespace whose last admin left adds its new admin as
+    a reader of an acknowledged source without stamping it due."""
+    from server.identity.app import grants
+
+    w = wide
+    team = f"team-{uuid.uuid4().hex[:6]}"
+    n = await _acknowledged(w.org, team)
+    assert await grants.adopt_namespace(w.org, team, "kai", actor="ops") is not None
+    held = await _stored(w.org, team)
+    assert held.collection_wide_ack["reader_count"] == n and held.ack_due_at
+
+
+async def test_a_restore_whose_snapshot_grants_a_new_person_stamps_the_source(
+    wide: Wide,
+) -> None:
+    """Fails when a `namespace.restore` writes a snapshot's grant to a person who did not
+    read the target, past its source's acknowledgement, without stamping the source."""
+    w = wide
+    team = f"team-{uuid.uuid4().hex[:6]}"
+    await w.ok(w.admin, "namespace.register", {"namespace": team, "owner_email": "ana"})
+    n = await _acknowledged(w.org, team)
+    payload = {
+        "snapshot_id": str(uuid.uuid4()),
+        "org": w.org,
+        "source_namespace": f"elsewhere-{uuid.uuid4().hex[:6]}",
+        "created_at": "2026-12-01T09:30:00Z",
+        "memory_count": 0,
+        "type_count": 0,
+        "grant_count": 1,
+        "audit_tail_count": 0,
+        "include_embeddings": False,
+        "memories": [],
+        "types": [],
+        "grants": [{"subject": "lee", "role": "viewer", "granted_by": "ops"}],
+        "audit_tail": [],
+    }
+    await w.ok(w.admin, "namespace.restore", {"target_namespace": team, "payload": payload})
+    assert (await _grant_of(w.org, team, "lee")).role == "viewer"
+    held = await _stored(w.org, team)
+    assert held.collection_wide_ack["reader_count"] == n and held.ack_due_at
+
+
+async def test_an_agent_share_stamps_nothing(wide: Wide) -> None:
+    """Fails when an agent's share of its namespace, which adds no person, stamps an
+    acknowledged source there due."""
+    from server.auth import agents, machines
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.identity.api.models_grants import GrantsShareAgentInput
+    from server.identity.app import agent_shares
+    from server.knowledge.domain import exposure
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources
+
+    w = wide
+    trust: Any = {
+        "name": f"fleet{uuid.uuid4().hex[:6]}",
+        "org": w.org,
+        "ns_roles": [],
+        "public_keys": "",
+        "issuer": "https://issuer.example",
+        "audience": "loom",
+        "claims": {"tenant_id": "t1"},
+        "agent_claim": "agent_id",
+        "jwks_uri": "",
+        "max_token_s": 3600,
+        "max_agents": 1000,
+        "max_access_token_s": machines.TOKEN_TTL,
+        "platform_admin": False,
+    }
+    await machines.save(trust, by="it", active=True)
+    home = await agents.ensure_namespace(trust, "a1")
+    shown = exposure.stored_exposure(exposure.item_roots([{"id": "f1"}]), counted=0)
+    native = KnowledgeSource(
+        org=w.org,
+        namespace=home,
+        name=NAME,
+        kind="gdrive",
+        source_id=str(uuid.uuid4()),
+        config={"folder_ids": ["f1"]},
+        items=[{"type": "folder", "id": "f1", "name": "Team"}],
+        credential_mode="shared",
+    )
+    ack = exposure.ack_record("2026-12-01T09:30:00Z", 0, "c" * 64, shown)
+    await sources.insert_source(exposure.with_ack(native, ack=ack))
+    set_current_auth(
+        AuthInfo(
+            subject=agents.subject(trust["name"], "a1"),
+            org=w.org,
+            namespaces=(home,),
+            roles=(),
+            is_service_account=True,
+            ns_roles=((home, "writer"),),
+        )
+    )
+    try:
+        await agent_shares.handle_grants_share_agent(
+            GrantsShareAgentInput(org=w.org, namespace=home, grantee="a2")
+        )
+    finally:
+        set_current_auth(None)
+    held = await _stored(w.org, home)
+    assert (held.collection_wide_ack["reader_count"], held.ack_due_at) == (0, "")
+
+
+async def test_a_confirm_and_an_accepted_invitation_landing_together_stamp_the_source(
+    wide: Wide, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A confirm renews the source for dee's grant while robin accepts an invitation above
+    it; both pass their first check before either writes. Fails when neither check after a
+    write counts the other's reader: the source would stay acknowledged at one reader
+    fewer than read it, with no due stamp."""
+    from server.identity.app import grants
+
+    w = wide
+    t = await _tree(w)
+    n = t.readers
+    secret = await _invited(w, t.top, "robin@example.com")
+    dee = {"namespace": t.leaf, "subject": "dee", "role": "viewer"}
+    dry = await _previewed(w, "grants.create", dee, t.leaf, (n, n + 1))
+
+    write = grants._create_grant
+    arrived = {"dee": asyncio.Event(), "robin": asyncio.Event()}
+    go = asyncio.Event()
+
+    async def paused(input: Any, *args: Any, **kw: Any) -> Any:
+        arrived[input.subject].set()
+        await go.wait()
+        return await write(input, *args, **kw)
+
+    monkeypatch.setattr(grants, "_create_grant", paused)
+    sent = {**dee, "preview_sha256": dry["renewal"]["preview_sha256"]}
+    confirm = asyncio.create_task(w.post(w.admin, "grants.create", sent))
+    await asyncio.wait_for(arrived["dee"].wait(), 30)
+    robin = w.person("robin", "viewer")
+    body = {"namespace": t.top, "secret": secret}
+    accept = asyncio.create_task(w.post(robin, "grants.accept_invite", body))
+    await asyncio.wait_for(arrived["robin"].wait(), 30)
+    # Both first checks ran: the renewal stored dee's count, which robin's did not pass.
+    held = await _stored(w.org, t.leaf)
+    assert (held.collection_wide_ack["reader_count"], held.ack_due_at) == (n + 1, "")
+    go.set()
+    for answer in await asyncio.wait_for(asyncio.gather(confirm, accept), 60):
+        assert answer.status_code == 200, answer.text[:400]
+    held = await _stored(w.org, t.leaf)
+    assert held.collection_wide_ack["reader_count"] == n + 1 and held.ack_due_at
+
+
+# -- the Who reads offers
+
+
+async def test_a_worker_sources_preview_offers_its_paths_and_an_update_takes_no_access(
+    wide: Wide,
+) -> None:
+    """Fails when a worker source's assignment preview answers no Who reads offers or no
+    hash for the collection-wide one, when the assignment sent with that hash stores no
+    acknowledgement, or when an update that sends `access` changes the source's path
+    instead of naming the field in `ignored_args`."""
+    w = wide
+    team = f"team-{uuid.uuid4().hex[:6]}"
+    await w.ok(w.admin, "namespace.register", {"namespace": team, "owner_email": "ana"})
+    readers = await _acknowledged(w.org, team)
+    name = "wiki-notes"
+    assignment = {
+        "namespace": team,
+        "name": name,
+        "worker_subject": "sa:scout",
+        "reader": "pages",
+        "ref": "notes-2",
+        "generation": 1,
+        "profile_digest": DIGEST,
+        "selection": "selected",
+        "items": [{"id": ITEM}],
+        "paused": True,
+        "upstream_rights": "per_item",
+    }
+    previewed = await w.ok(w.admin, "knowledge.source.worker_assign_preview", assignment)
+    offers = {p["access"]: p["needs_ack"] for p in previewed["paths"]}
+    assert offers["namespace"] is True and set(offers) <= {"namespace", "mirrored"}
+    assert offers.get("mirrored", False) is False
+    assert previewed["reader_count"] == readers and len(previewed["ack_hash"]) == 64
+    sent = {**assignment, "collection_wide_ack": previewed["ack_hash"]}
+    assigned = await w.ok(w.admin, "knowledge.source.worker_assign", sent)
+    assert assigned["applied"] == []
+    held = await _stored(w.org, team, name)
+    assert (held.collection_wide_ack["reader_count"], held.ack_due_at) == (readers, "")
+
+    # `access` is no field of an update, whatever it sends beside: the source stays paused.
+    card = {"namespace": team, "name": name, "paused": True, "access": "mirrored"}
+    changed = await w.ok(w.admin, "knowledge.source.update", card)
+    assert "access" in changed["ignored_args"]
+    assert (await _stored(w.org, team, name)).access == "namespace"

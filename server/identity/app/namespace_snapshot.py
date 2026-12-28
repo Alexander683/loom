@@ -439,7 +439,9 @@ async def handle_namespace_restore(
             ],
             ch=ch,
         )
-    await collection_wide_ack.stamp_widened(input.org, input.target_namespace, restored)
+    await collection_wide_ack.stamp_widened(
+        input.org, input.target_namespace, restored, written=True
+    )
     counts = {
         "memories": payload.memory_count,
         "types": payload.type_count,

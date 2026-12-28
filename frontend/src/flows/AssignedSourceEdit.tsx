@@ -1051,7 +1051,8 @@ export function AssignedSourceCreate({
               ],
         savable,
         bounds: boundsOf(out),
-        ack: savable ? ackOf(out) : null,
+        // A mirrored source is read per item, so the server stores no acknowledgement for it.
+        ack: savable && body.access !== "mirrored" ? ackOf(out) : null,
       });
     } catch (e) {
       if (!running.signal.aborted) refused(e, request, false);

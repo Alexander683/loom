@@ -3568,7 +3568,8 @@ async def _acknowledged_add(
     src: KnowledgeSource, input: KnowledgeSourceAddInput, out: KnowledgeSourceAddOutput
 ) -> KnowledgeSource:
     """`src` as the add stores it: with the acknowledgement `collection_wide_ack` sent, or
-    stamped due (`collection_wide_ack.register`), which the answer names in `applied`."""
+    stamped due (`collection_wide_ack.register`), which the answer names in `applied` and
+    its `access_rule`."""
     from server.knowledge.app import collection_wide_ack  # it imports this module
 
     registered = await collection_wide_ack.register(
@@ -3578,6 +3579,8 @@ async def _acknowledged_add(
         credential=input.credential,
     )
     out.applied = registered.applied
+    if registered.src is not src:
+        out.access_rule = _access_rule(registered.src, items_shown=True)
     return registered.src
 
 
@@ -4774,9 +4777,11 @@ async def _set_acknowledgement(
     collection_wide_ack.require_rights_target(src, input.upstream_rights)
     if input.dry_run:
         if input.collection_wide_ack is not None:
-            raise BadConfigError(
+            # The code `changed_alone` answers for the same reason.
+            raise ValidationError(
                 "dry_run answers the ack_hash: send it without collection_wide_ack",
                 reason="collection_wide_ack_alone",
+                fields=["dry_run"],
             )
         answer = await collection_wide_ack.update_answer(src, rights=input.upstream_rights)
         if answer is None:

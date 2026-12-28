@@ -133,16 +133,17 @@ async def adopt_namespace(
         ],
         ch=ch,
     )
-    await _stamp_widened(org, namespace, new_admin)
+    await _stamp_widened(org, namespace, new_admin, written=True)
     return now
 
 
-async def _stamp_widened(org: str, namespace: str, *subjects: str) -> None:
+async def _stamp_widened(org: str, namespace: str, *subjects: str, written: bool = False) -> None:
     """Stamp due each acknowledged source a grant to `subjects` on `namespace` widens
-    (`collection_wide_ack.stamp_widened`), outside every grant claim."""
+    (`collection_wide_ack.stamp_widened`), outside every grant claim; `written` once the
+    grant is written."""
     from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
-    await collection_wide_ack.stamp_widened(org, namespace, subjects)
+    await collection_wide_ack.stamp_widened(org, namespace, subjects, written=written)
 
 
 async def _enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
@@ -278,8 +279,9 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     A grant to `public` takes its own path: a dry run, then a confirm with its hash
     (`public_grant`). Any other grant that adds readers to a source read by every reader
     of its collection renews its acknowledgement first (`collection_wide_ack.
-    renew_for_grant`): its dry run grants nothing and lists the sources, and the confirm
-    sends the dry run's hash; a dry run where none needs it lists none."""
+    renew_for_grant`), after the checks that hold no claim (`check_grant`): its dry run
+    grants nothing and lists the sources, and the confirm sends the dry run's hash; a dry
+    run where none needs it lists none."""
     refuse_past(input.expires_at)
     check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
     if is_public(input.subject):
@@ -288,7 +290,7 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
         return await handle_public_grant(input)
     from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
-    enforce_principal_target(input.namespace, input.subject)
+    await check_grant(input)
     renewal = await collection_wide_ack.renew_for_grant(
         input.org,
         input.namespace,
@@ -309,7 +311,7 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
             expires_at=input.expires_at,
             **renewal.answer(),
         )
-    out = await create_grant(input, check)
+    out = await create_grant(input, check, checked=True)
     return out.model_copy(update=renewal.answer())
 
 
@@ -347,11 +349,15 @@ def _opened(counts: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 async def create_grant(
-    input: GrantsCreateInput, may_replace: Callable[[GrantState], None] | None = None
+    input: GrantsCreateInput,
+    may_replace: Callable[[GrantState], None] | None = None,
+    *,
+    checked: bool = False,
 ) -> GrantsCreateOutput:
     """`grants.create`; `may_replace` raises for a live row this caller must
-    not write over, checked on the row read under the grant's claim."""
-    granted = await store_grant(input, may_replace)
+    not write over, checked on the row read under the grant's claim. `checked`: the
+    caller ran `check_grant`."""
+    granted = await store_grant(input, may_replace, checked=checked)
     return GrantsCreateOutput(
         org=input.org,
         namespace=input.namespace,
@@ -369,10 +375,11 @@ async def store_grant(
     *,
     issuer: str | None = None,
     public_grant: bool = False,
+    checked: bool = False,
 ) -> Granted:
-    """`grants.create`'s checks and write: the code-namespace role ceiling, the principal
-    target, a new name of another alphabet (`refuse_new_name`) and a group's claim, then
-    the row under the subject's canonical spelling.
+    """`grants.create`'s checks and write: those that hold no claim (`check_grant`, unless
+    the caller ran them, `checked`) and a group's claim, then the row under the subject's
+    canonical spelling.
     Returns when it was granted, the subject the row is stored under, which
     `grants.create` does not answer, the field classes it lists and its expiry. `issuer`
     is stamped as `granted_by` in place of the caller: the maker of an invitation the
@@ -382,11 +389,8 @@ async def store_grant(
     effort)."""
     from server.auth import identity_index
 
-    await _enforce_code_ceiling(input.org, input.namespace, input.role)
-    enforce_principal_target(input.namespace, input.subject, public_grant=public_grant)
-    # A grant names a namespace without storing anything in it, so it never starts one of
-    # another alphabet than the rule's.
-    await refuse_new_name(input.org, input.namespace)
+    if not checked:
+        await check_grant(input, public_grant=public_grant)
     # Before the write and after it, outside every claim: a source read by every reader
     # that the grant widens past its acknowledgement is stamped due, the subject counted as
     # the handle its row is written under. After a renewal the first lists nothing; the
@@ -394,10 +398,28 @@ async def store_grant(
     await _stamp_widened(input.org, input.namespace, input.subject)
     async with _group_held(input.org, input.subject):
         granted = await _create_grant(input, may_replace, issuer)
-    await _stamp_widened(input.org, input.namespace, granted.subject)
+    await _stamp_widened(input.org, input.namespace, granted.subject, written=True)
     if "@" in granted.subject:
         await identity_index.invited(granted.subject, input.org)
     return granted
+
+
+async def check_grant(input: GrantsCreateInput, *, public_grant: bool = False) -> None:
+    """The checks of a grant that hold no claim: the code-namespace role ceiling, the
+    principal target, a new name of another alphabet (`refuse_new_name`) and each field
+    class sent, defined unless the subject's live grant lists it (`_classes`, which the
+    write runs again on the row it reads under its claim). A grant that renews
+    acknowledgements runs them before its renewal, so a grant they refuse renews nothing.
+    `public_grant`: the caller writes a grant to `public` (`enforce_principal_target`)."""
+    await _enforce_code_ceiling(input.org, input.namespace, input.role)
+    enforce_principal_target(input.namespace, input.subject, public_grant=public_grant)
+    # A grant names a namespace without storing anything in it, so it never starts one of
+    # another alphabet than the rule's.
+    await refuse_new_name(input.org, input.namespace)
+    if input.field_classes:
+        subject = await aliases.canonical_subject(input.org, input.subject)
+        held = await grants_repo.find_any_grant(input.org, input.namespace, subject)
+        _classes(input.field_classes, held.field_classes if held is not None else ())
 
 
 async def _create_grant(
@@ -1175,6 +1197,11 @@ async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutpu
         if row is not None and (row.status == "pending" or row.pending_role):
             role = input.role or row.pending_role or row.role
         if input.decision == "approve" and role is not None:
+            # The checks that hold no claim, before the renewal: an approval they refuse
+            # renews nothing. The decision runs them again under its claim.
+            if row is not None and row.status != "pending":
+                _refuse_approval_below(row.role, str(role), input)
+            await _enforce_code_ceiling(input.org, input.namespace, str(role))
             renewal = await collection_wide_ack.renew_for_grant(
                 input.org,
                 input.namespace,
@@ -1197,7 +1224,7 @@ async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutpu
         out = await _decide_request(input)
     if out.decision == "approve" and out.role is not None:
         # After the approve row: a grant that landed since the renewal stamps the source.
-        await _stamp_widened(input.org, input.namespace, input.subject)
+        await _stamp_widened(input.org, input.namespace, input.subject, written=True)
         out = out.model_copy(update=renewal.answer())
     if out.decision == "approve" and out.role == "admin":
         # Admin flows to the repository's other branches: from an operator entry to

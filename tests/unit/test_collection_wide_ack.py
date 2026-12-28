@@ -172,7 +172,9 @@ def readers(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     one-item list a test changes. Her verified address writes a grant under her handle."""
     count = [2]
 
-    async def widened(org: str, namespaces: Any, adding: Any) -> dict[str, tuple[Readers, ...]]:
+    async def widened(
+        org: str, namespaces: Any, adding: Any, **_: Any
+    ) -> dict[str, tuple[Readers, ...]]:
         people = frozenset({f"p{i}@example.com" for i in range(count[0])} | {"ada"})
         after = people | {s.lower() for s in adding if "@" in s}
         return {ns: (Readers(people, False), Readers(after, False)) for ns in namespaces}
@@ -518,13 +520,49 @@ async def test_a_public_collection_is_widened_by_no_grant(
 ) -> None:
     _gate(monkeypatch, person=True, keeping=True)
 
-    async def public(org: str, namespaces: Any, adding: Any) -> dict[str, tuple[Readers, ...]]:
+    async def public(
+        org: str, namespaces: Any, adding: Any, **_: Any
+    ) -> dict[str, tuple[Readers, ...]]:
         before = Readers(frozenset({"a@example.com"}), True)
         after = Readers(frozenset({"a@example.com", *adding}), True)
         return {ns: (before, after) for ns in namespaces}
 
     monkeypatch.setattr(cwa.collection_readers, "widened_in", public)
     assert await cwa.stale_for_grant("acme", "docs", ["group:eng", "bo@example.com"]) == []
+
+
+async def test_the_readers_before_a_written_grant_leave_it_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check after a write counts the grant it wrote among the readers
+    before, directly or through an `everyone` grant that counts every person granted in
+    the org: of two grants that land after one renewal, neither check would see the
+    other's reader."""
+    from server.identity.app import collection_readers
+
+    on = [("docs", "ann", 1), ("docs", "bo", 1), ("docs", "everyone", 1)]
+
+    async def lineage_grants(org: str, places: list[str], **_: Any) -> list[Any]:
+        return [g for g in on if g[0] in places]
+
+    async def org_people(org: str, **_: Any) -> list[str]:
+        return sorted({s for _, s, _ in on if s != "everyone"} | {"cy"})
+
+    monkeypatch.setattr(collection_readers.grants_repo, "lineage_grants", lineage_grants)
+    monkeypatch.setattr(collection_readers.grants_repo, "org_people", org_people)
+
+    async def counts(**kw: Any) -> tuple[int, int]:
+        before, after = (await collection_readers.widened_in("acme", ["docs"], ["Bo"], **kw))[
+            "docs"
+        ]
+        return before.count, after.count
+
+    assert await counts() == (3, 3)
+    assert await counts(written_on="docs") == (2, 3)
+    on.pop()  # no `everyone` grant: bo reads through his own row alone
+    assert await counts() == (2, 2)
+    assert await counts(written_on="docs") == (1, 2)
+    assert await counts(written_on="other") == (2, 2)
 
 
 def test_the_renewal_hash_follows_the_new_count() -> None:

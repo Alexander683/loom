@@ -240,7 +240,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
 
     monkeypatch.setattr(source_covering, "tenant_id", _no_tenant)
 
-    async def _no_readers(org: str, namespace: str, *, adding: Any = ()) -> Readers:
+    async def _no_readers(org: str, namespace: str) -> Readers:
         return Readers(frozenset(), False)  # a dry run's Who reads counts no grants here
 
     monkeypatch.setattr(collection_readers, "readers", _no_readers)
@@ -1024,6 +1024,28 @@ def test_every_source_answer_states_its_access_rule(
     assert worker is not None and worker.model_dump(exclude_defaults=True) == {
         "reader_policy": "not_stated"
     }
+
+
+def test_an_acknowledged_add_answers_the_acknowledgement_it_stored(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's add that stores the acknowledgement of its dry run's hash
+    answers the rule of the row before it: due, with no time or reader count."""
+    from server.knowledge.app import collection_wide_ack
+
+    async def keeping() -> bool:
+        return True
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
+    monkeypatch.setattr(collection_wide_ack.document_rules, "person_over_http", lambda **_: True)
+    probed = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
+    assert probed.ack_hash
+    added = asyncio.run(app.handle_knowledge_source_add(_add(collection_wide_ack=probed.ack_hash)))
+    stored = fake.rows[(ORG, NS, "design-decks")].collection_wide_ack
+    rule = added.access_rule
+    assert rule is not None and added.applied == []
+    assert (rule.acknowledgement, rule.reader_count) == ("ok", 0)
+    assert rule.acknowledged_at == datetime.fromisoformat(stored["at"])
 
 
 def test_unknown_sources_are_not_found(fake: _Store) -> None:

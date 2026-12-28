@@ -1,6 +1,7 @@
-"""The grant writes that can add a person who reads, against fakes: where each one renews
-a collection-wide source's acknowledgement, files a request instead, or stamps the
-source due, and what a dry run leaves unwritten."""
+"""The grant writes that can add a person who reads, against a fake store of live grant
+rows and one acknowledged source, through the real check (`collection_wide_ack.
+stale_for_grant`): where each write renews the source's acknowledgement, files a request
+instead, or stamps the source due, and what a dry run leaves unwritten."""
 
 from __future__ import annotations
 
@@ -13,79 +14,110 @@ import pytest
 
 from server.core.errors import PreconditionFailedError
 from server.identity.api.models_grants import (
-    AckRenewal,
-    GrantRenewalPreview,
     GrantsApproveInput,
     GrantsApproveOutput,
     GrantsCreateInput,
     GrantsInviteInput,
 )
-from server.identity.app import grants, invites
+from server.identity.app import collection_readers, grants, invites
 from server.identity.domain.grants import GrantState
-from server.knowledge.api.models_exposure import KnowledgeSourceExposure
 from server.knowledge.app import collection_wide_ack
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import exposure
+from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.join_fake import directory_row, wire_join
 
 ORG, NS = "acme", "team-docs"
-
-_RENEWAL = GrantRenewalPreview(
-    renewals=[
-        AckRenewal(
-            namespace=NS,
-            name="handbook",
-            exposure=KnowledgeSourceExposure(roots=[], more_roots=0, other=0, counted=0),
-            reader_count=3,
-            reader_count_after=4,
-        )
-    ],
-    preview_sha256="b" * 64,
-)
+# The people who read NS when its source was acknowledged.
+READERS = ("ann", "cy", "dee")
+# The address an account verified, and the handle its grant is written under.
+_ALIASED = {"ada@corp.example.com": "ada"}
 
 
-class _Calls:
-    """What the fakes saw, in order: `renew` for each renewal asked, `stamp` for each
-    stamp, `write` for each grant written."""
+class _World:
+    """The live grant rows of NS the readers are counted from, its one source as stored,
+    acknowledged at the people who read it, and the grant claims taken (`claims`, each
+    with the count the source stored then)."""
 
     def __init__(self) -> None:
-        self.log: list[tuple[str, Any]] = []
+        self.grants: set[str] = set(READERS)
+        ack = {"at": "2026-12-01T09:30:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
+        self.source = KnowledgeSource(
+            org=ORG,
+            namespace=NS,
+            name="handbook",
+            kind="gdrive",
+            source_id="s-1",
+            config={},
+            items=[{"type": "folder", "id": "f1", "name": "Team"}],
+            credential_mode="shared",
+            collection_wide_ack=ack,
+        )
+        self.claims: list[int] = []
 
-    def names(self) -> list[str]:
-        return [name for name, _ in self.log]
+    @property
+    def count(self) -> int:
+        return int(self.source.collection_wide_ack["reader_count"])
+
+    @property
+    def due(self) -> bool:
+        return bool(self.source.ack_due_at)
+
+    def renewed_elsewhere(self, subject: str) -> None:
+        """Another grant's pair lands: the source renewed at the count with `subject`, its
+        due stamp cleared, then `subject`'s row."""
+        ack = {**self.source.collection_wide_ack, "reader_count": len(self.grants | {subject})}
+        self.source = exposure.with_ack(self.source, ack=ack, due="")
+        self.grants.add(subject)
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
-    seen = _Calls()
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    w = _World()
 
     async def keeping() -> bool:
         return True
 
-    async def renew_for_grant(
-        org: str, namespace: str, subject: str, role: str, **kw: Any
-    ) -> collection_wide_ack.GrantRenewal:
-        seen.log.append(("renew", (subject, role, kw["dry_run"], kw["preview_sha256"])))
-        if kw["dry_run"]:
-            return collection_wide_ack.GrantRenewal(renewal=_RENEWAL)
-        if kw["preview_sha256"] != _RENEWAL.preview_sha256:
-            raise PreconditionFailedError("stale", reason="acknowledgement_stale")
-        return collection_wide_ack.GrantRenewal(renewed=list(_RENEWAL.renewals))
+    async def lineage_grants(org: str, places: list[str], **_: Any) -> list[tuple[str, str, int]]:
+        return [(NS, s, 1) for s in sorted(w.grants)] if NS in places else []
 
-    async def stamp_widened(org: str, namespace: str, subjects: Any) -> list[Any]:
-        seen.log.append(("stamp", list(subjects)))
-        return []
+    async def acknowledged_in(org: str, places: list[str]) -> list[KnowledgeSource]:
+        return [w.source] if NS in places else []
+
+    async def get_source(*_: Any, **__: Any) -> KnowledgeSource:
+        return w.source
+
+    async def canonical(org: str, subject: str, **_: Any) -> str:
+        return _ALIASED.get(subject.lower(), subject)
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> AsyncIterator[None]:
+        yield
+
+    async def write(row: KnowledgeSource) -> None:
+        w.source = row
 
     monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
-    monkeypatch.setattr(collection_wide_ack, "renew_for_grant", renew_for_grant)
-    monkeypatch.setattr(collection_wide_ack, "stamp_widened", stamp_widened)
-    return seen
+    monkeypatch.setattr(collection_wide_ack.document_rules, "person_over_http", lambda **_: True)
+    monkeypatch.setattr(collection_wide_ack, "canonical_subject", canonical)
+    monkeypatch.setattr(collection_readers.grants_repo, "lineage_grants", lineage_grants)
+    monkeypatch.setattr(collection_wide_ack.store, "acknowledged_in", acknowledged_in)
+    monkeypatch.setattr(collection_wide_ack.store, "get_source", get_source)
+    monkeypatch.setattr(collection_wide_ack, "_write", write)
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    return w
+
+
+async def _unchecked(*_: Any, **__: Any) -> None:
+    return None
 
 
 # -- grants.approve
 
 
 @pytest.fixture
-def request_of_bo(monkeypatch: pytest.MonkeyPatch, calls: _Calls) -> _Calls:
-    """bo's pending viewer request on NS; the decision's write is recorded, not made."""
+def request_of_bo(monkeypatch: pytest.MonkeyPatch, world: _World) -> _World:
+    """bo's pending viewer request on NS; its approval writes bo's row in the world."""
 
     async def find_any_grant(org: str, namespace: str, subject: str, **_: Any) -> GrantState:
         return GrantState(
@@ -97,125 +129,181 @@ def request_of_bo(monkeypatch: pytest.MonkeyPatch, calls: _Calls) -> _Calls:
         )
 
     async def decide(input: GrantsApproveInput) -> GrantsApproveOutput:
-        calls.log.append(("write", input.decision))
-        role = "viewer" if input.decision == "approve" else None
+        approved = input.decision == "approve"
+        if approved:
+            world.grants.add(input.subject)
         return GrantsApproveOutput(
             subject=input.subject,
             namespace=input.namespace,
             decision=input.decision,
-            role=role,
+            role="viewer" if approved else None,
             decided_at=datetime(2026, 12, 2),
         )
 
     @contextlib.asynccontextmanager
     async def claim(*_: Any) -> AsyncIterator[None]:
-        calls.log.append(("claim", None))
+        world.claims.append(world.count)
         yield
 
     monkeypatch.setattr(grants.grants_repo, "find_any_grant", find_any_grant)
     monkeypatch.setattr(grants, "_decide_request", decide)
     monkeypatch.setattr(grants, "grant_change", claim)
-    return calls
+    monkeypatch.setattr(grants, "_enforce_code_ceiling", _unchecked)
+    return world
 
 
 def _approve(**kw: Any) -> GrantsApproveInput:
-    return GrantsApproveInput(org=ORG, namespace=NS, subject="bo@example.com", **kw)
+    return GrantsApproveInput(org=ORG, namespace=NS, subject="bo", **kw)
+
+
+async def _approval_hash() -> str:
+    out = await grants.handle_grants_approve(_approve(dry_run=True))
+    assert out.renewal is not None
+    return out.renewal.preview_sha256
 
 
 async def test_an_approvals_dry_run_lists_the_renewal_and_decides_nothing(
-    request_of_bo: _Calls,
+    request_of_bo: _World,
 ) -> None:
     """Fails when a dry run of an approval writes the grant, or answers no time or role."""
     out = await grants.handle_grants_approve(_approve(dry_run=True))
     assert (out.decision, out.role, out.decided_at is not None) == ("approve", "viewer", True)
-    assert out.renewal is not None and [r.name for r in out.renewal.renewals] == ["handbook"]
-    assert request_of_bo.names() == ["renew"]
+    assert out.renewal is not None
+    assert [(r.name, r.reader_count, r.reader_count_after) for r in out.renewal.renewals] == [
+        ("handbook", 3, 4)
+    ]
+    assert (request_of_bo.claims, request_of_bo.grants) == ([], set(READERS))
+    assert (request_of_bo.count, request_of_bo.due) == (3, False)
 
 
-async def test_an_approval_renews_before_its_claim_and_stamps_after_its_row(
-    request_of_bo: _Calls,
+async def test_an_approval_renews_before_its_claim_and_leaves_the_source_acknowledged(
+    request_of_bo: _World,
 ) -> None:
-    """Fails when the renewal runs inside the grant's claim (a sources lease after a grant
-    claim), or no stamp follows the row to catch a grant that landed in between."""
-    with pytest.raises(PreconditionFailedError):
+    """Fails when an approval that adds a reader lands without its pair, when the renewal
+    runs inside the grant's claim (a sources lease after a grant claim), or when the check
+    after its row stamps the source the approval itself renewed."""
+    with pytest.raises(PreconditionFailedError) as stale:
         await grants.handle_grants_approve(_approve())
-    assert request_of_bo.names() == ["renew"]
-    request_of_bo.log.clear()
-    out = await grants.handle_grants_approve(_approve(preview_sha256=_RENEWAL.preview_sha256))
-    assert request_of_bo.names() == ["renew", "claim", "write", "stamp"]
+    assert stale.value.extra["reason"] == "acknowledgement_stale"
+    assert request_of_bo.claims == [] and "bo" not in request_of_bo.grants
+    out = await grants.handle_grants_approve(_approve(preview_sha256=await _approval_hash()))
     assert [r.name for r in out.renewed] == ["handbook"]
+    assert request_of_bo.claims == [4]
+    assert (request_of_bo.count, request_of_bo.due) == (4, False)
 
 
-async def test_a_reject_is_neither_checked_nor_stamped(request_of_bo: _Calls) -> None:
+async def test_a_grant_landing_between_an_approvals_renewal_and_its_row_stamps_the_source(
+    monkeypatch: pytest.MonkeyPatch, request_of_bo: _World
+) -> None:
+    """Fails when the check after the approval's row counts bo as a reader already there:
+    eve's grant, renewed and written after bo's renewal, would leave five people reading a
+    source acknowledged at four, with no due stamp."""
+    decide = grants._decide_request
+
+    async def raced(input: GrantsApproveInput) -> GrantsApproveOutput:
+        request_of_bo.renewed_elsewhere("eve")
+        return await decide(input)
+
+    monkeypatch.setattr(grants, "_decide_request", raced)
+    await grants.handle_grants_approve(_approve(preview_sha256=await _approval_hash()))
+    assert request_of_bo.grants == {*READERS, "bo", "eve"}
+    assert (request_of_bo.count, request_of_bo.due) == (4, True)
+
+
+async def test_a_reject_is_neither_checked_nor_stamped(request_of_bo: _World) -> None:
     """Fails when a reject, which adds no reader, asks for a renewal or stamps a source;
     its dry run decides nothing either."""
     await grants.handle_grants_approve(_approve(decision="reject"))
-    assert request_of_bo.names() == ["claim", "write"]
-    request_of_bo.log.clear()
+    assert (request_of_bo.claims, request_of_bo.count, request_of_bo.due) == ([3], 3, False)
     out = await grants.handle_grants_approve(_approve(decision="reject", dry_run=True))
-    assert request_of_bo.names() == [] and out.decision == "reject"
+    assert out.decision == "reject" and request_of_bo.claims == [3]
 
 
 # -- grants.create's write and adopting a namespace
 
 
-async def test_a_grant_is_stamped_before_and_after_its_write_under_the_subject_written(
-    monkeypatch: pytest.MonkeyPatch, calls: _Calls
-) -> None:
-    """Fails when the stamp after the write counts the address sent beside the handle its
-    row is written under: one person counted twice stamps a source they already read."""
-
-    async def none(*_: Any, **__: Any) -> None:
-        return None
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch, world: _World) -> list[str]:
+    """`store_grant` with its claim-free checks passed: each grant's write adds its row,
+    under its account's handle, to the world, after the hooks in the list it answers run."""
+    hooks: list[Any] = []
 
     @contextlib.asynccontextmanager
     async def unheld(*_: Any) -> AsyncIterator[None]:
         yield
 
     async def create(input: GrantsCreateInput, *_: Any) -> grants.Granted:
-        calls.log.append(("write", input.subject))
-        return grants.Granted(datetime(2026, 12, 1), "ada", [], None)
+        for hook in hooks:
+            hook()
+        subject = _ALIASED.get(input.subject, input.subject)
+        world.grants.add(subject)
+        return grants.Granted(datetime(2026, 12, 1), subject, [], None)
 
-    for name in ("_enforce_code_ceiling", "refuse_new_name"):
-        monkeypatch.setattr(grants, name, none)
+    monkeypatch.setattr(grants, "check_grant", _unchecked)
     monkeypatch.setattr(grants, "_group_held", unheld)
     monkeypatch.setattr(grants, "_create_grant", create)
-    monkeypatch.setattr("server.auth.identity_index.invited", none)
-    ask = GrantsCreateInput(org=ORG, namespace=NS, subject="ada@corp.example.com", role="viewer")
-    await grants.store_grant(ask)
-    assert calls.log == [
-        ("stamp", ["ada@corp.example.com"]),
-        ("write", "ada@corp.example.com"),
-        ("stamp", ["ada"]),
-    ]
+    monkeypatch.setattr("server.auth.identity_index.invited", _unchecked)
+    return hooks
 
 
-async def test_adopting_a_namespace_stamps_before_and_after_its_insert(
-    monkeypatch: pytest.MonkeyPatch, calls: _Calls
+def _ask(subject: str) -> GrantsCreateInput:
+    return GrantsCreateInput(org=ORG, namespace=NS, subject=subject, role="viewer")
+
+
+async def test_a_grant_landing_between_a_grants_first_check_and_its_write_stamps_the_source(
+    world: _World, written: list[Any]
 ) -> None:
+    """Fails when the check after the write counts the grant it wrote as a reader already
+    there: ada's first check stamps the source, eve's renewal clears that stamp, and both
+    rows land, so only the check after ada's write sees five readers past the four
+    acknowledged."""
+    written.append(lambda: world.renewed_elsewhere("eve"))
+    await grants.store_grant(_ask("ada@corp.example.com"))
+    assert world.grants == {*READERS, "ada", "eve"}
+    assert (world.count, world.due) == (4, True)
+
+
+async def test_a_grant_to_someone_who_reads_already_stamps_nothing(
+    world: _World, written: list[Any]
+) -> None:
+    """Fails when a grant to the verified address of a person who reads, written under
+    their handle, counts them again before or after the write."""
+    world.renewed_elsewhere("ada")
+    await grants.store_grant(_ask("ada@corp.example.com"))
+    assert (world.count, world.due) == (4, False)
+
+
+async def test_adopting_a_namespace_stamps_a_source_its_new_admin_widens(
+    monkeypatch: pytest.MonkeyPatch, world: _World
+) -> None:
+    """Fails when the check after the adoption's insert misses a source the new admin
+    widens past its acknowledgement, after a renewal cleared the first check's stamp."""
+
     async def no_admins(*_: Any, **__: Any) -> int:
         return 0
 
     async def insert_rows(rows: list[dict[str, Any]], **_: Any) -> None:
-        calls.log.append(("write", [r["subject"] for r in rows]))
+        world.renewed_elsewhere("eve")
+        world.grants.update(r["subject"] for r in rows)
 
     monkeypatch.setattr(grants.grants_repo, "count_active_admins", no_admins)
     monkeypatch.setattr(grants.grants_repo, "insert_rows", insert_rows)
-    assert await grants.adopt_namespace(ORG, NS, "cy", actor="ops") is not None
-    assert calls.log == [("stamp", ["cy"]), ("write", ["cy"]), ("stamp", ["cy"])]
+    assert await grants.adopt_namespace(ORG, NS, "fay", actor="ops") is not None
+    assert world.grants == {*READERS, "eve", "fay"}
+    assert (world.count, world.due) == (4, True)
 
 
 # -- grants.invite
 
 
 async def test_an_invitations_dry_run_grants_and_emails_nothing(
-    monkeypatch: pytest.MonkeyPatch, calls: _Calls
+    monkeypatch: pytest.MonkeyPatch, world: _World
 ) -> None:
     """Fails when a dry run of an invitation of someone in the org writes the grant or
     sends the notice, or answers otherwise than the grant would."""
 
     async def canonical(org: str, subject: str, **_: Any) -> str:
-        return "ada" if subject == "ada@corp.example.com" else subject
+        return _ALIASED.get(subject, subject)
 
     async def store_grant(*_: Any, **__: Any) -> Any:
         raise AssertionError("a dry run writes no grant")
@@ -224,6 +312,7 @@ async def test_an_invitations_dry_run_grants_and_emails_nothing(
         raise AssertionError("a dry run emails no one")
 
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
+    monkeypatch.setattr(invites, "check_grant", _unchecked)
     monkeypatch.setattr(invites, "store_grant", store_grant)
     monkeypatch.setattr(invites, "_notify", notify)
     monkeypatch.setattr(invites, "mail_maker", lambda: "ann")
@@ -232,7 +321,29 @@ async def test_an_invitations_dry_run_grants_and_emails_nothing(
     )
     out = await invites._granted(ask, "ada@corp.example.com", notify="ada@corp.example.com")
     assert (out.outcome, out.subject, out.emailed, out.invite_id) == ("granted", "ada", False, "")
-    assert out.renewal is not None and out.renewal.renewals == _RENEWAL.renewals
+    assert out.renewal is not None
+    assert [(r.name, r.reader_count_after) for r in out.renewal.renewals] == [("handbook", 4)]
+    assert (world.grants, world.count, world.due) == (set(READERS), 3, False)
+
+
+async def test_an_invitation_refused_by_its_checks_renews_nothing(
+    monkeypatch: pytest.MonkeyPatch, world: _World
+) -> None:
+    """Fails when a confirmed invitation renews the source before a check that refuses
+    the grant (a code namespace's role ceiling): the acknowledgement would name a reader
+    no grant added."""
+
+    async def ceiling(*_: Any, **__: Any) -> None:
+        raise grants.ValidationError("no writer on a code namespace", code="ROLE_CEILING")
+
+    monkeypatch.setattr(grants, "_enforce_code_ceiling", ceiling)
+    stale = await collection_wide_ack.stale_for_grant(ORG, NS, ["bo"])
+    sha = collection_wide_ack.grant_hash("grants.invite", ORG, NS, "bo", "writer", stale)
+    for sent in ({"dry_run": True}, {"preview_sha256": sha}):
+        ask = GrantsInviteInput(org=ORG, namespace=NS, to="bo", role="writer", **sent)
+        with pytest.raises(grants.ValidationError):
+            await invites._granted(ask, "bo")
+    assert (world.grants, world.count, world.due) == (set(READERS), 3, False)
 
 
 def test_an_invitations_dry_run_audits_as_one_and_names_no_invitation() -> None:
@@ -274,38 +385,67 @@ def told(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return mailed
 
 
+def _joined_into(monkeypatch: pytest.MonkeyPatch, world: _World, *also: str) -> Any:
+    """The join's fakes, its active grant written into `world` beside the rows of `also`,
+    which land during it."""
+    from server.identity.store import grants as grants_repo
+
+    ch = wire_join(monkeypatch, directory_row(kind="memory", join_policy="open"))
+
+    async def insert_row(row: dict[str, Any], **_: Any) -> None:
+        ch.inserted.append(row)
+        for subject in also:
+            world.renewed_elsewhere(subject)
+        if row["status"] == "active":
+            world.grants.add(row["subject"])
+
+    monkeypatch.setattr(grants_repo, "insert_row", insert_row)
+    return ch
+
+
 async def test_a_join_that_would_widen_an_acknowledged_source_becomes_a_request(
-    monkeypatch: pytest.MonkeyPatch, calls: _Calls, told: list[dict[str, Any]]
+    monkeypatch: pytest.MonkeyPatch, world: _World, told: list[dict[str, Any]]
 ) -> None:
     """Fails when an open join adds a reader past a source's acknowledgement at once (a
     stamp would let anyone who may join withhold it from every reader) instead of filing
     a request the namespace's admins decide."""
     import server.identity.app.namespace_membership as ns
 
-    async def stale(org: str, namespace: str, subjects: Any) -> list[Any]:
-        return [object()]
-
-    monkeypatch.setattr(collection_wide_ack, "stale_for_grant", stale)
-    ch = wire_join(monkeypatch, directory_row(kind="memory", join_policy="open"))
+    ch = _joined_into(monkeypatch, world)
     ch.admins = ["ann"]
     out = await ns.handle_namespace_join(_join())
     assert (out.joined, out.status, out.pending_admins) == (False, "pending", ["ann"])
     assert [r["status"] for r in ch.inserted] == ["pending"]
     assert [m["requester"] for m in told] == ["alice"]
-    assert "stamp" not in calls.names()
+    assert (world.grants, world.count, world.due) == (set(READERS), 3, False)
 
 
-async def test_a_join_that_widens_nothing_grants_at_once_and_stamps_after_its_claim(
-    monkeypatch: pytest.MonkeyPatch, calls: _Calls, told: list[dict[str, Any]]
+async def test_a_join_within_the_acknowledged_count_grants_at_once_and_stamps_nothing(
+    monkeypatch: pytest.MonkeyPatch, world: _World, told: list[dict[str, Any]]
 ) -> None:
     import server.identity.app.namespace_membership as ns
 
-    async def stale(org: str, namespace: str, subjects: Any) -> list[Any]:
-        return []
-
-    monkeypatch.setattr(collection_wide_ack, "stale_for_grant", stale)
-    ch = wire_join(monkeypatch, directory_row(kind="memory", join_policy="open"))
+    world.renewed_elsewhere("eve")
+    world.grants.discard("eve")  # eve's row was revoked since: four acknowledged, three read
+    _joined_into(monkeypatch, world)
     out = await ns.handle_namespace_join(_join())
     assert (out.joined, out.status) == (True, "active")
-    assert [r["status"] for r in ch.inserted] == ["active"]
-    assert calls.log == [("stamp", ["alice"])] and told == []
+    assert "alice" in world.grants and told == []
+    assert (world.count, world.due) == (4, False)
+
+
+async def test_a_grant_landing_during_a_join_is_stamped_by_the_check_after_its_claim(
+    monkeypatch: pytest.MonkeyPatch, world: _World, told: list[dict[str, Any]]
+) -> None:
+    """Fails when the check after the join's claim counts the joiner as a reader already
+    there: a grant renewed while the join wrote would leave the source read past its
+    count with no due stamp."""
+    import server.identity.app.namespace_membership as ns
+
+    world.renewed_elsewhere("eve")
+    world.grants.discard("eve")
+    _joined_into(monkeypatch, world, "gus")
+    out = await ns.handle_namespace_join(_join())
+    assert (out.joined, out.status) == (True, "active")
+    assert world.grants == {*READERS, "alice", "gus"}
+    assert (world.count, world.due) == (4, True)

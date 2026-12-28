@@ -1263,7 +1263,7 @@ async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
                 await pg_grants.write_versioned(await grants_repo.with_classes(batch))
             else:
                 await grants_repo.insert_rows(batch, ch=run.ch)
-            await collection_wide_ack.stamp_by_namespace(org, batch)
+            await collection_wide_ack.stamp_by_namespace(org, batch, written=True)
 
 
 async def _links(run: _Run) -> None:

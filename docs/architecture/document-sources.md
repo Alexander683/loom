@@ -4650,14 +4650,21 @@ org) and of a group (its members) change without a grant on the collection, so s
 change is counted only at the next renewal, or at the next grant on the collection that
 adds a reader.
 `grants.create`, `grants.invite` and `grants.approve`
-refuse 409 `acknowledgement_stale` until a person's call carries the hash of their dry
-run (`grant_hash`, over the op, the place, the subject, the role and each source's
-counts), then store each source's acknowledgement at its new count under the namespace's
-sources lease, reading it again there. A join that would widen one becomes a request. The
+run the grant's checks that hold no claim first (`grants.check_grant`: the role ceiling,
+the principal, the namespace name and the field classes), so a grant they refuse renews
+nothing, then refuse 409 `acknowledgement_stale` until a person's call carries the hash of
+their dry run (`grant_hash`, over the op, the place, the subject, the role and each
+source's counts), then store each source's acknowledgement at its new count under the
+namespace's sources lease, reading it again there. A check under the grant's claim (a
+downgrade, the last admin) can still refuse after the renewal, which leaves the
+acknowledgement at a count above its readers: a later grant that adds readers up to that
+count, which the person accepted, takes no renewal. A join that would widen one becomes a request. The
 other writes that insert grant rows (adopting a namespace, a snapshot restore, the
 repository maintainers' sync, an instance import, an accepted invitation) stamp the
-widened sources due before their write and again after it, so a grant landing between
-the two reads is still seen. An agent share grants an `agent:` subject, which adds no
+widened sources due before their write and again after it, and so does every grant write
+after its own. The check after the write leaves the grants it wrote out of the readers
+before (`written`), so of two grants that land after one renewal, or after each one's
+first check, the check that runs last counts both and stamps the source. An agent share grants an `agent:` subject, which adds no
 reader, so it stamps nothing.
 
 `access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored

@@ -1033,6 +1033,25 @@ describe("assigning a source to a worker subject from Add a source", () => {
       expect(sent(ASSIGN)).toEqual([{ ...BODY, max_documents: 20, collection_wide_ack: ACK_HASH }]);
     });
 
+    // Fails when a mirrored source, whose review may still answer the hash of its
+    // collection-wide offer, asks for an acknowledgement the server never stores for it.
+    it("a mirrored source asks for no acknowledgement and sends no hash", async () => {
+      serve({ preview: () => asked(), assign: () => assigned(), lists: "enforced" });
+      const { onOpenChange } = open();
+      await choose();
+      fill();
+      const lists = screen.getByRole("radio", { name: "Only the people each document's list names" });
+      await waitFor(() => expect(lists).not.toHaveAttribute("aria-disabled", "true"));
+      await userEvent.click(lists);
+      await review();
+      expect(sent(PREVIEW).at(-1)).toEqual({ ...BASE, access: "mirrored" });
+      expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toEqual([{ ...BASE, access: "mirrored" }]);
+    });
+
     // Fails when a save refused because what the source exposes or its readers moved since
     // the review keeps that review, whose hash the server would refuse again.
     it("a save refused as changed since the review drops the review", async () => {
