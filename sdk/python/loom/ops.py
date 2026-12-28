@@ -12972,6 +12972,7 @@ class DecisionRow(TypedDict, total=False):
     question_id: NotRequired[str]
     record_id: NotRequired[str]
     lineage_folded: NotRequired[int]
+    rederiving: NotRequired[bool]
 
 
 class Confirmation(TypedDict, total=False):
@@ -19397,6 +19398,7 @@ class CostSummaryInput(TypedDict, total=False):
                 "bot",
                 "source",
                 "idp_group",
+                "removal",
             ]
         ]
     ]
@@ -19439,6 +19441,7 @@ class CostSummaryBody(TypedDict, total=False):
                 "bot",
                 "source",
                 "idp_group",
+                "removal",
             ]
         ]
     ]
@@ -19485,6 +19488,7 @@ class CostSummaryRow(TypedDict, total=False):
     source: NotRequired[Optional[str]]
     source_name: NotRequired[Optional[str]]
     idp_group: NotRequired[Optional[str]]
+    removal: NotRequired[Optional[str]]
     ops: Required[int]
     errors: Required[int]
     tokens: Required[int]
@@ -36563,6 +36567,7 @@ class MemoryGetOutput(TypedDict, total=False):
     quote: NotRequired[Optional["QuoteOut"]]
     source_gone: NotRequired[bool]
     lineage_folded: NotRequired[Optional[int]]
+    rederiving: NotRequired[bool]
     reviews: NotRequired[Optional[list["ReviewEntry"]]]
     review_actions: NotRequired[Optional[list[str]]]
     review_kinds: NotRequired[Optional[list[str]]]
@@ -38721,6 +38726,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     names_replaced_more: NotRequired[int]
     quote: NotRequired[Optional["QuoteOut"]]
     source_gone: NotRequired[bool]
+    rederiving: NotRequired[bool]
     reviews: NotRequired[Optional[list["ReviewEntry"]]]
     review_actions: NotRequired[Optional[list[str]]]
     review_kinds: NotRequired[Optional[list[str]]]
@@ -38996,6 +39002,7 @@ class DecisionVersionOut(TypedDict, total=False):
     lineage: NotRequired[list["LineageOut"]]
     memory_versions: NotRequired[list[str]]
     source_gone: NotRequired[bool]
+    rederiving: NotRequired[bool]
 
 
 class LineageOut(TypedDict, total=False):
