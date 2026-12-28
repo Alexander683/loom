@@ -67,6 +67,8 @@ def test_a_link_and_matching_words_cannot_replace_the_argument(old: str, new: st
         "return None",
         "return 3",
         "return image",
+        "return int(False and image.width)",
+        "return int(1 < 0 < image.height)",
         "return other.width / other.height",
         "raise NotImplementedError",
         "pass",
@@ -332,6 +334,7 @@ def detect_text_encoding(raw):
 """
     _check(files, _READ, tuple(reversed(files)), links=_LINK)
     for old, new in [
+        ("if count == 2:", 'if count == 2: return "utf-8"\n    if count == 2:'),
         ("count == 2", "count == 3"),
         ("null * 2", "null * 3"),
         ("head.count", "other.count"),
@@ -378,3 +381,20 @@ def test_a_nested_class_can_replace_the_module_constant() -> None:
     _check(files, _READ, tuple(reversed(files)), links=_LINK)
     files["lib/detect.py"] += "class Change:\n    global zeros\n    zeros = b'xx'\n"
     _check(files, _READ, (), links=_LINK)
+
+
+def test_a_longer_probe_must_not_be_hidden_by_a_shorter_prefix() -> None:
+    files = dict(_BLOB)
+    files["lib/detect.py"] = r"""import codecs
+
+def detect_text_encoding(raw):
+    head = raw[:4]
+    if head in (codecs.BOM_UTF32_BE, codecs.BOM_UTF32_LE):
+        return "utf-32"
+    if head[::2] == b'\0\0':
+        return "utf-16-be"
+    if head[:3] == b'\0\0\0':
+        return "utf-32-be"
+    return None
+"""
+    _check(files, _READ.replace("16", "32"), (), links=_LINK)

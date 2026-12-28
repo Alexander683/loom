@@ -181,8 +181,8 @@ def _returning(fn: ast.FunctionDef) -> bool:
                         ast.GeneratorExp,
                         ast.comprehension,
                         ast.NamedExpr,
-                        ast.Yield,
-                        ast.YieldFrom,
+                        ast.BoolOp,
+                        ast.Compare,
                     ),
                 )
                 for item in ast.walk(expr)
@@ -308,6 +308,20 @@ def _probe(step: ast.stmt, sample: str, zeros: dict[str, int], count: int = 0) -
     return ""
 
 
+def _mark_check(head: ast.expr, sample: str, base: str, values: list[ast.expr]) -> set[str]:
+    width = {"utf-16": 2, "utf-32": 4}.get(base)
+    if not width or _indices(head, sample) != tuple(range(width)):
+        return set()
+    result = set()
+    for item in values:
+        if not isinstance(item, ast.Attribute) or _name(item.value) != "codecs":
+            return set()
+        if not (flag := re.fullmatch(rf"BOM_UTF{8 * width}_(LE|BE)", item.attr)):
+            return set()
+        result.add(base + "-" + flag[1].lower())
+    return result
+
+
 def _formats(
     fn: ast.FunctionDef, tree: ast.Module, load: Callable[[ast.Module], dict[str, int] | None]
 ) -> frozenset[str]:
@@ -357,14 +371,9 @@ def _formats(
                 body=[ast.Return(value=ast.Constant(value=str(base)))],
                 orelse=[],
             ):
-                indices = _indices(head, sample)
-                for item in values:
-                    if isinstance(item, ast.Attribute) and _name(item.value) == "codecs":
-                        if flag := re.fullmatch(r"BOM_UTF(16|32)_(LE|BE)", item.attr):
-                            if base == "utf-" + flag[1] and indices == tuple(
-                                range(int(flag[1]) // 8)
-                            ):
-                                marks.add(base + "-" + flag[2].lower())
+                if not (checked := _mark_check(head, sample, base, values)):
+                    break
+                marks.update(checked)
             case ast.If(
                 test=ast.Compare(
                     left=ast.Name(id=key),
@@ -376,7 +385,8 @@ def _formats(
             ) if key == counter and size in (2, 3):
                 for check in body:
                     if not (codec := _probe(check, sample, zeros, size)):
-                        break
+                        # A prior exit for this count can shadow a later branch.
+                        return frozenset(formats)
                     if codec in marks:
                         formats.add(codec)
             case ast.If(
@@ -403,6 +413,9 @@ def _formats(
                     break
                 if codec in marks:
                     formats.add(codec)
+                # Without disjoint byte counts, a shorter probe can also
+                # match the prefix needed by every later, longer probe.
+                break
             case _:
                 break
     return frozenset(formats)
