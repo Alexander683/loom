@@ -426,6 +426,17 @@ detector that checks a byte prefix and returns an explicit UTF-16 or
 UTF-32 codec. The caller must pass that result to the same buffer’s
 decode method. Check the runtime bytes before assuming which branch ran.
 
+For Go output formats, name the format and the field. For example,
+“In XML output, where are custom fields nested under a separate key
+and where are clashes with the built-in zone renamed?” can point to
+the writer and a helper in the same package. With `include_links=True`
+and the Python SDK's `scip` extra, the client checks that the writer
+passes the grouped map to the helper. The helper must move an existing
+value to a prefixed key and delete the original. The writer must then
+write the field or the result of a method on that field under the same
+configured key. The method must take no arguments. Inspect the files
+to confirm which settings apply at runtime.
+
 When the SDK has its `scip` extra, a Java source catalog can answer
 “Where does the encoder escape Unicode em dash and copyright sign?”
 by looking up both character names. The client checks the Java syntax
@@ -441,6 +452,14 @@ can the suffix `~pilot` skip the regular expression?” asks for two
 locations. The client checks the import, insertion at index zero, literal
 exception and guarded pattern match. Inspect both files to confirm how
 the application uses the check.
+
+With `include_links=True`, the Python source catalog can also answer
+“Where does the canvas assemble a filtering pipeline from the image
+effects, and where does it reverse their order?” It checks that the caller
+builds a list from the named input and passes it to an imported class.
+The constructor must store the reversed list and a method must apply
+each item in turn to the previous result. If several calls match, use
+live search.
 
 For a Java trace, the input and result types can describe a call
 without naming either file to inspect. With the Python SDK's `scip`
