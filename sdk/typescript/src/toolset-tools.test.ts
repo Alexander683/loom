@@ -677,8 +677,8 @@ describe("ToolsetTools", () => {
     expect((err as LoomError).detail.rpc_code).toBe(-32602);
   });
 
-  // A consent refusal as the server's MCP answers carry it: its step names the link, and the
-  // body holds none (server/transport/mcp_refusals.py, server_failure).
+  // A consent refusal as the server's MCP answers carry it: the body holds no link, and its
+  // step holds without one (server/transport/mcp_refusals.py, server_failure).
   const consentLink = "https://loom.example/consent/abc";
   const consentRefusal = {
     code: "AUTH_INVALID",
@@ -686,8 +686,7 @@ describe("ToolsetTools", () => {
     reason: "delegation_required",
     category: "auth",
     retryable: false,
-    next_step:
-      "Show `consent_link` to the person the call acts for, and only to that person, then retry after they consent.",
+    next_step: "Ask the person the call acts for to consent again, then retry.",
     status: 401,
   };
 
@@ -703,8 +702,8 @@ describe("ToolsetTools", () => {
     const tools = fake.agent().tools({}, { toolset: "context", raiseErrors });
     const err = await refused(tools.execute("loom_search", { query: "q" }));
     expect(err).toBeInstanceOf(DelegationRequired);
-    expect((err as DelegationRequired).reason).toBe("delegation_required");
     expect((err as DelegationRequired).consentLink).toBe("");
+    expect((err as DelegationRequired).reason).toBe("delegation_required");
   });
 
   it("returns a consent refusal's text without its link unless errors are raised", async () => {

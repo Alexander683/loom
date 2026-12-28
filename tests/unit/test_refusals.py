@@ -134,33 +134,6 @@ def _strings(tree: ast.Module) -> dict[str, str]:
     return out
 
 
-def _resolver(tree: ast.Module, own: dict[str, str], strings: dict[str, dict[str, str]]) -> Resolve:
-    """The string a module's expression names: a literal, a name the module binds (`own`)
-    or imports, or a name of a module it imports (`alias_rows.TAKEN`); `strings` holds each
-    module's names by its dotted name."""
-    names: dict[str, str] = dict(own)
-    modules: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            for alias in node.names:
-                local = alias.asname or alias.name
-                if (dotted := f"{node.module}.{alias.name}") in strings:
-                    modules[local] = dotted
-                elif (text := strings.get(node.module, {}).get(alias.name)) is not None:
-                    names[local] = text
-        elif isinstance(node, ast.Import):
-            modules |= {a.asname: a.name for a in node.names if a.asname}
-
-    def resolve(node: ast.expr) -> str | None:
-        if isinstance(node, ast.Name):
-            return names.get(node.id)
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            return strings.get(modules.get(node.value.id, ""), {}).get(node.attr)
-        return _literal(node)
-
-    return resolve
-
-
 def _keyword(call: ast.Call, name: str, resolve: Resolve) -> str | None:
     return next((resolve(k.value) for k in call.keywords if k.arg == name), None)
 
@@ -193,55 +166,93 @@ def _class_reasons() -> dict[str, str]:
     return out
 
 
-def _parse(path: Path) -> ast.Module:
-    return ast.parse(path.read_text(encoding="utf-8"))
+class _Module(NamedTuple):
+    """What the walk keeps of one module under `server/` from its one parse (`_read`):
+    parsing them all takes tens of seconds, and a tree is dropped once read."""
+
+    name: str
+    # Each name it binds to a string at its top level (`_strings`).
+    strings: dict[str, str]
+    # Each `(local name, module, name)` it imports; the name is None for `import a.b as c`.
+    imports: tuple[tuple[str, str, str | None], ...]
+    # Each call with `reason=` of an error class, under the class's name (`_reason_calls`).
+    calls: tuple[tuple[str, ast.Call], ...]
+    # The value of each `"reason"` entry of a dict, the form of the fields an OAuth error
+    # body carries (`OAuthError.extra`).
+    entries: tuple[ast.expr, ...]
 
 
-def _raises(
-    tree: ast.Module, resolve: Resolve, classes: Collection[str]
-) -> Iterator[tuple[str, str, ast.Call]]:
-    """Each `(reason, error class, call)` a module raises: a `super().__init__(...,
-    reason=)` in a class's body, or a call of an error class with `reason=`."""
+def _reason_calls(tree: ast.Module, classes: Collection[str]) -> Iterator[tuple[str, ast.Call]]:
+    """Each call of an error class with `reason=` in a module, under the class's name: a
+    `super().__init__(..., reason=)` in a class's body, or a call of the class."""
     for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
         for call in (n for n in ast.walk(cls) if isinstance(n, ast.Call)):
             func = call.func
             if (
-                isinstance(func, ast.Attribute)
+                cls.name in classes
+                and isinstance(func, ast.Attribute)
                 and func.attr == "__init__"
                 and isinstance(func.value, ast.Call)
                 and isinstance(func.value.func, ast.Name)
                 and func.value.func.id == "super"
-                and (reason := _keyword(call, "reason", resolve))
+                and any(k.arg == "reason" for k in call.keywords)
             ):
-                yield reason, cls.name, call
+                yield cls.name, call
     for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
         func = call.func
         name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-        if name in classes and (reason := _keyword(call, "reason", resolve)):
-            yield reason, name, call
+        if name in classes and any(k.arg == "reason" for k in call.keywords):
+            yield name, call
 
 
-def _reason_entries(tree: ast.Module, resolve: Resolve) -> set[str]:
-    """Each reason a dict in a module names in a `"reason"` entry, the form of the fields
-    an OAuth error body carries (`OAuthError.extra`)."""
-    out: set[str] = set()
+def _read(path: Path, classes: Collection[str]) -> _Module:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imports: list[tuple[str, str, str | None]] = []
+    entries: list[ast.expr] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Dict):
-            for key, value in zip(node.keys, node.values, strict=True):
-                if _literal(key) == "reason" and (text := resolve(value)) is not None:
-                    out.add(text)
-    return out
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imports += [(a.asname or a.name, node.module, a.name) for a in node.names]
+        elif isinstance(node, ast.Import):
+            imports += [(a.asname, a.name, None) for a in node.names if a.asname]
+        elif isinstance(node, ast.Dict):
+            pairs = zip(node.keys, node.values, strict=True)
+            entries += [value for key, value in pairs if _literal(key) == "reason"]
+    calls = tuple(_reason_calls(tree, classes))
+    return _Module(_module(path), _strings(tree), tuple(imports), calls, tuple(entries))
+
+
+def _resolver(module: _Module, strings: dict[str, dict[str, str]]) -> Resolve:
+    """The string an expression of `module` names: a literal, a name the module binds or
+    imports, or a name of a module it imports (`alias_rows.TAKEN`); `strings` holds each
+    module's names by its dotted name."""
+    names: dict[str, str] = dict(module.strings)
+    modules: dict[str, str] = {}
+    for local, source, name in module.imports:
+        if name is None:
+            modules[local] = source
+        elif (dotted := f"{source}.{name}") in strings:
+            modules[local] = dotted
+        elif (text := strings.get(source, {}).get(name)) is not None:
+            names[local] = text
+
+    def resolve(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Name):
+            return names.get(node.id)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return strings.get(modules.get(node.value.id, ""), {}).get(node.attr)
+        return _literal(node)
+
+    return resolve
 
 
 def walk_server(classes: dict[str, set[tuple[int, str, str]]]) -> Walk:
     """Each reason raised by an error class under `server/` outside the table, with what
-    each site answers: a call or a class's own `super().__init__` (`_raises`), a token
-    error's class-level reason, or a reason the site computes (`_computed_reasons`); and
-    each reason a dict names in a `"reason"` entry (`_reason_entries`). A `reason=`,
-    `code=` or entry is read when it is a string or a name bound to one (`_resolver`); a
-    `code=` at the site overrides the class's code. Two passes hold one module's tree at
-    a time: the first keeps each module's string names, the second resolves against
-    them."""
+    each site answers: a call or a class's own `super().__init__` (`_reason_calls`), a
+    token error's class-level reason, or a reason the site computes (`_computed_reasons`);
+    and each reason a dict names in a `"reason"` entry. A `reason=`, `code=` or entry is
+    read when it is a string or a name bound to one (`_resolver`); a `code=` at the site
+    overrides the class's code. Each module is parsed once (`_read`), and its names
+    resolve once every module's strings are known."""
     sites: dict[str, set[Site]] = {}
 
     def add(reason: str, name: str, code: str | None, call: ast.Call | None = None) -> None:
@@ -261,16 +272,17 @@ def walk_server(classes: dict[str, set[tuple[int, str, str]]]) -> Walk:
         add(held, holder, None)
     for computed, raiser in _computed_reasons().items():
         add(computed, raiser, None)
-    paths = sorted(SERVER.rglob("*.py"))
-    strings = {_module(p): _strings(_parse(p)) for p in paths}
+    modules = [_read(path, classes) for path in sorted(SERVER.rglob("*.py"))]
+    strings = {m.name: m.strings for m in modules}
     table = _module(TABLE)
     oauth: set[str] = set()
-    for path in paths:
-        module, tree = _module(path), _parse(path)
-        resolve = _resolver(tree, strings[module], strings)
-        oauth |= _reason_entries(tree, resolve)
-        if module != table:
-            for reason, name, call in _raises(tree, resolve, classes):
+    for module in modules:
+        resolve = _resolver(module, strings)
+        oauth |= {text for value in module.entries if (text := resolve(value)) is not None}
+        if module.name == table:
+            continue
+        for name, call in module.calls:
+            if reason := _keyword(call, "reason", resolve):
                 add(reason, name, _keyword(call, "code", resolve), call)
     return Walk(sites, oauth)
 

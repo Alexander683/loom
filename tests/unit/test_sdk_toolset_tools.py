@@ -796,16 +796,15 @@ async def test_an_unlisted_tool_and_a_json_rpc_error_raise() -> None:
 
 
 CONSENT_LINK = "https://loom.example/consent/abc"
-# A consent refusal as the server's MCP answers carry it: its step names the link, and the
-# body holds none (`server.transport.mcp_refusals.server_failure`).
+# A consent refusal as the server's MCP answers carry it: the body holds no link, and its
+# step holds without one (`server.transport.mcp_refusals.server_failure`).
 CONSENT_REFUSAL = {
     "code": "AUTH_INVALID",
     "message": "Consent needed.",
     "reason": "delegation_required",
     "category": "auth",
     "retryable": False,
-    "next_step": "Show `consent_link` to the person the call acts for, and only to that "
-    "person, then retry after they consent.",
+    "next_step": "Ask the person the call acts for to consent again, then retry.",
     "status": 401,
 }
 
@@ -813,7 +812,8 @@ CONSENT_REFUSAL = {
 @pytest.mark.parametrize("raise_errors", [False, True])
 async def test_a_consent_refusal_raises_delegation_required(raise_errors: bool) -> None:
     """A 401 whose reason is `delegation_required` comes as a JSON-RPC error that names the
-    code and holds no link: the tool call raises `DelegationRequired` in either mode."""
+    code and, as the server sends it over MCP, no `consent_link`: the tool call raises
+    `DelegationRequired` with an empty link in either mode."""
 
     def refuse(params: dict[str, Any], n: int) -> httpx.Response:
         message = "loom_search failed. AUTH_INVALID (delegation_required): Consent needed."
@@ -824,8 +824,8 @@ async def test_a_consent_refusal_raises_delegation_required(raise_errors: bool) 
     tools = agent.tools(toolset="context", raise_errors=raise_errors)
     with pytest.raises(DelegationRequired) as raised:
         await tools.execute("loom_search", {"query": "q"})
-    assert raised.value.reason == "delegation_required"
     assert raised.value.consent_link == ""
+    assert raised.value.reason == "delegation_required"
     await agent.close()
 
 
