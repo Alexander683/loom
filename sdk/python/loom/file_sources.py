@@ -102,7 +102,7 @@ from loom.pointers import (
 )
 
 if TYPE_CHECKING:
-    from tree_sitter import Parser
+    from tree_sitter import Node, Parser
 
     from loom.file_catalog import FileCatalog
 
@@ -1295,41 +1295,79 @@ def _filename_context(
 
 
 _ACTOR = re.compile(
-    r"where does (it|(?:the |an? )?(?:service|app|server|client|system|program)) (.+)", re.I
+    r"where does (it|(?:(?:the|an?|our|my|their|this|your) )?"
+    r"(?:service|app|server|client|system|program)) (.+)",
+    re.I,
 )
 
 
-def _action_words(clause: str) -> tuple[bytes, ...]:
-    if not (match := _ACTOR.fullmatch(clause)) or not re.fullmatch("[a-z ]+", match[2]):
+def _action_words(clause: str, *, exact: bool = True) -> tuple[bytes, ...]:
+    # Even a short or hyphenated operation needs independent evidence
+    # when it cannot qualify for an exact function name match.
+    if not (match := _ACTOR.fullmatch(clause)):
         return ()
     words = tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", match[2])))
-    return words if len(set(words)) >= 2 else ()
+    if exact and (not re.fullmatch("[a-z ]+", match[2]) or len(set(words)) < 2):
+        return ()
+    return words
+
+
+def _substantive(node: Node) -> bool:
+    if node.type == "statement_list":  # Go groups the statements inside a block.
+        return any(_substantive(child) for child in node.named_children)
+    if node.is_extra or node.type in (
+        "comment",
+        "pass_statement",
+        "empty_statement",
+        "throw_statement",
+        "raise_statement",
+    ):
+        return False
+    if node.type == "return_statement":
+        return any(not child.is_extra for child in node.named_children)
+    if node.type == "expression_statement":
+        value = next((n for n in node.named_children if not n.is_extra), None)
+        if not value or value.type not in (
+            "call",
+            "call_expression",
+            "assignment",
+            "assignment_expression",
+            "await",
+            "await_expression",
+        ):
+            return False
+        callee = value.child_by_field_name("function")
+        return not callee or callee.text != b"panic"
+    return True
 
 
 def _implemented(parser: Parser, row: Mapping[str, Any], name: str) -> bool:
     # A preview can include a signature while omitting or clipping its body.
     lines = row["body"].removesuffix("\n").split("\n")
-    if len(lines) != row["end_line"] - row["start_line"] + 1:
+    if len(lines) != row["end_line"] - row["start_line"] + 1 or any(
+        not line.startswith(f"{n}\t") for n, line in enumerate(lines, row["start_line"])
+    ):
         return False
     source = "\n".join(line.partition("\t")[2] for line in lines)
     root = parser.parse(source.encode()).root_node
     if root.has_error:
         return False
-    functions = list(_methods(root))
+    declarations = [n for n in root.named_children if not n.is_extra]
+    if len(declarations) != 1:
+        return False
+    declaration = declarations[0]
+    if declaration.start_point.row != 0 or declaration.end_point.row + 1 != len(lines):
+        return False
+    functions = list(_methods(declaration))
     if (
         len(functions) != 1
         or not (label := functions[0].child_by_field_name("name"))
         or label.text != name.encode()
+        or functions[0].end_point.row != declaration.end_point.row
     ):
         return False
     body = functions[0].child_by_field_name("body")
-    return bool(
-        body
-        and any(
-            not n.is_extra and n.type not in ("comment", "pass_statement", "empty_statement")
-            for n in body.named_children
-        )
-    )
+    return bool(body and any(_substantive(n) for n in body.named_children))
 
 
 def _reported_pair(
@@ -1352,6 +1390,7 @@ def _reported_pair(
         matches = catalog._owners.get(name, ())
         if (
             words in by_action
+            or row.get("kind") != "function"
             or row.get("via") != "both"
             or len(matches) != 1
             or matches[0].path != row["path"]
@@ -1829,8 +1868,8 @@ class SourceCatalog:
         second: tuple[bytes, ...] = ()
         if len(sentences(query)) > 1 and (actions := _stages(query, include_context=False)):
             required &= set(_terms(actions[0]))
-            first = _action_words(re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I))
-            second = _action_words("where " + actions[1].rstrip("?."))
+            first = _action_words(re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I), exact=False)
+            second = _action_words("where " + actions[1].rstrip("?."), exact=False)
 
         def supports(
             doc: _Document, part: set[bytes], distinct: set[bytes], words: tuple[bytes, ...]
@@ -1839,7 +1878,15 @@ class SourceCatalog:
             # A generic subject such as "service" adds no evidence. Two
             # objects alone cannot confirm a different verb either.
             if words:
-                if words[0] not in doc.positions:
+                # Common verbs such as "get" are absent from the word
+                # index. Require the whole action on a local declaration.
+                if words[0] not in doc.positions and not any(
+                    (key := _literal(name)) is not None
+                    and key in doc.positions
+                    and tuple(_subject_terms(name)) == words
+                    and any(d.path == doc.path and d.kind in ("function", "method") for d in owners)
+                    for name, owners in self.catalog._owners.items()
+                ):
                     return False
                 hits.intersection_update(words)
             return len(hits) >= 2 and not hits.isdisjoint(distinct)

@@ -124,13 +124,24 @@ async def test_a_numbered_python_stub_is_insufficient() -> None:
     assert not await _select(_page(files, (b, c, a)), _QUERY, files)
 
 
-def test_go_package_functions_can_span_the_first_and_last_files() -> None:
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if dup(orders) { reject(orders) }",
+        "/* TODO */ ;",
+        'panic("not implemented")',
+        'panic ("TODO")',
+    ],
+)
+def test_go_package_functions_can_span_the_first_and_last_files(body: str) -> None:
     from loom.file_catalog import from_files
 
     from tests.unit.test_sdk_file_sources import _row
 
     sources = {
-        "src/guards.go": "package shop\nfunc RejectDuplicateOrders(orders []Order) { if dup(orders) { reject(orders) } }",
+        "src/guards.go": "package shop\nfunc RejectDuplicateOrders(orders []Order) { "
+        + body
+        + " }",
         "src/storage.go": "package shop\nfunc StoreDeliveryReceipts(receipts []Receipt) { delivery.Store(receipts) }",
         "src/outbound.go": "package shop\nfunc NightlyInvoiceReconciliation() { render(nightlyInvoice) }",
     }
@@ -153,7 +164,8 @@ def test_go_package_functions_can_span_the_first_and_last_files() -> None:
     assert catalog
     local = catalog.with_sources(sources, expected_commit=_COMMIT)
     assert local
-    assert local._check_preview(_QUERY, "org", "code-a", page) == (b, a)
+    expected = (b, a) if body.startswith("if") else ()
+    assert local._check_preview(_QUERY, "org", "code-a", page) == expected
 
 
 @pytest.mark.parametrize("language", ["py", "ts"])
@@ -262,3 +274,64 @@ async def test_a_generic_subject_and_a_noun_cannot_confirm_the_second_action() -
         + "Where does it reject duplicate orders and where does the service store delivery receipts?"
     )
     assert not await _select(_page(files, (a, c)), query, files)
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "our service reject duplicate orders",
+        "the service retry",
+        "the service reject duplicate-orders",
+        "the service retry now",
+    ],
+)
+async def test_the_report_and_subject_alone_are_insufficient(clause: str) -> None:
+    files = _files("py")
+    _, b, c = files
+    files[c] = "def nightly_invoice_reconciliation(service):\n    return render(service)"
+    query = _QUERY.replace("the service reject duplicate orders", clause)
+    assert not await _select(_page(files, (b, c)), query, files)
+
+
+@pytest.mark.parametrize(
+    "body", ['"TODO";', 'throw new Error("Not implemented")', "/*later*/ ;", "return;"]
+)
+async def test_a_placeholder_is_not_an_implementation(body: str) -> None:
+    files = _files("ts")
+    a, b, c = files
+    files[a] = "function rejectDuplicateOrders(orders:string[]){ " + body + " }"
+    assert not await _select(_page(files, (b, c, a)), _QUERY, files)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {
+            "body": "1\tdef reject_duplicate_orders(orders):\n2\t    raise NotImplementedError\n3\tprint('top-level')\n"
+        },
+        {"kind": "method"},
+        {
+            "body": "1\tdef reject_duplicate_orders(orders):\n3\t    a = len(orders)\n3\t    return a\n"
+        },
+        {"body": "1\tdef reject_duplicate_orders(orders):\n2\t    reject(orders)\n3\t# comment\n"},
+    ],
+)
+async def test_kind_and_extent_need_to_agree_with_the_opening(change: dict[str, str]) -> None:
+    files = _files("py")
+    a, b, c = files
+    page = _page(files, (b, c, a))
+    page["results"][2].update(change)
+    assert not await _select(page, _QUERY, files)
+
+
+@pytest.mark.parametrize("verb", ["get", "find", "use"])
+async def test_an_unindexed_verb_needs_the_matching_declaration(verb: str) -> None:
+    files = _files("py")
+    a, b, _ = files
+    files[b] = (
+        f"def {verb}_delivery_receipts(receipts):\n    if receipts:\n        return delivery.get(receipts)\n    return []"
+    )
+    q = "The import fails on the monthly statements. " + _BOTH.replace("store", verb)
+    page = _page(files, (b, a))
+    assert await _select(page, q, files) == (b, a)
+    assert not await _select(page, q.replace(f"{verb} delivery", "delete delivery"), files)
