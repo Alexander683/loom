@@ -47,11 +47,13 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import (
     after_write,
+    disclose_row,
     graph_holders,
     graph_write_marks,
     labels,
     pin_guard,
     restates,
+    share,
     webhooks,
     write_notes,
 )
@@ -96,8 +98,9 @@ from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from server.memory.store.rows import (
-    Identity,
     identity_key,
+    identity_of,
+    json_column,
     row_field,
     serves_unread_text,
     version_over,
@@ -251,7 +254,12 @@ async def handle_memory_update_by_id(
     )
     from server.operations.base import Role
 
+    if input.disclosure is not None:
+        return await disclose_row.handle_disclosure_by_id(input, input.disclosure)
+    disclose_row.refuse_without_disclosure(input)
     ch = get_client()
+    if share.asks_share(input):
+        share.refuse_changes(input)
     # A write by org-wide id: WRITER on the row's namespace (a derived shadow's target),
     # which the transport had no namespace to bind; a namespace the caller cannot write
     # reads as not found. The writer of a row its label hides from it may still revise it.
@@ -263,6 +271,11 @@ async def handle_memory_update_by_id(
     else:
         namespace = await namespace_named(input.org, target_of(in_namespace), Role.WRITER)
     if namespace is None:
+        if share.asks_share(input) and in_namespace is None:
+            # A share by the row's person refused 403 when they read it and cannot write
+            # it; to anyone else, the id holds no row.
+            await share.refuse_unwritten(input.org, input.memory_id)
+            return _no_live_row()
         return MemoryUpdateByIdOutput(updated=False)
     refuse_wildcard_row(namespace)
     existing = await memory_repo.get_by_id(
@@ -278,12 +291,27 @@ async def handle_memory_update_by_id(
     if existing is None:
         return _no_live_row()
     await gate_row("memory.update_by_id")
+    try:
+        shared = await share.prepare(input, existing) if share.asks_share(input) else None
+    except share.NotShared:
+        return _no_live_row()
+    if shared is not None:
+        input.char_limit = shared.char_limit
     (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
     notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
-        out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
+        out = await _update_live_row(
+            input,
+            existing,
+            ch,
+            op="memory.update_by_id",
+            relabel=None if shared is None else shared.columns,
+        )
     if not out.updated:
         return _no_live_row()
+    if shared is not None:
+        for name, part in (await share.finished(shared, "memory.update_by_id")).items():
+            setattr(out, name, part)
     if notes and out._states_facts:
         out.ontology_notes = write_notes.answered(notes)
     return out
@@ -805,7 +833,8 @@ async def row_verdict(
     committed before the check (`wait_searchable`, PROJECTION_BEHIND past
     LOOM_PG_PROJECTION_WAIT_MS), read with sequential consistency as memory.set reads
     its peers: those peers' vectors agree with the heads the check reads, except a parked
-    revision's and, on self-managed replicas, an unconfirmed one's."""
+    revision's, on self-managed replicas an unconfirmed one's, and one whose vectors follow
+    its answer, which ClickHouse lacks until its writer's step inserts its document."""
     from server.core.ch import sequential_reads
     from server.memory.app import pg_admission
     from server.memory.app.conflicts import check_on_commit
@@ -1041,21 +1070,25 @@ async def _update_live_row(
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
     same_head: bool = False,
+    relabel: Mapping[str, Any] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
     whose `files` are not `if_match_files`. With `same_head` the update is conditional on
     `existing`'s version: a revision since, of the tags alone included (which keeps the
-    content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s. A resend of a
-    keyed memory.update or memory.update_by_id answers the revision its key recorded
-    (`_replayed_revision`), before any precondition that revision has since moved."""
+    content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s; `relabel`: as
+    `_write_revision`'s. A resend of a keyed memory.update or memory.update_by_id answers
+    the revision its key recorded (`_replayed_revision`), before any precondition that
+    revision has since moved."""
     if (bound := idempotency.row_key()) and not pipeline:
         replayed = await _replayed_revision(existing, bound, op=op)
         if replayed is not None:
             return replayed
     if not (input.if_match_sha256 or same_head):
         with review_policy.known():
-            return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
+            return await _write_revision(
+                input, existing, ch, op=op, pipeline=pipeline, relabel=relabel
+            )
     import server.memory.store as memory_repo
 
     async with key_write_lock.key_write_locks.hold(
@@ -1089,7 +1122,14 @@ async def _update_live_row(
             _refuse_refiled(head, if_match_files)
         with review_policy.known():
             return await _write_revision(
-                input, head, ch, op=op, pipeline=pipeline, files=files, owed_ok=owed_ok
+                input,
+                head,
+                ch,
+                op=op,
+                pipeline=pipeline,
+                files=files,
+                owed_ok=owed_ok,
+                relabel=relabel,
             )
 
 
@@ -1143,7 +1183,7 @@ async def refuse_hidden_text(
     if suite_gate.served(existing) and served_sha256(row) == served_sha256(existing):
         return
     pair = await labels.key_pair(
-        Identity(**{field: getattr(existing, field) for field in Identity.model_fields}),
+        identity_of(existing),
         existing.memory_key,
         scope=WHOLE_NAMESPACE,
         own_actor=app_provenance.writer_actor() or "",
@@ -1336,7 +1376,8 @@ async def _insert_revision(
     outcome. The version row goes in only over `existing`, the head it was built from:
     every column it does not set is that head's, so over another head it would bury a
     write or sit below one. A moved head raises `ContendedBeforeCommitError`, and a
-    refused memory insert publishes no search document."""
+    refused memory insert publishes no search document. A document whose row was deleted
+    before the document was in is retired."""
     import server.memory.store as memory_repo
 
     try:
@@ -1356,7 +1397,11 @@ async def _insert_revision(
     if retire_vectors:
         version = int(memory_row["version"])
         writes.append(memory_repo.tombstone_vectors_of(existing, version=version, ch=ch))
-    return [None, *await asyncio.gather(*writes, return_exceptions=True)]
+    done = [None, *await asyncio.gather(*writes, return_exceptions=True)]
+    if emb_rows:
+        # A deletion after the version row can have read the key's vectors before these.
+        await memory_repo.retire_copies_under_unembedded_heads(emb_rows, ch=ch, sequential=True)
+    return done
 
 
 async def _commit_revision(
@@ -1527,6 +1572,7 @@ async def _write_revision(
     pipeline: bool = False,
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
+    relabel: Mapping[str, Any] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """The write half shared by memory.update_by_id and memory.update: lock, expiry/revive, hash
     precondition, char cap, blacklist, one new version row, its audit row, embedding refresh,
@@ -1534,7 +1580,9 @@ async def _write_revision(
     `input` carries value / tags / concepts / entities / if_match_sha256 / char_limit / revive
     (and, for memory.update, confidence). `pipeline`: the revision is one nobody asked for
     (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
-    `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark."""
+    `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark.
+    `relabel`: the label columns the row stores in place of its own, a share's
+    (`share.prepare`)."""
     import server.memory.store as memory_repo
 
     _lock.assert_unlocked(existing, "value", op=op)
@@ -1585,13 +1633,12 @@ async def _write_revision(
         held=behind.held,
     )
     duplicate_of_id, status_cols = status_columns(conflict_result)
-    # value_json only for dict-shaped values (CH JSON rejects primitives).
     # memory_id is preserved (carried from `existing`) — usage events and
     # peers' conflict_with arrays key on it, so rotating it would dangle them.
     memory_row = memory_repo.build_memory_version_row(
         existing,
         value=serialized_value,
-        value_json=(serialized_value if isinstance(new_value, dict) else "{}"),
+        value_json=json_column(new_value, serialized_value),
         version=new_version,
         updated_at=memory_repo.written_now(),
         run_id=_revision_run_id(input, existing),
@@ -1616,6 +1663,7 @@ async def _write_revision(
         **_said_of_old_value(input),
         **status_cols,
         **behind.columns,
+        **(relabel or {}),
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
