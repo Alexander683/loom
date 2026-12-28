@@ -4,6 +4,7 @@ people field counts as stated by them. The document reads and the model are stub
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -13,7 +14,6 @@ import pytest
 from server.core import request_work
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.llm import customer
-from server.llm.customer import ModelCallsDisabled, SwitchUnread
 from server.memory.api.models_decision import EvidenceRef
 from server.memory.app import decision_evidence
 from server.memory.domain import decision_extract as dx
@@ -541,16 +541,19 @@ def test_a_failed_call_states_nothing_and_notes_the_evidence_unread(
 
 def test_a_call_the_org_switched_off_notes_why(docs, monkeypatch) -> None:
     """Fails when a call the org's model-call switch refused reads as one to send again."""
-    _llm(monkeypatch, ModelCallsDisabled("model calls are switched off"))
+    _llm(monkeypatch, customer.ModelCallsDisabled("model calls are switched off"))
     verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
     assert verdicts.unread and verdicts.calls_off and verdicts.supported == frozenset()
     assert notes == ["decision_evidence: unread"]
 
 
 @pytest.mark.parametrize("off", ["deployment", "org"])
-def test_calls_switched_off_read_nothing_and_note_why(docs, monkeypatch, off: str) -> None:
+def test_calls_switched_off_read_nothing_and_note_why(
+    docs, monkeypatch, caplog: pytest.LogCaptureFixture, off: str
+) -> None:
     """Fails when, under LOOM_LLM_PROVIDER=none or with the org's model calls switched off,
-    the check reads a document, notes a read, or reads as one to send again."""
+    the check reads a document, notes a read, reads as one to send again, or warns of a
+    state an operator configured."""
     from server.settings import settings
 
     if off == "deployment":
@@ -559,21 +562,31 @@ def test_calls_switched_off_read_nothing_and_note_why(docs, monkeypatch, off: st
         docs.switched_off = True
     llm = _llm(monkeypatch)
     served: set[str] = set()
-    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF, served=served)
+    with caplog.at_level(logging.DEBUG, logger=decision_evidence.log.name):
+        verdicts, notes = _check({"owner": "Ana Ruiz"}, REF, served=served)
     assert verdicts == decision_evidence.EvidenceVerdicts(unread=True, calls_off=True)
     assert notes == ["decision_evidence: unread"]
     assert docs.turn_reads == [] and served == set() and llm.calls == []
+    assert [r.levelno for r in caplog.records if r.name == decision_evidence.log.name] == [
+        logging.DEBUG
+    ]
 
 
-def test_a_switch_that_cannot_be_read_reads_nothing_and_fails_the_check(docs, monkeypatch) -> None:
-    """Fails when the check reads a document past a switch it could not read, or tells the
-    caller model calls are off rather than to send the evidence again."""
-    docs.switched_off = SwitchUnread("the model-call switch could not be read")
+def test_a_switch_that_cannot_be_read_reads_nothing_and_fails_the_check(
+    docs, monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the check reads a document past a switch it could not read, tells the
+    caller model calls are off rather than to send the evidence again, or logs no warning."""
+    docs.switched_off = customer.SwitchUnread("the model-call switch could not be read")
     llm = _llm(monkeypatch)
-    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
+    with caplog.at_level(logging.DEBUG, logger=decision_evidence.log.name):
+        verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
     assert verdicts == decision_evidence.EvidenceVerdicts(unread=True)
     assert notes == ["decision_evidence: unread"]
     assert docs.turn_reads == [] and llm.calls == []
+    assert [r.levelno for r in caplog.records if r.name == decision_evidence.log.name] == [
+        logging.WARNING
+    ]
 
 
 def test_a_call_past_the_deadline_states_nothing(docs, monkeypatch) -> None:

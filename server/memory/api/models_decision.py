@@ -104,11 +104,10 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     # "Decided ...", and its row is tagged `decision:proposed`; recording it again as
     # "decided", or recording its outcome with decision.outcome, drops both.
     stage: Stage = "decided"
-    # Who decided: an agent, or a person as a name, an email or a person address (the last
-    # two link the person); "" records the calling `agent`.
+    # Who decided: an agent, or a person's name, email or address; "" records the calling
+    # `agent`. The answer's `people` says which values link the person.
     decision_maker: str = Field(default="", max_length=200)
-    # Who carries the decision out: a name, an email or a person address (the last two
-    # link the person); "" records none.
+    # Who carries the decision out: a person's name, email or address; "" records none.
     owner: str = Field(default="", max_length=200)
     # The date the owner committed to; null records none.
     due: date | None = None
