@@ -204,6 +204,8 @@ def test_no_source_read_without_the_constructor_link() -> None:
         "self.jobs = jobs\n        alias = self\n        alias.jobs.clear()",
         "self.jobs = jobs\n        self.__dict__['jobs'] = []",
         "self.jobs = jobs\n        self.__setattr__('jobs', [])",
+        "self.jobs = jobs\n        self.__getattribute__('jobs').clear()",
+        "self.jobs = jobs\n        super().__setattr__('jobs', [])",
         "items = jobs\n        items.clear()\n        self.jobs = jobs",
     ],
 )
@@ -256,3 +258,20 @@ def test_spreading_a_keyword_mapping_would_invoke_the_keys(argument: str) -> Non
         "self.prepare(jobs, ordered=True)", argument
     )
     _check(caller=caller)
+
+
+def test_a_keyword_mapping_named_for_the_collection_cannot_be_replaced_by_a_default() -> None:
+    caller = _CALLER.replace("self, jobs", "self, backup=(), **jobs").replace(
+        "self.prepare(jobs, ordered=True)", "backup\n        self.discarded = jobs"
+    )
+    _check(caller=caller)
+
+
+def test_an_instance_attribute_can_hide_the_method_that_groups_the_operations() -> None:
+    caller = _CALLER.replace("    @property\n", "")
+    _check(caller=caller, match=True)
+    _check(
+        caller=caller.replace(
+            "self.prepare(jobs, ordered=True)", "jobs\n        self.run = lambda: None"
+        )
+    )

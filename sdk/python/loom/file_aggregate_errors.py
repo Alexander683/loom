@@ -78,26 +78,32 @@ def can_locate(catalog: FileCatalog, query: str) -> bool:
     )
 
 
-def _receives(init: ast.FunctionDef, field: str, hidden: set[str]) -> bool:
+def _receiver(nodes: list[ast.AST], method: str) -> bool:
+    # The receiver must not escape or mask the method that constructs the group.
+    # Explicit attribute hooks can also access the collection through a proxy.
+    receivers = set()
+    for node in nodes:
+        if isinstance(node, ast.Attribute):
+            if node.attr in {
+                "__dict__",
+                "__getattr__",
+                "__getattribute__",
+                "__setattr__",
+                "__delattr__",
+            }:
+                return False
+            if _attr(node) == method and not isinstance(node.ctx, ast.Load):
+                return False
+            receivers.add(node.value)
+    return all(_name(n) != "self" or n in receivers for n in nodes)
+
+
+def _receives(init: ast.FunctionDef, field: str, hidden: set[str], method: str) -> bool:
     """Trace the collection to a constructor argument without other uses or writes."""
     nodes = list(ast.walk(init))
-    if sum(_attr(n) == field for n in nodes) != 1:
+    if sum(_attr(n) == field for n in nodes) != 1 or not _receiver(nodes, method):
         return False
-    # Passing the receiver to another operation can replace the field
-    # without a second assignment to the same attribute.
-    receivers = {
-        n.value
-        for n in nodes
-        if isinstance(n, ast.Attribute) and n.attr not in {"__dict__", "__setattr__", "__delattr__"}
-    }
-    if any(_name(n) == "self" and n not in receivers for n in nodes):
-        return False
-    # Spreading a keyword mapping would pass the keys as operations.
-    args = {
-        a.arg
-        for a in ast.iter_child_nodes(init.args)
-        if isinstance(a, ast.arg) and a is not init.args.kwarg and a.arg != "self"
-    }
+    args = {a.arg for a in ast.iter_child_nodes(init.args) if isinstance(a, ast.arg)} - {"self"}
     bound = _bindings(init)
     if bound["self"] != 1 or "__init__" in hidden or bool(getattr(init, "type_params", ())):
         return False
@@ -129,6 +135,9 @@ def _receives(init: ast.FunctionDef, field: str, hidden: set[str]) -> bool:
                         return False
                     value = value.args[0]
                 if not value or (arg := _name(value)) not in args or field in args and arg != field:
+                    return False
+                # Spreading a keyword mapping would invoke its keys.
+                if init.args.kwarg and arg == init.args.kwarg.arg:
                     return False
                 # The original parameter can also be retained on a matching field.
                 allowed = {value}
@@ -286,7 +295,7 @@ def sites(
         receiver, ctor = methods["__init__"]
         queue = _queue(ctor, spread, check.module | file_subjects._type_parameters(receiver, ctor))
         parameters = file_subjects._type_parameters(cls, call)
-        if _receives(caller[1], field, check.hidden) and _collects(
+        if _receives(caller[1], field, check.hidden, check.fn.name) and _collects(
             call, queue, check.module, parameters
         ):
             found.append(Site(check.source, _digest(field), file_subjects._base(cls, catalog)))
