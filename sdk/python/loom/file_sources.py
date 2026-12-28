@@ -1338,9 +1338,7 @@ def _action_words(clause: str, catalog: FileCatalog) -> _ActionEvidence:
     if match["article"] and word.lower() in _GENERIC_SUBJECTS and rest:
         action = rest
     words = tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", action)))
-    # In a simple action the last noun identifies the object even after
-    # multiple modifiers. A following prepositional phrase can name a
-    # condition instead, for example "collect entries across the hierarchy".
+    # A trailing clause can name a condition instead of the object.
     complex_action = re.search(
         r"\b(?:across|after|and|as|at|before|between|by|during|for|from|if|in|into|of|"
         r"on|over|through|to|under|until|when|where|which|while|with)\b",
