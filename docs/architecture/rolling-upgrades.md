@@ -25234,7 +25234,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
       mixed-version gate does not check this rule.
 
-1013. **A mining asks another link scope's documents to compare a decision again only
+1014. **A mining asks another link scope's documents to compare a decision again only
       once every live build keeps the asks** (`501_decision_mining_compare_keys.sql`,
       additive: the column `compare_keys Array(String) DEFAULT []` of
       `loom.decision_mining`; `mining.COMPARE_ASKS_MIGRATION`). When N's extractor writes
