@@ -25052,6 +25052,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `deploy/helm/loom/rules/tests/vector-index.test.yaml` the rule; the mixed-version
       gate does not check this rule.
 
+1006. **A live profile's `credential` block, and a credential block of kind `github_app`**
+     (the source worker only, no migration; no wire field added or removed): worker N
+     reads a live profile that names a `credential` block in place of `service_records`
+     and `bearer_audience`, and sends its `service` operations with the token it mints
+     from the block; it also reads a block of kind `github_app`, in a live profile or a
+     service profile. A worker one release behind refuses to start on a live profile
+     that names the block, as on any key it does not know, and refuses a block of that
+     kind in any profile. So the operator mounts such a profile only once every worker
+     replica that serves it runs N, and replaces it with a profile that names service
+     records before rolling a worker back. Loom approves a profile by its digest alone
+     and reads none of it, so a server of either build serves it unchanged, and nothing
+     is stored. `source_worker/tests/test_live_profiles.py`,
+     `source_worker/tests/test_live_op_route.py` and
+     `source_worker/tests/test_client_credentials.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 1006. **A mining asks another link scope's documents to compare a decision again only
       once every live build keeps the asks** (`500_decision_mining_compare_keys.sql`,
       additive: the column `compare_keys Array(String) DEFAULT []` of

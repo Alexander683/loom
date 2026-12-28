@@ -9626,7 +9626,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
         "audience": "audience",
     },
-    "memory.record.write": {"if_record_version": "", "audience": "audience"},
+    "memory.record.write": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+        "if_record_version": "",
+        "audience": "audience",
+    },
     "memory.set": {
         "derived_from": "label_checked",
         "derived_from_complete": "label_checked",
@@ -41321,6 +41327,9 @@ class MemoryRecordQueryOutput(TypedDict, total=False):
 
 class MemoryRecordWriteInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     schema_name: Required[str]
@@ -41345,6 +41354,9 @@ class RecordFieldInput(TypedDict, total=False):
 
 class MemoryRecordWriteBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     schema_name: Required[str]
@@ -41363,6 +41375,8 @@ class MemoryRecordWriteBody(TypedDict, total=False):
 
 class MemoryRecordWriteOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    label_checked: NotRequired[Optional[bool]]
+    input_namespaces: NotRequired[list[str]]
     record_id: Required[str]
     field_count: Required[int]
     memory_key: NotRequired[str]
