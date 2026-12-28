@@ -439,11 +439,11 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=CHANNEL_PENDING_NOTICE,
         reason=(
-            "A followed channel awaits notice. An admin posts the source notice and confirms "
-            "it with knowledge.source.update using confirm_channels and members_notified. New "
-            "channels stay unread. For mining_pending_notice, reading continues but mining "
-            "waits for notice of model use. To exclude a channel, add an exclude pattern now "
-            "or remove the app and wait two syncs."
+            "A channel awaits notice. An admin posts the source notice and confirms it with "
+            "knowledge.source.update using confirm_channels and members_notified. A "
+            "pending_notice channel stays unread. An exclude pattern clears it immediately, or "
+            "removing the app clears it after two syncs. For mining_pending_notice, reading "
+            "continues but mining waits for notice of model use."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",
