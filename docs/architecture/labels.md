@@ -1459,10 +1459,11 @@ account of its label:
   rewrites or tombstones rows it read with their label columns, it stores content
   without a computed label yet, or it computes a label and stores its row in the
   namespace itself, refusing a label that names a namespace (`IN_NAMESPACE`:
-  `memory.record.write`, [typed records](#typed-records)). An op may take content when its input has a field a tag
-  or name rule calls content (`content_fields`), a string field no rule classifies
-  (`unclassified`: input models need not classify their fields, so a text field under any
-  other name counts), or when a hook sends it session text (`session_content`). An op
+  `memory.record.write`, [typed records](#typed-records)). An op may take content when
+  its input has a field a tag or name rule calls content (`content_fields`), a string
+  field no rule classifies (`unclassified`: input models need not classify their fields,
+  so a text field under any other name counts), or when a hook sends it session text
+  (`session_content`). An op
   that takes no content and stores rows built from rows it read (a copy, a merge, a
   promotion) is listed in `DERIVES` with whether its rows carry their sources' labels or
   are stored unlabelled; no check finds such an op, so the list is kept by review. An op
