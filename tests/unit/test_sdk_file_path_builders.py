@@ -288,3 +288,29 @@ def test_a_generated_branch_table_does_not_expand_the_source_index() -> None:
     arms = "    if region.mounted: return region.root, local\n" * 129
     source = "def roots(region):\n    local = region.location\n" + arms + "    return None, local\n"
     _check({**_FILES, _TARGET: source}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "guards",
+    [
+        'if mode == "remote":\n        if mode != "remote":\n            return region.root, local',
+        'if mode == "remote":\n        return region.root, local\n    if mode != "remote":\n        return region.remote, local',
+        'if region.mode == "remote":\n        if region.mode == "local":\n            return region.root, local',
+    ],
+)
+def test_repeated_checks_cannot_prove_both_return_paths(guards: str) -> None:
+    helper = f"""def roots(region):
+    local = region.location
+    mode = str(region.mode)
+    {guards}
+    return None, local
+"""
+    _check({**_FILES, _TARGET: helper}, _QUERY, (), links=_LINKS)
+
+
+def test_spacing_does_not_let_a_filename_override_the_condition() -> None:
+    files = {"lib/queue.py" if p == _CALLER else p: text for p, text in _FILES.items()}
+    question = _QUERY.replace(" and ", "  and ")
+    _check(files, question, ("lib/queue.py",), links=_LINKS)
+    files["lib/queue.py"] = files["lib/queue.py"].replace("root is None", "root is not None")
+    _check(files, question, (), links=_LINKS)

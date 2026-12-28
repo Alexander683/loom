@@ -454,7 +454,8 @@ build its default cache directory using the root and its label?” can
 identify the caller alone. The client checks that the helper returns an
 optional root and a fallback directory. The caller must join the root
 with the queue label when the root is present and use the fallback
-when it is `None`.
+when it is `None`. The check skips helpers with more than 128 statements
+or repeated conditions on the same value.
 
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks

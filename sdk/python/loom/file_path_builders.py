@@ -89,7 +89,7 @@ def _key(subject: str, base: str, field: str) -> bytes:
 def needs_join(catalog: FileCatalog, query: str) -> bool:
     if len(query) > 256 or " and " not in query.lower():
         return False
-    text = query.lower()
+    text = " ".join(query.lower().split())
     return bool(
         _PATH.search(text)
         and _BUILD.search(text)
@@ -105,6 +105,7 @@ def paths(
     """Check the path and its two operands before a deferred read."""
     if not needs_join(catalog, query):
         return None
+    query = " ".join(query.split())
     if (
         not (loc := location_request(query))
         or not (goal := _PATH.search(loc.action.lower()))
@@ -166,6 +167,7 @@ def _roots(helper: ast.FunctionDef, arg: str) -> bool:
     unconditional = {arg}
     pending = [(prefix, unconditional)]
     present = False
+    guards: set[str] = set()
     while pending:
         body, bound = pending.pop()
         for step in body:
@@ -193,6 +195,14 @@ def _roots(helper: ast.FunctionDef, arg: str) -> bool:
                         isinstance(n, ast.Name) and n.id in bound for n in ast.walk(test)
                     ):
                         return False
+                    # A repeated operand can make the next guard contradictory
+                    # or exhaustive, even in another arm.
+                    if sum(1 for _ in ast.walk(test)) > 128:
+                        return False
+                    operand = ast.dump(test)
+                    if operand in guards:
+                        return False
+                    guards.add(operand)
                     pending.append((arm, bound.copy()))
                 case ast.Return(ast.Tuple([root, ast.Name(other)])) if (
                     step is body[-1]
