@@ -188,3 +188,37 @@ def test_no_source_read_without_the_constructor_link() -> None:
     lazy = catalog.defer_sources(reader, expected_commit=_REV)
     assert lazy and not lazy.shortlist(_QUERY, expected_commit=_REV)
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "self.jobs = backup\n        self.backup = jobs",
+        "from .defaults import jobs\n        self.jobs = jobs",
+        "self.jobs = jobs\n        jobs.clear()",
+        "self.jobs = jobs\n        del jobs[:]",
+        "self.jobs = jobs\n        jobs[0] = replacement",
+        "self.jobs = jobs\n        reset(jobs)",
+        "items = jobs\n        items.clear()\n        self.jobs = jobs",
+    ],
+)
+def test_the_supplied_collection_must_reach_the_group(assignment: str) -> None:
+    caller = _CALLER.replace("self, jobs", "self, jobs, backup").replace(
+        "self.jobs = self.prepare(jobs, ordered=True)", assignment
+    )
+    _check(caller=caller)
+
+
+@pytest.mark.parametrize("name", ["list", "tuple"])
+def test_builtin_collection_conversion_cannot_be_shadowed(name: str) -> None:
+    caller = _CALLER.replace("self.prepare(jobs, ordered=True)", f"{name}(jobs)")
+    _check(caller=caller, match=True)
+    _check(caller=f"{name} = lambda _: []\n" + caller)
+    _check(caller=caller.replace("self, jobs", f"self, jobs, {name}"))
+
+
+def test_a_processor_may_keep_the_original_alongside_the_normalized_collection() -> None:
+    caller = _CALLER.replace("self, jobs", "self, task").replace(
+        "self.jobs = self.prepare(jobs,", "self.task = task\n        self.jobs = self.prepare(task,"
+    )
+    _check(caller=caller, match=True)

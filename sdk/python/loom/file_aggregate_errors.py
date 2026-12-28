@@ -78,28 +78,60 @@ def can_locate(catalog: FileCatalog, query: str) -> bool:
     )
 
 
-def _receives(init: ast.FunctionDef, field: str) -> bool:
-    """The caller can normalize a constructor argument before storing it."""
-    if sum(_attr(n) == field for n in ast.walk(init)) != 1:
+def _receives(init: ast.FunctionDef, field: str, hidden: set[str]) -> bool:
+    """Trace the collection to a constructor argument without other uses or writes."""
+    nodes = list(ast.walk(init))
+    if sum(_attr(n) == field for n in nodes) != 1:
         return False
     args = {a.arg for a in ast.iter_child_nodes(init.args) if isinstance(a, ast.arg)} - {"self"}
+    bound = _bindings(init)
+    if bound["self"] != 1 or "__init__" in hidden or bool(getattr(init, "type_params", ())):
+        return False
     for stmt in _body(init):
         match stmt:
             case ast.Assign([target], value) | ast.AnnAssign(target, _, value) if (
                 _attr(target) == field
             ):
-                if (
-                    isinstance(value, ast.Call)
-                    and len(value.args) == 1
-                    and (_attr(value.func) or _name(value.func) in ("list", "tuple"))
-                    and all(isinstance(k.value, ast.Constant) for k in value.keywords)
-                ):
+                if isinstance(value, ast.Call):
+                    convert = _name(value.func)
+                    if not (
+                        len(value.args) == 1
+                        and (
+                            (
+                                _attr(value.func)
+                                and all(
+                                    k.arg and isinstance(k.value, ast.Constant)
+                                    for k in value.keywords
+                                )
+                            )
+                            or (
+                                convert in ("list", "tuple")
+                                and convert not in hidden
+                                and not bound[convert]
+                                and not value.keywords
+                            )
+                        )
+                    ):
+                        return False
                     value = value.args[0]
-                return _name(value) in args and not any(
-                    isinstance(n, ast.Name)
-                    and n.id in ("self", _name(value))
-                    and not isinstance(n.ctx, ast.Load)
-                    for n in ast.walk(init)
+                if not value or (arg := _name(value)) not in args or field in args and arg != field:
+                    return False
+                # The original parameter can also be retained on a matching field.
+                allowed = {value}
+                for other in _body(init):
+                    if (
+                        isinstance(other, ast.Assign)
+                        and len(other.targets) == 1
+                        and _attr(other.targets[0]) == arg
+                        and _name(other.value) == arg
+                    ):
+                        allowed.add(other.value)
+                stores = [n for n in nodes if _attr(n) == arg and isinstance(n, ast.Attribute)]
+                return (
+                    len(stores) <= 1
+                    and all(isinstance(n.ctx, ast.Store) for n in stores)
+                    and bound[arg] == 1 + len(stores)
+                    and all(_name(n) != arg or n in allowed for n in nodes)
                 )
     return False
 
@@ -235,7 +267,7 @@ def sites(
             continue
         cls, call = methods["__call__"]
         queue = _queue(methods["__init__"][1], spread, check.module)
-        if _receives(caller[1], field) and _collects(call, queue, check.module):
+        if _receives(caller[1], field, check.hidden) and _collects(call, queue, check.module):
             found.append(Site(check.source, _digest(field), file_subjects._base(cls, catalog)))
     return tuple(found)
 
