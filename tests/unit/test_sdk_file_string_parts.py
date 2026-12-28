@@ -452,3 +452,30 @@ def test_a_sort_field_and_owner_are_not_two_requested_declarations() -> None:
     _check(source, question, (_PATH,), rival=rival, reads=1)
     _check(source.replace("sorted(self.label_names)", "self.label_names"), question, rival=rival)
     _check(source, question.replace("their order", "its order"), rival=rival, reads=0)
+
+
+def test_two_separate_locations_can_mention_a_formatter_and_an_order() -> None:
+    sources = {
+        _PATH: "class InvoiceBuilder:\n    def select_formatter(self): pass\n",
+        "lib/sales.py": "class OrderService:\n    def submit_order(self): pass\n",
+    }
+    files = [_file(path, text) for path, text in sources.items()]
+    catalog = from_files(
+        "org",
+        "code-one",
+        dict(files=files, total=2, truncated=False, as_of=dict(commit=_SHA, status="fresh")),
+        include_links=True,
+    )
+    assert catalog
+    query = (
+        "Where does InvoiceBuilder select a formatter and where does OrderService submit the order?"
+    )
+    read = Mock(return_value=sources)
+    for local in (
+        catalog,
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(read, expected_commit=_SHA),
+    ):
+        assert local
+        assert local.shortlist(query, expected_commit=_SHA) == tuple(sources)
+    read.assert_not_called()

@@ -120,6 +120,15 @@ def _order_request(parts: tuple[Sentence, ...]) -> tuple[str, str] | None:
     return owner.capitalize() if owner.islower() else owner, field
 
 
+def names_formatter(parts: tuple[Sentence, ...]) -> bool:
+    """An owner and a field in one formatting claim are not separate declarations."""
+    first = parts[0].action
+    return bool(
+        len(first) <= 256
+        and (_ORDER.fullmatch(first) or _MOVED.fullmatch(first) or _ROUND_TRIP.fullmatch(first))
+    )
+
+
 def string_request(catalog: FileCatalog, query: str) -> str | None:
     """A filename alone cannot establish sorting or a split between two fields."""
     if len(query) > 256:

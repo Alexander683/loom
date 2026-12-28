@@ -45,7 +45,7 @@ from loom.file_sources import (
     source_catalog,
     source_paths,
 )
-from loom.file_string_parts import string_request
+from loom.file_string_parts import names_formatter, string_request
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -297,16 +297,17 @@ class FileCatalog:
             response_header(query, self)
             or reports_tie(query, self._owners)
             or names_boundary(query)
-            # A formatter and its field describe one operation even if an
-            # unrelated method elsewhere has the same name as that field.
-            or string_request(self, query) is not None
         ):
             return ()
         anchors = _ordered_anchors(query)
         if self._unresolved_definitions(parts, anchors):
             return ()
         if anchors:
-            if contextual_names(query, anchors) or diagnostic_names(query):
+            if (
+                contextual_names(query, anchors)
+                or diagnostic_names(query)
+                or names_formatter(parts)
+            ):
                 return ()
             named = self._linked(anchors)
             choices = named or connected(query, anchors, self._owners, self._links)
@@ -323,7 +324,7 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        if needs_copy(query, self):
+        if needs_copy(query, self) or string_request(self, query) is not None:
             return ()
         answer = _locations(original, match(self._modules, query)) or _locations(
             original, connected(query, (), self._owners, self._links)

@@ -385,3 +385,17 @@ def test_an_exclusive_method_name_does_not_imply_a_boundary_flag() -> None:
         rival="class Other:\n    pass\n",
         reads=1,
     )
+
+
+def test_a_method_named_like_a_flag_does_not_state_a_setting() -> None:
+    text = """class Options:
+    def max_exclusive(self, value, maximum):
+        if value >= maximum: raise ValueError('value must be less than the maximum')
+"""
+    _boundary(
+        (_BOUNDS,),
+        query="Which check in max_exclusive rejects a value equal to the maximum?",
+        text=text,
+        rival="class Other:\n    pass\n",
+        reads=1,
+    )

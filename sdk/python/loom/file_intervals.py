@@ -69,7 +69,7 @@ def names_boundary(query: str) -> bool:
     return (
         bool(re.search(rf"\b{_ENDPOINT}\b", query))
         and bool(re.search(rf"\b{_ASK}\b", query, re.I))
-        and any(m[1] in _SIDES for m in re.finditer(r"\b([a-z]+)_(?:in|ex)clusive\b", query))
+        and bool(re.search(rf"\b{_SETTING}\b", query, re.I))
     )
 
 
