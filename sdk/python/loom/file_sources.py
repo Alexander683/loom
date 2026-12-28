@@ -1561,28 +1561,32 @@ def _pair_request(
     return _Pair(paths, stages, anchors)
 
 
+class _Reported(NamedTuple):
+    owners: Observations
+    prior: _Pair | Behavior | None
+
+
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | Members | Observations | None:
+) -> _Pair | Behavior | Members | _Reported | None:
     if org != catalog.org or namespace != catalog.namespace or comparing_runs(query):
         return None
     files = _checked_files(namespace, preview)
     if not files or preview["as_of"]["commit"] != catalog.commit:
         return None
+    prior: _Pair | Behavior | None = None
     if roles := method_roles(query, preview):
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
         if members and (members.paths() or _available(catalog) is not None):
             return members
     elif len(files) >= 2:
-        # An observation can mention the value in the condition itself.
-        # Keep an existing match for the requested operation in that case.
         prior = _pair_request(catalog, query, files, preview) or behavior_request(
             catalog, query, files, preview, _terms
         )
-        if prior:
-            return prior
     observed = observed_methods(catalog, query, files, preview, _terms)
-    return observed if observed and _available(catalog) is not None else None
+    if observed and _available(catalog) is not None:
+        return _Reported(observed, prior)
+    return prior
 
 
 def check_classes(
@@ -2089,10 +2093,16 @@ class SourceCatalog:
         )
 
     def _confirm_request(
-        self, query: str, request: _Pair | Behavior | Members | Observations
+        self, query: str, request: _Pair | Behavior | Members | _Reported
     ) -> tuple[str, ...]:
-        if isinstance(request, Observations):
-            return request.paths(self._branches.scoped)
+        if isinstance(request, _Reported):
+            paths = request.owners.paths(self._branches.scoped)
+            if paths or not request.prior:
+                return paths
+            # Testing the requested field can be enough for an existing
+            # behavior match, but it cannot substitute a different owner.
+            prior = self._confirm_request(query, request.prior)
+            return prior if request.owners.agrees(prior) else ()
         if isinstance(request, Members):
             return request.paths(self._branches.scoped, self._leads)
         if isinstance(request, Behavior):

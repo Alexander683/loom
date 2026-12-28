@@ -840,6 +840,11 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
         ("sent Mailbox a broken envelope", True),
         ("sent Mailbox a broken envelope alongside the receipt", True),
         ("sent Mailbox a broken envelope together with the receipt", True),
+        ("tested Mailbox with a broken envelope together with the receipt", True),
+        ("used Mailbox with a broken envelope alongside a receipt", True),
+        ("compared main with stable", False),
+        ("compared main to stable", False),
+        ("tested main against stable", False),
         ("tested main versus stable", False),
         ("tested main alongside stable", False),
         ("compared two commits", False),
@@ -1060,3 +1065,37 @@ def test_an_annotation_needs_a_value_to_support_the_assignment(statement: str, o
     assert local._check_preview(_REPORT + _DECISION, "org", "code-a", preview) == (
         (_ONE,) if ok else ()
     )
+
+
+@pytest.mark.parametrize("defer", [True, False])
+@pytest.mark.parametrize("field", ["region", "other"])
+async def test_an_operation_on_the_wrong_owner_cannot_replace_the_requested_class(
+    defer: bool, field: str
+) -> None:
+    sources = {
+        **_OBSERVED,
+        _ONE: _OBSERVED[_ONE].replace("self.region =", f"self.{field} ="),
+        _TWO: """class Account:
+    def choose_region(self, stamp, region):
+        if isinstance(stamp, tuple) and not region:
+            return self.default_region
+        return region
+""",
+    }
+    rows, preview = _evidence(sources)
+    catalog = _catalog(rows)
+    local = (
+        catalog.defer_sources(Mock(return_value=sources), expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(sources, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(
+        "I gave Mailbox a short tuple and saw the region was empty. "
+        "Where does Ticket choose the default region?",
+        namespace="code-a",
+        sources=local,
+    )
+    assert result.shortlist == ((_ONE,) if field == "region" else ())

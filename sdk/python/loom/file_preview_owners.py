@@ -218,7 +218,7 @@ _REQUEST = re.compile(
 
 
 _COMPARISON = re.compile(
-    r"\b(?:vs|versus|alongside|relative to|side[ -]by[ -]side|compared (?:to|with)|"
+    r"\b(?:vs|versus|against|alongside|relative to|side[ -]by[ -]side|compared (?:to|with)|"
     r"in (?:parallel|contrast) with|as opposed to|next to|together with)\b",
     re.I,
 )
@@ -231,10 +231,22 @@ def comparing_runs(query: str) -> bool:
     report = query.partition(".")[0].partition(" ")[2]
     if report.startswith(("checked out ", "switched to ")):
         return True
-    # Two inputs supplied together need not refer to different runs.
-    return report.startswith(
-        ("tried ", "tested ", "ran ", "compared ", "switched ", "used ")
-    ) and bool(_REVISION.search(report) or _COMPARISON.search(report))
+    verb, _, rest = report.partition(" ")
+    if verb not in {"tried", "tested", "ran", "compared", "switched", "used"}:
+        return False
+    # Keep the activity separate from what the user saw. Two
+    # arguments supplied to one operation can appear together.
+    activity = re.split(
+        r" (?:and|but|then) (?:I |we )?(?:got|saw|noticed|observed|received) ", rest
+    )[0]
+    if _REVISION.search(activity):
+        return True
+    if verb == "compared":
+        return bool(
+            re.search(r"\b(?:with|to|and|against)\b", activity) or _COMPARISON.search(activity)
+        )
+    pair = _COMPARISON.split(activity, maxsplit=1)
+    return len(pair) == 2 and all(re.fullmatch(r"[a-zA-Z0-9_-]+", name.strip()) for name in pair)
 
 
 def _observation(text: str) -> bool:
@@ -441,6 +453,9 @@ class _Observation(NamedTuple):
 
 class Observations(NamedTuple):
     checks: tuple[_Observation, ...]
+
+    def agrees(self, paths: tuple[str, ...]) -> bool:
+        return paths == tuple(check.method.path for check in self.checks)
 
     def paths(self, methods: tuple[Method, ...]) -> tuple[str, ...]:
         if not all(any(check.supported(site) for site in methods) for check in self.checks):
