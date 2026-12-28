@@ -14,6 +14,7 @@ from typing import Any
 from loom.file_annotations import names_annotation
 from loom.file_intent import (
     _COMMAND,
+    _SEPARATOR,
     class_roles,
     class_subject,
     command_text,
@@ -619,7 +620,7 @@ def class_report(text: str) -> bool:
     """A first-person or passive request can name an additional location."""
     if re.search(
         r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
-        r"necessary|needed|needs|wanted|desired|expected|mandatory|to be|"
+        r"necessary|needed|needs|wanted|desired|expected|mandatory|to|"
         r"code|sources?|definitions?|declarations?|implementations?|locations?|requirements?|"
         r"first|second|last|included|shown|listed|provided)\b",
         text,
@@ -633,8 +634,14 @@ def class_report(text: str) -> bool:
     # subject. A list of separate noun groups could request both files.
     if masked.startswith("Identifier "):
         masked = "The " + masked
-    shared = re.sub(r"\bIdentifier and (?:the )?Identifier ", "Identifier ", masked, count=1)
-    if re.search(r",|\b(?:and|or|plus|then|also)\b|  ", shared, re.I):
+    # Require a class subject. "The answer has to contain TicketLog"
+    # describes the requested output, even though it mentions a class.
+    subject = re.match(r"(?:[Tt]he|[Aa]n?|[Mm]y|[Oo]ur) Identifier ", masked)
+    if not subject:
+        return False
+    rest = re.sub(r"^and (?:the )?Identifier ", "", masked[subject.end() :], count=1)
+    shared = masked[: subject.end()] + rest
+    if _SEPARATOR.search(shared) or re.search(r"\b(?:then|also|followed)\b|  ", shared, re.I):
         return False
     # A final plural noun ("the TicketLog fields") looks like a
     # third-person verb. Require a complement or an explicit comparison.

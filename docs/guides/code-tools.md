@@ -490,7 +490,8 @@ check the requested Python class and method against the catalog.
 This check needs two distinct identifiers that stand out in prose,
 such as `TicketLog` and `AccountData`. A single capital at the start of
 `Ticket` or `Account` does not qualify. The report must be a simple
-statement without a location constraint. The check skips a lead with
+statement about a named class without a location constraint. The check
+skips a lead with
 “I” or “we” because it may ask for another location. An exact action
 and a complete implementation in the live preview can identify a single
 file without a source read.
