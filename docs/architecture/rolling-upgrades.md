@@ -25345,8 +25345,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_sync_qualification.py` that a worker sends the result only
       to a server that lists the word; the mixed-version gate does not check this rule.
 
-1018. **A mining asks another link scope's documents to compare a decision again only
-      once every live build keeps the asks** (`502_decision_mining_compare_keys.sql`,
+1020. **A mining asks another link scope's documents to compare a decision again only
+      once every live build keeps the asks** (`504_decision_mining_compare_keys.sql`,
       additive: the column `compare_keys Array(String) DEFAULT []` of
       `loom.decision_mining`; `mining.COMPARE_ASKS_MIGRATION`). When N's extractor writes
       a decision whose comparison could not be shown a link scope's closest decisions,
@@ -25356,7 +25356,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       key of each decision compared once it is mined, keeping every key when an ask
       reached the row during the run. N-1's worker settles a row mined at its revision
       without mining it, and writes every row whole without the column, which drops the
-      keys; so N sends no ask until every live process runs migration 502
+      keys; so N sends no ask until every live process runs migration 504
       (`instances.fleet_at_cached`), and a decision written before then is linked to a
       decision mined before it on the other side only as N-1 links it, when the side that
       may be shown both mines after the other. N's ask rewrites a row with

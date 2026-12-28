@@ -624,7 +624,7 @@ def test_the_journal_files() -> None:
         "501_decision_proposal_class.sql",
         "502_org_move_readers.sql",
         "503_person_listing_gate.sql",
-        "502_decision_mining_compare_keys.sql",
+        "504_decision_mining_compare_keys.sql",
     ]
 
 
