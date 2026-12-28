@@ -81,6 +81,7 @@ from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs
 from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
 from loom.file_preview_owners import Members, method_roles, requested_members
 from loom.file_query_values import query_request, query_sites
+from loom.file_reported_owner import request as reported_owner
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
 from loom.file_script_errors import ScriptError, can_trace_error, script_error_paths, script_errors
@@ -853,6 +854,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
                 file_scoped_pairs.request(catalog, query, _terms) is not None
                 or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
                 or file_paired_inputs.request(catalog, query) is not None
+                or reported_owner(catalog, query) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
@@ -2127,6 +2129,8 @@ class SourceCatalog:
                 if condition
                 else ()
             )
+        if subject := reported_owner(self.catalog, query):
+            return (subject.owner.path,) if subject.supports(self._branches.direct, _terms) else ()
         if writer := file_writer_flags.request(self.catalog, query):
             return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
         if (part := string_request(self.catalog, query)) is not None:

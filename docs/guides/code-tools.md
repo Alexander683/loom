@@ -574,6 +574,17 @@ or “we” because it may ask for another location. An exact action
 and a complete implementation in the live preview can identify a single
 file without a source read.
 
+When a report names two Python classes, a conditional question can
+point to one of them. For example, “OrderPage wraps my TaxService
+during billing and the charge changes. How does TaxService compute
+the full amount when I supply a discount coupon?” asks about
+TaxService. With local sources the SDK checks the indexed class
+and method, the method name and identifiers in the condition and body.
+It also checks for a returned field when the question asks about a
+repeated request, or a size check for a one-item dictionary.
+These clues identify a file to inspect. They cannot establish what
+the method returned for a particular input.
+
 “Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
 This check handles plain prose. It skips calls and quoted expressions.

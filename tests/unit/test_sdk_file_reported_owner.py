@@ -1,0 +1,138 @@
+"""A second class in a problem statement need not supply a second answer."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_scoped_pairs import _COMMIT, _PAIR, _catalog, _listing
+
+_CONTEXT = """class OrderPage:
+    def submit(self, basket):
+        return basket.submit()
+"""
+_OWNER = """class TaxService:
+    def full_amount(self, bill):
+        if bill.coupons:
+            return self.amount - bill.discount
+        return self.amount
+"""
+_CACHE = """class TaxService:
+    def load_balance(self):
+        if self.balance is not None:
+            return self.balance
+        return self.read_balance()
+"""
+_CHECK = """class TaxService:
+    def check(self, payload):
+        return isinstance(payload, dict) and len(payload) == 1 and next(iter(payload)) in self.names
+    def export(self, payload):
+        key = next(iter(payload))
+        return {key:self.name(payload[key])}
+"""
+_REPORT = "OrderPage wraps my TaxService during billing and the charge changes. "
+_ASK = "How does TaxService compute the full amount when I supply a discount coupon?"
+_QUERY = _REPORT + _ASK
+_SAVED = "Our OrderPage test reuses one TaxService and the balance stays fixed. What does TaxService return when the page requests the balance again?"
+_CONTAINER = "I noticed a change in the serialized contents of an OrderPage. How does TaxService preserve a one-item dictionary whose only key matches a registered name?"
+
+
+def _files(owner: str = _OWNER) -> dict[str, str]:
+    return {_PAIR[0]: _CONTEXT, _PAIR[1]: owner}
+
+
+@pytest.mark.parametrize(
+    ("query", "owner"),
+    [
+        (_QUERY, _OWNER),
+        (_SAVED, _CACHE),
+        (_CONTAINER, _CHECK),
+        (_QUERY.replace("OrderPage wraps my TaxService", "TaxService wraps my OrderPage"), _OWNER),
+    ],
+)
+def test_one_requested_class_in_a_two_class_report(query: str, owner: str) -> None:
+    data = _files(owner)
+    c = _catalog(_listing(data))
+    read = Mock(return_value=data)
+    assert not c.shortlist(query, expected_commit=_COMMIT)
+    assert c.source_paths_for(query, expected_commit=_COMMIT) == _PAIR
+    for local in (
+        c.defer_sources(read, expected_commit=_COMMIT),
+        c.with_sources(data, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert not local.shortlist(query, expected_commit="d" * 40)
+        assert local.shortlist(query, expected_commit=_COMMIT) == (_PAIR[1],)
+    read.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("query", "owner"),
+    [
+        (_QUERY, _OWNER.replace("amount", "price")),
+        (_QUERY, _OWNER.replace("coupons", "vouchers")),
+        (_QUERY, _OWNER.replace("discount", "offer")),
+        (
+            _QUERY,
+            _OWNER.replace("bill.coupons", "bill.valid").replace(
+                "bill.discount", "bill.coupons.discount"
+            ),
+        ),
+        (_SAVED, _CACHE.replace("if self.balance", "if self.loaded")),
+        (_SAVED, _CACHE.replace("load_balance", "read")),
+        (
+            _CONTAINER,
+            _CHECK.replace("self.names", "self.aliases").replace("self.name", "self.alias"),
+        ),
+        (_CONTAINER, _CHECK.replace("dict", "tuple")),
+        (_CONTAINER, _CHECK.replace("== 1", "== 2")),
+        (_CONTAINER, _CHECK.replace("len(payload)", "len(self.names)")),
+        (_SAVED, _CACHE.replace("return self.balance", "return self.prior")),
+        (_SAVED, _CACHE.replace("is not None", "is None")),
+    ],
+)
+def test_the_requested_operation_needs_evidence_inside_the_class(query: str, owner: str) -> None:
+    data = _files(owner)
+    local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
+    assert local and not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("where", [0, 1])
+def test_an_unverified_class_or_method_cannot_confirm_the_answer(where: int) -> None:
+    data = _files()
+    rows = _listing(data)
+    rows[1]["declarations"][where]["end_line"] -= 1
+    c = _catalog(rows)
+    local = c.with_sources(data, expected_commit=_COMMIT)
+    assert local and local.shortlist(_QUERY, expected_commit=_COMMIT) != (_PAIR[1],)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Locate OrderPage. " + _ASK,
+        "The OrderPage source must also be included. " + _ASK,
+        "The OrderPage class under billing is wrong. " + _ASK,
+        "Our OrderPage lists changes in a different branch. " + _ASK,
+        _REPORT + "How does TaxService compute the full amount in the tests?",
+        _QUERY.replace("when", "and where does OrderPage calculate the fee when"),
+        _QUERY.replace("coupon?", "coupon and save the invoice?"),
+        _QUERY.replace("coupon?", "coupon in another directory?"),
+        _QUERY.replace("compute", "never compute"),
+        _QUERY.replace("compute", "compute the total or compute"),
+        _QUERY.replace("How does", "Which helpers call"),
+    ],
+)
+def test_other_request_forms_cannot_be_reduced_to_one_named_subject(query: str) -> None:
+    data = _files()
+    c = _catalog(_listing(data))
+    local = c.with_sources(data, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(query, expected_commit=_COMMIT) != (_PAIR[1],)
+
+
+def test_two_requested_owners_keep_both_paths() -> None:
+    query = "How does OrderPage submit a basket and where does TaxService compute the full amount?"
+    c = _catalog(_listing(_files()))
+    assert c.shortlist(query, expected_commit=_COMMIT) == _PAIR

@@ -200,6 +200,7 @@ class Method(NamedTuple):
     rejections: tuple[Rejection, ...]
     conditions: tuple[_Words, ...]
     inputs: frozenset[bytes] = frozenset()
+    returned: tuple[_Words, bool] = (frozenset(), False)
 
     @property
     def identifiers(self) -> _Words:
