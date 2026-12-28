@@ -38,7 +38,7 @@ _KEYWORD = re.compile(
     r"(?:the )?([a-z]+) (encoding|decoding|encoder|decoder)"
 )
 _LOOKUP = re.compile(
-    r"(?:[Aa]n?|[Tt]he|[Mm]y|[Oo]ur) (?:[a-z]+ ){1,3}(?:(?:must|should|can) )?"
+    r"(?:[Aa]n?|[Tt]he|[Mm]y|[Oo]ur) (?:[a-z]+ ){1,2}(?:(?:must|should|can) )?"
     r"(?:reuses?|keeps?|preserves?|uses?) (?:a|the) ([a-z]+) "
     r"(?:supplied|provided|specified|set) in ([A-Za-z]+(?:-[A-Za-z]+)+)"
 )
@@ -123,7 +123,15 @@ def request(query: str, pair: LocationPair) -> Request | None:
             not key
             or not target
             or not simple_report(report)
-            or key[1] not in {parameter[1], "parameter", "field", "value", "delimiter"}
+            or re.search(
+                r"\b(?:in|on|from|via|by|of|for|per|and|or|with|as|using|except)\b",
+                report[: key.start(1)],
+                re.I,
+            )
+            or (
+                key[1] not in {parameter[1], "parameter", "field", "value"}
+                and (key[1], parameter[1]) != ("delimiter", "boundary")
+            )
             or any(_RESTRICTED.search(role) for role in (*parameter.groups(), *target.groups()))
         ):
             return None
@@ -728,6 +736,7 @@ def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int], lookup: s
 
 
 def _lookup_terms(
+    missing: str,
     lookup: _Lookup,
     expr: ast.expr,
     call: ast.Call,
@@ -756,9 +765,12 @@ def _lookup_terms(
     # An encoder named for the enclosing type can take its body separately.
     destinations = {obj}
     if _digest(obj) in owner:
-        for kw in call.keywords:
+        # A separate body and content can describe different things.
+        body = [kw for kw in call.keywords if kw.arg in ("body", "content")]
+        if len(body) == 1 and not any(kw.arg is None for kw in call.keywords):
+            kw = body[0]
             if (
-                kw.arg in ("content", "body")
+                kw.arg != missing
                 and _name(kw.value) == kw.arg
                 and _input(kw.value, caller, bindings, "")
             ):
@@ -830,7 +842,7 @@ def _forward(
         owner,
         _digest(verb.removesuffix("e") + "er"),
         media=media,
-        lookups=_lookup_terms(lookup, source, parent, owner, caller, bindings),
+        lookups=_lookup_terms(missing, lookup, source, parent, owner, caller, bindings),
         qualifiers=frozenset(map(_digest, qualifiers)),
     )
 

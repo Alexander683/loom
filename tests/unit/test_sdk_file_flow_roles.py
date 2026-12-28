@@ -902,6 +902,8 @@ def test_an_input_lookup_supplies_a_named_argument(query: str) -> None:
         (_DEST, "info.encode()", "content.encode()"),
         (_DEST, "if info else", "if content else"),
         (_DEST, "content=content", "data=content"),
+        (_DEST, "content=content", "body=None, content=content"),
+        (_DEST, "content=content", "content=content, body=None"),
         (_DEST, "content=content", "content=None"),
         (_DEST, "info = self.fields", "content = None\n        info = self.fields"),
         (_DEST, "label=read_label", "tag=read_label"),
@@ -922,6 +924,11 @@ def test_lookups_need_the_named_source_bytes_and_destination(path: str, old: str
     ("old", "new"),
     [
         ("reuse", "never reuse"),
+        ("shipment", "shipment in legacy"),
+        ("shipment", "shipment via staging"),
+        ("shipment", "shipment on work"),
+        ("shipment", "shipment from legacy"),
+        ("the label supplied", "the delimiter supplied"),
         ("the label supplied", "the address supplied"),
         ("the label supplied", "the new label supplied"),
         ("Parcel-Info", "Parcel-ID"),
@@ -941,3 +948,29 @@ def test_a_second_operation_or_qualifier_cannot_be_dropped(old: str, new: str) -
 
 def test_a_keyword_handoff_requires_the_indexed_call() -> None:
     _check(_PARAMETERS, _PARAMETER, (), links=())
+
+
+@pytest.mark.parametrize("name", ["content", "stream"])
+def test_a_lookup_needs_the_body_to_be_available_in_the_calling_branch(name: str) -> None:
+    prefix, body = (
+        _PARAMETERS[_DEST]
+        .replace("fields, content", "fields, content, stream")
+        .split("        info =")
+    )
+    indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
+    code = prefix + f"        if {name} is None:\n" + indented + "\n"
+    _check(
+        {**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if name == "stream" else (), links=_LINK
+    )
+
+
+@pytest.mark.parametrize("source", ["fields", "notes"])
+def test_a_lookup_needs_the_encoding_of_the_selected_input(source: str) -> None:
+    code = (
+        _PARAMETERS[_DEST]
+        .replace("dict(fields)", "Fields(fields)")
+        .replace("info.encode()", f"info.encode(self.{source}.encoding)")
+    )
+    _check(
+        {**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if source == "fields" else (), links=_LINK
+    )
