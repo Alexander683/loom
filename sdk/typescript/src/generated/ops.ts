@@ -8087,6 +8087,7 @@ export interface SpeakerNameSuggestion {
   label: string;
   sources: SpeakerSuggestionSource[];
   sample_turn: string;
+  upstream_id?: string;
 }
 
 export interface SpeakerSuggestionSource {
@@ -8133,7 +8134,7 @@ export interface SpeakerMatchedId {
   kind: string;
   id: string;
   id_sha256: string;
-  step: "email" | "slack_id" | "supplied";
+  step: "email" | "directory" | "slack_id" | "supplied";
   display_names?: string[];
   current_name?: string;
   no_display_name?: boolean;
