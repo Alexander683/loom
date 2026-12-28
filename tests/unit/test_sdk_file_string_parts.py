@@ -538,6 +538,16 @@ def test_archive_fields_can_share_method_names() -> None:
         (
             "select_formatter",
             "submit_order",
+            "Where does InvoiceBuilder select a formatter and which helper in OrderService submits the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter and how does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
             "Where does InvoiceBuilder select a formatter and where does OrderService submit the order?",
         ),
         (
@@ -614,11 +624,30 @@ def test_two_separate_locations_can_mention_string_parts(
         _PATH: f"class InvoiceBuilder:\n    def {first}(self): pass\n",
         "lib/sales.py": f"class OrderService:\n    def {second}(self): pass\n",
     }
+    _check_locations(sources, query)
+
+
+def test_three_independent_locations_can_mention_string_parts() -> None:
+    sources = {
+        _PATH: "class InvoiceBuilder:\n    def select_formatter(self): pass\n",
+        "lib/sales.py": "class OrderService:\n    def submit_order(self): pass\n",
+        "lib/mail.py": "class MailService:\n    def send_receipt(self): pass\n",
+    }
+    _check_locations(
+        sources,
+        "Where does InvoiceBuilder select a formatter for the invoice? "
+        "Where does OrderService submit the order? Where does MailService send the receipt?",
+    )
+
+
+def _check_locations(sources: dict[str, str], query: str) -> None:
     files = [_file(path, text) for path, text in sources.items()]
     catalog = from_files(
         "org",
         "code-one",
-        dict(files=files, total=2, truncated=False, as_of=dict(commit=_SHA, status="fresh")),
+        dict(
+            files=files, total=len(files), truncated=False, as_of=dict(commit=_SHA, status="fresh")
+        ),
         include_links=True,
     )
     assert catalog

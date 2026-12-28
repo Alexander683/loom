@@ -15,7 +15,7 @@ from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
 from loom.file_intent import (
     _COMMAND,
-    _LOCATION,
+    _PAIR_HEAD,
     Sentence,
     inline_names,
     sentences,
@@ -59,7 +59,7 @@ _REQUEST = re.compile(rf"\b(?:{_QUESTION_START.pattern}|{_COMMAND.pattern})", re
 _TARGET_START = re.compile(
     r"(?:^|[.;?] +(?:and +)?|,? +and +|, +)"
     r"(?:(?:can|could|would) you )?(?:please )?(?:in )?"
-    rf"(?={_LOCATION.pattern}|(?:find|locate|show|identify|point|tell) )",
+    rf"(?!how to )(?={_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )",
     re.I,
 )
 _DEFINITION_INTENT = re.compile(
@@ -350,15 +350,17 @@ class FileCatalog:
 
 
 def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
-    """Two independent questions must each supply their own declaration."""
-    if len(anchors) != 2:
+    """Each independent request must supply its own declaration."""
+    if not 2 <= len(anchors) <= 3:
         return False
     report, *clauses = _TARGET_START.split(query)
     return (
-        len(clauses) == 2
+        len(clauses) == len(anchors)
         and not _ordered_anchors(report)
-        and _ordered_anchors(clauses[0]) == anchors[:1]
-        and _ordered_anchors(clauses[1]) == anchors[1:]
+        and all(
+            _ordered_anchors(clause) == (name,)
+            for clause, name in zip(clauses, anchors, strict=True)
+        )
     )
 
 
