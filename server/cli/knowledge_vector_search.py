@@ -16,8 +16,9 @@ so a dry run whose answer ignored any of them ends with the not-applied line and
 one load balancer the apply can still reach such a server after another answered the dry
 run, so an apply whose answer ignored either field says where the server applied the
 method instead and exits 1. `status --class` read by a server that ignored the class
-exits 1 the same way. With `--json` each command prints the op's answer; the text of
-each ends with its answers' notes on standard error.
+exits 1 the same way. With `--json` each command prints the op's answer, and `report
+--all` the pages as one document that holds their notes; the text of each ends with its
+answers' notes on standard error.
 """
 
 from __future__ import annotations
@@ -650,6 +651,25 @@ def _report_page(
     return out
 
 
+def _merged(pages: list[dict[str, Any]]) -> dict[str, Any]:
+    """The pages `--all` read as one document: their entries in order, the last page's
+    pass and share, and every page's notes, so it holds both keys as one page's answer
+    does."""
+    last = pages[-1]
+    merged: dict[str, Any] = {
+        "entries": [e for page in pages for e in page.get("entries") or []],
+        "last_pass_at": last.get("last_pass_at"),
+        "report_share": last.get("report_share"),
+        "degraded": sorted({str(d) for page in pages for d in page.get("degraded") or []}),
+    }
+    if ignored := sorted({str(n) for page in pages for n in page.get("ignored_args") or []}):
+        merged["ignored_args"] = ignored
+        guesses = {k: v for page in pages for k, v in (page.get("did_you_mean") or {}).items()}
+        if guesses:
+            merged["did_you_mean"] = guesses
+    return merged
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     # Its own call: `_call` sends a namespace, which the op refuses, and makes one call.
     org: str | None = None
@@ -674,15 +694,9 @@ def _cmd_report(args: argparse.Namespace) -> int:
         cursor = out.get("next_cursor")
         if not (args.all and cursor):
             break
-    last = pages[-1]
-    merged = {
-        "entries": [e for page in pages for e in page.get("entries") or []],
-        "last_pass_at": last.get("last_pass_at"),
-        "report_share": last.get("report_share"),
-        "degraded": sorted({str(d) for page in pages for d in page.get("degraded") or []}),
-    }
+    merged = _merged(pages)
     if args.json:
-        print(json.dumps(merged if args.all else last, indent=2, sort_keys=True))
+        print(json.dumps(merged if args.all else pages[-1], indent=2, sort_keys=True))
     else:
         _show_report(merged, args, org, cursor)
         # The state line words the report's own partial reads; the notes name, from each

@@ -1044,8 +1044,9 @@ def test_the_report_text_ends_with_each_pages_notes_and_the_json_form_prints_non
 ) -> None:
     """Fails when the report's text drops the field a server did not apply or a part a
     page could not read, prints a note twice when every page carries it, prints another
-    standard output for pages that carry them, or when `--json`, whose standard output is
-    the page itself, prints them as lines."""
+    standard output for pages that carry them, when `--json`, whose standard output is
+    the page itself, prints them as lines, or when the `--all --json` document drops a
+    page's notes."""
     _report_server(monkeypatch, _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY]))
     args = _parse_report("--org", "acme", "--all")
     assert args.func(args) == 0
@@ -1060,6 +1061,18 @@ def test_the_report_text_ends_with_each_pages_notes_and_the_json_form_prints_non
     assert args.func(args) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == _page() | NOTED and printed.err == ""
+    guessed = {"ignored_args": ["zz_field", "pagesize"], "did_you_mean": {"pagesize": "page_size"}}
+    _report_server(monkeypatch, _page(next_cursor="c1") | NOTED, _page(entries=[]) | guessed)
+    args = _parse_report("--org", "acme", "--all", "--json")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    merged = json.loads(printed.out)
+    assert {k: merged[k] for k in ("ignored_args", "did_you_mean", "degraded")} == {
+        "ignored_args": ["pagesize", "zz_field"],
+        "did_you_mean": {"pagesize": "page_size"},
+        "degraded": ["zz_part"],
+    }
+    assert printed.err == ""
 
 
 THRESHOLD: dict[str, Any] = {
