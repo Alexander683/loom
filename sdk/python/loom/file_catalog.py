@@ -82,6 +82,7 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         "  " in lead.text
         or "  " in question.text
         or _ordered_anchors(lead.text) != names[:1]
+        or lead.text.split().count(names[0]) != 1
         or _ordered_anchors(question.text) != names[1:]
         or _OTHER_INTENT.search(question.text)
         or _OTHER_OWNER.search(question.text)
@@ -109,7 +110,10 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     report = lead.text.replace(", but ", " but ")
     report = re.sub(r"^(?:Two|Several|Some) ", "The ", report)
     if not simple_report(report) or re.search(
-        r"\b(?:that|which|whose|who|then|and|or|not|never)\b", report, re.I
+        r"\b(?:that|which|whose|who|then|and|or|not|never|so|yet|thus|hence|therefore|"
+        r"while|since|because|must|shall|should|essential|required|your|you|reply|snippets?)\b",
+        report,
+        re.I,
     ):
         return False
     contrast = report.split(" but ")
@@ -127,10 +131,13 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
             r"(?:shows?|sends?|sees?|returns?|displays?|prints?|"
             r"receives?|contains?|produces?|raises?) "
         )
-        if not re.fullmatch(subject + observed + r"[a-zA-Z]+(?: [a-zA-Z]+)*", contrast[0]):
+        # Limit the observation to a noun phrase and an optional modifier.
+        phrase = r"[a-zA-Z]+(?: [a-zA-Z]+){0,2}"
+        observation = subject + observed + phrase + rf"(?: (?:on|over|for|in) {phrase})?"
+        if not re.fullmatch(observation, contrast[0]):
             return False
         if not (
-            re.fullmatch(subject + observed + r"[a-zA-Z]+(?: [a-zA-Z]+)*", contrast[1])
+            re.fullmatch(observation, contrast[1])
             or re.fullmatch(
                 subject + r"(?:is|are|was|were) [a-z]+(?: in (?:my|our|the) [A-Za-z]+ test)?",
                 contrast[1],
@@ -156,7 +163,9 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
             return False
         action = match[1]
     return not restricted_location(action) and not re.search(
-        r"\b(?:and|or|but|then|not|never|no|"
+        r"\b(?:and|or|but|then|not|never|no|so|yet|while|me|us|you|your|please|"
+        r"show(?:ing)?|giv(?:e|ing)|point(?:ing)?|locat(?:e|ing)|find(?:ing)?|"
+        r"list(?:ing)?|includ(?:e|ing)|identif(?:y|ying)|present(?:ing)?|"
         r"where|which|what|how|why|who|else|method|class(?:es)?)\b",
         action,
         re.I,

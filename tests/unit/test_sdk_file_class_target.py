@@ -321,6 +321,9 @@ def test_a_two_name_catalog_hit_can_describe_one_requested_class(query: str) -> 
 @pytest.mark.parametrize(
     "lead",
     [
+        "My TicketLog shows two entries, but the screen displays one "
+        "so the TicketLog snippet belongs in your reply. ",
+        "My TicketLog shows two entries, but the screen displays one so the log is vital. ",
         "My request is for the TicketLog file, but the UI is optional. ",
         "My primary target is TicketLog, but the UI is optional. ",
         "My task is locating TicketLog, but the UI is out of scope. ",
@@ -347,6 +350,11 @@ def test_a_request_in_the_report_keeps_its_own_class(lead: str) -> None:
 @pytest.mark.parametrize(
     "question",
     [
+        "Can you show me the part of AccountData that loads the balance "
+        "before showing me the log writer?",
+        "Can you show me the part of AccountData that loads the balance "
+        "after you show me the log writer?",
+        "Where does AccountData load the balance before listing the log writer?",
         "Can you show me both the part of AccountData that loads the balance "
         "as well as the log writer?",
         "Which file contains the AccountData balance check together with the log writer?",
@@ -373,7 +381,7 @@ def test_a_request_in_the_report_keeps_its_own_class(lead: str) -> None:
 )
 def test_an_extra_question_or_reference_cannot_narrow_the_pair(question: str) -> None:
     rows, _ = _evidence(_DATA)
-    assert _catalog(rows).shortlist(_CONTRAST + question, expected_commit=_PIN) != (_TWO,)
+    assert _catalog(rows).shortlist(_CONTRAST + question, expected_commit=_PIN) == (_ONE, _TWO)
 
 
 @pytest.mark.parametrize("index", [0, 1])
