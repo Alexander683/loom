@@ -13815,6 +13815,9 @@ fn default_knowledge_source_mining_view_not_mined() -> String {
 fn default_knowledge_source_inspect_output_mining() -> Option<KnowledgeSourceMiningView> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_mining_enabled_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -14739,6 +14742,9 @@ fn default_knowledge_source_entry_mine_decisions() -> bool {
 fn default_knowledge_source_entry_mining() -> Option<KnowledgeSourceMiningView> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_entry_mining_enabled_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_entry_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -15406,6 +15412,9 @@ fn default_knowledge_source_update_output_proposed_channels() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_update_output_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_mining_enabled_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_update_output_kind_options() -> Option<KnowledgeSourceKindOptions> {
