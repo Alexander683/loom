@@ -205,7 +205,7 @@ def requested_members(
 _REQUEST = re.compile(
     r"\b(?:checked out|check out|snapshots?|builds?|releases?|worktrees?|commits?|branch(?:es)?|"
     r"revisions?|versions?|checkouts?|forks?|refs?|tags?|heads?|repositories|repos?|"
-    r"sources?|targets?|implementations?|must|"
+    r"vs|versus|compared|comparing|comparison|across|sources?|targets?|implementations?|must|"
     r"should|needs?|needed|wanted|"
     r"require[ds]?|requested|please|include[ds]?|shown|listed|both|instead|via|"
     r"tagged|besides|else|namespaces?|first|nor|rather|also|not|never|avoid|"
@@ -244,16 +244,23 @@ _Call = tuple[_Words, tuple[_Words, ...]]
 
 
 _QUALIFIERS = frozenset(
-    "of for by from to into in at on with without as per about after before and or".split()
+    (
+        "of for by from to into in at on with without as per about after before and or "
+        "if when unless except exclude excluding skip ignore not no non only all "
+        "has is can should have was had contains needs supports uses count num number "
+        "size len length total n max min sum average avg"
+    ).split()
 )
 
 
-def _noun(name: bytes, words: Callable[[str], _Words]) -> _Words:
-    # customer_names can carry names. name_count carries a count.
+def _noun(name: bytes, words: Callable[[str], _Words], *, operation: bool = False) -> _Words:
+    # A field may carry one qualifier (customer_names), a call also
+    # has a verb. A count or a predicate describes a different value.
     text = name.decode()
     parts = IDENTIFIER_PART.findall(text)
-    # The last word of count_of_names describes the count's input.
-    if parts and text.endswith(parts[-1]) and _QUALIFIERS.isdisjoint(map(str.lower, parts)):
+    if not parts or len(parts) > (3 if operation else 2) or not text.endswith(parts[-1]):
+        return frozenset()
+    if _QUALIFIERS.isdisjoint(map(str.lower, parts[:-1])):
         return words(parts[-1])
     return frozenset()
 
@@ -268,7 +275,7 @@ def _leaf(node: Node | None, words: Callable[[str], _Words], *, operation: bool 
         # such as "logging" or "suppression" as part of the operation.
         if operation and name.startswith(b"attach_"):
             name = re.sub(rb"_(?:multi)?(?:dict|set|list|map)$", b"", name)
-        return _noun(name, words)
+        return _noun(name, words, operation=operation)
     return frozenset()
 
 

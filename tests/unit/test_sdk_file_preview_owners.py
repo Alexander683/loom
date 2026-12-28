@@ -916,6 +916,11 @@ def test_a_formatted_argument_carries_a_reported_name() -> None:
         ("self.other.message.append(names)", False),
         ('items.append(names)\n        self.msg_archive = "".join(items)', False),
         ("self.message.append_names(names)", True),
+        ("self.message.add_all_except_names(names)", False),
+        ("self.message.add_except_names(names)", False),
+        ("self.message.append(envelope.num_names)", False),
+        ("self.message.append(envelope.hasNames)", False),
+        ("self.message.append(envelope.numberOfNames)", False),
         ("self.message.add(names)", True),
         ("self.message.add(value=names)", True),
         ("self.message.add(exclude=names)", False),
@@ -965,6 +970,10 @@ def test_a_reported_class_cannot_supply_its_own_condition() -> None:
         ("enable_envelope_error", "enable_envelope_error_logging", _MIXED + _TWO_ACTIONS),
         ("enable_envelope_error", "enable_envelope_error_suppression", _MIXED + _TWO_ACTIONS),
         ("self.region =", "self.region_count =", _REPORT + _DECISION),
+        ("self.region =", "self.has_region =", _REPORT + _DECISION),
+        ("self.region =", "self.hasRegion =", _REPORT + _DECISION),
+        ("enable_envelope_error", "enable_logging_if_envelope_error", _MIXED + _TWO_ACTIONS),
+        ("enable_envelope_error", "enable_unless_error", _MIXED + _TWO_ACTIONS),
         ("self.region =", "self.limit_for_region =", _REPORT + _DECISION),
         ("self.region =", "self.limitForRegion =", _REPORT + _DECISION),
         ("enable_envelope_error", "enable_logging_for_envelope_error", _MIXED + _TWO_ACTIONS),
@@ -992,7 +1001,9 @@ def test_an_operation_cannot_name_a_different_outcome(old: str, new: str, query:
         "switched branches",
         "switched to main",
         "switched to an older build",
-        "tried stable",
+        "tested main vs stable",
+        "tried main versus stable",
+        "tested both tags",
         "switched worktrees",
         "tried two versions",
         "compared revisions",
@@ -1000,12 +1011,16 @@ def test_an_operation_cannot_name_a_different_outcome(old: str, new: str, query:
         "compared two commits",
     ],
 )
-async def test_a_checkout_change_skips_the_read(activity: str) -> None:
+@pytest.mark.parametrize("observation", ["and I gave", "and saw"])
+async def test_a_checkout_change_skips_the_read(activity: str, observation: str) -> None:
     rows, preview = _evidence(_OBSERVED)
     reader = Mock(side_effect=AssertionError)
     local = _catalog(rows).defer_sources(reader, expected_commit=_PIN)
     assert local
-    question = f"I {activity} and " + _REPORT + _DECISION
+    report = f"I {activity} {observation} Mailbox lose the region of a short tuple. "
+    if observation == "and I gave":
+        report = f"I {activity} and " + _REPORT
+    question = report + _DECISION
     assert not await local._check_preview(question, "org", "code-a", preview)
     reader.assert_not_called()
 
