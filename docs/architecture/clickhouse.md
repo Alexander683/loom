@@ -2863,14 +2863,18 @@ them by key once they pass `DEAD_ROWS_SHARE` of the copy
   second wait for the fills, it deletes every copy row and memory centroid of those
   namespaces, then writes the second reset, which begins each build again from the rows
   the erasure left. A derived shadow is erased with its target: the resets and the
-  waits are the target's, which holds the shadow's build, and the copy rows of both go.
+  waits are the target's, which holds the shadow's build, the copy rows of both go, and
+  so does the target's `build/memory/derived` row before the second reset, whose recall
+  reference and cursor are keys of the shadow's memories.
   The namespace step waits out the fills and deletes the namespace's
   copy rows and memory centroids before `memory_chunk_vectors.drop` and
   `memory_vectors.drop`.
 - A redaction, a decision purge and a label erasure write the memory index's or the
   chunk index's `purge` row after their delete, as for the graphs, and of a derived
-  shadow its target's `purge/memory/derived` row. The `ivf` build that
-  reads one newer than its start empties its `generation` row, deletes its centroids,
+  shadow its target's `purge/memory/derived` row, or `purge_due/memory/derived` for a
+  windowed request, while the target's derived method is `ivf`. The `ivf` build that
+  reads one newer than its start, a windowed one once its window closed, empties its
+  `generation` row, deletes its centroids,
   since a mean may hold a removed vector, and begins again; its fill deletes the dead
   rows.
 - The build's hourly sweep deletes the copy rows, centroids and `generation` row of a

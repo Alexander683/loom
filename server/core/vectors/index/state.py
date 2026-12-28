@@ -1661,27 +1661,34 @@ async def request_purge(
     index is turned off for the deployment: the build then drops every partition. Nor
     for a namespace the org's state gives no `method` row and no graph asked for: no
     writer copies a row into it (`_has_method`). An unreadable state writes the
-    request. A derived shadow's is its build unit's under its target (`_shadow_purge`).
+    request. A derived shadow's is its build unit's under its target (`_purge_unit`).
     A failed write raises, so the caller's delete is not answered as done."""
-    if naming.is_shadow(namespace):
-        await _shadow_purge(spec, org, namespace, actor=actor, ch=ch)
-        return
-    if not await _has_method(spec, org, namespace):
-        return
-    await _write_purge(spec, org, namespace, actor=actor, ch=ch)
+    unit = await _purge_unit(spec, org, namespace)
+    if unit is not None:
+        await _write_purge(unit[0], org, unit[1], actor=actor, ch=ch)
 
 
-async def _shadow_purge(
-    spec: IndexSpec, org: str, shadow: str, *, actor: str, ch: _CHClient | None
-) -> None:
-    """A purge request of a derived shadow's copy, written as its build unit's own under
-    its target (`IndexSpec.shadow_unit`), since no row is written under a shadow's name,
-    and answered by that build at its next turn: nothing for an index whose plane builds
-    no shadow, or while the index is turned off for the deployment. A windowed request
-    is one of these too: a shadow's build reads no window."""
+async def _purge_unit(spec: IndexSpec, org: str, namespace: str) -> tuple[IndexSpec, str] | None:
+    """The build unit and the namespace a purge request of the namespace is written
+    under: its own where the org's state gives it a `method` row or a graph that is
+    asked for (`_has_method`); for a derived shadow, which no row is written under, its
+    build unit under its target (`IndexSpec.shadow_unit`) where the target's derived
+    `method` row says `ivf`: no writer copies a shadow's rows under another method, and
+    its build deletes the copy once the row says another. None where no request is
+    written: no unit as above, an index whose plane builds no shadow, or every index
+    turned off for the deployment. An unreadable state writes the request."""
+    if not naming.is_shadow(namespace):
+        return (spec, namespace) if await _has_method(spec, org, namespace) else None
     if not spec.shadow_slots or switched_off():
-        return
-    await _write_purge(spec.shadow_unit, org, naming.target_of(shadow), actor=actor, ch=ch)
+        return None
+    target, method = naming.target_of(namespace), f"{METHOD}/{spec.shadow_slots}"
+    state = await _state(spec, org)
+    if state is not None and not any(
+        r.get("namespace") == target and r.get("slot") == method and r.get("value") == IVF
+        for r in state.rows
+    ):
+        return None
+    return spec.shadow_unit, target
 
 
 async def _write_purge(
@@ -1716,13 +1723,13 @@ async def request_purge_within(
     cannot be read writes a `purge` row, which the next audit answers: a window it could
     not read may have closed with its rebuild still owed. Of a spec with scopes, whose
     purge rows are the namespace's, nothing only when every scope that reads a `method`
-    row has such a request pending. A derived shadow's is a purge request of its build
-    unit (`_shadow_purge`). A failed write raises."""
-    if naming.is_shadow(namespace):
-        await _shadow_purge(spec, org, namespace, actor=actor, ch=ch)
+    row has such a request pending. A derived shadow's window is its build unit's under
+    its target (`_purge_unit`), which its build answers once it closes. A failed write
+    raises."""
+    unit = await _purge_unit(spec, org, namespace)
+    if unit is None:
         return
-    if not await _has_method(spec, org, namespace):
-        return
+    spec, namespace = unit
     try:
         with own_write_reads():
             units = await namespace_units(spec, org, namespace, ch=ch)

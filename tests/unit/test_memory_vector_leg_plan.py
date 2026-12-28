@@ -45,7 +45,7 @@ from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.app.retrieval import vector_search
 from server.memory.app.retrieval.fact_rank import _FactRankTerms
 from server.memory.app.retrieval.fact_sql import _fact_leg_sql, fact_limit
-from server.memory.domain.search_sql import _build_where
+from server.memory.domain.search_sql import _build_where, names_sql
 from server.memory.domain.search_types import SearchQuery
 from server.observability import degradations
 from server.settings import settings
@@ -405,13 +405,86 @@ async def test_a_readable_shadow_without_clusters_it_may_read_is_scanned(
 async def test_a_failed_read_of_a_shadow_is_scanned_and_its_shadows_skipped_a_while(
     world: dict[str, Any], shadow: dict[str, Any]
 ) -> None:
+    """While the shadow is skipped the request is scanned before the graph is read."""
     shadow["fail"] = TimeoutError("past the limit")
     assert (await _plan(_q(label=SHADOW_READER))).leg.skipped == vi.SKIP_FAILED
     shadow["fail"] = None
     assert (await _plan(_q(label=SHADOW_READER))).leg.skipped == vi.SKIP_FAILED
-    assert len(shadow["reads"]) == 1
+    assert len(shadow["reads"]) == 1 and len(world["reads"]) == 1
     # A request that reads no shadow is served by the graph.
     assert (await _plan(_q())).leg.method == "hnsw"
+
+
+class _ShadowCH(_CH):
+    """Counts the namespace's heads as `_CH` does, and the shadow's as `shadow`: the heads
+    the reader may read there, then those the user filter keeps too."""
+
+    def __init__(self, shadow: tuple[int, int], **kw: Any) -> None:
+        super().__init__(**kw)
+        self.shadow = shadow
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if KEPT in sql and (params or {}).get("ns") == SHADOW:
+            self.calls.append((sql, dict(params), dict(kw.get("settings") or {})))
+            readable, kept = self.shadow
+            return [{"n": kept if "{user_id:String}" in sql else readable}]
+        return await super().query_all(sql, params, **kw)
+
+
+async def test_a_readable_shadow_leaves_the_namespace_s_share_its_own(
+    world: dict[str, Any], shadow: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace's counts read its own heads alone, as its graph holds its own rows:
+    a filter that keeps a small share of them is scanned, however many of the shadow's
+    heads it keeps."""
+    monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
+    ch = _ShadowCH(shadow=(100, 100), kept=5, n=100)
+
+    plan = await _plan(_q(user_id="u1", label=SHADOW_READER), ch)
+
+    assert (plan.leg.method, plan.leg.skipped) == ("codes_first", vi.SKIP_FILTERED)
+    assert [c[1]["ns"] for c in ch.counts(KEPT)] == [NS]
+    assert world["reads"] == [] and shadow["reads"] == []
+
+
+@pytest.mark.parametrize(
+    ("heads", "skipped", "raised"),
+    [((100, 5), vi.SKIP_FILTERED, False), ((100, 50), None, True), ((0, 0), None, False)],
+    ids=["small-share", "part", "none-readable"],
+)
+async def test_a_readable_shadow_s_read_weighs_its_own_share(
+    world: dict[str, Any],
+    shadow: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    heads: tuple[int, int],
+    skipped: str | None,
+    raised: bool,
+) -> None:
+    """The shadow's read asks for the candidates the share of its heads the reader may
+    read that the filters keep calls for, counted under the request's label condition:
+    below the cut the scan serves, below all of them its read asks for the filtered
+    count. A reader of none of its heads weighs no share."""
+    monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
+    ch = _ShadowCH(shadow=heads, kept=100, n=100)
+    q = _q(user_id="u1", label=SHADOW_READER)
+
+    plan = await _plan(q, ch)
+
+    assert plan.leg.skipped == skipped
+    counted = [c for c in ch.counts(KEPT) if c[1]["ns"] == SHADOW]
+    assert len(counted) == 2
+    label = names_sql(q, {})
+    assert all(label in sql for sql, _params, _settings in counted)
+    if skipped:
+        assert shadow["reads"] == []
+        return
+    wanted = _asked(q)
+    filtered, _ = vi.postfilter_count(
+        wanted, settings.vector_filter_fetch_multiplier, settings.vector_index_candidate_ceiling
+    )
+    (read,) = shadow["reads"]
+    assert read["count"] == (filtered if raised else wanted)
+    assert world["reads"][0]["count"] == wanted
 
 
 async def test_filters_that_keep_a_small_share_are_scanned(

@@ -47,8 +47,8 @@ fill deletes the dead rows. A ready build looks again hourly: it copies the head
 write left out, deletes dead rows past their share, and begins again once a set not
 clustered reaches the threshold, a clustered set's fresh tier outgrows its clusters or
 the store lost its serving generation; else it counts each set's fresh tier again
-(`fresh_rows`). The generations below the serving one are deleted once no read can
-route by them. A target whose method is not `ivf` any more has its shadow's generation
+(`domain.fresh_rows`). The generations below the serving one are deleted once no read
+can route by them. A target whose method is not `ivf` any more has its shadow's generation
 named in no row, then, once no write and no read takes the row it replaced, the
 shadow's copy rows and the scope's centroids deleted and its build row emptied
 (`_retire`).
@@ -80,10 +80,8 @@ import secrets
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final
-
-import numpy as np
 
 from server.core import governance_journal, instances, naming, org_registry
 from server.core.ch import get_client, own_write_reads, set_query_tag
@@ -97,6 +95,7 @@ from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.core.vectors.index.domain import IndexState
 from server.core.vectors.index.router_cache import ROUTER_CACHE_SECONDS, RouterCache
 from server.embedding import get_embedder
+from server.knowledge.app import shadow_clusters as documents_shadow_clusters
 from server.knowledge.domain import shadow_clusters as domain
 from server.memory.app import vector_ivf_build
 from server.memory.app.vector_ivf_build import FACTS, ONE_CLUSTER, PASSED, SPENT, Stopped
@@ -127,9 +126,6 @@ _NUMBERED: Final = "numbered"
 # The key of a build row's detail that keeps a recall check's sampled keys and their
 # exact neighbours, so a check the pass's budget cuts goes on in the next pass.
 RECALL_REFERENCE: Final = "recall_reference"
-# The key of a `generation` and a `build` row's detail that holds each clustered set's
-# fresh tier, as [set id, rows] pairs, which a read clamps its probes by.
-FRESH: Final = "fresh_rows"
 
 
 class _Turn:
@@ -439,19 +435,6 @@ async def _next_generation(t: _Turn) -> int:
     return max(latest, int(t.detail.get(_NUMBERED) or 0), int(t.detail.get("generation") or 0)) + 1
 
 
-@dataclasses.dataclass(frozen=True)
-class Trained:
-    """A generation of every clustered set's centroids, not yet written: the ids of its
-    runs in order, a row of `matrix` each, and each cluster's rows estimated from its
-    set's sample."""
-
-    runs: list[domain.SetRun]
-    ids: np.ndarray
-    matrix: np.ndarray
-    rows: list[int]
-    sample_rows: int
-
-
 async def _train(t: _Turn) -> str | None:
     """Write a generation of each clustered set's centroids, numbered above every cluster
     id the shadow's copy holds, and go on to `rewrite`; `waiting` when a reset stopped
@@ -464,7 +447,17 @@ async def _train(t: _Turn) -> str | None:
     d[_NUMBERED] = g
     planned = _plan(t, rows, first=ivf.next_cid({c for by in sizes.values() for c in by}))
     deadline = min(env.deadline, time.monotonic() + vi.FILL_SECONDS)
-    trained = await train_sets(t, planned, rows, generation=g, deadline=deadline)
+    trained = await documents_shadow_clusters.train_sets(
+        t.org,
+        t.namespace,
+        planned,
+        rows,
+        model=env.model,
+        dim=env.dim,
+        generation=g,
+        deadline=deadline,
+        sample=copy_repo.sample_set,
+    )
     if trained is None:
         return await _one_cluster(t)
     if not await t.stamp_start():
@@ -491,58 +484,6 @@ async def _train(t: _Turn) -> str | None:
     t.log("trained", generation=g, sets=len(trained.runs), clusters=d["clusters"])
     await t.write(vi.CLUSTERING)
     return None
-
-
-async def train_sets(
-    t: _Turn,
-    planned: Sequence[domain.SetRun],
-    rows: Mapping[int, int],
-    *,
-    generation: int,
-    deadline: float,
-) -> Trained | None:
-    """The centroids of each planned set, trained by mini-batch k-means on a sample of
-    the set's own rows drawn under `generation`, each set's share of the time left before
-    `deadline`; the sets' runs of ids laid again from the first planned id, as many as
-    each set's sample took. None when no set's sample gave two clusters."""
-    if not planned:
-        return None
-    env = t.env
-    at = planned[0].first
-    runs: list[domain.SetRun] = []
-    matrices: list[np.ndarray] = []
-    counts: list[int] = []
-    sampled = 0
-    for i, run in enumerate(planned):
-        sample = await copy_repo.sample_set(
-            t.org,
-            t.namespace,
-            model=env.model,
-            dim=env.dim,
-            set_id=run.set_id,
-            rows=ivf.sample_rows_for(run.clusters),
-            of=rows[run.set_id],
-            seed=generation,
-        )
-        k = min(run.clusters, len(sample))
-        if k < 2:
-            continue
-        now = time.monotonic()
-        share = now + max(0.0, deadline - now) / (len(planned) - i)
-        result = await asyncio.to_thread(
-            ivf.train, sample, k, seed=generation, deadline=share, stop=pass_context.check_stop
-        )
-        taken = max(1, int(result.counts.sum()))
-        runs.append(domain.SetRun(run.set_id, at, at + k - 1))
-        matrices.append(result.centroids)
-        counts += [round(int(c) * rows[run.set_id] / taken) for c in result.counts]
-        sampled += len(sample)
-        at += k
-    if not runs:
-        return None
-    return Trained(
-        runs, np.arange(runs[0].first, at, dtype=np.uint32), np.vstack(matrices), counts, sampled
-    )
 
 
 async def _generation(
@@ -606,24 +547,6 @@ async def _set_rows(t: _Turn, run: domain.SetRun, rows: int) -> list[dict[str, A
     )
 
 
-@dataclasses.dataclass(frozen=True)
-class Recall:
-    """What a recall check settled on: the probes and codes multiplier it reads with,
-    the recall@10 it measured last (None before the first) and its verdict: `passed`,
-    `failed`, or `spent` when the budget ran out first."""
-
-    probes: int
-    multiplier: int
-    recall: float | None = None
-    verdict: str = SPENT
-
-
-def _reader_of(shadow: str, set_id: int) -> list[tuple[str, int]]:
-    """The key ranges the label predicate gives a reader of `set_id` alone: set 0 and
-    the set."""
-    return [(shadow, 0), (shadow, set_id)]
-
-
 # A sampled row's memory key (agent, user, session, key) and the neighbours of a vector
 # as a check measures them: each memory key and its distance.
 FactKey = tuple[str, str, str, str]
@@ -653,33 +576,43 @@ async def check_recall(
     rows: Mapping[int, int],
     *,
     spent: Callable[[], bool],
-) -> Recall:
+) -> domain.Recall:
     """Recall@10 of the clustered read of the sampled stored vectors of each clustered
     set (`recall_reference`) against the exact neighbours of each among the rows of its
     scope the label predicate gives a reader of that set alone. The clustered read is a
     search's (`domain.ranges`): set 0 whole, the set's fresh tier, its emptied clusters
     and its probed clusters nearest the vector, clamped, codes first, from the probes
     and multiplier the detail holds (the settings' at least). Below the floor
-    (`vi.RECALL_FLOOR_METHOD`) the multiplier doubles to its cap, then the probes while
-    they widen the read of some set (`vector_ivf_build.widens`); `spent()` ends the
-    check `spent`, and the reference kept in the detail goes on in the next."""
+    (`vi.RECALL_FLOOR_METHOD`) the multiplier doubles to its cap, and every sample is
+    read again, then the probes while they widen the read of some set
+    (`vector_ivf_build.widens`), and only the samples of the sets they widen are read
+    again; `spent()` ends the check `spent`, and the reference kept in the detail goes on
+    in the next."""
     d = t.detail
     probes = max(settings.vector_ivf_probes, int(d.get("probes") or 0))
     multiplier = max(settings.vector_ivf_codes_multiplier, int(d.get("codes_multiplier") or 0))
     reference = await recall_reference(t, runs, rows, seed=clusters.generation, spent=spent)
     if reference is None:
-        return Recall(probes, multiplier)
+        return domain.Recall(probes, None, SPENT, multiplier)
     sample, exact = reference
     held = {t.namespace: clusters}
     scan_rows = thresholds.scan_rows(_CLASS)
+    # Each sampled vector's exact neighbours found and wanted, at its set's widest read.
+    found = [(0, 0)] * len(sample)
+    widened = {key[0] for key, _vector in sample}
     recall: float | None = None
     while True:
         if spent():
-            return Recall(probes, multiplier, recall)
-        hits = wanted = 0
-        for (key, vector), near in zip(sample, exact, strict=True):
+            return domain.Recall(probes, recall, SPENT, multiplier)
+        for i, ((key, vector), near) in enumerate(zip(sample, exact, strict=True)):
+            if key[0] not in widened:
+                continue
             whole, probed = domain.ranges(
-                _reader_of(t.namespace, key[0]), held, vector, probes=probes, scan_rows=scan_rows
+                domain.reader_of(t.namespace, key[0]),
+                held,
+                vector,
+                probes=probes,
+                scan_rows=scan_rows,
             )
             read = await copy_repo.shadow_candidates(
                 t.org,
@@ -692,17 +625,24 @@ async def check_recall(
                 multiplier=multiplier,
                 seconds=vi.FILL_SECONDS,
             )
-            got, of = vi.neighbours_found(_neighbours(read, key[2:6]), near)
-            hits, wanted = hits + got, wanted + of
-        recall = vi.recall(hits, wanted)
+            found[i] = vi.neighbours_found(_neighbours(read, key[2:6]), near)
+        recall = vi.recall(sum(got for got, _of in found), sum(of for _got, of in found))
         if recall >= vi.RECALL_FLOOR_METHOD:
-            return Recall(probes, multiplier, recall, PASSED)
+            return domain.Recall(probes, recall, PASSED, multiplier)
         if multiplier < vector_ivf_build.MAX_CODES_MULTIPLIER:
+            # A longer shortlist changes the read of every set: `widened` holds them all
+            # until the probes double.
             multiplier = min(vector_ivf_build.MAX_CODES_MULTIPLIER, multiplier * 2)
-        elif any(vector_ivf_build.widens(c, probes) for c in clusters.by_set.values()):
-            probes *= 2
-        else:
-            return Recall(probes, multiplier, recall, vi.FAILED)
+            continue
+        widened = {
+            s
+            for s in widened
+            if (cents := clusters.by_set.get(s)) is not None
+            and vector_ivf_build.widens(cents, probes)
+        }
+        if not widened:
+            return domain.Recall(probes, recall, vi.FAILED, multiplier)
+        probes *= 2
 
 
 async def recall_reference(
@@ -751,7 +691,7 @@ async def recall_reference(
             model=t.env.model,
             scope=key[1],
             vector=vector,
-            pairs=_reader_of(t.namespace, key[0]),
+            pairs=domain.reader_of(t.namespace, key[0]),
             count=4 * (vi.RECALL_NEIGHBOURS + 1),
             multiplier=None,
             seconds=vi.FILL_SECONDS,
@@ -808,11 +748,6 @@ async def _verify(t: _Turn) -> str:
     return await _fail(t, vi.RECALL_CHECK_FAILED)
 
 
-def _fresh_detail(fresh: Mapping[int, int]) -> list[list[int]]:
-    """Each set's fresh tier as a row's detail holds it under `FRESH`."""
-    return sorted([s, n] for s, n in fresh.items())
-
-
 async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
     """Name the generation in the `generation` row, with its sets' runs, the probes and
     multiplier its check settled on and each set's fresh tier, and write the build
@@ -821,14 +756,14 @@ async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
     if not await t.stamp_start(vi.VERIFYING):
         return "waiting"
     g = int(d["generation"])
-    counted = _fresh_detail(fresh)
+    counted = domain.fresh_detail(fresh)
     record = {
         domain.SETS: d[domain.SETS],
         "probes": d.get("probes"),
         "codes_multiplier": d.get("codes_multiplier"),
         "recall": d.get("recall"),
         "clusters": d.get("clusters"),
-        FRESH: counted,
+        domain.FRESH: counted,
     }
     await index_state.write_slot(
         MEMORY_INDEX,
@@ -842,7 +777,7 @@ async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
     )
     for key in ("phase", "rewritten", "reason", RECALL_REFERENCE):
         d.pop(key, None)
-    d.update({_PRUNE: g, FRESH: counted})
+    d.update({_PRUNE: g, domain.FRESH: counted})
     t.log("serves", generation=g, recall=d.get("recall"), probes=d.get("probes"))
     return await t.write(vi.READY, vi.READY_AT, vi.AUDITED_AT)
 
@@ -932,7 +867,9 @@ async def _audit(t: _Turn) -> str:
     if grown or outgrown or lost:
         t.log("begins again", grown=sorted(grown), outgrown=sorted(outgrown), lost=lost)
         return await _begin(t)
-    t.detail[FRESH] = _fresh_detail({s: (sizes.get(s) or {}).get(0, 0) for s in clustered})
+    t.detail[domain.FRESH] = domain.fresh_detail(
+        {s: (sizes.get(s) or {}).get(0, 0) for s in clustered}
+    )
     return await t.write(vi.READY, vi.AUDITED_AT)
 
 
@@ -984,31 +921,34 @@ def reset_cache() -> None:
     _routers.clear()
 
 
-async def serving(
-    org: str, shadows: Collection[str], *, model: str, values: index_state.SlotValues | None
-) -> dict[str, domain.ShadowClusters | None] | None:
-    """The clusters each of `shadows` serves for `model`, by the generation its target's
-    `generation` row names in the org's state `values`, loaded into the process's cache
-    (`router_cache`); None for a shadow served as one cluster, or whose generation cannot
-    be read, whose sets a read takes whole. None for all when a shadow's derived scope
-    does not serve its clusters (`methods.method_from`): its memories are scanned."""
-    out: dict[str, domain.ShadowClusters | None] = {}
-    for shadow in shadows:
-        held = methods.method_from(values, shadow, _CLASS)
-        if values is None or held.serving != vi.IVF:
-            return None
-        target = naming.target_of(shadow)
-        value = values.get((target, methods.MEMORY_SHADOW_GENERATION_SLOT), "")
-        out[shadow] = (
-            await _routers.get(
-                (org, target, model, value),
-                functools.partial(load_generation, org, target, model, value),
-                unread=f"shadow clusters of {log_value(target)} unread; its sets are read whole",
-            )
-            if held.generation
-            else None
-        )
-    return out
+def serving(shadow: str, values: index_state.SlotValues | None) -> str | None:
+    """The value of the shadow's target's `generation` row in the org's state `values`
+    that a read of the shadow routes by, while its derived scope serves its clusters
+    (`methods.method_from`): '' for a shadow served as one cluster, whose sets a read
+    takes whole. None when the scope does not serve them, or the state is unread: the
+    shadow's memories are scanned."""
+    held = methods.method_from(values, shadow, _CLASS)
+    if values is None or held.serving != vi.IVF:
+        return None
+    if not held.generation:
+        return ""
+    return values.get((naming.target_of(shadow), methods.MEMORY_SHADOW_GENERATION_SLOT), "")
+
+
+async def clusters_of(
+    org: str, shadow: str, *, model: str, value: str
+) -> domain.ShadowClusters | None:
+    """The shadow's clusters of `model` that its target's `generation` row names while it
+    holds `value` (`serving`), loaded into the process's cache (`router_cache`); None for
+    '' or a generation that cannot be read, whose sets a read takes whole."""
+    if not value:
+        return None
+    target = naming.target_of(shadow)
+    return await _routers.get(
+        (org, target, model, value),
+        functools.partial(load_generation, org, target, model, value),
+        unread=f"shadow clusters of {log_value(target)} unread; its sets are read whole",
+    )
 
 
 async def load_generation(
@@ -1016,8 +956,8 @@ async def load_generation(
 ) -> domain.ShadowClusters | None:
     """The clusters of the generation the target's `generation/memory/derived` row names
     while it holds `value`, with the runs, probes and codes multiplier it records and
-    each set's fresh tier (`fresh_rows`); None once the row holds another value, or when
-    the store holds none of `model`. A shadow's rows move only while its row names none,
+    each set's fresh tier (`domain.fresh_rows`); None once the row holds another value,
+    or when the store holds none of `model`. A shadow's rows move only while its row names none,
     so the clusters a value names are where the rows are as long as the row holds it.
     The rows are read with sequential consistency, as the documents' shadows' are."""
     generation = methods.generation_of(value)
@@ -1048,7 +988,7 @@ async def load_generation(
         held.matrix,
         held.rows,
         domain.runs_of(record.get(domain.SETS)),
-        fresh=fresh_rows(record, built, generation),
+        fresh=domain.fresh_rows(record, built, generation),
     )
     return domain.ShadowClusters(
         generation,
@@ -1057,44 +997,29 @@ async def load_generation(
     )
 
 
-def fresh_rows(
-    record: Mapping[str, Any], built: Mapping[str, Any], generation: int
-) -> dict[int, int]:
-    """Each clustered set's fresh tier in the serving `generation`, by set id: as the
-    build row's detail (`built`) counted it last, at the serve or the hourly look, while
-    that row is of the generation; else as the `generation` row's `record` holds it."""
-    of_build = int(built.get("generation") or 0) == generation and FRESH in built
-    return {int(s): int(n) for s, n in (built if of_build else record).get(FRESH) or ()}
-
-
-def multiplier_of(served: Mapping[str, domain.ShadowClusters | None]) -> int:
-    """The codes multiplier a read of the `served` shadows takes: the largest any of
-    their checks settled on, the setting's at least."""
-    settled = [
-        c.codes_multiplier
-        for held in served.values()
-        if held is not None
-        for c in held.by_set.values()
-    ]
+def multiplier_of(clusters: domain.ShadowClusters | None) -> int:
+    """The codes multiplier a read of a shadow serving `clusters` takes: the largest its
+    check settled on, the setting's at least."""
+    settled = [c.codes_multiplier for c in clusters.by_set.values()] if clusters else []
     return max([settings.vector_ivf_codes_multiplier, *settled])
 
 
 async def routed(
+    shadow: str,
     pairs: Sequence[tuple[str, int]],
-    served: Mapping[str, domain.ShadowClusters | None],
+    clusters: domain.ShadowClusters | None,
     vector: Sequence[float],
 ) -> tuple[list[tuple[str, int]], list[tuple[str, int, int]]]:
-    """The key ranges a search of the (shadow, set id) `pairs` reads: those of the
-    clustered sets of a shadow that serves clusters, routed by `vector` within each set
+    """The key ranges a search of the shadow's (shadow, set id) `pairs` reads: those of
+    its clustered sets, routed by `vector` within each set by the `clusters` it serves
     (`domain.ranges`), and every other pair whole."""
-    held = {shadow: c for shadow, c in served.items() if c is not None}
-    if not held:
+    if clusters is None:
         return list(pairs), []
     # A product over each set's centroids: off the event loop.
     return await asyncio.to_thread(
         domain.ranges,
         pairs,
-        held,
+        {shadow: clusters},
         vector,
         probes=settings.vector_ivf_probes,
         scan_rows=thresholds.scan_rows(_CLASS),

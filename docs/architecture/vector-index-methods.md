@@ -662,7 +662,7 @@ migration 490).
 
 A memory shadow whose scope `derived` is set to `ivf` is clustered within its label sets
 over its own rows of `loom.memory_ivf` (`server/memory/app/shadow_clusters.py`, with
-`domain/shadow_clusters.py` of the documents shadows). While the target's
+`server/knowledge/domain/shadow_clusters.py` of the documents shadows). While the target's
 `method/memory/derived` row says `ivf`, every fact write copies a shadow's memories into
 the copy as a namespace's, a value row and a key row of each servable version, each in
 its memory's label set (`memory_ivf.set_id`, `vi.copy_set_id`); every other namespace's
@@ -675,9 +675,11 @@ row is written under the shadow's name: its row is the target's `build/memory/de
 it reads the target's `reset` row, the generation a search routes by is named in the
 target's `generation/memory/derived` row with each set's run, the probes, the codes
 multiplier and each set's fresh tier, and the centroids are the target's of the scope
-`derived`. A writer that deletes a shadow's memories requests its purge on the target's
-`purge/memory/derived` row, which empties the `generation` row, deletes the scope's
-centroids and begins the build again. It runs in the memory plane's pass after the
+`derived`. While the target's derived method is `ivf`, a writer that deletes a shadow's
+memories requests its purge on the target's `purge/memory/derived` row, or for a
+windowed request on its `purge_due/memory/derived` row, which the build answers once the
+window closes: it empties the `generation` row, deletes the scope's centroids and begins
+the build again. It runs in the memory plane's pass after the
 namespaces' `ivf` turns, once every writer reads the `method` row
 (`build.whole_after_ms`), in a slot of `vector_index_builds_in_flight` and
 `vector_index_builds_in_flight_per_org` that every index's pass counts while it is under
@@ -690,7 +692,8 @@ has named none for the search hold, the sets' runs of ids one generation in set 
 as a key range of its own; `verify` measures recall@10 of the clustered read of a sample
 of each set's rows against the exact neighbours among the rows the label predicate gives
 a reader of that set alone, set 0 and the set, doubling the codes multiplier to its cap,
-then the probes while they widen some set's read short of the clamp. The sample and the
+then the probes while they widen some set's read short of the clamp, reading again only
+the samples of the sets they widen. The sample and the
 exact neighbours read so far are kept in the build row, so a check the pass's budget cuts
 goes on in the next pass. Below the floor the build fails, counted for
 `LoomVectorBuildFailed` under the copy, and begins again a day later. A shadow with no
@@ -705,19 +708,23 @@ recall and fresh tier, the reason a build failed or waits, and, with no set to c
 that each label set is read whole (`one_cluster`).
 
 A memory search reads a readable shadow's clusters beside its namespace's own graph or
-clusters: where the request's scope is served by its graph or its copy and every shadow
-the request reads serves its clusters, its build `ready` under the target's current
-reset, the shadow's copy rows of the scope propose keys beside the namespace's. They are
-read within set 0 and the label sets the reader holds there
-(`access_sets.shadow_ranges`), each clustered set within its fresh tier, its emptied
-clusters and the clusters nearest the query (`shadow_clusters.routed`), codes first at the
-largest multiplier the checks settled on, and the fact statement ranks every key's rows
-of both namespaces under its label condition, which decides. Otherwise the statement's
-scan serves (`filtered`): beside a namespace scanned, a shadow on a scan or building, or a
-process below migration 500. A failed read of the shadows is answered by the scan
-(`failed`). An erasure that reaches a shadow's memories resets its target, waits out the
-target's builds, the shadow's among them, and deletes the copy rows of the target and its
-shadow with every memory centroid of the target. Nothing of it runs, and no set of `ivf`
+clusters: where the request's scope is served by its graph or its copy and the shadow
+serves its clusters, its build `ready` under the target's current reset, the shadow's
+copy rows of the scope propose keys beside the namespace's. They are read within set 0
+and the label sets the reader holds there (`access_sets.shadow_ranges`), each clustered
+set within its fresh tier, its emptied clusters and the clusters nearest the query
+(`shadow_clusters.routed`), codes first at the multiplier its check settled on, and the
+fact statement ranks every key's rows of both namespaces under its label condition,
+which decides. Each side's filter share is its own: the namespace's counts read its own
+heads, and the shadow's read asks for the candidates the share of its readable heads the
+request's filters keep calls for, below `vector_filter_postfilter_min_share` the scan.
+Otherwise the statement's scan serves (`filtered`): beside a namespace scanned, a shadow
+on a scan or building, or a process below migration 500. A failed read of the shadow is
+answered by the scan (`failed`). An erasure that reaches a shadow's memories resets its
+target, waits out the target's builds, the shadow's among them, and deletes the copy
+rows of the target and its shadow with every memory centroid of the target and the
+target's `build/memory/derived` row, whose recall reference holds keys of the shadow's
+memories. Nothing of it runs, and no set of `ivf`
 on the scope is accepted, while a process below migration 500 is live
 ([rolling upgrades](rolling-upgrades.md), rule 1002).
 

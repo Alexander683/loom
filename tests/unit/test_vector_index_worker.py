@@ -92,6 +92,9 @@ S = index_state.sql(DOCUMENT_INDEX)
 # clusters (`shadow_clusters.SLOTS`).
 _UPKEEP_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace("<of>", "")
 _UPKEEP_SLOT_NAMES = {"generation", "maintenance"}
+# The deployment-wide read of the memory derived shadows' builds every pass counts among
+# the builds in flight (`IndexSpec.side_builds`).
+_MEMORY_SIDE_BUILDS = index_state.read_slots_sql(MEMORY_INDEX.state_table).replace("<of>", "")
 # The times, as ages in seconds, of a ready index whose parts the build moved in twice
 # the fake's TTL merge period and an audit period ago (`Pass.ttl_grace_s`).
 _MERGED = {vi.STARTED_AT: 34_000, vi.DROPPED_AT: 33_990, vi.READY_AT: 33_000}
@@ -484,6 +487,8 @@ class _CH:
             return []  # no shadow is clustered
         if sql == _UPKEEP_SLOTS and p["slots"] == list(DOCUMENT_INDEX.side_builds):
             return []  # the builds in flight: no shadow's build is under way
+        if sql == _MEMORY_SIDE_BUILDS and p["slots"] == list(MEMORY_INDEX.side_builds):
+            return []  # nor is a memory shadow's
         if sql == repo.LOAD_PROBE_STAGING:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             staged = self.staging.get(scope, [])

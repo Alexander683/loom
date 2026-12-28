@@ -33,8 +33,11 @@ label sets the reader holds there (`access_sets.shadow_ranges`), set 0 whole, ea
 clustered set within its fresh tier and the clusters nearest the query
 (`shadow_clusters.routed`), every other set whole, nothing for a shadow with no
 readable set, codes first; and the fact statement ranks every key's rows of the
-namespace and the shadow under its label condition. A read of the shadow that fails is
-answered by the scan (`failed`).
+namespace and the shadow under its label condition. Each side's share is weighed on
+its own rows: the namespace's counts read its own heads alone, and the shadow's read
+asks for the candidates of the share of the heads the reader may read there that the
+request's filters keep (`_shadow_count`), which turns the request to the scan as the
+namespace's does. A read of the shadow that fails is answered by the scan (`failed`).
 
 The scan serves, and the leg is named with why, when:
 
@@ -51,8 +54,8 @@ The scan serves, and the leg is named with why, when:
   `vector_filter_postfilter_min_share` of the scope's index rows (`permission`), or
   its filters and those removals together do (`filtered`). The base is the scope's
   value rows in the index, the rows its graph proposes from (`vector_index.scope_rows`),
-  and the share is a count of the heads the removals keep, sent beside the base's, then
-  one of those every term keeps (`vector_index.kept_count`), each kept
+  and the share is a count of the namespace's own heads the removals keep, sent beside
+  the base's, then one of those every term keeps (`vector_index.kept_count`), each kept
   `FILTER_SHARE_SECONDS` and sent once at a time. A count that fails, or a scope with
   no index row, gives no share (`filtered`, or `permission` under removals alone). A
   count that cannot read its rows in `FILTER_COUNT_SECONDS` leaves its share unknown:
@@ -121,18 +124,11 @@ from server.core.vectors.index.classes import CHUNKS_SCOPE, Method
 from server.core.vectors.patch_parts import fact_codes_first
 from server.knowledge.app import vector_index_read
 from server.knowledge.app.vector_index_read import LegPlan
-from server.knowledge.domain.shadow_clusters import ShadowClusters
 from server.memory.app import shadow_clusters
 from server.memory.app.retrieval.fact_sql import candidate_params, fact_limit
 from server.memory.app.retrieval.retry import _spanned
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
-from server.memory.domain.search_sql import (
-    hard_tag_filter,
-    identity_bounds,
-    label_of,
-    names_key_sql,
-    names_sql,
-)
+from server.memory.domain.search_sql import hard_tag_filter, identity_bounds, label_of, names_sql
 from server.memory.domain.search_types import SearchQuery, _CHClient
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION, MEMORY_SHADOW_MIGRATION
@@ -183,7 +179,8 @@ _CountKey = tuple[str, str, str, str, str]
 CHUNK_SCOPE: Final = CHUNKS_SCOPE
 # What this process's caches name a scope's coded copy by, apart from its graph's.
 IVF_SCOPE: Final = "ivf:"
-# What they name the readable shadows' copies of a namespace by.
+# What they name the readable shadow's copy of a namespace by, and its counts by, before
+# the scope they weigh.
 SHADOW_SCOPE: Final = "shadows"
 
 
@@ -327,55 +324,74 @@ def _request_reason(q: SearchQuery) -> str:
 
 
 class ShadowRead(NamedTuple):
-    """The readable shadows of a request's namespace, read through their coded copies
-    beside its index: the (shadow, set id) key ranges of the label sets the reader holds
-    there, set 0 among them, the shadows read whole (`access_sets.shadow_ranges`), and
-    the clusters each serves (`shadow_clusters.serving`)."""
+    """The readable derived shadow of a request's namespace, read through its coded copy
+    beside the namespace's index: its name, the (shadow, set id) key ranges of the label
+    sets the reader holds there, set 0 among them, the shadow when it is read whole
+    (`access_sets.shadow_ranges`), and the value of its target's `generation` row the
+    read routes by (`shadow_clusters.serving`)."""
 
+    shadow: str
     pairs: list[tuple[str, int]]
     whole: list[str]
-    served: dict[str, ShadowClusters | None]
+    generation: str
 
 
 async def _shadow_read(q: SearchQuery) -> ShadowRead | str | None:
-    """How the request's readable shadows are read beside its namespace's index: None
-    when it reads none; `filtered` when it reads rows of another namespace, the label
-    sets of its shadows could not be read, a process below `MEMORY_SHADOW_MIGRATION` is
-    live, or some shadow's derived scope does not serve its clusters: the graph and the
-    copies hold no row of a shadow beside them, so the scan serves."""
+    """How the request's readable shadow is read beside its namespace's index: None when
+    it reads none; `filtered` when it reads rows of another namespace, the label sets of
+    its shadow could not be read, a process below `MEMORY_SHADOW_MIGRATION` is live, or
+    the shadow's derived scope does not serve its clusters: the graph and the copies
+    hold no row of a shadow beside them, so the scan serves; `failed` while this process
+    skips the shadow's reads (`_beside`). Its clusters are loaded only once the
+    namespace's index serves the request (`_beside`)."""
     label = label_of(q)
     names = label_scope.read_names(label)
     if names == [q.namespace]:
         return None
-    shadows = names[1:]
-    if names[:1] != [q.namespace] or any(
-        not naming.is_shadow(n) or naming.target_of(n) != q.namespace for n in shadows
-    ):
+    shadow = naming.shadow_of(q.namespace)
+    if names != [q.namespace, shadow] or label.shadows_unread:
         return vi.SKIP_FILTERED
-    if label.shadows_unread or not await instances.fleet_at_cached(MEMORY_SHADOW_MIGRATION):
+    if not await instances.fleet_at_cached(MEMORY_SHADOW_MIGRATION):
         return vi.SKIP_FILTERED
+    if _shadow_skip(q) in _skips:
+        return vi.SKIP_FAILED
     values = await index_state.slot_values(MEMORY_INDEX, q.org)
-    served = await shadow_clusters.serving(q.org, shadows, model=q.embedding_model, values=values)
-    if served is None:
+    generation = shadow_clusters.serving(shadow, values)
+    if generation is None:
         return vi.SKIP_FILTERED
-    pairs, whole = access_sets.shadow_ranges(label.shadows, shadows, capped=label.capped)
-    return ShadowRead(pairs, whole, dict(served))
+    pairs, whole = access_sets.shadow_ranges(label.shadows, [shadow], capped=label.capped)
+    return ShadowRead(shadow, pairs, whole, generation)
 
 
-async def _beside(q: SearchQuery, plan: MemoryLegPlan, read: ShadowRead) -> MemoryLegPlan:
-    """`plan` with the keys the readable shadows' copy rows of the scope propose beside
-    the namespace's (`ShadowRead`), as many candidates asked for as of the namespace's
-    read, codes first at the largest multiplier their checks settled on; the plan's own
-    when it proposes none. A read that fails is answered by the scan (`failed`), and the
-    shadows of the namespace are read so for `INDEX_SKIP_SECONDS`."""
+def _shadow_skip(q: SearchQuery) -> tuple[str, str, str]:
+    """The key this process skips the reads of the request's shadow by."""
+    return (q.org, q.namespace, f"{IVF_SCOPE}{SHADOW_SCOPE}")
+
+
+async def _beside(
+    q: SearchQuery,
+    plan: MemoryLegPlan,
+    read: ShadowRead,
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    ch: _CHClient,
+) -> MemoryLegPlan:
+    """`plan` with the keys the readable shadow's copy rows of the scope propose beside
+    the namespace's (`ShadowRead`), as many as the shadow's own share asks for
+    (`_shadow_count`), routed by the clusters its `generation` row names, codes first at
+    the multiplier its check settled on; the plan's own when it proposes none or the
+    reader reads no set of the shadow. A read that fails is answered by the scan
+    (`failed`), and the shadow is read so for `INDEX_SKIP_SECONDS`."""
     if plan.fact_keys is None or not (read.pairs or read.whole):
         return plan
-    skip_key = (q.org, q.namespace, f"{IVF_SCOPE}{SHADOW_SCOPE}")
-    if skip_key in _skips:
-        return _scanned(q, plan.scan, vi.SKIP_FAILED)
-    count = plan.leg.count or vi.CANDIDATE_COUNT
+    count = await _shadow_count(q, read.shadow, where, params, ch)
+    if isinstance(count, str):
+        return _scanned(q, plan.scan, count)
     try:
-        pairs, probed = await shadow_clusters.routed(read.pairs, read.served, q.query_vec)
+        clusters = await shadow_clusters.clusters_of(
+            q.org, read.shadow, model=q.embedding_model, value=read.generation
+        )
+        pairs, probed = await shadow_clusters.routed(read.shadow, read.pairs, clusters, q.query_vec)
         rows = await _spanned(
             "ch.query.memory_ivf",
             copy_repo.shadow_candidates(
@@ -387,17 +403,17 @@ async def _beside(q: SearchQuery, plan: MemoryLegPlan, read: ShadowRead) -> Memo
                 whole=read.whole,
                 clusters=probed,
                 count=count,
-                multiplier=shadow_clusters.multiplier_of(read.served),
+                multiplier=shadow_clusters.multiplier_of(clusters),
                 seconds=vi.SEARCH_READ_SECONDS,
             ),
         )
-    except Exception as e:  # noqa: BLE001 — a failed read of the shadows is answered by the scan
+    except Exception as e:  # noqa: BLE001 — a failed read of the shadow is answered by the scan
         log.warning(
             "memory shadow clustered read failed for org %s; its scope is scanned: %s",
             log_value(q.org),
             error_summary(e),
         )
-        _skips.put(skip_key, True)
+        _skips.put(_shadow_skip(q), True)
         return _scanned(q, plan.scan, vi.SKIP_FAILED)
     keys = dict.fromkeys(plan.fact_keys)
     keys.update(
@@ -408,6 +424,77 @@ async def _beside(q: SearchQuery, plan: MemoryLegPlan, read: ShadowRead) -> Memo
     )
     full = plan.full or sum(int(r["n"]) for r in rows) >= count
     return dataclasses.replace(plan, fact_keys=tuple(keys), full=full)
+
+
+async def _shadow_count(
+    q: SearchQuery, shadow: str, where: Sequence[str], params: Mapping[str, Any], ch: _CHClient
+) -> int | str:
+    """The candidates a read of the shadow asks for: the statement's
+    (`_candidate_count`), raised as a filtered read of the namespace's is
+    (`vi.postfilter_count`) while the request's filters keep less than all of the
+    shadow's heads of the scope the reader may read (`_shadow_share`); or why the scan
+    serves instead (`filtered`), when they keep less than
+    `vector_filter_postfilter_min_share` of them or a count failed. The read's key
+    ranges already keep it to the reader's label sets, so the share is of the heads the
+    label condition admits, not of every head of the shadow."""
+    wanted = _candidate_count(fact_limit(q))
+    if wanted is None:
+        return vi.SKIP_PAGE_SIZE
+    filters = _narrowing(q, where).filters
+    if not filters:
+        return wanted
+    try:
+        share = await _spanned(
+            "ch.query.memory_vector_counts", _shadow_share(q, shadow, filters, params, ch)
+        )
+    except CountFailed:
+        return vi.SKIP_FILTERED
+    if share is not None and share < settings.vector_filter_postfilter_min_share:
+        return vi.SKIP_FILTERED
+    if share is None or share < 1.0:
+        wanted, _ = vi.postfilter_count(
+            wanted,
+            settings.vector_filter_fetch_multiplier,
+            settings.vector_index_candidate_ceiling,
+        )
+    return wanted
+
+
+async def _shadow_share(
+    q: SearchQuery,
+    shadow: str,
+    filters: Sequence[str],
+    params: Mapping[str, Any],
+    ch: _CHClient,
+) -> float | None:
+    """The share of the shadow's heads of the scope that the request's label condition
+    admits which its `filters` keep too, with the values of `params` they name: two
+    counts of the shadow's heads (`vector_index.kept_count`), sent together and kept as
+    the namespace's are (`_counted`), under the scope `shadows:<scope>`. 1.0 when the
+    reader may read none of them; None when a count passed its time limit. Raises
+    `CountFailed` when one failed."""
+    label = names_sql(q, {})
+    terms = [label, *filters]
+
+    def heads(terms: list[str]) -> Callable[[dict[str, Any]], Awaitable[int]]:
+        return lambda bound: repo.kept_count(
+            q.org,
+            shadow,
+            scope=q.scope,
+            model=q.embedding_model,
+            terms=terms,
+            params=bound,
+            ch=ch,
+        )
+
+    of = f"{SHADOW_SCOPE}:{q.scope}"
+    readable, kept = await gather_or_cancel(
+        _counted(_kept, q, [label], params, heads([label]), scope=of),
+        _counted(_kept, q, terms, params, heads(terms), scope=of),
+    )
+    if readable == 0:
+        return 1.0
+    return None if readable is None or kept is None else kept / readable
 
 
 def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
@@ -448,11 +535,11 @@ async def plan_leg(
         return _scanned(q, scan, reason)
     if reason := _request_reason(q):
         return _scanned(q, scan, reason)
-    shadows = await _shadow_read(q)
-    if isinstance(shadows, str):
-        return _scanned(q, scan, shadows)
+    shadow = await _shadow_read(q)
+    if isinstance(shadow, str):
+        return _scanned(q, scan, shadow)
     plan = await _indexed(q, state, where, params, scan, ch)
-    return plan if shadows is None else await _beside(q, plan, shadows)
+    return plan if shadow is None else await _beside(q, plan, shadow, where, params, ch)
 
 
 async def _indexed(
@@ -681,31 +768,32 @@ async def _kept_shares(
     `vector_copy.scope_rows`) that the label removals of `narrowing`, then all of its
     terms, keep, with the values of `params` they name; None when a count failed or the
     base holds no row. The base is one count of the rows' `leg` column, shared by every
-    set of terms searched in the scope. The heads the removals keep are a count of the scope's heads through
-    FINAL, shared by every set of filters searched under them and sent beside the base;
-    the heads every term keeps are another, which the primary key narrows to the
-    request's agent, user or session, and which is not read without filters or under
-    removals that already keep less than the cut (`vector_index.kept_count`). A share
+    set of terms searched in the scope. The heads the removals keep are a count of the
+    scope's heads through FINAL, shared by every set of filters searched under them and
+    sent beside the base; the heads every term keeps are another, which the primary key
+    narrows to the request's agent, user or session, and which is not read without
+    filters or under removals that already keep less than the cut
+    (`vector_index.kept_count`). Both count the namespace's own heads alone, as the base
+    holds its own rows alone, whatever shadow the request reads beside it
+    (`_shadow_share` weighs that one), so their keys need not name the shadow. A share
     whose count passed its time limit is None. The graph proposes from the index rows,
     dead versions among them until the audit, so the share is that of its candidates the
     terms keep."""
     removals = narrowing.removals
 
-    def heads(terms: list[str]) -> Callable[[str, dict[str, Any]], Awaitable[int]]:
-        return lambda names, bound: repo.kept_count(
+    def heads(terms: list[str]) -> Callable[[dict[str, Any]], Awaitable[int]]:
+        return lambda bound: repo.kept_count(
             q.org,
+            q.namespace,
             scope=q.scope,
             model=q.embedding_model,
-            names=names,
             terms=terms,
             params=bound,
             ch=ch,
         )
 
     rows_scope = q.scope if base is _graph_rows else f"{IVF_SCOPE}{q.scope}"
-    rows_count = _counted(
-        _rows, q, [], params, lambda _names, _bound: base(q, ch), scope=rows_scope
-    )
+    rows_count = _counted(_rows, q, [], params, lambda _bound: base(q, ch), scope=rows_scope)
     try:
         if removals:
             # The removals' count does not need the base: sent together, they hold the
@@ -740,16 +828,17 @@ async def _counted(
     q: SearchQuery,
     terms: Sequence[str],
     params: Mapping[str, Any],
-    count: Callable[[str, dict[str, Any]], Awaitable[int]],
+    count: Callable[[dict[str, Any]], Awaitable[int]],
     *,
     scope: str | None = None,
 ) -> int | None:
-    """`count`'s answer for the scope under `terms`, which it takes with the namespace
-    term and the values of `params` they name, kept in `cache` under the terms and those
-    values, and sent once at a time for them. None when it passed its time limit, which
-    is kept as an answer is, so a scope too large to count costs one count a period.
-    Raises `CountFailed` on any other failure, which is kept for no later search. The
-    scope is the request's, or `scope` (`CHUNK_SCOPE`)."""
+    """`count`'s answer for the scope under `terms`, which it takes with the values of
+    `params` they name, kept in `cache` under the terms and those values, and sent once
+    at a time for them. None when it passed its time limit, which is kept as an answer
+    is, so a scope too large to count costs one count a period. Raises `CountFailed` on
+    any other failure, which is kept for no later search. The scope is the request's, or
+    `scope` (`CHUNK_SCOPE`, or `shadows:<scope>`): each count reads one namespace's rows,
+    the request's, or under `shadows:<scope>` its shadow's, so the key names which."""
     bound = _bound(terms, params)
     # `since` and `until` are the request's own instants, the same at each request that
     # sends them: the key takes their values as they are.
@@ -761,7 +850,7 @@ async def _counted(
 
     async def once() -> int | None:
         try:
-            answer: int | None = await count(names_key_sql(q, bound), bound)
+            answer: int | None = await count(bound)
         except Exception as e:  # a time-out is an answer; any other failure is CountFailed
             if ch_error_code(e) != TIMEOUT_EXCEEDED_CODE:
                 log.warning(
@@ -920,12 +1009,12 @@ async def _chunk_share(
     model = q.embedding_model
     scope = f"{IVF_SCOPE}{CHUNK_SCOPE}" if copy else CHUNK_SCOPE
 
-    def total(_names: str, _bound: dict[str, Any]) -> Awaitable[int]:
+    def total(_bound: dict[str, Any]) -> Awaitable[int]:
         if copy:
             return copy_repo.chunk_rows(q.org, q.namespace, model=model, ch=ch)
         return chunk_repo.index_rows_count(q.org, q.namespace, model=model, ch=ch)
 
-    def kept(_names: str, bound: dict[str, Any]) -> Awaitable[int]:
+    def kept(bound: dict[str, Any]) -> Awaitable[int]:
         if copy:
             return copy_repo.chunk_kept(
                 q.org, q.namespace, model=model, terms=terms, params=bound, ch=ch

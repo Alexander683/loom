@@ -12,14 +12,15 @@ gap; a row moved into another set's cluster, or a set no run holds read for a mo
 training begun while a read may route by a generation the shadow served; a build under
 way that, begun again, waits for a slot of its own; a recall check whose exact side is
 not the rows the label predicate gives a reader of the set, that counts the sampled row
-as its own neighbour, raises the probes before the codes multiplier, serves below the
-floor, samples again what a cut check kept while every sampled row is live, or binds the
-kept keys in a form their parameter's type does not parse; a shadow's clusters read
-while some shadow the request reads is scanned, or by a build of another reset; a
-shadow's purge request dropped, written under the shadow's own name, or written for an
-index whose plane builds no shadow; a user erasure that resets a shadow rather than its
-target, or leaves the copy rows of either; and a sweep that deletes a shadow's copy while
-its target's scope still takes it.
+as its own neighbour, raises the probes before the codes multiplier, reads again a set
+the probes no longer widen, serves below the floor, samples again what a cut check kept
+while every sampled row is live, or binds the kept keys in a form their parameter's type
+does not parse; a shadow's clusters read while its scope is scanned, or by a build of
+another reset; a shadow's purge request dropped, written under the shadow's own name,
+written for an index whose plane builds no shadow or a target whose derived method is
+not `ivf`, or a windowed one written as an immediate purge; a user erasure that resets a
+shadow rather than its target, or leaves the copy rows of either or the target's build
+row; and a sweep that deletes a shadow's copy while its target's scope still takes it.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.core.vectors.index.copy_fill import FILL_SET_ID
 from server.erasure.app import saga_steps
+from server.knowledge.app import shadow_clusters as documents_shadow_clusters
 from server.knowledge.domain import shadow_clusters as domain
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import shadow_clusters as app
@@ -158,8 +160,9 @@ def _turn(
 async def test_training_samples_each_set_alone_and_lays_the_runs_end_to_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each planned set is sampled from its own key range; a set whose sample gives no
-    two clusters takes none, and the next set's run starts where the last one ended."""
+    """The build trains through the documents shadows' `train_sets` with its own copy's
+    sampler: each planned set is sampled from its own key range; a set whose sample gives
+    no two clusters takes none, and the next set's run starts where the last one ended."""
     rng = np.random.default_rng(1)
     centres = {4: [[1, 0], [0, 1]], 9: [[1, 1]], 11: [[-1, 0], [0, -1], [-1, -1]]}
     sampled: list[tuple[int, int]] = []
@@ -170,13 +173,24 @@ async def test_training_samples_each_set_alone_and_lays_the_runs_end_to_end(
         points = [np.asarray(c) + rng.normal(0, 0.01, 2) for c in centres[set_id] for _ in range(8)]
         return np.asarray(points[:1] if set_id == 9 else points, dtype=np.float32)
 
-    monkeypatch.setattr(app.copy_repo, "sample_set", sample_set)
+    monkeypatch.setattr(store, "sample_set", sample_set)
     planned = [domain.SetRun(4, 5, 6), domain.SetRun(9, 7, 8), domain.SetRun(11, 9, 11)]
     rows = {4: 400, 9: 300, 11: 600}
 
-    trained = await app.train_sets(
-        _turn(), planned, rows, generation=3, deadline=time.monotonic() + 30
-    )
+    async def train(planned: list[domain.SetRun], deadline: float) -> domain.Trained | None:
+        return await documents_shadow_clusters.train_sets(
+            ORG,
+            SHADOW,
+            planned,
+            rows,
+            model=MODEL,
+            dim=2,
+            generation=3,
+            deadline=deadline,
+            sample=store.sample_set,
+        )
+
+    trained = await train(planned, time.monotonic() + 30)
 
     assert trained is not None
     assert sampled == [(4, 400), (9, 300), (11, 600)]
@@ -185,7 +199,7 @@ async def test_training_samples_each_set_alone_and_lays_the_runs_end_to_end(
     # Each cluster's rows are estimated from its own set's sample.
     assert sum(trained.rows[:2]) == 400 and sum(trained.rows[2:]) == 600
     # No set's sample gives two clusters: none is trained.
-    assert await app.train_sets(_turn(), planned[1:2], rows, generation=3, deadline=0.0) is None
+    assert await train(planned[1:2], 0.0) is None
 
 
 def _memory(set_id: int, key: str, vector: list[float], *, cid: int = 0) -> dict[str, Any]:
@@ -413,6 +427,31 @@ async def test_the_recall_check_raises_the_codes_multiplier_then_the_probes(
         assert {(ns, s) for ns, s, _c in probed} == {(SHADOW, 1)} and (SHADOW, 1, 0) in probed
 
 
+async def test_the_recall_check_reads_again_only_the_sets_the_probes_widen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A doubled multiplier reads every set again; past its cap the probes double, and
+    only the samples of the sets they widen are read again: a set whose every cluster is
+    probed keeps the recall it measured."""
+    copy = _Copy(multiplier=vector_ivf_build.MAX_CODES_MULTIPLIER, probes=4)
+    _recall_copy(monkeypatch, copy)
+    runs = [domain.SetRun(1, 10, 13), domain.SetRun(2, 14, 15)]
+    ids = np.arange(10, 16, dtype=np.uint32)
+    matrix = _unit([1, 0], [0.9, 0.1], [0.1, 0.9], [0, 1], [1, 0], [0, 1])
+    sizes = dict.fromkeys(range(10, 16), 10)
+    clusters = domain.ShadowClusters(5, domain.by_set(5, ids, matrix, sizes, runs))
+
+    checked = await app.check_recall(_turn(), clusters, runs, {1: 40, 2: 40}, spent=lambda: False)
+
+    assert (checked.verdict, checked.probes) == (vi.FAILED, 4)
+    probed = {
+        s: [p for _m, p, _pairs, routed in copy.routed if {r[1] for r in routed} == {s}]
+        for s in (1, 2)
+    }
+    # Set 2's two clusters are probed whole at two probes: it is not read at four.
+    assert probed == {1: [1, 1, 1, 2, 4], 2: [1, 1, 1, 2]}
+
+
 async def test_a_recall_check_the_budget_cut_goes_on_from_its_kept_reference(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -464,7 +503,7 @@ def generation(monkeypatch: pytest.MonkeyPatch):
     `generation` row and the store hold it."""
     app.reset_cache()
     named = methods.generation_value(4, "ab")
-    record = {domain.SETS: [[1, 10, 11]], app.FRESH: [[1, 3]], "codes_multiplier": 40}
+    record = {domain.SETS: [[1, 10, 11]], domain.FRESH: [[1, 3]], "codes_multiplier": 40}
 
     async def read_slots(spec: Any, slots: Sequence[str], **_: Any) -> list[dict[str, Any]]:
         held = {
@@ -489,11 +528,13 @@ def generation(monkeypatch: pytest.MonkeyPatch):
 async def test_a_search_routes_a_shadow_s_clustered_sets_by_its_serving_generation(
     generation: str,
 ) -> None:
-    served = await app.serving(ORG, [SHADOW], model=MODEL, values=_values(named=generation))
+    value = app.serving(SHADOW, _values(named=generation))
+    clusters = await app.clusters_of(ORG, SHADOW, model=MODEL, value=value or "")
 
-    assert served is not None and served[SHADOW] is not None
-    assert app.multiplier_of(served) == 40
-    whole, probed = await app.routed([(SHADOW, 0), (SHADOW, 1), (SHADOW, 2)], served, [1.0, 0.0])
+    assert value == generation and clusters is not None
+    assert app.multiplier_of(clusters) == 40
+    pairs = [(SHADOW, 0), (SHADOW, 1), (SHADOW, 2)]
+    whole, probed = await app.routed(SHADOW, pairs, clusters, [1.0, 0.0])
     assert whole == [(SHADOW, 0), (SHADOW, 2)]
     assert probed == [(SHADOW, 1, 0), (SHADOW, 1, 10)]
 
@@ -503,26 +544,28 @@ async def test_a_shadow_without_clusters_to_route_by_is_read_whole_or_scanned(
     generation: str, case: str
 ) -> None:
     """A shadow whose scope `derived` is a scan, or whose `ivf` build is of an older
-    reset, has its memories scanned: no clusters for any shadow of the request. One
-    served as one cluster is read whole, by set."""
+    reset, has its memories scanned. One served as one cluster is read whole, by set."""
     values = _values(
         method="exact" if case == "scan" else vi.IVF,
         clustered=case != "older_reset",
         named="" if case == "one_cluster" else generation,
     )
-    served = await app.serving(ORG, [SHADOW], model=MODEL, values=values)
+    value = app.serving(SHADOW, values)
 
     if case == "one_cluster":
-        assert served == {SHADOW: None} and app.multiplier_of(served) == 25
+        assert value == ""
+        clusters = await app.clusters_of(ORG, SHADOW, model=MODEL, value=value)
+        assert clusters is None and app.multiplier_of(clusters) == 25
         pairs = [(SHADOW, 0), (SHADOW, 1)]
-        assert await app.routed(pairs, served, [1.0, 0.0]) == (pairs, [])
+        assert await app.routed(SHADOW, pairs, clusters, [1.0, 0.0]) == (pairs, [])
     else:
-        assert served is None
-    assert await app.serving(ORG, [SHADOW], model=MODEL, values=None) is None
+        assert value is None
+    assert app.serving(SHADOW, None) is None
 
 
 class _Purges:
-    """The purge statements a request writes."""
+    """The purge statements a request writes; a read of the build unit's state finds no
+    row."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -530,38 +573,61 @@ class _Purges:
     async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
         self.calls.append((sql, dict(params or {})))
 
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        return []
+
 
 @pytest.mark.parametrize("within", [False, True])
 async def test_a_purge_of_a_shadow_is_its_build_unit_s_under_its_target(
     monkeypatch: pytest.MonkeyPatch, within: bool
 ) -> None:
     """No row is written under a shadow's name: the request is the shadow build's own
-    `purge/memory/derived` row of the target, which its build answers. An index whose
-    plane builds no shadow writes none, nor does any while every index is turned off."""
+    `purge/memory/derived` row of the target, or its `purge_due/memory/derived` row for a
+    windowed one, which its build answers once the window closes. Only while the
+    target's derived method row says `ivf`, or the state is unread: no writer copies the
+    shadow under another method. An index whose plane builds no shadow writes none, nor
+    does any while every index is turned off."""
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    method = {"value": vi.IVF}
+
+    async def state(spec: Any, org: str, **_: Any) -> Any:
+        if method["value"] is None:
+            return None
+        row = {"namespace": TARGET, "slot": methods.MEMORY_SHADOW_METHOD_SLOT, **method}
+        return types.SimpleNamespace(rows=[row])
+
+    monkeypatch.setattr(index_state, "_state", state)
     ask = index_state.request_purge_within if within else index_state.request_purge
+    unit = index_state.sql(MEMORY_INDEX.shadow_unit)
+    written = unit.write_purge_due if within else unit.write_purge
 
     ch = _Purges()
     await ask(MEMORY_INDEX, ORG, SHADOW, actor="process:test", ch=ch)  # type: ignore[arg-type]
     ((sql, params),) = ch.calls
-    assert sql == index_state.sql(MEMORY_INDEX.shadow_unit).write_purge
-    assert sql != index_state.sql(MEMORY_INDEX).write_purge
+    assert sql == written and sql != index_state.sql(MEMORY_INDEX).write_purge
     assert (params["org"], params["ns"]) == (ORG, TARGET)
     assert MEMORY_INDEX.shadow_unit.slot("purge") == f"purge/memory/{DERIVED_SCOPE}"
+    assert MEMORY_INDEX.shadow_unit.slot("purge_due") == f"purge_due/memory/{DERIVED_SCOPE}"
 
-    for spec in (MEMORY_CHUNK_INDEX, DOCUMENT_INDEX):
+    method["value"] = "exact"
+    for spec in (MEMORY_INDEX, MEMORY_CHUNK_INDEX, DOCUMENT_INDEX):
         await ask(spec, ORG, SHADOW, actor="process:test", ch=ch)  # type: ignore[arg-type]
+    assert len(ch.calls) == 1
+    method["value"] = None  # an unread state writes the request
+    await ask(MEMORY_INDEX, ORG, SHADOW, actor="process:test", ch=ch)  # type: ignore[arg-type]
+    assert len(ch.calls) == 2
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     await ask(MEMORY_INDEX, ORG, SHADOW, actor="process:test", ch=ch)  # type: ignore[arg-type]
-    assert len(ch.calls) == 1
+    assert len(ch.calls) == 2
 
 
 async def test_a_user_erasure_resets_a_shadow_s_target_and_deletes_both_copies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The target holds the shadow's state and its centroids of the scope `derived`: the
-    resets and the fill waits are the target's, and the copy rows of the target and its
-    shadow go with every memory centroid of the target."""
+    resets and the fill waits are the target's, the copy rows of the target and its
+    shadow go with every memory centroid of the target, and so does the target's
+    `build/memory/derived` row."""
     calls: list[tuple[Any, ...]] = []
 
     async def fill_wait(spec: Any, org: str, namespaces: Sequence[str] | None) -> float:
@@ -583,6 +649,9 @@ async def test_a_user_erasure_resets_a_shadow_s_target_and_deletes_both_copies(
         calls.append(("delete", list(names)))
         return 3
 
+    async def delete_index_build_row(org: str, namespaces: Sequence[str], **kw: Any) -> None:
+        calls.append(("build row", list(namespaces), kw["table"], kw["slot"]))
+
     async def sleep(seconds: float) -> None:
         return None
 
@@ -592,6 +661,7 @@ async def test_a_user_erasure_resets_a_shadow_s_target_and_deletes_both_copies(
     patch(saga_steps.index_state, "pending_drops", pending_drops)
     patch(saga_steps.index_state, "request_reset", request_reset)
     patch(saga_steps.memory_steps, "delete_memory_copies", delete_memory_copies)
+    patch(saga_steps.ledger_steps, "delete_index_build_row", delete_index_build_row)
 
     assert await saga_steps._step_delete_memory_copies_by_user(ORG, "u-1", sleep=sleep) == 3
 
@@ -602,7 +672,16 @@ async def test_a_user_erasure_resets_a_shadow_s_target_and_deletes_both_copies(
     ]
     waits = [c for c in calls if c[0] == "wait" and c[2] is not None]
     assert ("wait", f"build/memory/{DERIVED_SCOPE}", ["ops", TARGET]) in waits
-    assert ("delete", sorted(["ops", naming.shadow_of("ops"), TARGET, SHADOW])) in calls
+    # The copies go, then the targets' shadow build rows, whose recall reference holds
+    # keys of the shadows' memories, before the reset that begins the builds again.
+    deleted = ("delete", sorted(["ops", naming.shadow_of("ops"), TARGET, SHADOW]))
+    build_row = (
+        "build row",
+        ["ops", TARGET],
+        MEMORY_INDEX.state_table,
+        f"build/memory/{DERIVED_SCOPE}",
+    )
+    assert calls[-3:] == [deleted, build_row, resets[1]]
 
 
 @pytest.mark.parametrize(

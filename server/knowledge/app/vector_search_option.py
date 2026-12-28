@@ -10,14 +10,14 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   and `mirror_remedy` for `hnsw` or `ivf` on it: a namespace's mirrored sources take no
   graph or clusters;
 - 422 for the scope `derived`, the namespace's derived shadow, which takes a scan, and
-  on documents clusters trained within its label sets (`shadow_clusters`)
-  (`rules.derived_refusal`): `no_derived_scope` on a class no shadow holds rows of, and
-  `label_predicate` for `hnsw`, whose graph cannot apply the per-reader label
-  predicate; `ivf` on another class is `method_unavailable` (`methods.SERVED`);
+  on documents and memory clusters trained within its label sets (`shadow_clusters`,
+  `memory_shadow_clusters`) (`rules.derived_refusal`): `no_derived_scope` on a class no
+  shadow holds rows of, and `label_predicate` for `hnsw`, whose graph cannot apply the
+  per-reader label predicate; `ivf` on conversations is `method_unavailable`
+  (`methods.SERVED`);
 - 422 `scope_not_settable` for a scope the status lists and no set writes
-  (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes, documents'
-  `mirror`, whose method is fixed, and memory's `derived`, whose memories the fact
-  statement ranks by its own scan);
+  (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes, and documents'
+  `mirror`, whose method is fixed);
 - 422 `invalid_scope` for a scope the class does not take (memory takes `private`,
   `shared` and `derived`), `method_unavailable` for a method this release does not
   serve for the class (`methods.SERVED`) and for `hnsw` on an agent's conversations
@@ -178,8 +178,9 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import mirrors, shadow_clusters, vector_index_read, vector_ivf_build
+from server.knowledge.app import mirrors, vector_index_read, vector_ivf_build
 from server.knowledge.app.vector_ivf_maintenance import COUNTED_AT, FRESH_ROWS, OVERSIZED
+from server.knowledge.domain import shadow_clusters as shadow_domain
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
 from server.knowledge.domain import vector_method_reference as reference
@@ -595,12 +596,12 @@ _DERIVED_IVF: Final[Mapping[VectorClass, tuple[str, str, str]]] = {
 
 async def _derived_ivf_fields(org: str, namespace: str, cls: VectorClass) -> dict[str, Any]:
     """The fields of the documents or memory scope `derived` configured or serving
-    `ivf`, from its target's rows of the scope (`shadow_clusters`): the generation its
-    `generation` row names, with the clusters, probes and recall its check settled on
-    and its label sets' fresh tiers as last counted (`shadow_clusters.fresh_rows`),
-    whether a delete outside the lease left documents clusters to re-centre, and its
-    build's reason (why it failed or what it waits for) and recall. A build row of
-    another method's build is no state of it."""
+    `ivf`, from its target's rows of the scope (`shadow_clusters`,
+    `memory_shadow_clusters`): the generation its `generation` row names, with the
+    clusters, probes and recall its check settled on and its label sets' fresh tiers as
+    last counted (`shadow_domain.fresh_rows`), whether a delete outside the lease left
+    documents clusters to re-centre, and its build's reason (why it failed or what it
+    waits for) and recall. A build row of another method's build is no state of it."""
     build_slot, generation_slot, recentre_slot = _DERIVED_IVF[cls]
     rows = {
         str(r["slot"]): r
@@ -622,13 +623,14 @@ async def _derived_ivf_fields(org: str, namespace: str, cls: VectorClass) -> dic
         served,
         read=rules.ivf_read(generation, label_sets=True),
     )
-    fresh = (memory_shadow_clusters if cls == "memory" else shadow_clusters).fresh_rows
     out: dict[str, Any] = {
         "detail_facts": facts,
         "recall": _recall(checked.get("recall")),
         "clusters": int(served["clusters"]) if served.get("clusters") else None,
         "generation": generation,
-        "fresh_rows": sum(fresh(served, built, generation).values()) if generation else 0,
+        "fresh_rows": (
+            sum(shadow_domain.fresh_rows(served, built, generation).values()) if generation else 0
+        ),
         "recentre_due": bool(generation and (rows.get(recentre_slot) or {}).get("value")),
         "ivf": VectorIvfStatus(
             probes=max(settings.vector_ivf_probes, int(served.get("probes") or 0))
@@ -1102,12 +1104,15 @@ async def _dry_run(
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
     set_rows = None
-    if change.scope == DERIVED_SCOPE:
+    if change.scope == DERIVED_SCOPE and method == vi.IVF and cls == "memory":
+        # The copy holds none of the shadow's memories before the set: the rows its
+        # build copies are the shadow's rows too.
+        set_rows = await _shadow_set_rows(org, namespace, cls)
+        rows = sum(set_rows.values())
+    elif change.scope == DERIVED_SCOPE:
         rows = await _shadow_rows(org, namespace, cls)
         if method == vi.IVF:
             set_rows = await _shadow_set_rows(org, namespace, cls)
-            if cls == "memory":
-                rows = sum(set_rows.values())
     elif method in _INDEXED and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(
             org, namespace, change.scope, chunks=bool(_rebuilt(change))

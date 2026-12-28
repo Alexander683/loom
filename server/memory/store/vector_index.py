@@ -862,30 +862,31 @@ async def scope_rows(
 
 async def kept_count(
     org: str,
+    namespace: str,
     *,
     scope: str,
     model: str,
-    names: str,
     terms: Sequence[str],
     params: Mapping[str, Any],
     ch: _Reads | None = None,
 ) -> int:
-    """How many servable heads of `model` the scope holds under the namespace term
-    `names` that every one of a search's narrowing `terms` keeps, with the `params` they
-    name: identity in `PREWHERE`, row state and `terms` on each key's head, which FINAL
-    keeps here and the fact statement's head test there (`fact_sql.head_test_sql`). The
-    primary key still narrows the read to a sort-key term among them (the agent, the
-    user, the session), which every version of a key shares. It fails past
-    `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key leads with those
-    columns, so a count stopped part way would hold the rows of the agents and users
-    that sort first."""
+    """How many servable heads of `model` the namespace's scope holds that every one of a
+    search's narrowing `terms` keeps, with the `params` they name: identity in
+    `PREWHERE`, row state and `terms` on each key's head, which FINAL keeps here and the
+    fact statement's head test there (`fact_sql.head_test_sql`). The primary key still
+    narrows the read to a sort-key term among them (the agent, the user, the session),
+    which every version of a key shares. It fails past `FILTER_COUNT_SECONDS`
+    (`FILTER_COUNT_SETTINGS`): the sort key leads with those columns, so a count stopped
+    part way would hold the rows of the agents and users that sort first."""
     where = " AND ".join([_SERVABLE, "embedding_dim > 0", *terms])
     sql = (
         "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL "
-        f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "
-        f"WHERE {where} {index_store.settings_clause(FILTER_COUNT_SETTINGS)}"
+        "PREWHERE e.org = {org:String} AND e.namespace = {ns:String} "
+        f"AND e.scope = {{scope:String}} WHERE {where} "
+        f"{index_store.settings_clause(FILTER_COUNT_SETTINGS)}"
     )
-    return await index_store.count(sql, {**params, "org": org, "scope": scope, "model": model}, ch)
+    bound = {**params, "org": org, "ns": namespace, "scope": scope, "model": model}
+    return await index_store.count(sql, bound, ch)
 
 
 async def graph_rows(

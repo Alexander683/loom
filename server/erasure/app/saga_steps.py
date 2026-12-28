@@ -2249,7 +2249,11 @@ async def _step_delete_memory_copies_by_user(
     resets finds its namespaces by the first one. A derived shadow and its target are
     erased as one (`naming.key_names`): the target holds the shadow's state and its
     centroids of the scope `derived` (`methods.state_address`), so the resets are the
-    target's, and both copies and every centroid of the target go."""
+    target's, and both copies and every centroid of the target go. So does the target's
+    `build/memory/derived` row before the second reset: its recall reference and cursor
+    are keys of the shadow's memories, the erased user's among them, and the build the
+    reset begins again starts with no row, as `_drop_and_rebuild` leaves a class
+    index's."""
     for spec in _MEMORY_COPY_SPECS:
         await wait_out_fill(spec, org, None, sleep)
     found = {
@@ -2267,6 +2271,7 @@ async def _step_delete_memory_copies_by_user(
         await wait_out_fill(spec, org, targets, sleep)
     names = sorted({name for target in targets for name in key_names(target)})
     deleted = await memory_steps.delete_memory_copies(org, names)
+    await delete_memory_vector_build_row(org, targets, slot=methods.MEMORY_SHADOW_BUILD_SLOT)
     await index_state.request_reset(
         MEMORY_INDEX, org, targets, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
     )
@@ -2460,7 +2465,8 @@ async def delete_memory_vector_build_row(
 ) -> None:
     """The memory index's `build` row in `slot`, a scope's (`unit_slot`) or the
     namespace's, of a build unit that has no `method` row it reads, or of several
-    namespaces of the org."""
+    namespaces of the org: their derived shadows' build rows a user erasure deletes
+    (`_step_delete_memory_copies_by_user`)."""
     await ledger_steps.delete_index_build_row(
         org, namespace, table=MEMORY_INDEX.state_table, slot=slot
     )
