@@ -485,8 +485,6 @@ def _patched_app(
         lambda op_name, *a: ratelimit.CallerCharge(None, None, op_name, "", None),
     )
     monkeypatch.setattr(settings, "auth_required", True)
-    # MCP serves insights.query only where the operator switched SQL on; the matrix holds
-    # its gates there (`test_analysis_disabled` holds the refusal where it is off).
     monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NAMESPACE)
