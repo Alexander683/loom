@@ -56,7 +56,7 @@ import bisect
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.tree_walk import named_descendants
@@ -221,7 +221,7 @@ def _imported_noise(
         key = bare if receiver == "" else receiver.split(".", 1)[0]
         return bool(
             key in resolver.py_bindings
-            and isinstance(resolver.import_bound(receiver, bare, rows), tuple)
+            and isinstance(resolver.imported_call(receiver, bare, rows), tuple)
         )
     keys = resolver.repo_import_keys()
     return bool(
@@ -2298,12 +2298,13 @@ class _CallResolver:
 
     def _py_scope_bound(
         self, spec: str, bare: str, candidates: list[tuple[str, str, str]],
-    ) -> tuple[str, str, float] | None:
+    ) -> tuple[str, str, float] | Literal[False] | None:
         """The module-level definition `bare` of the module `spec` names
         (1.0); for a package (`__init__.py`) that does not define it, the one
         definition of that name under the package's directory (0.9: the
         package re-exports it). None when the specifier names no present
-        path or the module has no such definition."""
+        path or the module has no such definition. False when an explicit
+        re-export has no unique target in the available candidates."""
         from server.code.domain.extract.lang_python import module_scope
 
         path = self._py_path_of(spec)
@@ -2331,7 +2332,7 @@ class _CallResolver:
 
     def _py_reexport_bound(
         self, init_path: str, bare: str, candidates: list[tuple[str, str, str]],
-    ) -> tuple[str, str, float] | None:
+    ) -> tuple[str, str, float] | Literal[False] | None:
         """The package's `__init__.py` says where `bare` comes
         from (`from .param_functions import Depends as Depends`); the
         definition there is the binding (1.0). Needs the package texts the
@@ -2353,7 +2354,13 @@ class _CallResolver:
             tpath, declared = target
             if not declared:
                 return None  # a submodule: nothing to call
+            if declared != bare:
+                candidates = self.candidates(declared, declared)
             hits = self._pairs(candidates, f"{module_scope(tpath)}::{declared}")
+            # A known export rules out a package namesake, even if the
+            # per-file lookup did not fetch the original declaration.
+            if len(hits) != 1:
+                return False
         if len(hits) == 1:
             cid, cqn = next(iter(hits))
             return cid, cqn, IMPORT_BOUND_CONFIDENCE
@@ -2409,7 +2416,7 @@ class _CallResolver:
             if b is None:
                 hits = {
                     r for spec in self.py_star
-                    for r in [self._py_scope_bound(spec, bare, candidates)] if r is not None
+                    for r in [self._py_scope_bound(spec, bare, candidates)] if r
                 }
                 if len(hits) == 1:
                     cid, cqn, _conf = next(iter(hits))
@@ -2885,6 +2892,20 @@ class _CallResolver:
             for s in pf.symbols if s.kind == "type" and type_alias_target(s.signature)
         }
         self.go_type_aliases.update((lane_context or {}).get("go_type_aliases", {}))
+
+    def imported_call(
+        self, receiver: str, bare: str, candidates: list[tuple[str, str, str]],
+    ) -> tuple[str, str, float] | None | bool:
+        """A renamed import can bind a value for a read without making it callable."""
+        bound = self.import_bound(receiver, bare, candidates)
+        if self.python and isinstance(bound, tuple):
+            declared = bound[1].rsplit("::", 1)[-1]
+            values = self._once(("py values", declared), lambda: {
+                row[0] for row in self.candidates(declared, declared) if row[2] in _PY_NOT_CALLABLE
+            })
+            if bound[0] in values:
+                return False
+        return bound
 
     def import_bound(
         self, receiver: str, bare: str, candidates: list[tuple[str, str, str]],
@@ -3412,7 +3433,7 @@ class _CallResolver:
         if bound is None:
             bound = self.go_clause_bound(receiver, bare, candidates)
         if bound is None:
-            bound = self.import_bound(receiver, bare, candidates)
+            bound = self.imported_call(receiver, bare, candidates)
         if bound is False:
             return None
         if isinstance(bound, tuple):
@@ -3504,7 +3525,7 @@ def callee_targets(
         if bound is None:
             bound = resolver.go_clause_bound(receiver, bare, candidates)
         if bound is None:
-            bound = resolver.import_bound(receiver, bare, candidates)
+            bound = resolver.imported_call(receiver, bare, candidates)
         if bound is False:
             continue
         if isinstance(bound, tuple):

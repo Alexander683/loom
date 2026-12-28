@@ -10,7 +10,11 @@ import pytest
 pytest.importorskip("tree_sitter_python")
 
 from server.code.app.index.ingest_parse import parse_file
-from server.code.domain.extract.edges_treesitter import collect_call_names, extract_edges_and_misses
+from server.code.domain.extract.edges_treesitter import (
+    callee_targets,
+    collect_call_names,
+    extract_edges_and_misses,
+)
 from server.code.domain.extract.lang_python import resolve_imports
 from server.code.domain.extract.name_scope import gate_name_table
 
@@ -181,3 +185,69 @@ def test_a_comprehension_target_cannot_bind_to_an_outer_import(expr: str) -> Non
     pf = parse_file("app/main.py", source.encode())
     assert pf
     assert "helper" not in collect_call_names(pf)
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+def test_a_renamed_package_export_cannot_bind_an_unrelated_function(restricted: bool) -> None:
+    files = {
+        "pkg/__init__.py": b"from .impl import canonical as helper\n",
+        "pkg/impl.py": b"def canonical(): return 1\n",
+        "pkg/other.py": b"def helper(): return 2\n",
+        "app/other.py": b"def fast(): return 3\n",
+        "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
+    }
+    pf = parse_file("app/main.py", files["app/main.py"])
+    assert pf
+    pf.includes = list(resolve_imports(pf.path, list(pf.includes), set(files)))
+    wanted = collect_call_names(pf)
+    table: dict[str, list[tuple[str, str, str]]] = {}
+    for path, data in files.items():
+        parsed = parse_file(path, data)
+        assert parsed
+        for sym in parsed.symbols:
+            if not restricted or sym.name in wanted:
+                table.setdefault(sym.name, []).append((sym.id, sym.qualified_name, sym.kind))
+    edges, _ = extract_edges_and_misses(
+        pf,
+        gate_name_table(table, "python"),
+        None,
+        None,
+        {
+            "py_present": set(files),
+            "py_init_texts": {"pkg/__init__.py": files["pkg/__init__.py"].decode()},
+        },
+    )
+    calls = [e.to_qualified_name for e in edges if e.edge_kind == "calls"]
+    assert calls == ([] if restricted else ["pkg.impl::canonical"])
+
+
+@pytest.mark.parametrize(
+    "definition", ["helper = 0", "helper = dict[str, int]", "class helper: pass"]
+)
+def test_an_imported_value_does_not_become_a_callable_through_renaming(definition: str) -> None:
+    pf = parse_file(
+        "pkg/main.py",
+        b"from .impl import helper as fast\ndef run():\n    v = fast()\n    return v.encode()\n",
+    )
+    module = parse_file("pkg/impl.py", (definition + "\n").encode())
+    assert pf and module
+    pf.includes = [module.path]
+    (target,) = [s for s in module.symbols if s.name == "helper"]
+    assert "helper" in collect_call_names(pf)
+    rows = {"helper": [(target.id, target.qualified_name, target.kind)]}
+    edges, _ = extract_edges_and_misses(
+        pf,
+        gate_name_table(rows, "python"),
+        None,
+        None,
+        {"py_present": {pf.path, module.path, "pkg/__init__.py"}},
+    )
+    calls = [e.to_qualified_name for e in edges if e.edge_kind == "calls"]
+    assert calls == (["pkg.impl::helper"] if definition.startswith("class") else [])
+
+    lookup = callee_targets(
+        pf,
+        gate_name_table(rows, "python"),
+        {"py_present": {pf.path, module.path, "pkg/__init__.py"}},
+    )
+    assert lookup.get("fast") == ("pkg.impl::helper" if definition.startswith("class") else None)
