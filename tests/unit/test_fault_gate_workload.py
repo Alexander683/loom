@@ -113,7 +113,7 @@ async def test_a_quiet_erasure_stops_a_write_when_it_holds_what_the_write_stores
         assert {erasure.holds(w) for w in stored} == {load.blocked(op)}, scope
 
 
-@@BOTH@@@pytest.mark.parametrize("name", ["memory.set", "memory.bulk_set", "knowledge.upsert"])
+@pytest.mark.parametrize("name", ["memory.set", "memory.bulk_set", "knowledge.upsert"])
 async def test_a_write_declares_outside_content_under_its_namespaces_token(
     name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -246,7 +246,9 @@ async def test_the_preload_writes_in_every_scope_a_fault_erases(
             assert held >= {"conversation.append"}, value
             assert scope_type == "session" or held >= {"memory.set", "memory.bulk_set"}, value
             assert scope_type != "namespace" or "knowledge.upsert" in held, value
-@@SEP@@def test_the_local_admin_org_is_placed_before_it_creates_an_org(tmp_path: Path) -> None:
+
+
+def test_the_local_admin_org_is_placed_before_it_creates_an_org(tmp_path: Path) -> None:
     """A platform admin's request places no org, so a member's comes first; a refusal says
     what the server said."""
     sent: list[str] = []
@@ -270,4 +272,3 @@ async def test_the_preload_writes_in_every_scope_a_fault_erases(
     with pytest.raises(GateError, match="FORBIDDEN.*not placed here"):
         asyncio.run(run())
     assert sent == ["namespace.list", "org.create", "org.create"]
-@@END@@

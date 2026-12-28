@@ -23,14 +23,12 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 import yaml
 
-from scripts.gates import fault_gate
 from scripts.gates.testsupport.fault_gate import hosted, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.deployment import GateError
 from scripts.gates.testsupport.fault_gate.embedder import DIM, StubEmbedder
