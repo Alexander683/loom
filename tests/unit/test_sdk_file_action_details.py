@@ -110,3 +110,44 @@ def test_an_excluded_target_or_scope_is_not_part_of_the_data(query: str) -> None
     local = c.with_sources(files, expected_commit=_COMMIT)
     assert local
     assert local.shortlist(query, expected_commit=_COMMIT) != _PAIR
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _BOTH.replace("expand the members without consolidation", "run under members"),
+        _BOTH.replace("expand the members without consolidation", "run in members"),
+        _BOTH.replace("expand the members without consolidation", "run from members"),
+        _BOTH.replace("expand the members without consolidation", "run on members"),
+        _ASK.replace("flags the maximum price", "runs near price"),
+        _ASK.replace("flags the maximum price", "runs inside price"),
+        _ASK.replace("flags the maximum price", "runs using price"),
+        "The definition of the price parser is required." + _ASK.split(".", 1)[1],
+        "The source of the price object should be shown." + _ASK.split(".", 1)[1],
+        "The price validator must be included." + _ASK.split(".", 1)[1],
+        "A price parser is my first target." + _ASK.split(".", 1)[1],
+        "A price is wrong and the caller is required." + _ASK.split(".", 1)[1],
+        "The price and validation are both required." + _ASK.split(".", 1)[1],
+    ],
+)
+def test_a_location_or_extra_target_cannot_become_an_operand(query: str) -> None:
+    files = _SOURCES if "Invoice" in query else _ITEMS
+    c = _catalog(_listing(files))
+    read = Mock(return_value=files)
+    local = c.defer_sources(read, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(query, expected_commit=_COMMIT) != _PAIR
+    read.assert_not_called()
+
+
+def test_the_action_can_be_the_direct_method_name() -> None:
+    files = {
+        **_ITEMS,
+        _PAIR[
+            1
+        ]: "class Product:\n    def normalize(self, units):\n        return units.strip().lower()\n",
+    }
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(_BOTH, expected_commit=_COMMIT) == _PAIR

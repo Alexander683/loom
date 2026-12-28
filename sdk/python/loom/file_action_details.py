@@ -16,12 +16,16 @@ from loom.file_scoped_pairs import (
     indexed_method,
     restricted_location,
 )
+from loom.file_scoped_pairs import (
+    _QUALIFIER as _PREPOSITION,
+)
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
     _OTHER_OWNER,
     _locations,
     _ordered_anchors,
+    class_request,
 )
 
 if TYPE_CHECKING:
@@ -66,7 +70,7 @@ class Pair(NamedTuple):
                 reported = bool(method.body & self.report)
                 linked = other.name <= method.body and reported
                 # A lone noun also needs a verb or a link in this method.
-                if len(detail.operands) < 2 and not (linked or detail.verb & method.body):
+                if len(detail.operands) < 2 and not (linked or detail.verb & method.verbs):
                     continue
                 together |= linked
                 covered.add(i)
@@ -74,16 +78,23 @@ class Pair(NamedTuple):
 
 
 def _observation(text: str) -> bool:
-    # "in one row" describes input data. Location words elsewhere still constrain the request.
-    text = re.sub(r"\b(?:in|on) (?:one|each|a) (?:line|column|row|entry)\b", "of a record", text)
-    text = _POSITION.sub("", text)
-    if _SEPARATE.search(re.sub(r" with different ([a-z]+)$", r" with varied \1", text)):
+    # A leading participle can describe a plural subject. Keep any
+    # request for a definition or caller elsewhere in the sentence.
+    text = re.sub(r"^(Two|Several|Multiple) included (?=[a-z]+s give me )", r"\1 ", text)
+    if class_request(text) or re.search(
+        r"\b(?:requests?|caller|callee|references?|target|implementations?|required|"
+        r"must|both|also|code|shown|needed|please|want|desire|seek|list)\b",
+        text,
+        re.I,
+    ):
         return False
-    if re.match(r"^(?:Two|Several|Multiple) (?:[a-z]+ ){1,2}give me ", text):
-        text = re.sub(
-            r"^(?:Two|Several|Multiple) (?:[a-z]+ ){1,2}give me ", "The input contains ", text
-        )
-        text = re.sub(r" with different ([a-z]+)$", r" with varied \1", text)
+    # A row is a data position. Retain other location hints for the scope check.
+    text = re.sub(r"\b(?:in|on) (?:one|each|a) (?:line|column|row|entry)\b", "of a record", text)
+    text = re.sub(r" with different ([a-z]+)$", r" with varied \1", text)
+    if _SEPARATE.search(text):
+        return False
+    text = _POSITION.sub("", text)
+    text = re.sub(r"^(?:Two|Several|Multiple) [a-z]+s give me ", "The input contains ", text)
     return simple_report(text) and not restricted_location(text)
 
 
@@ -126,10 +137,7 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
         action = role.action
         if skip := _QUALIFIER.search(action):
             # This describes a missing operation, not an excluded class or file.
-            if (
-                skip[1] in {"implementation", "location", "declaration", "documentation"}
-                or skip[1] in catalog._owners
-            ):
+            if skip[1] in {"implementation", "declaration"} or skip[1] in catalog._owners:
                 return None
             prose = prose.replace(skip[0], "", 1)
             action = action[: skip.start()]
@@ -137,6 +145,11 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
             OTHER_CLASS_TARGET.search(action)
             or _MORE_ACTIONS.search(action)
             or not (hit := _ACTION.fullmatch(action))
+            or _PREPOSITION.search(hit[2])
+            or restricted_location(hit[2])
+            or re.search(
+                r"\b(?:and|unless|when|if|then|before|after|since|during|while|by|for)\b", hit[2]
+            )
         ):
             return None
         owner = indexed_class(catalog, role.name)
