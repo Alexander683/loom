@@ -4620,8 +4620,8 @@ read as every person granted in the org, `public` flagged apart) and `ack_hash`,
 of the exposure's digest (`Exposure.hash_parts`) and the count (`exposure.ack_hash`),
 never of the access path. The add's own write verifies the hash sent with `widening.require_preview`
 (409 `preview_changed`) and stores `collection_wide_ack`: the time, the count, the hash
-and an exposure summary of at most 20 roots (the dry run names up to 200), never an item's
-title. It names no person, nor does a declaration (`upstream_rights`: its value and time):
+and an exposure summary of at most 20 roots and their titles (the dry run names up to 200),
+never the title of an item under a root. It names no person, nor does a declaration (`upstream_rights`: its value and time):
 the governance journal's record of the write names its actor, so no source option holds a
 person for an erasure to rewrite. The
 three keys live in the source's options (`options_json`, and for a worker row its history

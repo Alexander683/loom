@@ -1185,10 +1185,10 @@ async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutpu
     renewal = collection_wide_ack.GrantRenewal()
     # Before every live process keeps acknowledgements an approval is neither renewed nor
     # stamped, so it reads the request only under its claim.
-    checked = (
+    renewing = (
         not input.dry_run and input.decision == "approve" and await collection_wide_ack.keeping()
     )
-    if input.dry_run or checked:
+    if input.dry_run or renewing:
         row = await grants_repo.find_any_grant(input.org, input.namespace, input.subject)
         role = None
         if row is not None and (row.status == "pending" or row.pending_role):
@@ -1219,7 +1219,7 @@ async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutpu
             )
     async with grant_change(input.org, input.namespace, input.subject):
         out = await _decide_request(input)
-    if checked and out.role is not None:
+    if renewing and out.role is not None:
         # After the approve row: a grant that landed since the renewal stamps the source,
         # and a request that appeared after the read counts every acknowledged source.
         found = renewal.found or collection_wide_ack.Widening(input.namespace)

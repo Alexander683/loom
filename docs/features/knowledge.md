@@ -3943,7 +3943,8 @@ dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_require
 with another hash 409 `preview_changed`, which a new dry run answers. A source assigned
 to a worker (`knowledge.source.worker_assign`), and a push or table source, declares its
 upstream's rights in `upstream_rights`: `per_item`, which then needs the acknowledgement
-too, or `none`. A person's assignment without a declaration is refused 422
+too, or `none`. One that reads mail needs it whatever it declares, from the assignment
+that adds the mailboxes. A person's assignment without a declaration is refused 422
 `upstream_rights_missing`. An agent's, a service account's or a bot's add or assignment
 is stored with the acknowledgement due (`applied` names `collection_wide_ack` with
 `acknowledgement_due`, or `upstream_rights` with `declaration_due`). Until every live

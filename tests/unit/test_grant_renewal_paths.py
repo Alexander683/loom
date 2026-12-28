@@ -120,8 +120,11 @@ def _marked_later(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
     async def keeping() -> bool:
         return kept[0]
 
+    def mark() -> None:
+        kept[0] = True
+
     monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
-    return lambda: kept.__setitem__(0, True)
+    return mark
 
 
 # -- grants.approve

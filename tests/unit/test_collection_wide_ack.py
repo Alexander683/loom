@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -295,7 +295,7 @@ async def test_a_per_item_declaration_sent_alone_is_refused_or_stored_due(
     monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
     monkeypatch.setattr(cwa, "_write", write)
     monkeypatch.setattr(cwa, "recheck", nothing)
-    monkeypatch.setattr(cwa, "_stored_mail", no_mail)
+    monkeypatch.setattr(cwa, "stored_mail", no_mail)
     _gate(monkeypatch, person=True, keeping=True)
     with pytest.raises(ValidationError) as refused:
         await cwa.acknowledge(src, sent=None, rights="per_item")
@@ -689,19 +689,82 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
         upstream_rights={"value": "per_item", "at": "2026-01-01T00:00:00+00:00"},
     )
     plan = assigned_sources._Plan("wiki", acked, created=False, changed=False, held=acked)
-    resent = SimpleNamespace(upstream_rights="per_item", collection_wide_ack=None)
-    after, registered = await assigned_sources._acknowledged(plan, resent, mail=False)  # type: ignore[arg-type]
+    resent: Any = SimpleNamespace(upstream_rights="per_item", collection_wide_ack=None)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=False, held_mail=False
+    )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], False, "")
-    declined = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
-    after, registered = await assigned_sources._acknowledged(plan, declined, mail=False)  # type: ignore[arg-type]
+    declined: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
+    after, registered = await assigned_sources._acknowledged(
+        plan, declined, mail=False, held_mail=False
+    )
     assert after.changed and after.row.upstream_rights["value"] == "none"
     assert not after.row.collection_wide_ack and not after.row.ack_due_at
     # Its mail still needs one: the acknowledgement stays.
-    after, _ = await assigned_sources._acknowledged(plan, declined, mail=True)  # type: ignore[arg-type]
+    after, _ = await assigned_sources._acknowledged(plan, declined, mail=True, held_mail=True)
     assert after.row.collection_wide_ack["reader_count"] == 3
     # A source a bot stored due, holding no acknowledgement, is cleared of its stamp too.
     due = _assigned(upstream_rights={"value": "per_item"}, ack_due_at="2026-02-01T00:00:00")
     plan = assigned_sources._Plan("wiki", due, created=False, changed=False, held=due)
-    after, registered = await assigned_sources._acknowledged(plan, declined, mail=False)  # type: ignore[arg-type]
+    after, registered = await assigned_sources._acknowledged(
+        plan, declined, mail=False, held_mail=False
+    )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], True, "")
     assert after.row.upstream_rights["value"] == "none"
+
+
+async def test_an_assignment_adding_mail_to_a_held_source_asks_for_the_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when an assignment that adds mail to a held source declared `none`, which then
+    needs an acknowledgement it does not hold, is neither refused nor stored due: a
+    person's call is refused once every live process keeps acknowledgements, and a bot's
+    is stored due. Mail the source held already asks nothing again."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import assigned_sources
+
+    held = _assigned(upstream_rights={"value": "none", "at": "2026-01-01T00:00:00+00:00"})
+    plan = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
+    resent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await assigned_sources._acknowledged(plan, resent, mail=True, held_mail=False)
+    assert refused.value.extra["reason"] == "acknowledgement_required"
+    _gate(monkeypatch, person=False, keeping=True)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=True, held_mail=False
+    )
+    assert after.changed and after.row.ack_due_at and not after.row.collection_wide_ack
+    assert [(a.field, a.reason) for a in registered.applied] == [
+        ("collection_wide_ack", "acknowledgement_due")
+    ]
+    _gate(monkeypatch, person=True, keeping=True)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=True, held_mail=True
+    )
+    assert (registered.applied, after.changed, after.row.ack_due_at) == ([], False, "")
+
+
+async def test_an_assignment_reads_the_held_cards_mail_when_the_call_read_no_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an assignment that sends no card field counts a held source's mail as
+    none, so a re-send drops the acknowledgement its mail takes, or when it reads a card
+    for a source it makes or one the call read already."""
+    from server.knowledge.app import assigned_sources
+
+    reads: list[str] = []
+
+    async def stored_mail(src: KnowledgeSource) -> bool:
+        reads.append(src.name)
+        return True
+
+    monkeypatch.setattr(cwa, "stored_mail", stored_mail)
+    held = _assigned(upstream_rights={"value": "none"})
+    plan = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
+    assert await assigned_sources._held_mail(plan, None)
+    assert not await assigned_sources._held_mail(plan, cast(Any, {"mail": ""}))
+    made = assigned_sources._Plan("wiki", held, created=True, changed=True)
+    assert not await assigned_sources._held_mail(made, None)
+    assert reads == ["wiki"]

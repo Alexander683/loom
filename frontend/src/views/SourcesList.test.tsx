@@ -3462,6 +3462,7 @@ describe("SourcesList", () => {
       ["Items", "page-1"],
     ];
     for (const [label, value] of fields) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Review" })).toBeEnabled());
     await userEvent.click(screen.getByRole("button", { name: "Review" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());

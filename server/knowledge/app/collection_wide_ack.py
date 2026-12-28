@@ -113,11 +113,11 @@ class Widening:
     """What the check before a grant's write on `namespace` found: the acknowledged sources
     the grant widens past their stored count (`stale`), and the people it adds to the
     readers of `namespace` and of each place under it holding an acknowledged source
-    (`added`, by place). `added` is {} when the subjects add no person, or when no check
+    (`added`, by place). `added` is {} when no subject can add a person, or when no check
     ran because acknowledgements are not kept yet: the check after the write then stamps
-    nothing. It is None when the check read no acknowledged source, or when an approval's
-    request appeared after its read: the check after the write then counts every source
-    acknowledged by then."""
+    nothing. A place maps to no one when the subjects read it already. It is None when
+    the check read no acknowledged source, or when an approval's request appeared after
+    its read: the check after the write then counts every source acknowledged by then."""
 
     namespace: str
     stale: list[Stale] = dataclasses.field(default_factory=list)
@@ -485,10 +485,10 @@ def needs(src: KnowledgeSource, *, mail: bool = False) -> bool:
 async def _needs_now(src: KnowledgeSource) -> bool:
     """`needs` of `src`, a source assigned to a worker counted with the mail its stored
     card names."""
-    return needs(src, mail=await _stored_mail(src))
+    return needs(src, mail=await stored_mail(src))
 
 
-async def _stored_mail(src: KnowledgeSource) -> bool:
+async def stored_mail(src: KnowledgeSource) -> bool:
     """Whether the stored card of `src`, a source assigned to a worker read
     collection-wide, names mail; False for any other source."""
     if not domain.is_assigned(src) or src.access != domain.NAMESPACE_ACCESS:
@@ -850,6 +850,7 @@ __all__ = [
     "stamp_by_namespace",
     "stamp_widened",
     "stamp_written",
+    "stored_mail",
     "stored_summary",
     "takes_ack",
     "update_answer",
