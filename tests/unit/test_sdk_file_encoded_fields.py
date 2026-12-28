@@ -397,3 +397,14 @@ def test_an_instance_path_does_not_replace_the_path_module() -> None:
 
 def test_a_plain_form_encoder_does_not_use_the_static_method_decorator() -> None:
     _check({**_FORM, _WRITER: "staticmethod = other\n" + _FORM[_WRITER]}, _REPEAT, _PAIR)
+
+
+@pytest.mark.parametrize("name", ["str", "bytes", "basestring"])
+def test_a_replaced_text_type_cannot_validate_the_upload_input(name: str) -> None:
+    code = _UPLOAD[_WRITER].replace(
+        "parts = []", f"if isinstance(sources, {name}): raise ValueError\n        parts = []"
+    )
+    for setup in (f"{name} = object\n", f"from . import writer as w\nw.{name} = object\n"):
+        _check({**_UPLOAD, _WRITER: setup + code}, _NAME, (), links=_LINK)
+    prefix = "from .strings import basestring\n" if name == "basestring" else ""
+    _check({**_UPLOAD, _WRITER: prefix + code}, _NAME, _PAIR, links=_LINK)

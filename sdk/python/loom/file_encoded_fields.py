@@ -198,6 +198,7 @@ def producer(helper: ast.FunctionDef) -> Field | None:
 class Encoder(NamedTuple):
     helper: str
     imports: tuple[str, ...] = ()
+    guard_types: frozenset[str] = frozenset()
 
 
 def _sequence(test: ast.expr, value: str) -> bool:
@@ -315,8 +316,13 @@ def _form(steps: list[ast.stmt], params: set[str], writes: Mapping[str, int]) ->
     return None
 
 
-def _before_files(steps: list[ast.stmt], source: str, fields: str, params: set[str]) -> bool:
+def _before_files(
+    steps: list[ast.stmt], source: str, fields: str, params: set[str]
+) -> tuple[tuple[str, ...], frozenset[str]] | None:
     """Allow input checks, pair conversion and a separate non-file field loop."""
+    initialized = False
+    normalizers: tuple[str, ...] = ()
+    types: set[str] = set()
     other = params - {source}
     for step in steps:
         if isinstance(step, ast.If):
@@ -331,42 +337,47 @@ def _before_files(steps: list[ast.stmt], source: str, fields: str, params: set[s
                         ),
                         [ast.Raise()],
                     ) if name in params:
-                        pass
+                        if isinstance(step.test, ast.Call):
+                            types.add(_name(step.test.args[1]))
                     case _:
-                        return False
+                        return None
                 if not step.orelse:
                     break
                 if len(step.orelse) != 1 or not isinstance(step.orelse[0], ast.If):
-                    return False
+                    return None
                 step = step.orelse[0]
             continue
         if isinstance(step, ast.For):
-            if _name(step.iter) not in other or step.orelse:
-                return False
+            if not initialized or _name(step.iter) not in other or step.orelse:
+                return None
             for node in ast.walk(step):
                 if isinstance(node, (ast.Delete, ast.Return, ast.Raise)) or _name(node) == source:
-                    return False
+                    return None
                 if (
                     isinstance(node, ast.Attribute)
                     and _name(node.value) == fields
                     and node.attr != "append"
                 ):
-                    return False
+                    return None
             continue
         name, value = _assigned(step)
         if name == fields and isinstance(value, ast.List) and not value.elts:
+            initialized = True
             continue
         match value:
             case ast.Call(
-                ast.Name(), [ast.BoolOp(ast.Or(), [ast.Name(original), ast.Dict([], [])])], []
+                ast.Name(normalize),
+                [ast.BoolOp(ast.Or(), [ast.Name(original), ast.Dict([], [])])],
+                [],
             ) if name:
                 if original in other and name != source:
                     other.add(name)
                     continue
-                if name == original == source:
+                if name == original == source and not normalizers:
+                    normalizers = (normalize,)
                     continue
-        return False
-    return True
+        return None
+    return (normalizers, frozenset(types)) if initialized else None
 
 
 def _setup(step: ast.stmt, inputs: set[str]) -> bool:
@@ -477,14 +488,7 @@ def _upload(steps: list[ast.stmt], params: set[str], writes: Mapping[str, int]) 
         case _:
             return None
     helper, factory, fields = _multipart(loop, key, value)
-    if (
-        not helper
-        or fields != arg
-        or writes.get(fields) != 1
-        or not any(
-            _assigned(s)[0] == fields and isinstance(_assigned(s)[1], ast.List) for s in prefix
-        )
-    ):
+    if not helper or fields != arg or writes.get(fields) != 1:
         return None
     match source:
         case ast.Call(ast.Attribute(ast.Name(source_name), "items"), [], []):
@@ -493,21 +497,15 @@ def _upload(steps: list[ast.stmt], params: set[str], writes: Mapping[str, int]) 
             pass
         case _:
             return None
-    if source_name not in params or not _before_files(prefix, source_name, fields, params):
+    if source_name not in params:
         return None
-    if writes.get(source_name) == 1:
-        return Encoder(helper, (factory, encode))
-    # A caller can normalize the argument to an iterable of pairs first.
-    if writes.get(source_name) == 2:
-        for step in prefix:
-            match _assigned(step):
-                case name, ast.Call(
-                    ast.Name(normalize),
-                    [ast.BoolOp(ast.Or(), [ast.Name(original), ast.Dict([], [])])],
-                    [],
-                ) if source_name == name == original:
-                    return Encoder(helper, (factory, encode, normalize))
-    return None
+    setup = _before_files(prefix, source_name, fields, params)
+    if setup is None:
+        return None
+    normalizers, types = setup
+    if writes.get(source_name) != 1 + len(normalizers):
+        return None
+    return Encoder(helper, (factory, encode, *normalizers), types)
 
 
 def consumer(fn: ast.FunctionDef, field: Field) -> Encoder | None:
@@ -545,6 +543,11 @@ class Scope(NamedTuple):
             and name not in self.redirected
         )
 
+    def text_type(self, name: str) -> bool:
+        return (name != "basestring" and self.available(name)) or (
+            self.available(name, 1) and _ordinary(self.tree, name, 1)
+        )
+
 
 def dependencies(
     field: Field, encoder: Encoder, caller: Scope, helper: Scope, replaced: set[str]
@@ -553,7 +556,10 @@ def dependencies(
     used = {
         n.id for n in ast.walk(caller.fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
     }
-    common = used & {"tuple", "list", "isinstance", "staticmethod", "hasattr"}
+    common = used & {"tuple", "list", "isinstance", "staticmethod", "hasattr", "bytearray"}
+    types = encoder.guard_types
+    if not replaced.isdisjoint(types) or not all(caller.text_type(n) for n in types):
+        return False
     if not all(map(caller.available, common)) or not replaced.isdisjoint(
         {*common, *encoder.imports, encoder.helper}
     ):
