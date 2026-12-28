@@ -1772,8 +1772,8 @@ every scope type with an org deletion and the kill of the server running them. E
 run during the failover, the insert outage, the duplicate delivery and the replica loss.
 ClickHouse-only runs the faults its mode has: the insert outage against the write fence and
 its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, the loss of
-replica 2 and then of both, each heal waiting until both replicas hold every entry their
-replication logs had when the wait began, and the erasures with the org deletion, whose
+replica 2 and then of both, each heal waiting until both replicas hold every entry, merges
+apart, that their replication logs had when the wait began, and the erasures with the org deletion, whose
 worker runs with no router ([deleting an org](cells.md#deleting-an-org)). Lite kills its one
 process during a bulk write once the erasures sent with it have their saga rows, then starts
 it again on its directory. In the profiles that delete an org, setup holds every enabled

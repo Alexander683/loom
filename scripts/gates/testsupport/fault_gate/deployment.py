@@ -665,21 +665,24 @@ class ReplicatedDeployment(Deployment):
 
     def catch_up(self, replica: int, timeout: float) -> None:
         """Wait until `replica` serves and holds what its tables' logs held when they could
-        first be read (`CatchUp`); GateError past `timeout` names what is left."""
+        first be read (`CatchUp`); GateError past `timeout` names what is left. Both replicas
+        are up by then: without the other's pointers a table this one does not list yet, or
+        the only entry of a log, would pass unseen."""
         waiting = CatchUp()
         left: list[str] = []
 
         def done() -> bool:
             nonlocal left
+            asked = 3 - replica
             try:
-                rows = self.ch_query(3 - replica, _LOGS)
-                passed = {table: pointer for table, _, pointer, _ in rows}
-            except Exception:  # noqa: BLE001 — its pointers are context; its own wait judges it
-                passed = {}
-            try:
+                passed = {table: at for table, _, at, _ in self.ch_query(asked, _LOGS)}
+                asked = replica
                 left = waiting.left(functools.partial(self.ch_query, replica), passed)
-            except Exception as e:  # noqa: BLE001 — a replica not answering has not caught up
-                left = [f"it does not answer: {type(e).__name__}: {str(e)[:200]}"]
+            except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
+                left = [f"replica {asked} does not answer: {type(e).__name__}: {str(e)[:200]}"]
+            else:
+                if not passed:
+                    left.append(f"replica {3 - replica} lists no table")
             return not left
 
         try:
