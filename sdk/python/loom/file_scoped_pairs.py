@@ -212,8 +212,8 @@ class Method(NamedTuple):
     returned: Result = Result()
     choices: tuple[tuple[_Words, _Words, tuple[_Words, ...]], ...] = ()
     invocations: tuple[tuple[_Words, tuple[_Words, ...]], ...] = ()
-    reinserted_keys: tuple[tuple[_Words, _Words], ...] = ()
-    key_domains: tuple[tuple[_Words, _Words, _Words], ...] = ()
+    reinserted_keys: tuple[tuple[bytes, _Words], ...] = ()
+    key_domains: tuple[tuple[bytes, _Words, _Words], ...] = ()
     condition_operands: tuple[_Words, ...] = ()
 
     @property

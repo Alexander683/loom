@@ -555,6 +555,9 @@ def test_acronyms_cannot_cross_reinsertions(label: str, valid: bool) -> None:
     [
         ("items", "entry", True),
         ("older", "entry", False),
+        ("_items", "entry", False),
+        ("items2", "entry", False),
+        ("Items", "entry", False),
         ("items", "record", False),
     ],
 )
