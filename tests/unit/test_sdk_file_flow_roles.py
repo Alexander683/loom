@@ -1063,13 +1063,22 @@ def test_a_lookup_needs_an_initializer_that_runs_on_its_path(branch: str) -> Non
 
 @pytest.mark.parametrize("name", ["content", "payload"])
 @pytest.mark.parametrize("case", ["unchanged", "empty", "guarded", "overwritten"])
-def test_a_lookup_needs_the_argument_named_by_the_operation(name: str, case: str) -> None:
+@pytest.mark.parametrize("kind", ["keyword", "positional", "expanded", "other"])
+def test_a_lookup_needs_the_argument_named_by_the_operation(
+    name: str, case: str, kind: str
+) -> None:
     code = _guarded_call(
         "content" if case == "guarded" else "stream",
         setup="content = None" if case == "overwritten" else "",
     ).replace("encode_parcel", "encode_content")
-    if case == "empty":
-        code = code.replace("content=content", "content=None")
+    value = "None" if case == "empty" else "content"
+    argument = {
+        "keyword": f"content={value}",
+        "positional": value,
+        "expanded": f"*({value},)",
+        "other": f"data={value}",
+    }
+    code = code.replace("content=content", argument[kind])
     query = _PARAMETER.replace("body encoding", f"{name} encoding")
     files = {**_PARAMETERS, _DEST: code.replace("content", name)}
-    _check(files, query, _ORDER if case == "unchanged" else (), links=_LINK)
+    _check(files, query, _ORDER if case == "unchanged" and kind == "keyword" else (), links=_LINK)

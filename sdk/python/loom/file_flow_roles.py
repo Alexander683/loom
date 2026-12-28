@@ -804,7 +804,16 @@ def _lookup_terms(
             and _input(kw.value, caller, bindings, "")
         )
 
-    if any(kw.arg is None or (kw.arg == obj and not available(kw)) for kw in call.keywords):
+    # Positional inputs and expansions cannot be bound without a signature.
+    if call.args or any(
+        kw.arg is None or (kw.arg == obj and not available(kw)) for kw in call.keywords
+    ):
+        return frozenset()
+    if (
+        _digest(obj) not in owner
+        and obj != "body"
+        and not any(kw.arg == obj for kw in call.keywords)
+    ):
         return frozenset()
     destinations = {obj} - {"body"}
     if obj == "body" or _digest(obj) in owner:
