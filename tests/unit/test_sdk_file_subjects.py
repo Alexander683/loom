@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import sys
+from textwrap import indent
 from typing import Any
 from unittest.mock import Mock
 
@@ -763,6 +764,15 @@ def test_only_the_requested_operation_type_and_operands_count(old: str, new: str
     ("old", "new"),
     [
         ("Worker", "Manager"),
+        ("receipts", "receipts2"),
+        ("batch_number", "batch_number2"),
+        ("self.entries", "self.entries2"),
+        (
+            "if receipts:\n            raise Ledger(receipts)",
+            "if receipts:\n            return None\n        raise Ledger(receipts)",
+        ),
+        ("raise Ledger(receipts)", "raise Ledger(receipts, reset(receipts))"),
+        ("        if receipts:", "            return None\n        if receipts:"),
         (".accounts", ".billing"),
         ("except Ledger", "except Exception"),
         ("issue.entries, list", "issue.items, list"),
@@ -853,3 +863,62 @@ class Courier(Worker):
     assert local.shortlist(
         question.replace(" when collecting exceptions", ""), expected_commit=_COMMIT
     ) == tuple(files)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "if not receipts:",
+        "if receipts and False:",
+        "if tasks:",
+        "if receipts:\n            return None\n        else:",
+        "if receipts:\n            return None\n        if not receipts:",
+    ],
+)
+def test_the_constructor_must_receive_the_collected_items(guard: str) -> None:
+    first = _COLLECT.replace("if receipts:", guard)
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+def test_opposite_branches_cannot_connect_collection_to_construction() -> None:
+    start, loop = _COLLECT.split("        for task")
+    body, finish = loop.split("        if receipts:")
+    first = (
+        start
+        + "        if tasks:\n"
+        + indent("        for task" + body, "    ")
+        + "        else:"
+        + finish
+    )
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "del receipts[:]",
+        "receipts[:] = []",
+        "receipts[0] = other",
+        "alias = receipts\nalias.clear()",
+        "reset(receipts)",
+        "self.pending = receipts\nself.pending.pop()",
+        "list.clear(receipts)",
+    ],
+)
+@pytest.mark.parametrize("inside_loop", [False, True])
+def test_the_local_list_cannot_be_mutated_or_aliased_before_construction(
+    step: str, inside_loop: bool
+) -> None:
+    at = "        if receipts:" if inside_loop else "            raise Ledger(receipts)"
+    first = _COLLECT.replace(at, indent(step, " " * 12) + "\n" + at)
+    ast.parse(first)
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)

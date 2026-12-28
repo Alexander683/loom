@@ -8,6 +8,7 @@ import sys
 from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from hashlib import sha256
+from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import paired_locations
@@ -256,6 +257,11 @@ def _scope(tree: ast.Module) -> _Scope:
     return _Scope(frozenset(guards), frozenset(redirected))
 
 
+def _spoken(name: str) -> bool:
+    # The query accepts only words. Tokenization alone drops digits from names.
+    return name.isascii() and name.replace("_", "").isalpha()
+
+
 def _wrapped(fn: ast.FunctionDef, terms: _Terms) -> _Guard | None:
     match fn.body:
         case [*_, ast.If(test, [yes], [no])] | [*_, ast.If(test, [yes], []), no]:
@@ -269,8 +275,8 @@ def _wrapped(fn: ast.FunctionDef, terms: _Terms) -> _Guard | None:
                     case ast.Return(v), ast.Return(ast.Dict([key], [value])) if v and key:
                         item, field = _attr(v), _attr(key)
                         if (
-                            item
-                            and field
+                            _spoken(item)
+                            and _spoken(field)
                             and item != field
                             and _attr(value) == item
                             and any(_attr(part) in (item, field) for part in ast.walk(test))
@@ -288,13 +294,34 @@ def _collection(node: ast.If) -> tuple[str, str, str] | None:
             ),
             [ast.Expr(ast.Call(ast.Attribute(ast.Name(dest), "append"), [single], []))],
             [ast.Expr(ast.Call(ast.Attribute(ast.Name(other), "extend"), [many], []))],
-        ) if dest == other and kind in {"dict", "list", "tuple", "str", "set"}:
+        ) if (
+            dest == other
+            and _spoken(dest)
+            and obj != dest
+            and kind in {"dict", "list", "tuple", "str", "set"}
+        ):
             if all(
                 isinstance(v, ast.Attribute) and _name(v.value) == obj and v.attr == attr
                 for v in (single, many)
             ):
                 return kind, dest, obj
     return None
+
+
+def _consumer(stmt: ast.stmt, target: str, dest: str) -> set[ast.Name]:
+    # The constructor can be unconditional or require a nonempty list.
+    reads: set[ast.Name] = set()
+    match stmt:
+        case ast.If(ast.Name() as test, [then], []) if test.id == dest:
+            reads.add(test)
+            stmt = then
+    match stmt:
+        case ast.Return(call) | ast.Raise(call) | ast.Assign(_, call) | ast.AnnAssign(_, _, call):
+            if isinstance(call, ast.Call) and _name(call.func) == target:
+                for arg in (*call.args, *(k.value for k in call.keywords)):
+                    if isinstance(arg, ast.Name) and arg.id == dest:
+                        return reads | {arg}
+    return set()
 
 
 def _kept(
@@ -310,31 +337,30 @@ def _kept(
                     lists[name] = stmt.lineno
     if not lists or "isinstance" in shadowed:
         return
-    # An annotation can mention the constructor without passing it the list.
-    calls: dict[str, int] = {}
+    reads: dict[str, set[ast.Name]] = {n: set() for n in lists}
     caught: dict[ast.stmt, str] = {}
     for node in ast.walk(fn):
         match node:
-            case (
-                ast.Return(call) | ast.Raise(call) | ast.Assign(_, call) | ast.AnnAssign(_, _, call)
-            ):
-                if isinstance(call, ast.Call) and _name(call.func) == target:
-                    for arg in (*call.args, *(k.value for k in call.keywords)):
-                        calls[_name(arg)] = call.lineno
-            case ast.Attribute(ast.Name(n), op) if op not in {"append", "extend"}:
-                lists.pop(n, None)
+            case ast.Name(n, ast.Load()) if n in lists:
+                reads[n].add(node)
             case ast.ExceptHandler(ast.Name(t), alias, body) if (
                 t == target and alias and bound[alias] == 1
             ):
                 caught.update(dict.fromkeys(body, alias))
-    for node in ast.walk(fn):
-        if isinstance(node, ast.If) and (proof := _collection(node)):
+    for step, following in pairwise(fn.body):
+        if any(
+            isinstance(n, (ast.Return, ast.Raise, ast.Break, ast.Continue)) for n in ast.walk(step)
+        ):
+            continue
+        for node in ast.walk(step):
+            if not isinstance(node, ast.If) or not (proof := _collection(node)):
+                continue
             kind, dest, obj = proof
-            if (
-                kind in shadowed
-                or dest not in lists
-                or not lists[dest] < node.lineno < calls.get(dest, 0)
-            ):
+            if kind in shadowed or dest not in lists or lists[dest] >= step.lineno:
+                continue
+            # Every other use can alias or mutate the list, including a slice write.
+            consumer = _consumer(following, target, dest)
+            if not consumer or reads[dest].difference(consumer, ast.walk(node)):
                 continue
             guard = _Guard("keep", tuple(terms(kind)), tuple(terms(dest)))
             yield guard
