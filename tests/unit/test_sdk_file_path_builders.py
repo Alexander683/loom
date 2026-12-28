@@ -114,6 +114,19 @@ def test_both_join_calls_must_match_their_respective_tuple_items(old: str, new: 
         ("return region.root, local", "return None, local"),
         ("if region.mounted:", "if False:"),
         ("if region.mounted:", "if 1 == 1:"),
+        ("if region.mounted:", "if (yield region.mounted) == 1:"),
+        ("if region.mounted:", "if region in ():"),
+        ("if region.mounted:", "if 1 == 0 == region.mounted:"),
+        ("if region.mounted:", "if (local := region.root):"),
+        ("local = region.location", "local = region.location,"),
+        (
+            "local = region.location",
+            "if region.mounted:\n        config = region.config\n    local = config.location",
+        ),
+        (
+            "local = region.location",
+            "if region.mounted:\n        config = region.config\n    local = locate(config)",
+        ),
         ("if region.mounted:", "if 0 == 1:"),
         (
             "local = region.location\n    if region.mounted:",
@@ -269,3 +282,9 @@ def test_the_fallback_may_be_a_parameter_or_come_from_destructuring() -> None:
     return None, {name}
 """
         _check({**_FILES, _TARGET: source}, _QUERY, (_CALLER,), links=_LINKS)
+
+
+def test_a_generated_branch_table_does_not_expand_the_source_index() -> None:
+    arms = "    if region.mounted: return region.root, local\n" * 129
+    source = "def roots(region):\n    local = region.location\n" + arms + "    return None, local\n"
+    _check({**_FILES, _TARGET: source}, _QUERY, (), links=_LINKS)
