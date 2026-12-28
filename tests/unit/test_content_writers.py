@@ -688,7 +688,7 @@ async def test_a_release_closes_a_batch_that_did_not_land_then_writes_its_record
     assert released == [b.name] and b.key not in cw._writers.buckets
 
 
-async def _unreadable(*_a: Any) -> bool:
+async def _unreadable(*_a: Any) -> ch.ContentShardClient:
     raise BackendUnavailableError("the shard cannot be read")
 
 
@@ -707,7 +707,7 @@ async def test_a_release_that_cannot_read_its_unanswered_sends_raises_and_stops_
         let_go.append(lease.name)
         return 41
 
-    monkeypatch.setattr(rmt_carry, "unanswered_over", _unreadable)
+    monkeypatch.setattr(cw, "_shard", _unreadable)
     monkeypatch.setattr(leases, "renew_writer_rows", renew)
     monkeypatch.setattr(leases, "release_writer_row", let_row_go)
     monkeypatch.setattr(leases, "hand_over_writer_row", let_row_go)
@@ -1374,7 +1374,7 @@ async def test_a_handover_whose_release_fails_answers_none_and_the_holder_lets_t
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
-    monkeypatch.setattr(rmt_carry, "unanswered_over", _unreadable)
+    monkeypatch.setattr(cw, "_shard", _unreadable)
     holder = cw._Writers(pod_address=HOLDER_ADDRESS)
     operation = cw._writers
     cw._writers = holder
