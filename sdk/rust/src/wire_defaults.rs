@@ -20346,6 +20346,12 @@ fn default_memory_record_query_output_coverage() -> Option<Coverage> {
 fn default_memory_record_write_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_record_write_output_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_record_write_output_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_record_write_output_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
