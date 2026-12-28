@@ -1334,9 +1334,9 @@ def check_classes(
         or preview["as_of"]["commit"] != catalog.commit
     ):
         return False
-    if len(paths) == 1:
-        return catalog._missing_class(query, paths)
-    return method_roles(source_command(query, catalog._owners), preview) is not None
+    return catalog._missing_class(query, paths) or (
+        method_roles(source_command(query, catalog._owners), preview) is not None
+    )
 
 
 class _SourceRead(NamedTuple):

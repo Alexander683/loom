@@ -82,7 +82,7 @@ def _evidence(sources: dict[str, str] = _FILES) -> tuple[list[dict[str, Any]], d
     }
 
 
-def _catalog(rows: list[dict[str, Any]]) -> FileCatalog:
+def _catalog(rows: list[dict[str, Any]], *, path_prefix: str = "") -> FileCatalog:
     obj = from_files(
         "org",
         "code-a",
@@ -92,6 +92,7 @@ def _catalog(rows: list[dict[str, Any]]) -> FileCatalog:
             "truncated": False,
             "as_of": {"commit": _PIN, "status": "fresh", "stale": False},
         },
+        path_prefix=path_prefix,
     )
     assert obj is not None
     return obj
@@ -665,5 +666,36 @@ async def test_a_leading_predicate_or_getter_cannot_disappear(method: str) -> No
     agent = Mock(org="org")
     agent.transport.post = AsyncMock(return_value=preview)
     result = await CodeClient(agent).file_selection(_ASK, namespace="code-a", sources=local)
+    assert not result.shortlist
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize("defer", [False, True])
+async def test_scoped_catalog_cannot_hide_another_owner_with_a_long_signature(defer: bool) -> None:
+    query = "Find the method in Ticket that stores the receipt and the method in Account that loads the balance."
+    data = {
+        "src/ticket.py": _FILES[_ONE],
+        "lib/west.py": _FILES[_TWO].replace("self, record", "self, record, " + "value" * 30),
+        "src/other.py": _FILES["src/other.py"],
+    }
+    rows, preview = _evidence(data)
+    preview["results"].reverse()
+    row = preview["results"][1]
+    first, row["body"] = row["body"].split("\n", 1)
+    assert len(first) > 144
+    catalog = _catalog(
+        [record for record in rows if record["path"].startswith("src/")], path_prefix="src/"
+    )
+    reader = Mock(side_effect=AssertionError)
+    scoped = {k: v for k, v in data.items() if k.startswith("src/")}
+    local = (
+        catalog.defer_sources(reader, expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(scoped, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
     assert not result.shortlist
     reader.assert_not_called()
