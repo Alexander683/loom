@@ -371,6 +371,13 @@ def test_a_request_in_the_report_keeps_its_own_class(lead: str) -> None:
         "Can you show me the part of AccountData that loads the balance "
         "followed immediately by the log writer?",
         "Can you show me the part of AccountData that loads the balance versus the log writer?",
+        "Where does AccountData load the balance across revisions?",
+        "Where does AccountData load the balance for the latest release?",
+        "Where does AccountData load earlier releases?",
+        "Can you show me the part of AccountData that loads the balance "
+        "compared to the log writer?",
+        "Can you show me the part of AccountData that loads the balance "
+        "prior to showing the log writer?",
         "Where does AccountData load the balance before listing the log writer?",
         "Can you show me the part of AccountData that loads the balance "
         "before walking through the log writer?",

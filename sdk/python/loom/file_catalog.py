@@ -72,41 +72,10 @@ _DEFINITION_INTENT = re.compile(
 _WHERE_IMPLEMENTED = re.compile(r"\bwhere\s+(?:is|are)\s+.+?\s+implemented\b", re.I)
 
 
-def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
-    """The first name can describe an observation about the second class."""
-    if len(parts) != 2 or parts[0].asked or not parts[1].asked:
-        return False
-    lead, question = parts
-    if (
-        "  " in lead.text
-        or "  " in question.text
-        or _ordered_anchors(lead.text) != names[:1]
-        or lead.text.split().count(names[0]) != 1
-        or _ordered_anchors(question.text) != names[1:]
-        or _OTHER_OWNER.search(question.text)
-        or class_request(lead.text)
-        or re.search(r"\b(?:sources?|definitions?|implementations?)\b", question.text, re.I)
-        or re.search(
-            r"\b(?:also|another|too|together|both|each|plus|alongside|as well|"
-            r"in addition|including|besides|with|next to|beside|paired|vs|versus|"
-            r"additionally|previous|instead|excluding|except|neither|nor|references?|"
-            r"callers?|callees?|targets?|outputs?|results?|path (?:of|to)|methods)\b",
-            lead.text + " " + question.text,
-            re.I,
-        )
-        or re.search(
-            r"\b(?:files?|classes|method|modules?|optional|asked|ask|branch(?:es)?|forks?|"
-            r"checkouts?|revisions?|tags?|versions?|refs?|commits?|main|master|releases?|"
-            r"repos?|repositor(?:y|ies)|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies)|trees?)|"
-            r"answer|question|task|goal|request|scope|locating|finding|seeking)\b",
-            lead.text,
-            re.I,
-        )
-    ):
-        return False
+def _class_observation(text: str, name: str) -> bool:
     # A contrast describes two observations. A noun phrase such as
     # "the reports page" or a relative clause can request a second class.
-    report = lead.text.replace(", but ", " but ")
+    report = text.replace(", but ", " but ")
     report = re.sub(r"^(?:Two|Several|Some) ", "The ", report)
     # In a location phrase, list is a noun. Keep the original words
     # for the two observation checks below.
@@ -126,7 +95,7 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     ):
         return False
     contrast = report.split(" but ")
-    context = re.escape(names[0])
+    context = re.escape(name)
     if len(contrast) == 2:
         # The other class must be the subject of the observation
         # or identify the test that exposed it.
@@ -151,19 +120,56 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         observation = subject + observed + phrase + modifier
         if not re.fullmatch(observation, contrast[0]):
             return False
-        if not (
+        return bool(
             re.fullmatch(observation, contrast[1])
             or re.fullmatch(
                 subject + r"(?:is|are|was|were) [a-z]+(?: in (?:my|our|the) [A-Za-z]+ test)?",
                 contrast[1],
             )
-        ):
-            return False
-    elif len(contrast) != 1 or not re.fullmatch(
-        rf"The [a-z]+(?: [a-z]+)? in (?:an?|the) [a-z]+ of {context} [a-z]+ "
-        r"(?:differs?|disagrees?) (?:only )?(?:in|about) [a-z]+",
-        report,
+        )
+    return len(contrast) == 1 and bool(
+        re.fullmatch(
+            rf"The [a-z]+(?: [a-z]+)? in (?:an?|the) [a-z]+ of {context} [a-z]+ "
+            r"(?:differs?|disagrees?) (?:only )?(?:in|about) [a-z]+",
+            report,
+        )
+    )
+
+
+def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
+    """The first name can describe an observation about the second class."""
+    if len(parts) != 2 or parts[0].asked or not parts[1].asked:
+        return False
+    lead, question = parts
+    if (
+        "  " in lead.text
+        or "  " in question.text
+        or _ordered_anchors(lead.text) != names[:1]
+        or lead.text.split().count(names[0]) != 1
+        or _ordered_anchors(question.text) != names[1:]
+        or _OTHER_OWNER.search(question.text)
+        or class_request(lead.text)
+        or re.search(r"\b(?:sources?|definitions?|implementations?)\b", question.text, re.I)
+        or re.search(
+            r"\b(?:also|another|too|together|both|each|plus|alongside|as well|"
+            r"in addition|including|besides|with|next to|beside|paired|vs|versus|"
+            r"additionally|previous|instead|excluding|except|neither|nor|references?|"
+            r"callers?|callees?|targets?|outputs?|results?|path (?:of|to)|methods|"
+            r"branch(?:es)?|forks?|checkouts?|revisions?|tags?|versions?|refs?|commits?|"
+            r"main|master|releases?|snapshots?|worktrees?|builds?|repos?|repositor(?:y|ies)|"
+            r"packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies)|trees?))\b",
+            lead.text + " " + question.text,
+            re.I,
+        )
+        or re.search(
+            r"\b(?:files?|classes|method|modules?|optional|asked|ask|"
+            r"answer|question|task|goal|request|scope|locating|finding|seeking)\b",
+            lead.text,
+            re.I,
+        )
     ):
+        return False
+    if not _class_observation(lead.text, names[0]):
         return False
     text = question.action
     # Both forms bind the class as the subject of a single request.
@@ -183,16 +189,24 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     # time clauses can introduce another instruction for the reader.
     action = re.sub(
         r" (?:before|after) (?:sending|receiving|reading|writing|returning) "
-        r"(?:an?|the) (?:request|response|message|data|value|result|payload)$",
+        r"(?:an?|the) (?:request|response|message|data|value|payload)$",
         "",
         action,
     )
+    # Allow a verb with one object or a named check with a relative
+    # clause. A longer suffix can ask the reader for another location.
+    shape = (
+        r"[a-z]+ (?:(?:the|an?|these|those|that|this|its) )?[a-z]+(?: [a-z]+)?"
+        if role
+        else r"[a-z]+(?: [a-z]+)?(?: that (?:can )?[a-z]+(?: [a-z]+){1,3})?"
+    )
     return (
-        not restricted_location(action)
+        re.fullmatch(shape, action) is not None
+        and not restricted_location(action)
         and not _MORE_ACTIONS.search(action)
         and not re.search(
             r"\b(?:and|or|but|then|not|never|no|so|yet|while|me|us|you|your|please|"
-            r"before|after|during|once|until|when|follow|along|"
+            r"before|after|during|once|until|when|follow|along|compared|against|across|to|for|by|"
             r"where|which|what|how|why|who|else|class(?:es)?)\b",
             action,
             re.I,
