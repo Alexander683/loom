@@ -23,12 +23,14 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 import yaml
 
+from scripts.gates import fault_gate
 from scripts.gates.testsupport.fault_gate import hosted, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.deployment import GateError
 from scripts.gates.testsupport.fault_gate.embedder import DIM, StubEmbedder
@@ -614,6 +616,35 @@ def test_the_runs_orgs_wait_out_a_placement_rate(
         ("org.create", "fg-a"),
         ("org.create", "fg-b"),
     ]
-    refusals = [Answer(404, {}, code="ORG_NOT_FOUND", error="no such org")]
-    with pytest.raises(GateError, match="first request of fg-admin.*ORG_NOT_FOUND"):
-        asyncio.run(hosted.create_orgs(wl, "http://a", "fg-admin"))
+    for final in (Answer(404, {}, code="ORG_NOT_FOUND"), Answer(503, {}, code="TENANCY_REFUSED")):
+        sent.clear()
+        refusals = [final]
+        with pytest.raises(GateError, match=f"first request of fg-admin.*{final.code}"):
+            asyncio.run(hosted.create_orgs(wl, "http://a", "fg-admin"))
+        assert len(sent) == 1
+
+
+def test_the_local_admin_org_is_placed_before_it_creates_an_org(tmp_path: Path) -> None:
+    """A platform admin's request places no org, so a member's comes first; a refusal says
+    what the server said."""
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        sent.append(op)
+        if len(sent) < 3:
+            return httpx.Response(200, json={})
+        detail = {"code": "FORBIDDEN", "message": "not placed here"}
+        return httpx.Response(403, json={"detail": detail})
+
+    async def run() -> None:
+        wl = Workload(7, {"A": "http://a"}, tmp_path)
+        wl.client.http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        runner: Any = SimpleNamespace(
+            wl=wl, d=SimpleNamespace(servers={"A": SimpleNamespace(url="http://a")})
+        )
+        await fault_gate._orgs(runner)
+
+    with pytest.raises(GateError, match="FORBIDDEN.*not placed here"):
+        asyncio.run(run())
+    assert sent == ["namespace.list", "org.create", "org.create"]
