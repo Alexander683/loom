@@ -554,7 +554,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     they leave the disk within about 4 days (the outbox is read for 3 days and drops a
     day's part once its last row is 3 days old). Rolling forward again, N's worker sends
     none of an erased user's events, because it skips an event whose key has no history
-    left in `loom.memory_versions`, which every build's erasure deletes.
+    left in `loom.memory_versions`, which every build's erasure deletes. The chunks N cuts
+    from a long `memory.import` item are another: an import an N-1 replica serves writes
+    the item with none and answers no `chunked` or `clipped`, which a client reads as 0,
+    and a re-run on N answers the item `skipped` (`unchanged`) and writes none, so the
+    item is found by its excerpt alone until its key is written again. The chunks N
+    writes are a `memory.set` key's, which N-1 serves, retires and erases as its own.
 23. **Assistant-turn learnings** (`memory_extract_agent_learnings`): N-1 does not
     erase `loom.learnings_supporters`, where a user's quotes behind a bot's rule live,
     and on `learnings.review` it promotes an `assistant_turn` candidate as the
@@ -24840,28 +24845,89 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      answered with `access` in `ignored_args` and leaves each source's access as it was.
      N-1's `ignored_args` on a stored add needs a Drive store the gate does not run.
 
-999. **A mining asks another link scope's documents to compare a decision again only
-     once every live build keeps the asks** (`498_decision_mining_compare_keys.sql`,
-     additive: the column `compare_keys Array(String) DEFAULT []` of
-     `loom.decision_mining`; `mining.COMPARE_ASKS_MIGRATION`). When N's extractor writes
-     a decision whose comparison could not be shown a link scope's closest decisions,
-     and that scope may be shown the written one, it adds their keys to the mining rows
-     of their one source documents and turns a mined row `pending`; N's worker mines
-     such a row again at its revision, comparing those decisions again, and clears the
-     key of each decision compared once it is mined, keeping every key when an ask
-     reached the row during the run. N-1's worker settles a row mined at its revision
-     without mining it, and writes every row whole without the column, which drops the
-     keys; so N sends no ask until every live process runs migration 498
-     (`instances.fleet_at_cached`), and a decision written before then is linked to a
-     decision mined before it on the other side only as N-1 links it, when the side that
-     may be shown both mines after the other. N's ask rewrites a row with
-     `INSERT … SELECT *`, which keeps every column N-1 wrote. **Rollback**: N-1 settles
-     a row that still holds keys as mined without the comparison and drops them, so
-     those decisions stay unlinked, as N-1 would leave them; the column stays and N-1
-     reads nothing else of it. `tests/unit/test_decision_mining_pass.py`,
-     `tests/unit/test_decision_mining_store.py` and
-     `tests/unit/test_decision_lineage_write.py` check N's side; the mixed-version gate
-     does not check this rule.
+999. **A connected source stores only what no central copy admits its owner to** (no
+     migration; `source_covering`). N's connected page store and tracker turns skip an
+     item that an active shared source of the same upstream tenant holds and admits the
+     owner to, retire the copy they stored of it under `scope_change`, and count it in
+     the mirror row's sync state (`covered`, with the tenant under `tenant_key`). N-1
+     stores every item, as before: wider storage, never wider reads, since a connected
+     copy reads for its owner alone. Connected turns run in one process at a time, the
+     leader's or the holder of the workers' deployment lease
+     (`leader.runs_deployment_part`), so a roll hands them between builds only as
+     leadership moves; each turn N-1 takes after N fetches and embeds again, within its
+     pass bound, the covered items N retired, and N's next turn retires them again. That churn ends
+     with the roll and widens no read, so no fleet mark gates covering. N keeps a shared
+     source's tenant and an admin's reason in two new keys of a native row's
+     `options_json` (`tenant_key`, `duplicate_reason`); N-1 rewrites a row's options
+     from the keys it knows and drops both, so N learns the tenant again after the
+     source's next turn that ends ok, and the reason is set again with
+     `knowledge.source.update`. An N-1 replica names `duplicate_reason` in `ignored_args`
+     on `knowledge.source.add` and `knowledge.source.update`, answers no `warnings`,
+     `covered` or `overlaps`, and `connection.list` from N-1 answers no `covered`. A
+     rollback needs no step: N-1 ignores the option keys and the `covered`, `overlaps`
+     and tenant keys of the sync state, and a connected source stores the items it had
+     left to a central copy at its next pass. `tests/unit/test_source_covering.py` and
+     `tests/unit/test_source_duplicates.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+1000. **Rows whose items left Loom are listed, and deleted by `memory.delete_unreadable`**
+      (migration `498_label_items_gone.sql`, an empty table; worklist kinds
+      `label_item_gone` and `kept_person_inactive` and op `memory.delete_unreadable`
+      added; nothing removed). N-1's namespace erasure has no step for
+      `loom.label_items_gone`, so N's `label_item_upkeep` worker checks no set and writes
+      no row until `machines.fleet_at` says every live process runs migration 498; its
+      pass reads `idle` with `rollout` meanwhile, and `label_item_gone` lists nothing.
+      N-1 names both kinds in `unknown_kinds` and answers the op as an unknown op; the
+      rows those kinds list read for nobody on both builds, since the read check refuses
+      them. `kept_person_inactive` and the op read no row of the table, so they serve on
+      N from the start. Before a rollback, delete the rows of `loom.label_items_gone`,
+      then again once every N process has exited, as rule 48 does: N-1 would keep there
+      the sets of a namespace it erases. The rows hold set ids alone, and a later N's
+      next walk writes them again. `tests/unit/test_label_item_upkeep.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1001. **A conversation turn carries an item only once every live build holds such a
+      turn** (`499_turn_per_item_gate.sql`, a migration with no statement;
+      `label_scope.TURN_PER_ITEM_MIGRATION`). N stores a turn whose per-item reads
+      attribute it in its thread's derived shadow, kept for its person or labelled with
+      its items. N-1 would read such a turn as a row of another name: it numbers it
+      apart from its thread, misses it when a re-sent append, a save or an unsave names
+      its msg_id, folds it into a compaction summary that every reader of the thread
+      reads, and leaves it behind when its session is deleted. N stores such a turn only
+      once `machines.fleet_at` says every live process runs migration 499, as well as
+      the four marks `labels.per_item_ready` reads (rules 928 and 956); before that the
+      write is refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is
+      stored, so no such turn exists while N-1 serves. N-1 ignores `per_item_outcome` on
+      `conversation.append`, `conversation.import` and `conversation.save_message` and
+      names it in `ignored_args`, and stores the turn in its thread's namespace for
+      every reader of the thread. A rollback below migration 499 is refused by
+      `loom doctor --rollback-to` while a turn carries a label set
+      (`rollback_conversation_turns`). `tests/unit/test_conversation_turn_labels.py` and
+      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1002. **A mining asks another link scope's documents to compare a decision again only
+      once every live build keeps the asks** (`500_decision_mining_compare_keys.sql`,
+      additive: the column `compare_keys Array(String) DEFAULT []` of
+      `loom.decision_mining`; `mining.COMPARE_ASKS_MIGRATION`). When N's extractor writes
+      a decision whose comparison could not be shown a link scope's closest decisions,
+      and that scope may be shown the written one, it adds their keys to the mining rows
+      of their one source documents and turns a mined row `pending`; N's worker mines
+      such a row again at its revision, comparing those decisions again, and clears the
+      key of each decision compared once it is mined, keeping every key when an ask
+      reached the row during the run. N-1's worker settles a row mined at its revision
+      without mining it, and writes every row whole without the column, which drops the
+      keys; so N sends no ask until every live process runs migration 500
+      (`instances.fleet_at_cached`), and a decision written before then is linked to a
+      decision mined before it on the other side only as N-1 links it, when the side that
+      may be shown both mines after the other. N's ask rewrites a row with
+      `INSERT … SELECT *`, which keeps every column N-1 wrote. **Rollback**: N-1 settles
+      a row that still holds keys as mined without the comparison and drops them, so
+      those decisions stay unlinked, as N-1 would leave them; the column stays and N-1
+      reads nothing else of it. `tests/unit/test_decision_mining_pass.py`,
+      `tests/unit/test_decision_mining_store.py` and
+      `tests/unit/test_decision_lineage_write.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
@@ -25305,9 +25371,16 @@ publication lane between them, so either build's lane publishes what both commit
 - an erasure through each build, of a user and of a namespace whose memories both builds
   wrote and revised, completes, and the residue census of each build finds no row left in
   scope, so neither build's `memory.set` writes a table the other's eraser misses; a memory
-  outside the scope stays, in Postgres and in ClickHouse.
+  outside the scope stays, in Postgres and in ClickHouse;
+- a redaction through each build of a version each build wrote, below a head the other build
+  wrote, records its `loom.memory_redactions` row and leaves no row of `loom.memory` or
+  `loom.memory_versions` holding the text. Then the namespace's rows of those two tables go
+  back to a copy taken before the redactions, as a restore of ClickHouse to that point
+  leaves them, and the redaction step of `loom reconcile --restored clickhouse` runs in each
+  build's tree: each build's replay reads what both builds redacted and scrubs those rows
+  again, so neither build's redaction leaves unwritten a table the other's replay reads.
 
-It does not check redactions, a restore's replay, or the rules whose text says the
+It does not run the rest of `loom reconcile`, or check the rules whose text says the
 mixed-version gate does not check them.
 
 ### Analyst event storage cutover
