@@ -21,6 +21,7 @@ from server.core import ch
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError
 from server.erasure.store import census, steps_ledgers
+from server.erasure.store.mutations import recorded_scope
 from server.memory.app import run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.settings import settings
@@ -111,6 +112,28 @@ async def _residue(org: str, scope_type: str, value: str, **kw: Any) -> int:
     # No user of these cases holds an entity record: a user scope binds no contact key.
     counts = await census.table_residue(org, scope_type, value, contact_keys=[], **kw)
     return counts["loom.run_reads"]
+
+
+async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue(
+    client: Any,
+) -> None:
+    """A reader who goes on asking for an erased namespace, session or user records a read
+    behind the step each time: counted, it would fail the erasure for as long as they ask.
+    One recorded in the erasure's own second is still its residue."""
+    org = unique_org("runreads")
+    asked = naive_utc_now().replace(microsecond=500_000) - timedelta(minutes=1)
+    session = json.dumps({"namespace": "team", "session_id": "s1"})
+    row = _read(org, "run:a", "r1", PERSON, user="p1@example.com", session="s1")
+    scopes: list[tuple[str, str, dict[str, Any]]] = [
+        ("namespace", "r1", {}),
+        ("session", session, {}),
+        ("user_id", "p1@example.com", {"spellings": ["p1@example.com"]}),
+    ]
+    for recorded, left in ((asked + timedelta(seconds=1), 0), (asked, 1)):
+        await _seed(client, [{**row, "first_read_at": recorded}])
+        with recorded_scope(asked):
+            for scope_type, value, kw in scopes:
+                assert await _residue(org, scope_type, value, **kw) == left, scope_type
 
 
 async def test_each_erasure_step_leaves_none_of_its_scope(client: Any, raw: Any) -> None:

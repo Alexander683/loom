@@ -564,12 +564,16 @@ def test_a_users_census_counts_the_receipts_up_to_the_second_the_erasure_was_rec
     # Outside an erasure the count runs up to now.
     monkeypatch.setattr(erasure_mutations, "_now_naive", lambda: datetime(2026, 3, 9, 1, 2, 3, 9))
     assert receipts_count()[1]["recorded_at"] == datetime(2026, 3, 9, 1, 2, 3)
-    # A namespace's census counts every receipt under it, whenever it was written.
+    # A namespace's census counts every receipt under it, whenever it was written, since a
+    # read of an erased namespace serves nothing and writes none. It records what its run
+    # read all the same (`loom.run_reads`), so those rows are counted up to that second.
     ch = _StubCH(count=0)
     asyncio.run(erasure_census.table_residue("o", "namespace", "n", ch=ch))
     counted = [c for c in ch.counts if "loom.read_receipts" in c[0]]
     assert len(counted) == 2
-    assert not [c for c in counted if "recorded_at" in c[0] or "recorded_at" in c[1]]
+    assert not [sql for sql, _ in counted if "recorded_at" in sql]
+    [reads] = [sql for sql, _ in ch.counts if "loom.run_reads" in sql]
+    assert "first_read_at <= {recorded_at:DateTime}" in reads
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

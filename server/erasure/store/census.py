@@ -88,7 +88,9 @@ from server.erasure.store.predicates import (
     REPORT_PERSON,
     RUN_CHECK_CALLER_UP_TO,
     RUN_INTENT_CALLER_UP_TO,
+    RUN_READ_NS_UP_TO,
     RUN_READ_READER_UP_TO,
+    RUN_READ_SESSION_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     SESSION_TURN_COPIES,
@@ -796,7 +798,9 @@ _CENSUS: tuple[Substrate, ...] = (
         RUN_READ_READER_UP_TO,
         "run_reads.delete",
         "run_reads.delete",
+        ns_pred=RUN_READ_NS_UP_TO,
         session_step="run_reads.delete",
+        session_where=RUN_READ_SESSION_UP_TO,
         speaker_step="speaker.receipts",
     ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
@@ -2951,7 +2955,12 @@ async def table_residue(
     if scope_type == "speaker":
         raise TypeError("a speaker census is speaker_saga.speaker_residue")
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org}
+    # Where the count of a scope's run reads stops (`RUN_READ_NS_UP_TO`) and, in a user's,
+    # that of their read receipts, citation credits, code calls, answer feedback and
+    # decision stratum rows (`RECEIPT_READER_UP_TO`, `CREDIT_CITER_UP_TO`,
+    # `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`, `FEEDBACK_PERSON_UP_TO`,
+    # `STRATA_PERSON_UP_TO`).
+    params: dict[str, Any] = {"org": org, "recorded_at": recorded_at()}
     ns_list = isinstance(scope_value, (list, tuple))
     if scope_type == "namespace":
         params["ns"] = [str(x) for x in scope_value] if ns_list else scope_value
@@ -2974,11 +2983,6 @@ async def table_residue(
         # entity as link ends name it and their person asserters, and the entity person
         # keys of their verified emails.
         params |= user_params(org, scope_value, spellings, contact_keys)
-        # Where the count of the user's read receipts, citation credits, code calls, answer
-        # feedback and decision stratum rows stops (`RECEIPT_READER_UP_TO`,
-        # `CREDIT_CITER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`,
-        # `FEEDBACK_PERSON_UP_TO`, `STRATA_PERSON_UP_TO`).
-        params["recorded_at"] = recorded_at()
     # The rows a legal hold keeps are not residue: the document steps skipped them. Of a
     # user's upload records, those of an original a held head not yet published names too.
     unpublished = await steps_held.bind_held(
