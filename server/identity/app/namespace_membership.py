@@ -10,7 +10,7 @@ import time
 from collections.abc import Awaitable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from server.auth import namespace_labels
 from server.auth.aliases import lowered
@@ -53,6 +53,9 @@ from server.identity.domain.grants import GrantRole, GrantState
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import GRANT_ROLES, GrantRoleStr, Role, grant_rank
+
+if TYPE_CHECKING:
+    from server.knowledge.app.collection_wide_ack import Widening
 
 # A join's new grant row, which replaces no live grant: no expiry and no reason.
 _NO_END = {"expires_at": None, "reason": ""}
@@ -129,12 +132,15 @@ async def handle_namespace_join(
     held = sorted(await _caller_rows(input.org, input.namespace, caller), key=_write_order)
     subject = held[0][0] if held else caller
     async with grant_change(input.org, input.namespace, subject):
-        out, filed = await _join(input, subject, [row for _, row in held[1:]])
-    if out.status == "active":
-        # After the claim: a grant that landed since the join's read stamps the source.
+        out, filed, found = await _join(input, subject, [row for _, row in held[1:]])
+    if out.joined and out.status == "active":
+        # After the claim, of a grant the join wrote: a grant that landed since the join's
+        # read stamps the source.
         from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
-        await collection_wide_ack.stamp_widened(input.org, input.namespace, [subject], written=True)
+        await collection_wide_ack.stamp_written(
+            input.org, found or collection_wide_ack.Widening(input.namespace)
+        )
     if filed is not None:
         # After the claim, which a slow mail server must not hold.
         await tell_admins(
@@ -284,12 +290,14 @@ def _write_order(held: tuple[str, GrantState]) -> tuple[bool, int]:
 
 async def _join(
     input: NamespaceJoinInput, subject: str, others: Sequence[GrantState]
-) -> tuple[NamespaceJoinOutput, _Filed | None]:
+) -> tuple[NamespaceJoinOutput, _Filed | None, Widening | None]:
     """The join of the caller's row stored under `subject`, under its claim, beside their
-    `others` live rows under their other spellings, and the request it filed, whose admins
-    are emailed (`_Filed`), else None. It answers with the highest role
-    the person holds across all of them (`_top_grant`), or, holding none, the one an
-    inheriting service account reads through its creator (`_inherited_role`)."""
+    `others` live rows under their other spellings, the request it filed, whose admins
+    are emailed (`_Filed`), else None, and what the check of acknowledged sources found
+    before a grant it wrote at once (`collection_wide_ack.widened_by`), else None. It
+    answers with the highest role the person holds across all of them (`_top_grant`), or,
+    holding none, the one an inheriting service account reads through its creator
+    (`_inherited_role`)."""
 
     from server.identity.app.registration import namespace_row
 
@@ -337,7 +345,9 @@ async def _join(
     # A restricted namespace grants nothing by itself, whatever its rule says; nor does a
     # join that would add a reader to a source read by every reader of the namespace past
     # its acknowledgement, which an admin decides through the renewal it needs.
-    gated = decision == "pending" or restricted or await _widens_acknowledged(input, subject)
+    gated = decision == "pending" or restricted
+    found = None if gated else await _acknowledged_widening(input, subject)
+    gated = gated or bool(found is not None and found.stale)
     now = datetime.now(UTC).replace(tzinfo=None)
 
     # An inheriting service account with no grant of its own holds its creator's role here,
@@ -348,7 +358,7 @@ async def _join(
         held_role = await _inherited_role(input, subject)
     standing = await _standing(input, ch, mine, held_role, gated=gated, now=now)
     if standing is not None:
-        return standing, None
+        return standing, None, None
     if is_public(subject):
         # A row an account made before `public` was reserved holds under that handle.
         raise public_reserved(
@@ -387,15 +397,19 @@ async def _join(
             # A person who holds a role under another spelling, or an inheriting account
             # through its creator, keeps it while the request waits, as on the elevation
             # path below.
-            return NamespaceJoinOutput(
-                joined=held_role is not None,
-                namespace=input.namespace,
-                role=held_role or input.role,
-                status="pending",
-                requested_role=input.role,
-                pending_admins=pending_admins,
-                joined_at=now,
-            ), _Filed(kind, restricted)
+            return (
+                NamespaceJoinOutput(
+                    joined=held_role is not None,
+                    namespace=input.namespace,
+                    role=held_role or input.role,
+                    status="pending",
+                    requested_role=input.role,
+                    pending_admins=pending_admins,
+                    joined_at=now,
+                ),
+                _Filed(kind, restricted),
+                None,
+            )
 
         assert top is not None  # `existing` is an active grant among `mine`
         await grants_repo.insert_row(
@@ -415,15 +429,19 @@ async def _join(
                 "version": time.time_ns(),
             }
         )
-        return NamespaceJoinOutput(
-            joined=True,
-            namespace=input.namespace,
-            role=top.role,
-            status="pending",
-            requested_role=input.role,
-            pending_admins=pending_admins,
-            joined_at=now,
-        ), _Filed(kind, restricted)
+        return (
+            NamespaceJoinOutput(
+                joined=True,
+                namespace=input.namespace,
+                role=top.role,
+                status="pending",
+                requested_role=input.role,
+                pending_admins=pending_admins,
+                joined_at=now,
+            ),
+            _Filed(kind, restricted),
+            None,
+        )
 
     # Ungated path — single row, exact role requested. Of existing rows only a pending one
     # gets here (any held role is at least viewer); its request for more stays on file, and
@@ -446,28 +464,32 @@ async def _join(
             "version": time.time_ns(),
         }
     )
-    return NamespaceJoinOutput(
-        joined=True,
-        namespace=input.namespace,
-        role=input.role,
-        status="active",
-        requested_role=asked,
-        pending_admins=(
-            await list_namespace_admins(ch, input.org, input.namespace) if asked else []
+    return (
+        NamespaceJoinOutput(
+            joined=True,
+            namespace=input.namespace,
+            role=input.role,
+            status="active",
+            requested_role=asked,
+            pending_admins=(
+                await list_namespace_admins(ch, input.org, input.namespace) if asked else []
+            ),
+            joined_at=now,
         ),
-        joined_at=now,
-    ), None
+        None,
+        found,
+    )
 
 
-async def _widens_acknowledged(input: NamespaceJoinInput, subject: str) -> bool:
-    """Whether a grant to the joiner would widen an acknowledged source past its count
-    (`collection_wide_ack.stale_for_grant`), once every live process keeps
-    acknowledgements. Read inside the join's claim; it takes no lease."""
+async def _acknowledged_widening(input: NamespaceJoinInput, subject: str) -> Widening | None:
+    """What a grant to the joiner would widen past an acknowledged count
+    (`collection_wide_ack.widened_by`), once every live process keeps acknowledgements;
+    None before. Read inside the join's claim; it takes no lease."""
     from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
     if not await collection_wide_ack.keeping():
-        return False
-    return bool(await collection_wide_ack.stale_for_grant(input.org, input.namespace, [subject]))
+        return None
+    return await collection_wide_ack.widened_by(input.org, input.namespace, [subject])
 
 
 async def _standing(

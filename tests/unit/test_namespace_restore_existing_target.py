@@ -812,15 +812,19 @@ async def test_a_restore_stamps_what_its_grants_widen_before_and_after_them(
     _in_use(monkeypatch)
     grants[(ORG, NS, "kim@x")] = Role.ADMIN
     ch = install(None, "kim@x", Role.VIEWER)
-    stamps: list[tuple[list[str], int, bool]] = []
+    stamps: list[tuple[str, Any, int]] = []
+    found = collection_wide_ack.Widening(NS)
 
-    async def stamp_widened(
-        org: str, namespace: str, subjects: Any, *, written: bool = False
-    ) -> list[Any]:
-        stamps.append((list(subjects), len(ch.rows_for("loom.namespace_grants")), written))
+    async def stamp_widened(org: str, namespace: str, subjects: Any) -> Any:
+        stamps.append(("before", list(subjects), len(ch.rows_for("loom.namespace_grants"))))
+        return found
+
+    async def stamp_written(org: str, *checked: Any) -> list[Any]:
+        stamps.append(("after", list(checked), len(ch.rows_for("loom.namespace_grants"))))
         return []
 
     monkeypatch.setattr(collection_wide_ack, "stamp_widened", stamp_widened)
+    monkeypatch.setattr(collection_wide_ack, "stamp_written", stamp_written)
     restore = _restore_input()
     payload = restore.payload.model_copy(
         update={
@@ -834,6 +838,6 @@ async def test_a_restore_stamps_what_its_grants_widen_before_and_after_them(
     assert out.restored
     granted = [r["subject"] for r in ch.rows_for("loom.namespace_grants")]
     assert "dee@x" in granted
-    assert [s for s, _, _ in stamps] == [["kim@x", "dee@x"], ["kim@x", "dee@x"]]
-    # The first before any grant row, the second after every one, counting them as written.
-    assert [(n, w) for _, n, w in stamps] == [(0, False), (len(granted), True)]
+    # The first over the subjects before any grant row, the second after every one, from
+    # what the first found.
+    assert stamps == [("before", ["kim@x", "dee@x"], 0), ("after", [found], len(granted))]

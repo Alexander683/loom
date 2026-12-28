@@ -4686,7 +4686,8 @@ def _derivation_update(args: argparse.Namespace) -> int:
     other = _other_changes(args)
     if args.profile_file is not None:
         other.append("profile_file")
-    other += [d for d in ("dry_run", "apply", "json") if getattr(args, d)]
+    alone = ("dry_run", "apply", "json", "collection_wide_ack", "upstream_rights")
+    other += [d for d in alone if getattr(args, d) not in (None, False)]
     if other:
         print(
             "--derivation is given alone: run it without "

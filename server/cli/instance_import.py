@@ -1258,12 +1258,12 @@ async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
             batch = [r for r in rows if r["org"] == org]
             # Before the write and once more after it: a source read by every reader of a
             # namespace that an imported grant widens is stamped due.
-            await collection_wide_ack.stamp_by_namespace(org, batch)
+            widened = await collection_wide_ack.stamp_by_namespace(org, batch)
             if pg.enabled():
                 await pg_grants.write_versioned(await grants_repo.with_classes(batch))
             else:
                 await grants_repo.insert_rows(batch, ch=run.ch)
-            await collection_wide_ack.stamp_by_namespace(org, batch, written=True)
+            await collection_wide_ack.stamp_written(org, *widened)
 
 
 async def _links(run: _Run) -> None:

@@ -400,7 +400,7 @@ async def handle_namespace_restore(
     from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
     restored = [caller, *(g.subject for g in grants)]
-    await collection_wide_ack.stamp_widened(input.org, input.target_namespace, restored)
+    found = await collection_wide_ack.stamp_widened(input.org, input.target_namespace, restored)
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
     # Outside the claim on the target: the read grows with the payload and with what the
@@ -439,9 +439,7 @@ async def handle_namespace_restore(
             ],
             ch=ch,
         )
-    await collection_wide_ack.stamp_widened(
-        input.org, input.target_namespace, restored, written=True
-    )
+    await collection_wide_ack.stamp_written(input.org, found)
     counts = {
         "memories": payload.memory_count,
         "types": payload.type_count,

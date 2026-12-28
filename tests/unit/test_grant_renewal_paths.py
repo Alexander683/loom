@@ -1,6 +1,6 @@
 """The grant writes that can add a person who reads, against a fake store of live grant
 rows and one acknowledged source, through the real check (`collection_wide_ack.
-stale_for_grant`): where each write renews the source's acknowledgement, files a request
+widened_by`): where each write renews the source's acknowledgement, files a request
 instead, or stamps the source due, and what a dry run leaves unwritten."""
 
 from __future__ import annotations
@@ -273,6 +273,49 @@ async def test_a_grant_to_someone_who_reads_already_stamps_nothing(
     assert (world.count, world.due) == (4, False)
 
 
+@pytest.fixture
+def org_grew(monkeypatch: pytest.MonkeyPatch, world: _World) -> _World:
+    """NS open to `everyone` beside its readers' own rows, acknowledged at three, and eve
+    granted elsewhere in the org since: four read it, past the count, though no grant on
+    NS added anyone."""
+    world.grants.add("everyone")
+
+    async def org_people(org: str, **_: Any) -> list[str]:
+        return sorted({*world.grants, "eve"} - {"everyone"})
+
+    monkeypatch.setattr(collection_readers.grants_repo, "org_people", org_people)
+    return world
+
+
+async def test_an_elevation_after_the_org_grew_stamps_nothing(
+    org_grew: _World, written: list[Any]
+) -> None:
+    """Fails when the check after a grant's write counts a person who read already as one
+    it added: promoting ann, a direct reader of a namespace open to everyone, after the
+    org's people grew past the acknowledged count would stamp the source though the grant
+    adds no one."""
+    await grants.store_grant(GrantsCreateInput(org=ORG, namespace=NS, subject="ann", role="writer"))
+    assert (org_grew.count, org_grew.due) == (3, False)
+
+
+async def test_a_source_acknowledged_between_a_grants_first_check_and_its_write_is_stamped(
+    world: _World, written: list[Any]
+) -> None:
+    """Fails when the check after a grant's write skips a source acknowledged after its
+    first check, at a count read before the grant's row landed: four people would read a
+    source acknowledged at three, with no due stamp."""
+    ack = world.source.collection_wide_ack
+    world.source = exposure.with_ack(world.source, ack={}, due="")
+
+    def acknowledged() -> None:
+        world.source = exposure.with_ack(world.source, ack=ack, due="")
+
+    written.append(acknowledged)
+    await grants.store_grant(_ask("bo"))
+    assert world.grants == {*READERS, "bo"}
+    assert (world.count, world.due) == (3, True)
+
+
 async def test_adopting_a_namespace_stamps_a_source_its_new_admin_widens(
     monkeypatch: pytest.MonkeyPatch, world: _World
 ) -> None:
@@ -337,8 +380,8 @@ async def test_an_invitation_refused_by_its_checks_renews_nothing(
         raise grants.ValidationError("no writer on a code namespace", code="ROLE_CEILING")
 
     monkeypatch.setattr(grants, "_enforce_code_ceiling", ceiling)
-    stale = await collection_wide_ack.stale_for_grant(ORG, NS, ["bo"])
-    sha = collection_wide_ack.grant_hash("grants.invite", ORG, NS, "bo", "writer", stale)
+    found = await collection_wide_ack.widened_by(ORG, NS, ["bo"])
+    sha = collection_wide_ack.grant_hash("grants.invite", ORG, NS, "bo", "writer", found.stale)
     for sent in ({"dry_run": True}, {"preview_sha256": sha}):
         ask = GrantsInviteInput(org=ORG, namespace=NS, to="bo", role="writer", **sent)
         with pytest.raises(grants.ValidationError):
@@ -449,3 +492,27 @@ async def test_a_grant_landing_during_a_join_is_stamped_by_the_check_after_its_c
     assert (out.joined, out.status) == (True, "active")
     assert world.grants == {*READERS, "alice", "gus"}
     assert (world.count, world.due) == (4, True)
+
+
+async def test_a_join_by_someone_who_reads_after_the_org_grew_stamps_nothing(
+    monkeypatch: pytest.MonkeyPatch, org_grew: _World, told: list[dict[str, Any]]
+) -> None:
+    """Fails when a join that writes nothing, its caller holding the role already, runs
+    the check after a grant's write: after the org's people grew past the acknowledged
+    count it would stamp the source."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.store import grants as grants_repo
+
+    ch = _joined_into(monkeypatch, org_grew)
+    org_grew.grants.add("alice")
+    viewer = GrantState(
+        role="viewer", granted_by="ann", status="active", pending_role=None, pending_since=None
+    )
+
+    async def find_any_grant(org: str, namespace: str, subject: str, **_: Any) -> Any:
+        return viewer if subject == "alice" else None
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", find_any_grant)
+    out = await ns.handle_namespace_join(_join())
+    assert (out.joined, out.status, ch.inserted, told) == (False, "active", [], [])
+    assert (org_grew.count, org_grew.due) == (3, False)

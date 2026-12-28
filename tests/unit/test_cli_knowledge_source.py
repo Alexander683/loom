@@ -4434,6 +4434,14 @@ def test_update_help_tells_derivation_resume_from_resume(
         (["--pause"], "--derivation is given alone: run it without --pause"),
         (["--link", LINK], "--derivation is given alone: run it without --link"),
         (["--description", "x"], "--derivation is given alone: run it without --description"),
+        (
+            ["--collection-wide-ack", "cd" * 32],
+            "--derivation is given alone: run it without --collection-wide-ack",
+        ),
+        (
+            ["--upstream-rights", "per_item"],
+            "--derivation is given alone: run it without --upstream-rights",
+        ),
     ],
 )
 def test_derivation_beside_another_change_sends_nothing(

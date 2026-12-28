@@ -161,25 +161,6 @@ async def groups_of(org: str, principal: str) -> list[str]:
     return members.get(principal, [])
 
 
-async def group_members(org: str, groups: Collection[str]) -> dict[str, list[str]]:
-    """The members of each live group of `groups` (`group:<id>`) in `org`: under Postgres
-    one read of their member rows; else from the org's memberships, read once for every
-    principal as `groups_of` reads them. A group with no member, or none live, is left
-    out."""
-    if not groups:
-        return {}
-    if pg.enabled():
-        by_id = await pg_groups.members_of(org, [principal_id(g, GROUP) for g in groups])
-        return {f"{GROUP}{gid}": members for gid, members in by_id.items()}
-    held = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
-    out: dict[str, list[str]] = {}
-    for member, member_of in held.items():
-        for group in member_of:
-            if group in groups:
-                out.setdefault(group, []).append(member)
-    return out
-
-
 async def listed_in(org: str, group: str, spellings: Collection[str]) -> frozenset[str]:
     """Those of `spellings` (principals) the live group `group` (`group:<id>`) lists. Under
     Postgres one read of the group's member rows for them all; else from the org's

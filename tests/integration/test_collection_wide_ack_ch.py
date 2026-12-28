@@ -100,11 +100,14 @@ async def test_an_acknowledgement_reads_back_and_a_new_reader_makes_it_stale(
     assert got.collection_wide_ack["reader_count"] == 1
     assert got.upstream_rights == {"value": "per_item"}
 
+    async def stale(subject: str) -> list[collection_wide_ack.Stale]:
+        return (await collection_wide_ack.widened_by(org, HOME, [subject])).stale
+
     # Ada reads already, and an agent is no person: nothing to renew.
-    assert await collection_wide_ack.stale_for_grant(org, HOME, ["ada@example.com"]) == []
-    assert await collection_wide_ack.stale_for_grant(org, HOME, ["agent:other"]) == []
-    [stale] = await collection_wide_ack.stale_for_grant(org, HOME, ["dee@example.com"])
-    assert (stale.src.name, stale.reader_count, stale.reader_count_after) == ("notes", 1, 2)
+    assert await stale("ada@example.com") == []
+    assert await stale("agent:other") == []
+    [new] = await stale("dee@example.com")
+    assert (new.src.name, new.reader_count, new.reader_count_after) == ("notes", 1, 2)
     # A grant to everyone counts every person granted anywhere in the org.
-    [wide] = await collection_wide_ack.stale_for_grant(org, HOME, ["everyone"])
+    [wide] = await stale("everyone")
     assert wide.reader_count_after == 2

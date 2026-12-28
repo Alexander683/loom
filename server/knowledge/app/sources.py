@@ -4762,8 +4762,10 @@ async def _set_acknowledgement(
     """The source card's Renew, for a namespace administrator: a dry run sent alone, or
     with `upstream_rights`, answers the acknowledgement the source takes now (None, so
     the call is refused as having nothing to preview, when it needs none and holds none);
-    `collection_wide_ack` with its hash, or `upstream_rights` alone, stores it. None when
-    the call sends neither."""
+    `collection_wide_ack` with its hash, or `upstream_rights` alone, stores it, a
+    declaration that leaves the source needing an acknowledgement it lacks refused 422
+    acknowledgement_required (`collection_wide_ack.acknowledge`). None when the call sends
+    neither."""
     from server.knowledge.app import collection_wide_ack  # it imports this module
 
     acking = input.collection_wide_ack is not None or input.upstream_rights is not None

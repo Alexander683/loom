@@ -275,6 +275,9 @@ class KindSpec:
     numbered: NumberedItems | None = None
     # The permission paths it offers a source; None for a kind that states none.
     permission_paths: PermissionPaths | None = None
+    # Whether a shared source of the kind reads what it exposes through its own credential,
+    # a read the app layer does; False for a kind whose source states its items as its roots.
+    reads_own_exposure: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -531,12 +531,12 @@ async def test_a_grant_to_another_subject_previews_only_its_renewal(
     async def keeping() -> bool:
         return True
 
-    async def stale_for_grant(*_: Any, **__: Any) -> list[Any]:
-        return []
+    async def widened_by(org: str, namespace: str, *_: Any) -> Any:
+        return collection_wide_ack.Widening(namespace, added={})
 
     monkeypatch.setattr(grants, "create_grant", create_grant)
     monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
-    monkeypatch.setattr(collection_wide_ack, "stale_for_grant", stale_for_grant)
+    monkeypatch.setattr(collection_wide_ack, "widened_by", widened_by)
     out = await grants.handle_grants_create(_ask("group:eng", dry_run=True))
     assert (out.granted, out.preview) == (False, None)
     assert out.renewal is not None and out.renewal.renewals == []

@@ -242,6 +242,71 @@ async def test_the_dry_runs_hash_stores_the_acknowledgement(
     assert changed.value.extra["reason"] == "preview_changed"
 
 
+async def test_a_stale_hash_before_the_fleet_keeps_acknowledgements_stores_the_source_due(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a person's add whose hash no longer matches is refused before every live
+    process keeps acknowledgements, when no add is refused, instead of stored due; from
+    then on it is refused 409 preview_changed."""
+    _gate(monkeypatch, person=True, keeping=False)
+    src = _native("gdrive", items=[{"type": "folder", "id": "f1", "name": "Team"}])
+    sent = (await cwa.preview(src, adding=True)).ack_hash
+    readers[0] = 3
+    out = await cwa.register(src, sent=sent, needs=True)
+    assert out.src.ack_due_at and not out.src.collection_wide_ack and not out.acknowledged
+    assert [(a.field, a.requested, a.reason) for a in out.applied] == [
+        ("collection_wide_ack", sent, "acknowledgement_due")
+    ]
+
+
+async def test_a_per_item_declaration_sent_alone_is_refused_or_stored_due(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a worker source declared `per_item` without the hash, which leaves it
+    needing an acknowledgement it does not hold, is stored with neither the
+    acknowledgement nor a due stamp: a person's declaration is refused once every live
+    process keeps acknowledgements, and stored due before."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    src = _assigned(upstream_rights={"value": "none"})
+
+    async def fresh(*_: Any) -> KnowledgeSource:
+        return src
+
+    written: list[KnowledgeSource] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        written.append(row)
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    async def no_mail(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa, "recheck", nothing)
+    monkeypatch.setattr(cwa, "_stored_mail", no_mail)
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await cwa.acknowledge(src, sent=None, rights="per_item")
+    assert refused.value.extra["reason"] == "acknowledgement_required" and written == []
+    _gate(monkeypatch, person=True, keeping=False)
+    await cwa.acknowledge(src, sent=None, rights="per_item")
+    [row] = written
+    assert row.upstream_rights["value"] == "per_item"
+    assert row.ack_due_at and not row.collection_wide_ack
+
+
 async def test_an_acknowledgement_reads_what_the_source_exposes_before_the_lease(
     monkeypatch: pytest.MonkeyPatch, readers: list[int]
 ) -> None:
@@ -327,6 +392,10 @@ def held(monkeypatch: pytest.MonkeyPatch, readers: list[int]) -> list[KnowledgeS
     return sources
 
 
+async def _stale(*subjects: str) -> list[cwa.Stale]:
+    return (await cwa.widened_by("acme", "docs", subjects)).stale
+
+
 async def _renew(subject: str, *, dry_run: bool = False, sha: str = "") -> cwa.GrantRenewal:
     return await cwa.renew_for_grant(
         "acme", "docs", subject, "viewer", op="grants.create", dry_run=dry_run, preview_sha256=sha
@@ -348,9 +417,9 @@ async def test_an_agent_or_a_reader_already_counted_adds_none(
     monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
 ) -> None:
     _gate(monkeypatch, person=True, keeping=True)
-    assert await cwa.stale_for_grant("acme", "docs", ["agent:helper"]) == []
-    assert await cwa.stale_for_grant("acme", "docs", ["public"]) == []
-    assert await cwa.stale_for_grant("acme", "docs", ["p0@example.com"]) == []
+    assert await _stale("agent:helper") == []
+    assert await _stale("public") == []
+    assert await _stale("p0@example.com") == []
 
 
 async def test_a_grant_that_adds_no_one_is_not_stale_after_the_count_drifted(
@@ -361,8 +430,8 @@ async def test_a_grant_that_adds_no_one_is_not_stale_after_the_count_drifted(
     to someone who reads, would list a source it does not widen."""
     _gate(monkeypatch, person=True, keeping=True)
     readers[0] = 4  # five people read now, against the three acknowledged
-    assert await cwa.stale_for_grant("acme", "docs", ["p0@example.com"]) == []
-    [stale] = await cwa.stale_for_grant("acme", "docs", ["bo@example.com"])
+    assert await _stale("p0@example.com") == []
+    [stale] = await _stale("bo@example.com")
     assert (stale.reader_count, stale.reader_count_after) == (3, 6)
 
 
@@ -373,7 +442,7 @@ async def test_an_address_of_a_person_who_reads_adds_no_one(
     handle, counts the address as a new reader: the grant would be refused stale, or its
     confirm would store a count one past who reads."""
     _gate(monkeypatch, person=True, keeping=True)
-    assert await cwa.stale_for_grant("acme", "docs", ["Ada@Corp.example.com"]) == []
+    assert await _stale("Ada@Corp.example.com") == []
     out = await _renew("ada@corp.example.com", dry_run=True)
     assert out.renewal is not None and out.renewal.renewals == []
     stamped: list[list[cwa.Stale]] = []
@@ -399,12 +468,10 @@ async def test_a_source_that_no_longer_takes_one_is_not_checked(
         _native("slack", collection_wide_ack=ack),
         _assigned(collection_wide_ack={}, upstream_rights={"value": "none"}),
     ]
-    assert await cwa.stale_for_grant("acme", "docs", ["bo@example.com"]) == []
+    assert await _stale("bo@example.com") == []
     private = {"private_channels": {"access": "namespace"}}
     held[:] = [_native("slack", collection_wide_ack=ack, kind_options=private)]
-    assert [s.src.kind for s in await cwa.stale_for_grant("acme", "docs", ["bo@example.com"])] == [
-        "slack"
-    ]
+    assert [s.src.kind for s in await _stale("bo@example.com")] == ["slack"]
 
 
 async def test_a_source_removed_since_its_read_is_neither_stamped_nor_renewed(
@@ -512,7 +579,9 @@ async def test_nothing_is_checked_before_the_fleet_keeps_acknowledgements(
 ) -> None:
     _gate(monkeypatch, person=False, keeping=False)
     assert (await _renew("bo@example.com")).renewed == []
-    assert await cwa.stamp_widened("acme", "docs", ["bo@example.com"]) == []
+    found = await cwa.stamp_widened("acme", "docs", ["bo@example.com"])
+    assert (found.stale, found.added) == ([], None)
+    assert await cwa.stamp_written("acme", found) == []
 
 
 async def test_a_public_collection_is_widened_by_no_grant(
@@ -528,16 +597,15 @@ async def test_a_public_collection_is_widened_by_no_grant(
         return {ns: (before, after) for ns in namespaces}
 
     monkeypatch.setattr(cwa.collection_readers, "widened_in", public)
-    assert await cwa.stale_for_grant("acme", "docs", ["group:eng", "bo@example.com"]) == []
+    assert await _stale("group:eng", "bo@example.com") == []
 
 
-async def test_the_readers_before_a_written_grant_leave_it_out(
+async def test_an_everyone_grant_counts_every_person_granted_in_the_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the check after a write counts the grant it wrote among the readers
-    before, directly or through an `everyone` grant that counts every person granted in
-    the org: of two grants that land after one renewal, neither check would see the
-    other's reader."""
+    """Fails when the readers of a namespace open to `everyone` leave out a person granted
+    elsewhere in the org, or count a grant to someone who reads already as a reader it
+    adds."""
     from server.identity.app import collection_readers
 
     on = [("docs", "ann", 1), ("docs", "bo", 1), ("docs", "everyone", 1)]
@@ -551,18 +619,15 @@ async def test_the_readers_before_a_written_grant_leave_it_out(
     monkeypatch.setattr(collection_readers.grants_repo, "lineage_grants", lineage_grants)
     monkeypatch.setattr(collection_readers.grants_repo, "org_people", org_people)
 
-    async def counts(**kw: Any) -> tuple[int, int]:
-        before, after = (await collection_readers.widened_in("acme", ["docs"], ["Bo"], **kw))[
-            "docs"
-        ]
+    async def counts(subject: str) -> tuple[int, int]:
+        before, after = (await collection_readers.widened_in("acme", ["docs"], [subject]))["docs"]
         return before.count, after.count
 
-    assert await counts() == (3, 3)
-    assert await counts(written_on="docs") == (2, 3)
-    on.pop()  # no `everyone` grant: bo reads through his own row alone
-    assert await counts() == (2, 2)
-    assert await counts(written_on="docs") == (1, 2)
-    assert await counts(written_on="other") == (2, 2)
+    assert await counts("Bo") == (3, 3)
+    assert await counts("cy") == (3, 3)
+    assert await counts("dee") == (3, 4)
+    on.pop()  # no `everyone` grant: cy, granted elsewhere, reads nothing here
+    assert await counts("cy") == (2, 3)
 
 
 def test_the_renewal_hash_follows_the_new_count() -> None:

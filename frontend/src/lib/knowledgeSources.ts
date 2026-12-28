@@ -395,8 +395,8 @@ export interface AccessRule {
    *  a worker source has not declared its upstream's rights. Null or absent for a source
    *  that takes none, and from an older server. */
   acknowledgement?: "ok" | "ack_due" | "declaration_due" | null;
-  /** On inspect, of a source that takes an acknowledgement: a `public` grant opens its
-   *  collection past any reader count. */
+  /** On list and inspect, of a source that takes an acknowledgement: a `public` grant
+   *  opens its collection past any reader count. */
   public_grant?: boolean;
 }
 

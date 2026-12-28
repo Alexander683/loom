@@ -334,6 +334,13 @@ def test_a_kind_states_permission_paths_only_where_it_offers_its_own(kind: str) 
     assert (hook is not None) == (kind == "notion")
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_only_the_page_store_reads_what_it_exposes_through_its_credential(kind: str) -> None:
+    """Fails when a kind whose source states its items as its roots is read through its
+    credential for an acknowledgement's exposure, or the page store is not."""
+    assert SPECS[kind].reads_own_exposure == (kind == "notion")
+
+
 PROVEN = native_proof.NativePersonListing(proven=True, reason="", enumeration_complete=False)
 FAILED = native_proof.NativePersonListing(
     proven=False, reason="failed:revocation:dropped", enumeration_complete=None

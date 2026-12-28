@@ -172,6 +172,7 @@ SPEC = KindSpec(
     author_id_of=page_store_id,
     names_authors=False,
     permission_paths=permission_paths,
+    reads_own_exposure=True,
 )
 
 # Page entries a workspace source's queue holds, at most.

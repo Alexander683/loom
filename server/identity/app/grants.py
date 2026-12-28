@@ -102,6 +102,7 @@ async def adopt_namespace(
     with `grants.create`. `public` adopts nothing: it is a reserved subject."""
     from server.auth.sharing import is_collection
     from server.core.ch import get_client
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
     if is_public(new_admin):
         raise public_reserved(f"{_PUBLIC_IS_RESERVED}: name the person who adopts the namespace")
@@ -114,7 +115,7 @@ async def adopt_namespace(
         return None
     # Before the write and after it: a source read by every reader that the new admin
     # widens is stamped due, as for every grant no renewal confirmed.
-    await _stamp_widened(org, namespace, new_admin)
+    found = await collection_wide_ack.stamp_widened(org, namespace, [new_admin])
     now = datetime.now(UTC).replace(tzinfo=None)
     await grants_repo.insert_rows(
         [
@@ -133,17 +134,8 @@ async def adopt_namespace(
         ],
         ch=ch,
     )
-    await _stamp_widened(org, namespace, new_admin, written=True)
+    await collection_wide_ack.stamp_written(org, found)
     return now
-
-
-async def _stamp_widened(org: str, namespace: str, *subjects: str, written: bool = False) -> None:
-    """Stamp due each acknowledged source a grant to `subjects` on `namespace` widens
-    (`collection_wide_ack.stamp_widened`), outside every grant claim; `written` once the
-    grant is written."""
-    from server.knowledge.app import collection_wide_ack  # it reads the source registry
-
-    await collection_wide_ack.stamp_widened(org, namespace, subjects, written=written)
 
 
 async def _enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
@@ -388,17 +380,19 @@ async def store_grant(
     org verified, gets its invited row in the router's email-to-org index after it (best
     effort)."""
     from server.auth import identity_index
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
     if not checked:
         await check_grant(input, public_grant=public_grant)
     # Before the write and after it, outside every claim: a source read by every reader
     # that the grant widens past its acknowledgement is stamped due, the subject counted as
     # the handle its row is written under. After a renewal the first lists nothing; the
-    # second, over the subject as written, catches a grant that landed in between.
-    await _stamp_widened(input.org, input.namespace, input.subject)
+    # second, over the people the first found the grant adds, catches a grant that landed
+    # in between.
+    found = await collection_wide_ack.stamp_widened(input.org, input.namespace, [input.subject])
     async with _group_held(input.org, input.subject):
         granted = await _create_grant(input, may_replace, issuer)
-    await _stamp_widened(input.org, input.namespace, granted.subject, written=True)
+    await collection_wide_ack.stamp_written(input.org, found)
     if "@" in granted.subject:
         await identity_index.invited(granted.subject, input.org)
     return granted
@@ -1224,7 +1218,8 @@ async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutpu
         out = await _decide_request(input)
     if out.decision == "approve" and out.role is not None:
         # After the approve row: a grant that landed since the renewal stamps the source.
-        await _stamp_widened(input.org, input.namespace, input.subject, written=True)
+        found = renewal.found or collection_wide_ack.Widening(input.namespace)
+        await collection_wide_ack.stamp_written(input.org, found)
         out = out.model_copy(update=renewal.answer())
     if out.decision == "approve" and out.role == "admin":
         # Admin flows to the repository's other branches: from an operator entry to

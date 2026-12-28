@@ -12,9 +12,10 @@ the people its collection's grants admit and the `ack_hash` binding both
 
 A grant that adds readers to an acknowledged source renews it in its own confirm
 (`renew_for_grant`), since the new count exists only with the grant. Every write of a
-grant that can add a reader stamps the source due (`stamp_widened`), before its write and
-again after it, the second leaving the grants it wrote out of the readers before, so a
-crash or a concurrent grant leaves no widened source unstamped.
+grant that can add a reader stamps the source due (`stamp_widened`) before its write, and
+again after it (`stamp_written`) when the first check found it adds someone, counting as
+added only the people that check found, so a crash or a concurrent grant leaves no
+widened source unstamped and a grant to someone who reads already stamps nothing.
 Before every live process keeps acknowledgements (`COLLECTION_WIDE_ACK_MIGRATION`), adds
 and assignments are stored due and grants are neither checked nor stamped.
 """
@@ -71,11 +72,6 @@ ASSIGN_PATH_GATES: Final[Mapping[str, int]] = MappingProxyType(
     {domain.MIRRORED_ACCESS: domain.ACCESS_LISTS_MIGRATION}
 )
 
-# The kinds whose shared source reads what it exposes through its own credential
-# (`notion_paths`): a read that does I/O, so the app layer holds it rather than the pure
-# kind registry. Every other source states its items as its roots.
-_OWN_EXPOSURE: Final = frozenset({"notion"})
-
 _GRANT_PATH = (
     "A person renews them with the grant: Renew and add, Renew and grant or Renew and "
     "approve in a collection's Share dialog or a repository branch's Access tab in the "
@@ -113,6 +109,26 @@ class Stale:
 
 
 @dataclass(frozen=True)
+class Widening:
+    """What the check before a grant's write on `namespace` found: the acknowledged sources
+    the grant widens past their stored count (`stale`), and the people it adds to the
+    readers of `namespace` and of each place under it holding an acknowledged source
+    (`added`, by place). `added` is None when that check read no acknowledged source, or
+    none ran."""
+
+    namespace: str
+    stale: list[Stale] = dataclasses.field(default_factory=list)
+    added: Mapping[str, frozenset[str]] | None = None
+
+    @property
+    def adds_no_one(self) -> bool:
+        """Whether the grant adds no reader at or under its namespace: a place under it
+        reads through the namespace's grants, so a grant that adds no one there adds no one
+        under it."""
+        return self.added is not None and not any(self.added.values())
+
+
+@dataclass(frozen=True)
 class AckDue:
     """A source a grant write stamped due: its stored count and the count it read."""
 
@@ -125,11 +141,13 @@ class AckDue:
 @dataclass(frozen=True)
 class GrantRenewal:
     """What `renew_for_grant` answers: a dry run's preview, or the sources a confirm
-    renewed."""
+    renewed, and what its check found (`found`), which the stamp after the grant's write
+    takes; None when no check ran."""
 
     renewal: GrantRenewalPreview | None = None
     renewed: list[AckRenewal] = dataclasses.field(default_factory=list)
     renewed_truncated: bool = False
+    found: Widening | None = None
 
     def answer(self) -> dict[str, Any]:
         """The grant answer's `renewal`, `renewed` and `renewed_truncated` fields."""
@@ -283,7 +301,10 @@ async def exposure_of(src: KnowledgeSource, *, credential: str = "", adding: boo
 
 
 def _reads_own_exposure(src: KnowledgeSource) -> bool:
-    return src.kind in _OWN_EXPOSURE and src.credential_mode == "shared"
+    """Whether `src` is a shared source of a kind that reads what it exposes through its
+    own credential (`KindSpec.reads_own_exposure`), a read this layer does."""
+    spec = kinds.spec(src.kind)
+    return spec is not None and spec.reads_own_exposure and src.credential_mode == "shared"
 
 
 async def preview(src: KnowledgeSource, *, credential: str = "", adding: bool) -> Preview:
@@ -315,11 +336,12 @@ async def register(
     credential: str = "",
 ) -> Registered:
     """`src` as a registration that `needs` the acknowledgement stores it. A person's call
-    over HTTP once every live process keeps acknowledgements is refused without a needed
-    declaration (422 upstream_rights_missing) or acknowledgement (422
-    acknowledgement_required), and with a hash that is not the one the source takes now
-    (409 preview_changed); with it the source stores the acknowledgement. Any other call,
-    and any before that, stores the source due (`ack_due_at`), which `applied` names."""
+    over HTTP with the hash the source takes now stores the acknowledgement. Once every
+    live process keeps acknowledgements, a person's call over HTTP is refused without a
+    needed declaration (422 upstream_rights_missing) or acknowledgement (422
+    acknowledgement_required), and with another hash (409 preview_changed). Any other
+    call, and before that any call without that hash, stores the source due
+    (`ack_due_at`), which `applied` names."""
     if not needs and not declaration_missing:
         return Registered(src, [])
     person = document_rules.person_over_http()
@@ -332,28 +354,37 @@ async def register(
                 reason="upstream_rights_missing",
                 field="upstream_rights",
             )
-        applied = Applied(
-            field="upstream_rights", requested=None, served=None, reason="declaration_due"
-        )
-        return Registered(exposure.with_ack(src, due=_now()), [applied])
+        return _due(src, "upstream_rights", None, "declaration_due")
     if sent is None or not person:
         if person and await keeping():
-            raise ValidationError(
-                "collection_wide_ack: every reader of the collection would read this "
-                "source's copies, which its upstream could restrict per item; run the call "
-                "with dry_run=true, check its exposure and reader_count, and send its "
-                "ack_hash as collection_wide_ack",
-                reason="acknowledgement_required",
-                field="collection_wide_ack",
-            )
-        applied = Applied(
-            field="collection_wide_ack", requested=sent, served=None, reason="acknowledgement_due"
-        )
-        return Registered(exposure.with_ack(src, due=_now()), [applied])
+            raise _acknowledgement_required()
+        return _due(src, "collection_wide_ack", sent, "acknowledgement_due")
     now = await preview(src, credential=credential, adding=True)
-    widening.require_preview(sent, now.ack_hash, needs="")
+    try:
+        widening.require_preview(sent, now.ack_hash, needs="")
+    except PreconditionFailedError:
+        if await keeping():
+            raise
+        return _due(src, "collection_wide_ack", sent, "acknowledgement_due")
     record = exposure.ack_record(_now(), now.readers.count, sent, now.exposure)
     return Registered(exposure.with_ack(src, ack=record, due=""), [], acknowledged=True)
+
+
+def _due(src: KnowledgeSource, field: str, sent: str | None, reason: str) -> Registered:
+    """`src` stored with its acknowledgement due, `applied` naming `field` for `reason`."""
+    applied = Applied(field=field, requested=sent, served=None, reason=reason)
+    return Registered(exposure.with_ack(src, due=_now()), [applied])
+
+
+def _acknowledgement_required() -> ValidationError:
+    return ValidationError(
+        "collection_wide_ack: every reader of the collection would read this source's "
+        "copies, which its upstream could restrict per item; run the call with "
+        "dry_run=true, check its exposure and reader_count, and send its ack_hash as "
+        "collection_wide_ack",
+        reason="acknowledgement_required",
+        field="collection_wide_ack",
+    )
 
 
 async def recheck(src: KnowledgeSource) -> None:
@@ -396,7 +427,9 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
     exposes is read before the lease, since a page store's read reaches its upstream, and
     again under it only for a row changed since; the hash covers both what it exposes and
     the readers read under the lease. A declaration that leaves the source needing none
-    clears its acknowledgement and due stamp."""
+    clears its acknowledgement and due stamp; one sent without a hash that leaves it
+    needing an acknowledgement it does not hold is refused once every live process keeps
+    acknowledgements (422 acknowledgement_required), and before that stores it due."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     document_rules.require_person("collection_wide_ack")
@@ -423,6 +456,10 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
             row = exposure.with_ack(row, ack=record, due="")
         elif not need:
             row = exposure.with_ack(row, ack={}, due="")
+        elif not row.collection_wide_ack.get("at"):
+            if await keeping():
+                raise _acknowledgement_required()
+            row = row if row.ack_due_at else exposure.with_ack(row, due=_now())
         if ack_fields(row) != ack_fields(fresh):
             await _write(row)
     await recheck(row)
@@ -515,45 +552,71 @@ def _countable(subject: str) -> bool:
     return is_person_subject(s) or s.startswith(GROUP) or s in ORG_WIDE
 
 
-async def stale_for_grant(
-    org: str, namespace: str, subjects: Sequence[str], *, written: bool = False
-) -> list[Stale]:
+async def widened_by(org: str, namespace: str, subjects: Sequence[str]) -> Widening:
     """Each acknowledged source at or under `namespace` to which `subjects` granted there
     add a reader and whose readers with them exceed the count it stores, by namespace and
-    name. A subject is counted as the handle its grant is written under
-    (`aliases.canonical_subject`), so a person who reads already adds no one, and a grant
-    that adds no one flags nothing, whatever the readers of an `everyone` grant or of a
-    group have become since the count was stored. `written`: the grants are written
-    already, so the readers before leave them out (`collection_readers.widened_in`); of
-    two grants that land after one renewal, the check that runs last counts both. None for
-    subjects that add no person, and none on a collection a `public` grant opens: its
-    confirm was the org admin's acknowledgement of public reach. Every role reads, so a
-    grant's role decides nothing."""
-    adding = await _people_added(org, subjects)
-    if not adding:
-        return []
-    places = await collection_readers.below(org, namespace)
-    with sequential_reads():
-        held = await store.acknowledged_in(org, places)
-    acked = [s for s in held if s.collection_wide_ack.get("at") and takes_ack(s)]
+    name, with the people they add to each place read (`Widening`). A subject is counted
+    as the handle its grant is written under (`aliases.canonical_subject`), resolved only
+    once an acknowledged source is held, so a person who reads already adds no one, and a
+    grant that adds no one flags nothing, whatever the readers of an `everyone` grant or
+    of a group have become since the count was stored. None for subjects that add no
+    person, and none on a collection a `public` grant opens: its confirm was the org
+    admin's acknowledgement of public reach. Every role reads, so a grant's role decides
+    nothing."""
+    countable = sorted({s.strip() for s in subjects if _countable(s)})
+    if not countable:
+        return Widening(namespace, added={})
+    acked = await _acknowledged(org, namespace)
     if not acked:
-        return []
-    widened = await collection_readers.widened_in(
-        org, sorted({s.namespace for s in acked}), adding, written_on=namespace if written else ""
-    )
+        return Widening(namespace)
+    adding = sorted({await canonical_subject(org, s) for s in countable})
+    places = sorted({namespace, *(s.namespace for s in acked)})
+    widened = await collection_readers.widened_in(org, places, adding)
     stale = []
     for src in acked:
         before, after = widened[src.namespace]
         stored = _count(src.collection_wide_ack.get("reader_count"))
         if not after.public and after.count > max(before.count, stored):
             stale.append(Stale(src, stored, after.count))
+    added = {ns: after.people - before.people for ns, (before, after) in widened.items()}
+    return Widening(namespace, stale, MappingProxyType(added))
+
+
+async def _acknowledged(org: str, namespace: str) -> list[KnowledgeSource]:
+    """The sources at or under `namespace` that hold an acknowledgement and still take
+    one, read past every acknowledged write."""
+    places = await collection_readers.below(org, namespace)
+    with sequential_reads():
+        held = await store.acknowledged_in(org, places)
+    return [s for s in held if s.collection_wide_ack.get("at") and takes_ack(s)]
+
+
+async def _widened_by_write(org: str, found: Widening) -> list[Stale]:
+    """The acknowledged sources at or under `found.namespace` a grant's write widened past
+    their stored count, read after the write from what the check before it found
+    (`found`): of a place's readers now, the people that check saw the grant add are the
+    ones it added, so a grant to someone who read already adds no one however the readers
+    grew since the count was stored, and of two grants that land after one renewal the
+    check that runs last counts both. A place that check did not read, a source
+    acknowledged since, counts as widened when its readers now exceed its count, as the
+    acknowledgement's own check after its write reads it (`recheck`)."""
+    if found.adds_no_one:
+        return []
+    acked = await _acknowledged(org, found.namespace)
+    if not acked:
+        return []
+    now = await collection_readers.widened_in(org, sorted({s.namespace for s in acked}), ())
+    added = found.added or {}
+    stale = []
+    for src in acked:
+        readers, _ = now[src.namespace]
+        stored = _count(src.collection_wide_ack.get("reader_count"))
+        if readers.public or readers.count <= stored:
+            continue
+        people = added.get(src.namespace)
+        if people is None or people & readers.people:
+            stale.append(Stale(src, stored, readers.count))
     return stale
-
-
-async def _people_added(org: str, subjects: Sequence[str]) -> list[str]:
-    """The subjects of `subjects` whose grant can add a person who reads, each as the
-    subject its grant is written under."""
-    return sorted({await canonical_subject(org, s.strip()) for s in subjects if _countable(s)})
 
 
 def renewal_hash(stale: Stale) -> str:
@@ -612,15 +675,16 @@ async def renew_for_grant(
     preview_sha256: str,
 ) -> GrantRenewal:
     """The renewal a grant of `role` to `subject` on `namespace` takes before its write,
-    outside every grant claim. A dry run answers the sources it would widen
-    (`stale_for_grant`) and the hash that renews them. With none, the grant goes on as it
+    outside every grant claim. A dry run answers the sources it would widen (`widened_by`)
+    and the hash that renews them. With none, the grant goes on as it
     is. Otherwise only a person's call over HTTP renews, with that hash (409
     acknowledgement_stale without one or from anyone else, 409 preview_changed with
     another): each source stores the acknowledgement at its new count. Before every live
     process keeps acknowledgements, nothing is read and nothing refused."""
     if not await keeping():
         return GrantRenewal(renewal=GrantRenewalPreview() if dry_run else None)
-    stale = await stale_for_grant(org, namespace, [subject])
+    found = await widened_by(org, namespace, [subject])
+    stale = found.stale
     expected = grant_hash(op, org, namespace, subject, role, stale) if stale else ""
     if dry_run:
         return GrantRenewal(
@@ -631,7 +695,7 @@ async def renew_for_grant(
             )
         )
     if not stale:
-        return GrantRenewal()
+        return GrantRenewal(found=found)
     if not preview_sha256 or not document_rules.person_over_http():
         named = ", ".join(quoted_name(_source_path(s)) for s in stale[:10])
         more = f" and {len(stale) - 10} more" if len(stale) > 10 else ""
@@ -643,7 +707,9 @@ async def renew_for_grant(
         )
     widening.require_preview(preview_sha256, expected, needs="")
     renewed = await _renew(stale)
-    return GrantRenewal(renewed=_renewals(renewed), renewed_truncated=len(renewed) > RENEWALS_MAX)
+    return GrantRenewal(
+        renewed=_renewals(renewed), renewed_truncated=len(renewed) > RENEWALS_MAX, found=found
+    )
 
 
 async def _renew(stale: Sequence[Stale]) -> list[Stale]:
@@ -692,33 +758,40 @@ async def _held_now(src: KnowledgeSource) -> KnowledgeSource | None:
     return fresh if fresh is not None and fresh.source_id == src.source_id else None
 
 
-async def stamp_widened(
-    org: str, namespace: str, subjects: Sequence[str], *, written: bool = False
-) -> list[AckDue]:
+async def stamp_widened(org: str, namespace: str, subjects: Sequence[str]) -> Widening:
     """Stamp due each acknowledged source at or under `namespace` that a grant to
-    `subjects` there widens past its stored count (`stale_for_grant`), through the
-    source-options write, and answer them. A grant write runs it before its write and
-    again after it (`written`), outside every claim it holds. Nothing before every live
-    process keeps acknowledgements."""
+    `subjects` there widens past its stored count (`widened_by`), through the source-options
+    write, and answer what the check found. A grant write runs it before its write,
+    outside every claim it holds, and passes the answer to `stamp_written` after it.
+    Nothing before every live process keeps acknowledgements."""
     if not await keeping():
+        return Widening(namespace)
+    found = await widened_by(org, namespace, subjects)
+    await _stamp(found.stale)
+    return found
+
+
+async def stamp_written(org: str, *found: Widening) -> list[AckDue]:
+    """After a grant's write, outside every claim it holds: stamp due each acknowledged
+    source the write widened past its stored count (`_widened_by_write`), from what each
+    check before it found (`found`, one per namespace written), and answer them. Nothing
+    before every live process keeps acknowledgements."""
+    if not found or not await keeping():
         return []
-    stale = await stale_for_grant(org, namespace, subjects, written=written)
-    return await _stamp(stale)
+    due = []
+    for one in found:
+        due += await _stamp(await _widened_by_write(org, one))
+    return due
 
 
-async def stamp_by_namespace(
-    org: str, rows: Iterable[Mapping[str, Any]], *, written: bool = False
-) -> list[AckDue]:
-    """`stamp_widened` over the live grant rows `rows` of `org`, by namespace; `written`
-    once they are written."""
+async def stamp_by_namespace(org: str, rows: Iterable[Mapping[str, Any]]) -> list[Widening]:
+    """`stamp_widened` over the live grant rows `rows` of `org`, by namespace, before their
+    write; `stamp_written` takes the answers after it."""
     by_ns: dict[str, list[str]] = {}
     for row in rows:
         if row.get("revoked_at") is None and str(row.get("status") or "active") == "active":
             by_ns.setdefault(str(row["namespace"]), []).append(str(row["subject"]))
-    due = []
-    for ns, subjects in sorted(by_ns.items()):
-        due += await stamp_widened(org, ns, subjects, written=written)
-    return due
+    return [await stamp_widened(org, ns, subjects) for ns, subjects in sorted(by_ns.items())]
 
 
 async def _stamp(stale: Sequence[Stale]) -> list[AckDue]:
@@ -749,6 +822,7 @@ __all__ = [
     "Preview",
     "Registered",
     "Stale",
+    "Widening",
     "ack_fields",
     "acknowledge",
     "add_paths",
@@ -767,12 +841,13 @@ __all__ = [
     "renew_for_grant",
     "renewal_hash",
     "require_rights_target",
-    "stale_for_grant",
     "stamp_by_namespace",
     "stamp_widened",
+    "stamp_written",
     "stored_summary",
     "takes_ack",
     "update_answer",
+    "widened_by",
     "wire_exposure",
     "wire_paths",
 ]

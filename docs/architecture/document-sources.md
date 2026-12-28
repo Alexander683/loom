@@ -4637,15 +4637,15 @@ takes). Any other caller's add or assignment is stored with
 standing in for the person who accepts its readers.
 
 Every grant write that adds a person checks the count. Each calls `renew_for_grant` or
-`stamp_widened` outside the grant's claim: `stale_for_grant` reads the acknowledged
-sources at or under the namespace that still take an acknowledgement (`takes_ack`; one
-statement, `store.acknowledged_in`, sequentially, of their address and options only) and
-the readers before and after the grant, every namespace's in one read of the lineage
-grants (`collection_readers.widened_in`). It lists a source only when the grant adds a
-reader and the readers with it exceed the stored count. It counts each subject as the
-handle its grant is written under (`aliases.canonical_subject`), so a grant to a verified
-address of a person who reads adds no one. A renewal or a stamp skips a source removed or
-replaced since. The readers of an `everyone` grant (every person granted anywhere in the
+`stamp_widened` outside the grant's claim: `widened_by` reads the acknowledged sources at
+or under the namespace that still take an acknowledgement (`takes_ack`; one statement,
+`store.acknowledged_in`, sequentially, of their address and options only) and, only when
+it finds one, the readers before and after the grant, every namespace's in one read of
+the lineage grants (`collection_readers.widened_in`). It lists a source only when the
+grant adds a reader and the readers with it exceed the stored count. It counts each
+subject as the handle its grant is written under (`aliases.canonical_subject`), so a
+grant to a verified address of a person who reads adds no one. A renewal or a stamp
+skips a source removed or replaced since. The readers of an `everyone` grant (every person granted anywhere in the
 org) and of a group (its members) change without a grant on the collection, so such a
 change is counted only at the next renewal, or at the next grant on the collection that
 adds a reader.
@@ -4662,10 +4662,16 @@ count, which the person accepted, takes no renewal. A join that would widen one 
 other writes that insert grant rows (adopting a namespace, a snapshot restore, the
 repository maintainers' sync, an instance import, an accepted invitation) stamp the
 widened sources due before their write and again after it, and so does every grant write
-after its own. The check after the write leaves the grants it wrote out of the readers
-before (`written`), so of two grants that land after one renewal, or after each one's
-first check, the check that runs last counts both and stamps the source. An agent share grants an `agent:` subject, which adds no
-reader, so it stamps nothing.
+after its own. The check before the write answers the people the grant adds to each
+place it read (`Widening`), and the check after it (`stamp_written`) counts only those as
+added: it runs only when the grant adds someone, and stamps a source whose readers now
+exceed its count and include one of them. So a grant to someone who reads already (an
+elevation, a re-grant, a no-op join) stamps nothing, however an `everyone` grant or a
+group grew since the count was stored, while of two grants that land after one renewal,
+or after each one's first check, the check that runs last counts both and stamps the
+source. A source acknowledged after the first check is stamped when its readers now
+exceed its count, as the acknowledgement's own check after its write does. An agent
+share grants an `agent:` subject, which adds no reader, so it stamps nothing.
 
 `access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
 row, whether a collection-wide source takes an acknowledgement and whether it is due;
@@ -6376,7 +6382,10 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 - the permission paths it offers a source (`permission_paths`, given whether per-item
   paths are on): each path's `access`, whether a person must first acknowledge what the
   source exposes, and the capability word the kind must have proven for it. Only
-  `notion` states them ([a page store's permission paths](#a-page-stores-permission-paths)).
+  `notion` states them ([a page store's permission paths](#a-page-stores-permission-paths));
+- whether a shared source reads what it exposes through its own credential
+  (`reads_own_exposure`), which a dry run's acknowledgement panel shows; every other
+  source states its items as its roots. Only `notion` does.
 
 **What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
 `source_author` and `source_item_type` from what each kind's listing says of the item
