@@ -32,7 +32,7 @@ _CALLBACK = r"(?:(?:the|my|our|this) )?(?:(?:error|failure|fault) )?(?:callback|
 _SUPPLY = re.compile(
     r"(?:(?:when|for|with) (?:[a-z]+ ){0,6}[a-z]+,? )?"
     rf"(?:i|we) (?P<verb>pass|supply|provide) (?:an? )?{_CALLBACK}"
-    r"(?: (?:for|to|that|which) (?:[a-z]+ ){0,5}[a-z]+)?"
+    r"(?: (?:for|to|that) (?:[a-z]+ ){0,5}[a-z]+)?"
 )
 _CALL = re.compile(
     rf"(?:(?:where (?:can (?:i|we) (?:confirm|verify|check|see) (?:that )?|is )?)"
@@ -361,40 +361,59 @@ def _conditions(root: Node) -> Iterator[tuple[str, str, Node]]:
                     yield "debug:" + item, owner, fn
 
 
-def sites(
-    catalog: FileCatalog,
-    library: Node | None,
-    sources: Mapping[str, str],
-    digest: Callable[[str], bytes],
-) -> dict[bytes, str | None]:
-    if not library or not _available(library) or not (parser := _parser()):
-        return {}
-    modules = {
-        f"src/{_text(item.child_by_field_name('name'))}.rs"
-        for item in _items(library)
-        if item.type == "mod_item" and not item.child_by_field_name("body")
-    }
-    result: dict[bytes, str | None] = {}
+def _modules(library: Node, sources: Mapping[str, str]) -> list[tuple[str, str, Node]]:
+    """Bind each direct module once. Inline bodies already count toward the root budget."""
+    if not (parser := _parser()):
+        return []
+    modules = [(_LIB, "crate::", library)]
+    names: set[str] = set()
     remaining = _BUDGET - library.end_byte
-    for path, source in sources.items():
+    for item in _items(library, trusted=_INERT):
+        if item.type != "mod_item":
+            continue
+        name = _text(item.child_by_field_name("name"))
+        if not name.isidentifier() or name in names:
+            return []
+        names.add(name)
+        scope = f"crate::{name}::"
+        if body := item.child_by_field_name("body"):
+            if not _conditional(body) and name not in {"test", "tests"}:
+                modules.append((_LIB, scope, body))
+            continue
+        paths = {f"src/{name}.rs", f"src/{name}/mod.rs"} & sources.keys()
+        if not paths:
+            continue
+        if len(paths) != 1 or _LIB in paths:
+            return []
+        path = paths.pop()
+        source = sources[path]
         if (
             "None" not in source
             or "Some" not in source
             or not ("FnOnce" in source or "enumerate" in source)
         ):
             continue
-        if path == _LIB:
-            scope, root = "crate::", library
-        elif path in modules:
-            data = source.encode()
-            remaining -= len(data)
-            if remaining < 0:
-                return {}
-            scope, root = f"crate::{path[4:-3]}::", parser.parse(data).root_node
-            if not _available(root):
-                return {}
-        else:
-            continue
+        data = source.encode()
+        remaining -= len(data)
+        if remaining < 0:
+            return []
+        root = parser.parse(data).root_node
+        if not _available(root):
+            return []
+        modules.append((path, scope, root))
+    return modules
+
+
+def sites(
+    catalog: FileCatalog,
+    library: Node | None,
+    sources: Mapping[str, str],
+    digest: Callable[[str], bytes],
+) -> dict[bytes, str | None]:
+    if not library or not _available(library):
+        return {}
+    result: dict[bytes, str | None] = {}
+    for path, scope, root in _modules(library, sources):
         for key, owner, fn in _conditions(root):
             name = _text(fn.child_by_field_name("name"))
             rows = [

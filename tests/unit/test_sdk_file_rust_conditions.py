@@ -333,6 +333,55 @@ def test_require_one_available_indexed_branch(
         reader.assert_not_called()
 
 
+@pytest.mark.parametrize(("query", "path"), [(_LAZY, _BIND), (_ROWS, _DRAW)])
+@pytest.mark.parametrize("layout", ["flat", "directory", "inline"])
+@pytest.mark.parametrize("rival", [False, True], ids=["unique", "competing"])
+def test_module_layout_cannot_hide_a_second_implementation(
+    query: str, path: str, layout: str, rival: bool
+) -> None:
+    files = _FILES.copy()
+    other = files[path].replace("Admit", "Another").replace("admit", "another")
+    other = other.replace("Board", "OtherBoard")
+    if not rival:
+        files[path] = ""
+    if layout == "inline":
+        target = _LIB
+        files[_LIB] += "pub(crate) mod rival {\n" + other + "}\n"
+    else:
+        target = "src/rival.rs" if layout == "flat" else "src/rival/mod.rs"
+        files[_LIB] += "pub(crate) mod rival;\n"
+        files[target] = other
+    catalog = _catalog(files)
+    eager = catalog.with_sources(files, expected_commit=_HEAD)
+    deferred = catalog.defer_sources(lambda *_: files, expected_commit=_HEAD)
+    assert eager and deferred
+    expected = () if rival else (target,)
+    for local in eager, deferred:
+        assert local.shortlist(query, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize(("query", "path"), [(_LAZY, _BIND), (_ROWS, _DRAW)])
+def test_conflicting_external_module_layouts_cannot_bind_a_method(query: str, path: str) -> None:
+    files = _FILES | {path.removesuffix(".rs") + "/mod.rs": "pub struct Conflict;\n"}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(("query", "path"), [(_LAZY, _BIND), (_ROWS, _DRAW)])
+def test_a_directory_module_shares_the_parse_budget(query: str, path: str) -> None:
+    files = _FILES.copy()
+    files[path.removesuffix(".rs") + "/mod.rs"] = files.pop(path) + "//" + "x" * 131072
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("guard", ["#[cfg(test)] mod spare {", "mod spare {\n#![cfg(test)]"])
+def test_disabled_inline_modules_do_not_supply_active_methods(guard: str) -> None:
+    files = _FILES | {_LIB: _FILES[_LIB] + guard + "\n" + _OPTION + "}\n"}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and local.shortlist(_LAZY, expected_commit=_HEAD) == (_BIND,)
+
+
 @pytest.mark.parametrize(
     "query",
     [
