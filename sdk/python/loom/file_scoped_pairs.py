@@ -448,7 +448,9 @@ _MORE_ACTIONS = re.compile(
 _REPORT_REQUEST = re.compile(
     r"[;:!?]|\b(?:please|where|which|what|why|how|who|search|list|inspect|check|identify|review|"
     r"compare|include|look up|need|want|read|open|name|display|highlight|summarize|print|"
-    r"get|fetch|pinpoint|track|seek|reveal|provide|browse|determine|return|extract|map)\b",
+    r"get|fetch|pinpoint|track|seek|reveal|provide|browse|determine|return|extract|map|"
+    r"(?:looking|searching|asking|hunting) for|would like|(?:i|we)'d like|"
+    r"report (?:each|every|all))\b",
     re.I,
 )
 _SEPARATE = re.compile(
@@ -456,10 +458,13 @@ _SEPARATE = re.compile(
     r"different|distinct|other|elsewhere|additional|alternate|unrelated|second|third)\b",
     re.I,
 )
+# A verb followed by an object or a personal request can introduce a
+# third task. Its result may lie outside the file shared by the classes.
 _OPENING_OBJECT = re.compile(
-    r"^(?!(?:when|as|if|after|before|during|in|on|with|for|while|since)\b)"
+    r"^(?:(?:you|can|could|will|would|please)\b|"
+    r"(?!(?:when|as|if|after|before|during|in|on|with|for|while|since)\b)"
     r"[a-z]+ (?:(?:me|us|down|up|out|for|to|at|about) )*"
-    r"(?:a|an|the|this|that|these|those|my|our|your|both|all|any|each)\b",
+    r"(?:a|an|the|this|that|these|those|my|our|your|both|all|any|each|every|some|either)\b)",
     re.I,
 )
 _QUALIFIER = re.compile(
