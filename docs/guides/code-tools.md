@@ -439,6 +439,17 @@ Both modules must mention both details in code. If matching types lead
 to different file pairs, use live search. Inspect the files to confirm
 how the code runs.
 
+For a report followed by a single question about Rust code, the SDK
+can also suggest the library root. The first significant word of the
+question must appear in a function name and a call. The statement containing the
+call needs two identifiers or parts of identifiers from the report.
+The function must match the indexed declaration and line range.
+This check covers free functions at the root and inside one inline
+module. It uses the optional Rust parser and parses at most
+128 KiB in the root file and compares the report and question against
+the other sources. A rival function or a close ranking can leave the
+choice to search. Check the function to verify its behavior.
+
 To check a search preview locally, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided

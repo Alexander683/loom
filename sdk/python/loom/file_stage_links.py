@@ -282,14 +282,16 @@ class _Module(NamedTuple):
     facts: dict[str, tuple[set[tuple[str, str]], set[str]]]
 
 
-def _items(parent: Node) -> Iterator[Node]:
+def _items(
+    parent: Node, *, trusted: tuple[str, ...] = ("#[derive(", "#[non_exhaustive]")
+) -> Iterator[Node]:
     """A conditional declaration or a redirected module cannot bind a call."""
     marked = False
     for item in parent.named_children:
         if item.is_extra:
             continue
         if item.type == "attribute_item":
-            marked |= not _text(item).startswith(("#[derive(", "#[non_exhaustive]"))
+            marked |= not _text(item).startswith(trusted)
             continue
         if not marked:
             yield item
