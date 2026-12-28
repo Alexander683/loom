@@ -157,8 +157,10 @@ def operand(node: Node, words: Callable[[str], _Words]) -> _Words:
             return frozenset()
         parts.update(words((attr.text or b"").decode()))
         node = obj
-    if node.type == "identifier":
-        parts.update(words((node.text or b"").decode()))
+    if node.type != "identifier":
+        # A suffix after a call or subscript cannot identify the receiver.
+        return frozenset()
+    parts.update(words((node.text or b"").decode()))
     return frozenset(parts)
 
 
@@ -167,9 +169,9 @@ def call_objects(node: Node, words: Callable[[str], _Words]) -> tuple[_Words, ..
     args = node.child_by_field_name("arguments")
     if not fn or not args:
         return ()
-    results = []
-    if name := operand(fn, words):
-        results.append(name)
+    if not (name := operand(fn, words)):
+        return ()
+    results = [name]
     for arg in args.named_children:
         value = arg.child_by_field_name("value") if arg.type == "keyword_argument" else arg
         if value and (item := operand(value, words)):
@@ -211,6 +213,8 @@ def guarded_action(
     if (
         args
         and args.named_child_count == 2
+        and (default := args.named_child(1))
+        and default.type in {"integer", "float", "true", "false", "none"}
         and (field := args.named_child(0))
         and field.type == "string"
         and field.end_byte - field.start_byte <= 66

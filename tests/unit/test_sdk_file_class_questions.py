@@ -640,3 +640,30 @@ def test_an_explicit_domain_takes_precedence_over_the_owner(
             query = f"Where does {owner}Logger decide to log {label} in debug mode? {_REPORT}"
             expected = (_PAIR[1],) if label == (owner if generic else protocol.upper()) else ()
             assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        'self.https[0].options.setdefault("log", True)',
+        'self.https().options.setdefault("log", True)',
+        'options.setdefault("log", self.https[0])',
+        'options.setdefault("log", self.https())',
+        'options.setdefault("log", f"{self.https}")',
+    ],
+)
+def test_a_partial_operand_cannot_inherit_the_class_domain(statement: str) -> None:
+    service = f"""class HTTPLogger:
+    def emit(self, options):
+        if self.debug:
+            {statement}
+"""
+    files = {**_FILES, _PAIR[1]: service}
+    catalog = _catalog(_listing(files))
+    for local in (
+        catalog.with_sources(files, expected_commit=_COMMIT),
+        catalog.defer_sources(Mock(return_value=files), expected_commit=_COMMIT),
+    ):
+        assert local
+        query = f"Where does HTTPLogger decide to log HTTP in debug mode? {_REPORT}"
+        assert not local.shortlist(query, expected_commit=_COMMIT)
