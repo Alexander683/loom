@@ -57,7 +57,42 @@ _MOVEMENT = re.compile(
 )
 
 
-def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[_Words, ...]:
+_Words = frozenset[bytes]
+_Invocation = tuple[_Words, tuple[_Words, ...]]
+
+
+_Key = tuple[_Words, _Words]
+
+
+def key_domain(node: Node, words: Callable[[str], _Words]) -> tuple[_Words, _Words, _Words] | None:
+    """Find the object tested against a key while iterating over an instance mapping."""
+    block = node.parent
+    loop = block.parent if block else None
+    if (
+        not loop
+        or loop.type != "for_statement"
+        or not block
+        or block != loop.child_by_field_name("body")
+        or block.named_child(0) != node
+        or not (target := loop.child_by_field_name("left"))
+        or not (items := loop.child_by_field_name("right"))
+        or not (test := node.child_by_field_name("condition"))
+        or test.type != "call"
+        or any(x.end_byte - x.start_byte > 256 for x in (target, items, test))
+        or not (pair := re.fullmatch(rb"(\w+),\s*\w+", target.text or b""))
+        or not (source := re.fullmatch(rb"self\.(\w+)\.items\(\)", items.text or b""))
+        or not (
+            check := re.fullmatch(
+                rb"(\w+)(?:\.\w+\(\))?\.\w+\((\w+)(?:\.\w+\(\))?\)", test.text or b""
+            )
+        )
+        or pair[1] != check[2]
+    ):
+        return None
+    return words(source[1].decode()), words(pair[1].decode()), words(check[1].decode())
+
+
+def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[_Key, ...]:
     """Keep the reinserted key separate from the key it is compared against."""
     if node.end_byte - node.start_byte > 512:
         return ()
@@ -69,7 +104,8 @@ def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[_Words,
     if not move:
         return ()
     mapping, key = move.groups()
-    evidence = words(key.decode())
+    field = words(mapping[5:].decode()) if re.fullmatch(rb"self\.\w+", mapping) else frozenset()
+    evidence = (field, words(key.decode()))
     # A loop can reinsert keys selected by comparison with a new key.
     # Require the iterator to come from this same mapping.
     statement = node.parent
@@ -94,12 +130,8 @@ def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[_Words,
         and selection[1] == items.text
         and selection[3] == mapping
     ):
-        return evidence, words(selection[4].decode())
+        return evidence, (field, words(selection[4].decode()))
     return (evidence,)
-
-
-_Words = frozenset[bytes]
-_Invocation = tuple[_Words, tuple[_Words, ...]]
 
 
 def operand(node: Node, words: Callable[[str], _Words]) -> _Words:
@@ -200,7 +232,10 @@ class Question(NamedTuple):
             choice, subject, mode = (set(terms(part)) for part in decision.groups()[:3])
             if (
                 (option := decision[4])
-                and option != "formatting"
+                and not (
+                    option == "formatting"
+                    and decision[1] in {"align", "format", "indent", "pad", "wrap"}
+                )
                 and choice.isdisjoint(terms(option))
             ):
                 return False
@@ -219,31 +254,16 @@ class Question(NamedTuple):
                 for guard, operation, objects in method.choices
             )
         movement = first in {"move", "moves"} and _MOVEMENT.fullmatch(rest)
-        if movement and (modifier := movement[1]):
-            # A qualifier may name the class's domain. Still require the
-            # object itself in the method performing the reinsertion.
-            scope = set(terms(modifier))
-            if not scope or not any(scope <= m.identifiers for m in members):
-                return False
+        if movement:
+            return _moves(movement, members, verb, terms)
         obj = re.fullmatch(r"(?:(?:the|an?|its|this|that|those|these) )?([a-z]+(?: [a-z]+)?)", rest)
-        if not movement and (not obj or not all(tuple(terms(w)) for w in obj[1].split())):
+        if not obj or not all(tuple(terms(w)) for w in obj[1].split()):
             return False
         observed = set(terms(self.report))
         refers = re.fullmatch(r"(?:this|that|these|those) ([a-z]+)", rest)
         for method in members:
             identifiers = method.identifiers
             if obj and verb in method.verbs and _supports_object(method, verb, obj[1], terms):
-                return True
-            # A mapping can move an entry by popping and reinserting its key.
-            if (
-                movement
-                and any(
-                    set(terms(movement[2])) & key
-                    and (not movement[1] or movement[1].isupper() or set(terms(movement[1])) <= key)
-                    for key in method.reinserted_keys
-                )
-                and verb in identifiers
-            ):
                 return True
             if refers and len(observed & identifiers) >= 2:
                 if (
@@ -253,6 +273,35 @@ class Question(NamedTuple):
                 ):
                     return True
         return False
+
+
+def _moves(
+    movement: re.Match[str],
+    members: list[Method],
+    verb: bytes,
+    terms: Callable[[str], Iterator[bytes]],
+) -> bool:
+    """A qualifier describes one key or an object tested against that key on the same mapping."""
+    noun = frozenset(terms(movement[2]))
+    modifier = frozenset(terms(movement[1] or ""))
+    if not noun or movement[1] and not modifier:
+        return False
+    qualified = (
+        {
+            (field, key)
+            for m in members
+            for field, key, domain in m.key_domains
+            if field and key == noun and modifier == domain
+        }
+        if movement[1] and movement[1].isupper()
+        else set()
+    )
+    return any(
+        noun <= key and (modifier <= key or (field, key) in qualified)
+        for m in members
+        if verb in m.identifiers
+        for field, key in m.reinserted_keys
+    )
 
 
 def _supports_object(

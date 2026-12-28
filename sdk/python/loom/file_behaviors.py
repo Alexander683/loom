@@ -210,7 +210,7 @@ class _MethodActions:
         self.splits: list[file_scoped_pairs.Split] = []
         self.rejections: list[file_scoped_pairs.Rejection] = []
         self.invocations: dict[Node, tuple[_Words, tuple[_Words, ...]]] = {}
-        self.reordered: list[_Words] = []
+        self.reordered: list[tuple[_Words, _Words]] = []
         self.condition_operands: list[_Words] = []
 
     def observe(self, node: Node, words: Callable[[str], _Words], *, condition: bool) -> None:
@@ -318,6 +318,11 @@ def _branch(
                 ),
                 returned=file_reported_owner.returned(body, words),
                 reinserted_keys=tuple(actions.reordered),
+                key_domains=tuple(
+                    pair
+                    for guard in guards
+                    if (pair := file_class_questions.key_domain(guard, words))
+                ),
                 condition_operands=tuple(actions.condition_operands),
                 invocations=tuple(actions.invocations.values()),
                 choices=tuple(

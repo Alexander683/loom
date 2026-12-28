@@ -422,6 +422,10 @@ def test_a_qualifier_or_class_cannot_identify_an_unrelated_action(
             "decide to round the charge in retail mode when I leave currency at its default",
         ),
         (
+            "if charge.retail: return self.store(charge.amount)",
+            "decide to store the charge in retail mode when I leave formatting at its default",
+        ),
+        (
             "return self.record_completed_charge(charge, include_pending_refunds=False)",
             "record the pending charge",
         ),
@@ -521,3 +525,62 @@ def test_a_modifier_has_to_qualify_the_key_being_moved(obj: str, valid: bool, so
     question = f"Where does MoveStack move older {obj} behind the newer one? {_REPORT}"
     assert local
     assert local.shortlist(question, expected_commit=_COMMIT) == ((_PAIR[1],) if valid else ())
+
+
+@pytest.mark.parametrize(
+    "label, valid",
+    [
+        ("CSV records", False),
+        ("JSON entries", False),
+        ("CSV entries", True),
+        ("JSON records", True),
+    ],
+)
+def test_acronyms_cannot_cross_reinsertions(label: str, valid: bool) -> None:
+    source = """class MoveStack:
+    def move(self, csv_entry, json_record):
+        self.entries[csv_entry] = self.entries.pop(csv_entry)
+        self.records[json_record] = self.records.pop(json_record)
+"""
+    files = {**_FILES, _PAIR[1]: source}
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    question = f"Where does MoveStack move older {label} behind the newer one? {_REPORT}"
+    assert local and local.shortlist(question, expected_commit=_COMMIT) == (
+        (_PAIR[1],) if valid else ()
+    )
+
+
+@pytest.mark.parametrize(
+    "table, value, valid",
+    [
+        ("items", "entry", True),
+        ("older", "entry", False),
+        ("items", "record", False),
+    ],
+)
+def test_an_acronym_can_name_a_value_checked_against_the_same_key(
+    table: str, value: str, valid: bool
+) -> None:
+    source = f"""class MoveStack:
+    def move(self, entry):
+        self.items[entry] = self.items.pop(entry)
+
+    def find(self, uri):
+        for entry, record in self.{table}.items():
+            if uri.contains({value}):
+                return record
+"""
+    files = {**_FILES, _PAIR[1]: source}
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    question = f"Where does MoveStack move older URI entries behind the newer one? {_REPORT}"
+    assert local and local.shortlist(question, expected_commit=_COMMIT) == (
+        (_PAIR[1],) if valid else ()
+    )
+
+
+def test_a_formatting_default_can_describe_a_guarded_indent() -> None:
+    service = _SERVICE.replace("pending", "retail").replace("self.store", "self.indent")
+    files = {**_FILES, _PAIR[1]: service}
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    q = f"Where does TaxService decide to indent the charge in retail mode when I leave formatting at its default? {_REPORT}"
+    assert local and local.shortlist(q, expected_commit=_COMMIT) == (_PAIR[1],)
