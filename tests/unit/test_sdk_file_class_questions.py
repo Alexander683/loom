@@ -486,3 +486,26 @@ def test_compare_only_keys_selected_from_the_reordered_mapping(
     question = f"Where does MoveStack move shorter entries behind the longer one? {_REPORT}"
     assert local
     assert local.shortlist(question, expected_commit=_COMMIT) == ((_PAIR[1],) if accepted else ())
+
+
+@pytest.mark.parametrize(
+    "obj,valid",
+    [
+        ("pending entries", False),
+        ("completed refunds", False),
+        ("pending refunds", True),
+        ("completed entries", True),
+    ],
+)
+def test_a_modifier_has_to_qualify_the_key_being_moved(obj: str, valid: bool) -> None:
+    source = """class MoveStack:
+    def move(self, pending_refund, completed_entry):
+        self.refunds[pending_refund] = self.refunds.pop(pending_refund)
+        self.entries[completed_entry] = self.entries.pop(completed_entry)
+"""
+    files = {**_FILES, _PAIR[1]: source}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    question = f"Where does MoveStack move older {obj} behind the newer one? {_REPORT}"
+    assert local
+    assert local.shortlist(question, expected_commit=_COMMIT) == ((_PAIR[1],) if valid else ())

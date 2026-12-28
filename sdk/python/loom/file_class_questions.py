@@ -237,11 +237,10 @@ class Question(NamedTuple):
             # A mapping can move an entry by popping and reinserting its key.
             if (
                 movement
-                and set(terms(movement[2])) & method.reinserted_keys
-                and (
-                    not movement[1]
-                    or movement[1].isupper()
-                    or set(terms(movement[1])) <= identifiers
+                and any(
+                    set(terms(movement[2])) & key
+                    and (not movement[1] or movement[1].isupper() or set(terms(movement[1])) <= key)
+                    for key in method.reinserted_keys
                 )
                 and verb in identifiers
             ):

@@ -210,7 +210,7 @@ class _MethodActions:
         self.splits: list[file_scoped_pairs.Split] = []
         self.rejections: list[file_scoped_pairs.Rejection] = []
         self.invocations: dict[Node, tuple[_Words, tuple[_Words, ...]]] = {}
-        self.reordered: set[bytes] = set()
+        self.reordered: list[_Words] = []
         self.condition_operands: list[_Words] = []
 
     def observe(self, node: Node, words: Callable[[str], _Words], *, condition: bool) -> None:
@@ -225,7 +225,8 @@ class _MethodActions:
         elif node.type == "assignment":
             if pair := file_scoped_pairs.split(node, words):
                 self.splits.append(pair)
-            self.reordered.update(file_class_questions.reinserted_keys(node, words))
+            if moved := file_class_questions.reinserted_keys(node, words):
+                self.reordered.append(moved)
         elif node.type == "call" and (action := file_scoped_pairs.call(node)):
             verb = words(action)
             self.verbs.update(verb)
@@ -317,7 +318,7 @@ def _branch(
                     key for branch in guards if (key := file_paired_inputs.guarded(branch, name))
                 ),
                 returned=file_reported_owner.returned(body, words),
-                reinserted_keys=frozenset(actions.reordered),
+                reinserted_keys=tuple(actions.reordered),
                 condition_operands=tuple(actions.condition_operands),
                 invocations=tuple(actions.invocations.values()),
                 choices=tuple(

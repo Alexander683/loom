@@ -212,7 +212,7 @@ class Method(NamedTuple):
     returned: Result = Result()
     choices: tuple[tuple[_Words, _Words, tuple[_Words, ...]], ...] = ()
     invocations: tuple[tuple[_Words, tuple[_Words, ...]], ...] = ()
-    reinserted_keys: _Words = frozenset()
+    reinserted_keys: tuple[_Words, ...] = ()
     condition_operands: tuple[_Words, ...] = ()
 
     @property
