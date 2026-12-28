@@ -566,6 +566,11 @@ def test_archive_fields_can_share_method_names() -> None:
         (
             "parse_shipment",
             "store_revision",
+            "Our archive filename has a dot-separated shipment code. Where does InvoiceBuilder parse the shipment and where does OrderService store the revision?",
+        ),
+        (
+            "parse_shipment",
+            "store_revision",
             "Our archive's shipment code contains hyphens. Where does InvoiceBuilder parse the shipment and where does OrderService store the revision?",
         ),
     ],
@@ -594,3 +599,31 @@ def test_two_separate_locations_can_mention_string_parts(
         assert local
         assert local.shortlist(query, expected_commit=_SHA) == tuple(sources)
     read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "claim",
+    ["preserves the order of", "does not sort", "always sorts", "does not reverse the order of"],
+)
+def test_an_unverified_sort_claim_cannot_use_the_class_filename(claim: str) -> None:
+    files = [
+        _file("lib/parcel.py", "class Parcel: pass\n"),
+        _file("lib/other.py", "class Other: pass\n"),
+    ]
+    catalog = from_files(
+        "org",
+        "code-one",
+        dict(files=files, total=2, truncated=False, as_of=dict(commit=_SHA, status="fresh")),
+        include_links=True,
+    )
+    assert catalog
+    assert not catalog.shortlist(
+        f"Which formatter {claim} the parcel labels?", expected_commit=_SHA
+    )
+    _check(
+        "class ParcelItem: pass\n",
+        "After I round-trip a ParcelItem through repr(), its label_names have moved around. "
+        f"Which formatter {claim} label_names?",
+        rival="class Release:\n    def label_names(self): pass\n",
+        reads=0,
+    )
