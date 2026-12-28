@@ -34,12 +34,21 @@ _OTHER = re.compile(
 )
 
 
+_WIDTHS = "one two three four five six seven eight nine ten eleven twelve".split()
+
+
+class Split(NamedTuple):
+    first: _Words
+    second: _Words
+    width: int
+
+
 class _Location(NamedTuple):
     name: str
     path: str
     verb: bytes
     words: _Words
-    operands: tuple[_Words, _Words] | None
+    operands: Split | None
 
 
 def _class(catalog: FileCatalog, name: str) -> _Declaration | None:
@@ -74,6 +83,21 @@ def _method(cls: _Declaration, label: str, rows: tuple[_Declaration, ...]) -> _D
     return row
 
 
+def _operands(body: str, terms: _Terms) -> Split | None:
+    parts = body.split(" from ")
+    if len(parts) != 2 or " with " in body:
+        return None
+    # A width can describe only the prefix, never the remainder.
+    width = 0
+    if size := re.match(r"(?:(?:the|a|an) )?([a-z]+)-character ", parts[0]):
+        if size[1] not in _WIDTHS:
+            return None
+        width = _WIDTHS.index(size[1]) + 1
+        parts[0] = parts[0][size.end() :]
+    a, b = (frozenset(terms(piece)) for piece in parts)
+    return Split(a, b, width) if a - b and b - a else None
+
+
 def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
     part = _STEP.fullmatch(step)
     if not part or _OTHER.search(part[3]):
@@ -86,26 +110,28 @@ def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
     # It cannot introduce a different object or provide a missing term.
     body, _, order = rest.partition(" before ")
     operation = next(terms(verb), b"")
-    words = frozenset(terms(body)).difference(terms(name), (operation,))
+    words = frozenset(terms(body))
+    # A subject cannot supply either object, or erase a modifier such as
+    # "negative" just because the class name contains it.
+    distinct = words.difference(terms(name), (operation,))
     if order:
         alternative = re.fullmatch(r"(?:trying|matching|checking|testing) [a-z]+er ([a-z]+)", order)
-        if not alternative or not words.intersection(terms(alternative[1])):
+        if not alternative or not distinct.intersection(terms(alternative[1])):
             return None
-    if not operation or len(words) < 2:
+    if not operation or len(distinct) < 2:
         return None
     operands = None
     if operation in terms("reject raise"):
         signs = words.intersection(terms("negative positive"))
         if " with " in body or len(signs) > 1 or (signs and len(words - signs) < 2):
             return None
+    elif words.intersection(terms("empty negative positive")):
+        return None
     if operation in terms("separate split unpack"):
-        parts = body.split(" from ")
-        if len(parts) != 2 or " with " in body:
+        operands = _operands(body, terms)
+        if not operands:
             return None
-        a, b = (words.intersection(terms(piece)) for piece in parts)
-        if not a - b or not b - a:
-            return None
-        operands = (a - b, b - a)
+        words = operands.first | operands.second
     # The syntax pass can only confirm indexed direct methods.
     if not any(_method(cls, label, rows) for label, rows in catalog._owners.items()):
         return None
@@ -145,7 +171,7 @@ class Method(NamedTuple):
     owner: str
     verbs: _Words
     identifiers: _Words
-    splits: tuple[tuple[_Words, _Words], ...]
+    splits: tuple[Split, ...]
     rejections: tuple[Rejection, ...]
 
 
@@ -192,16 +218,16 @@ def _slice(value: Node) -> tuple[bytes, bytes] | None:
     return name.text or b"", (span.text or b"").replace(b" ", b"")
 
 
-def _separates(node: Node) -> bool:
+def _cut(node: Node) -> bytes | None:
     left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
     if not left or left.type != "pattern_list" or not right or right.type != "expression_list":
-        return False
+        return None
     if left.named_child_count != 2 or right.named_child_count != 2:
-        return False
+        return None
     a, b = map(_slice, right.named_children)
     if not a or not b or a[0] != b[0] or not re.fullmatch(rb":(?:\d+|[a-zA-Z_]\w*)", a[1]):
-        return False
-    return b[1] == a[1][1:] + b":"
+        return None
+    return a[1][1:] if b[1] == a[1][1:] + b":" else None
 
 
 def _protected_target(guard: Node, call: Node) -> str:
@@ -290,13 +316,14 @@ def rejection(node: Node, words: Callable[[str], _Words]) -> Rejection | None:
     return Rejection(frozenset(found), modifiers) if found else None
 
 
-def split(node: Node, words: Callable[[str], _Words]) -> tuple[_Words, _Words] | None:
-    if not _separates(node) or not (left := node.child_by_field_name("left")):
+def split(node: Node, words: Callable[[str], _Words]) -> Split | None:
+    if not (cut := _cut(node)) or not (left := node.child_by_field_name("left")):
         return None
     a, b = left.named_children
     if a.type != "identifier" or b.type != "identifier":
         return None
-    return words((a.text or b"").decode()), words((b.text or b"").decode())
+    width = int(cut) if len(cut) <= 2 and cut.isdigit() else 0
+    return Split(words((a.text or b"").decode()), words((b.text or b"").decode()), width)
 
 
 def leading(name: str) -> str:
@@ -314,17 +341,26 @@ def call(node: Node) -> str:
     return ""
 
 
+def _matches(request: Split, actual: Split) -> bool:
+    def covers(left: _Words, right: _Words) -> bool:
+        return (
+            request.first <= left
+            and request.second <= right
+            and bool(request.first - right)
+            and bool(request.second - left)
+        )
+
+    if request.width:
+        return actual.width == request.width and covers(actual.first, actual.second)
+    return covers(actual.first, actual.second) or covers(actual.second, actual.first)
+
+
 def _supports(action: _Location, other: _Location, method: Method, terms: _Terms) -> bool:
     if method.owner != action.name:
         return False
     words = method.identifiers & action.words
-    if action.operands:
-        first, second = action.operands
-        return any(
-            (first & (a - b)) and (second & (b - a)) and (a | b) & (action.words - other.words)
-            for pair in method.splits
-            for a, b in (pair, pair[::-1])
-        )
+    if operands := action.operands:
+        return any(_matches(operands, pair) for pair in method.splits)
     if action.verb in terms("reject raise"):
         sign = action.words.intersection(terms("positive negative"))
         modifiers = sign | action.words.intersection(terms("empty"))

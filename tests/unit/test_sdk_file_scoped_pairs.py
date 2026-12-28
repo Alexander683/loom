@@ -476,3 +476,77 @@ def test_split_components_need_a_split_operation() -> None:
     assert not _local(second=body).shortlist(
         query.replace("row component", "index component"), expected_commit=_COMMIT
     )
+
+
+@pytest.mark.parametrize(
+    "operands",
+    [
+        "the checksum of the header from the signature of the contents",
+        "the signed header from the contents",
+        "the header from the encrypted contents",
+        "the three-character header from the contents",
+        "the four-character contents from the header",
+        "the four-character prefix from the contents",
+        "the four-character header from the two-character contents",
+    ],
+)
+def test_modifiers_cannot_supply_the_requested_split_names(operands: str) -> None:
+    query = _REQUEST.replace("the header from the contents", operands)
+    assert not _local().shortlist(query, expected_commit=_COMMIT)
+
+
+def test_split_width_is_evidence_only_for_the_prefix() -> None:
+    query = _REQUEST.replace("the header", "the four-character header")
+    assert _local().shortlist(query, expected_commit=_COMMIT) == _PAIR
+    dynamic = _FIRST.replace("[:4]", "[:n]").replace("[4:]", "[n:]")
+    assert not _local(first=dynamic).shortlist(query, expected_commit=_COMMIT)
+    assert _local(first=dynamic).shortlist(_REQUEST, expected_commit=_COMMIT) == _PAIR
+    reverse = _REQUEST.replace("the header from the contents", "the contents from the header")
+    assert _local().shortlist(reverse, expected_commit=_COMMIT) == _PAIR
+
+
+def test_both_split_names_can_share_one_qualifier() -> None:
+    query = _REQUEST.replace(
+        "the header from the contents", "the packet header from the packet contents"
+    )
+    assert not _local().shortlist(query, expected_commit=_COMMIT)
+    packet = _FIRST.replace("header, contents", "packet_header, packet_contents")
+    assert _local(first=packet).shortlist(query, expected_commit=_COMMIT) == _PAIR
+
+
+@pytest.mark.parametrize("modifier", ["positive", "negative", "empty"])
+def test_an_ordinary_call_cannot_establish_a_comparison(modifier: str) -> None:
+    second = f"""class Basket:
+    def process(self, invoice):
+        if invoice.total > 0:
+            return self.accept(invoice.total)
+        raise {modifier.title()}InvoiceError()
+"""
+    query = _REQUEST.replace("rejects", "accepts").replace("negative", modifier)
+    assert not _local(second=second).shortlist(query, expected_commit=_COMMIT)
+    reader = Mock(side_effect=AssertionError)
+    sources = dict(zip(_PAIR, (_FIRST, second), strict=True))
+    local = _catalog(_listing(sources)).defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("modifier", "check"),
+    [
+        ("negative", "invoice.total > 0"),
+        ("positive", "invoice.total < 0"),
+        ("empty", "invoice.total"),
+    ],
+)
+def test_a_class_name_cannot_remove_a_required_modifier(modifier: str, check: str) -> None:
+    name = modifier.title() + "Guard"
+    second = _SECOND.replace("Basket", name).replace("invoice.total < 0", check)
+    query = _REQUEST.replace("Basket", name).replace("negative", modifier)
+    assert not _local(second=second).shortlist(query, expected_commit=_COMMIT)
+    if modifier == "negative":
+        assert (
+            _local(second=_SECOND.replace("Basket", name)).shortlist(query, expected_commit=_COMMIT)
+            == _PAIR
+        )

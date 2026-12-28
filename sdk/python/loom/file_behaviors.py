@@ -225,7 +225,7 @@ def _branch(
         return None
     operation = words(name)
     verbs = set(words(file_scoped_pairs.leading(name))) if subject else set()
-    splits: list[tuple[_Words, _Words]] = []
+    splits: list[file_scoped_pairs.Split] = []
     rejections: list[file_scoped_pairs.Rejection] = []
     identifiers = set(operation)
     conditions: list[set[bytes]] = []
