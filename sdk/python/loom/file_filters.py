@@ -267,7 +267,7 @@ def _caught(steps: list[Node]) -> dict[str, Node]:
     captured = {}
     for declaration, check in pairwise(steps):
         name, value = _binding(declaration)
-        if not name or value or check.type != "try_statement":
+        if not name or name == "undefined" or value or check.type != "try_statement":
             continue
         catch = check.child_by_field_name("handler")
         if not catch or not (arg := _child(catch, "parameter")).isidentifier():
@@ -315,7 +315,7 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
         return False
     filtered, _ = _binding(tail[0])
     returned = _items(tail[-1])
-    if len(returned) != 1 or filtered in {result, source, keys, "Object"}:
+    if len(returned) != 1 or filtered in {result, source, keys, "Object", "undefined"}:
         return False
     if len(tail) == 2 and _text(returned[0]) == filtered:
         return True
@@ -332,6 +332,7 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
     for node, writing in _uses(tail[1:]):
         if node.type in (
             "identifier",
+            "undefined",
             "shorthand_property_identifier",
             "shorthand_property_identifier_pattern",
         ):
@@ -342,6 +343,21 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
                 return False
             if writing and token in (filtered, result):
                 return False
+            if token == result:
+                parent = node.parent
+                if not parent or not (
+                    (
+                        parent.type == "subscript_expression"
+                        and parent.child_by_field_name("object") == node
+                    )
+                    or (
+                        parent.type == "arguments"
+                        and parent.parent
+                        and parent.parent.type == "call_expression"
+                        and _child(parent.parent, "function").isidentifier()
+                    )
+                ):
+                    return False
             if token == filtered:
                 parent = node.parent
                 if not parent or parent.child_by_field_name("object") != node:
@@ -397,7 +413,11 @@ def filter_key(fn: Node, name: str, owners: Callable[[Node], frozenset[str]]) ->
         return None
     i, key = pair
     names = {name, source, keys, result, i, key, "Object"}
-    if len(names) != 7 or any(not x.isidentifier() or len(x) > 128 for x in names):
+    if (
+        "undefined" in names
+        or len(names) != 7
+        or any(not x.isidentifier() or len(x) > 128 for x in names)
+    ):
         return None
     entry = f"{source}[{key}]"
     block = fn.child_by_field_name("body")

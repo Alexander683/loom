@@ -330,6 +330,29 @@ def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:
         "return function visit() { if (failure) { throw failure }",
     )
     assert _check(_REPORT, captured) == (_PATH,)
+    assert not _check(
+        _REPORT,
+        captured.replace("failure", "undefined").replace(
+            "return function visit", "if (true) { undefined = new Error() } return function visit"
+        ),
+    )
+    assert not _check(
+        _REPORT,
+        source.replace("active", "undefined").replace(
+            "return function visit", "if (true) { undefined.extra = 1 } return function visit"
+        ),
+    )
+    assert not _check(
+        _REPORT,
+        source.replace(
+            "return function visit",
+            "const changed = Reflect.set(active, 'handler', null); return function visit",
+        ),
+    )
+    assert not _check(
+        _REPORT,
+        source.replace("return function visit", "const other = active; return function visit"),
+    )
     assert not _check(_REPORT, captured.replace("validate(active)", "failure = new Error()"))
     assert not _check(
         _REPORT, captured.replace("visit() { if", "visit() { const failure = new Error(); if")
