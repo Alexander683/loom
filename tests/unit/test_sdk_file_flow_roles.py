@@ -1046,3 +1046,26 @@ def test_a_lookup_needs_the_collection_input_on_the_active_branch(
     indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
     code = prefix + f"        {setup}\n        if {guard} is None:\n" + indented + "\n"
     _check({**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if valid else (), links=_LINK)
+
+
+@pytest.mark.parametrize("branch", ["before", "inside", "opposite", "later", "absent"])
+def test_a_lookup_needs_an_initializer_that_runs_on_its_path(branch: str) -> None:
+    prefix, body = (
+        _PARAMETERS[_DEST]
+        .replace("fields, content", "fields, content, stream")
+        .split("        self.fields = dict(fields)\n")
+    )
+    prefix = prefix.replace("class Parcel:", "class Parcel:\n    fields = {}")
+    setup = "        self.fields = dict(fields)\n"
+    if branch == "before":
+        prefix += setup
+    if branch == "inside":
+        body = setup + body
+    if branch == "opposite":
+        prefix += "        if stream is not None:\n    " + setup
+    indented = "\n".join("    " + line for line in body.splitlines())
+    code = prefix + "        if stream is None:\n" + indented + "\n"
+    if branch == "later":
+        code += setup
+    wanted = _ORDER if branch in ("inside", "before") else ()
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, wanted, links=_LINK)

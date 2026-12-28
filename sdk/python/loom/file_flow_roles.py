@@ -721,22 +721,31 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
     return Frame(fn, initializers, calls, forwarded, parameters, attribute_writes)
 
 
-def _input_guard(caller: Frame, name: str, call: ast.Call, source: str) -> bool:
-    """A local can alias the body, but writing the result later is harmless."""
-    if name not in caller.parameters:
-        return False
-    if any(
-        target.attr == source and value.id == name and target.lineno <= call.lineno
-        for target, value in caller.initializers.items()
-    ):
+def _lookup_input(caller: Frame, missing: str, call: ast.Call, source: str) -> bool:
+    """Require a single initialization on the path to the lookup."""
+    targets = [t for t in caller.initializers if t.attr == source and t.lineno <= call.lineno]
+    if len(targets) != 1 or caller.initializers[targets[0]].id == missing:
         return False
     body = caller.function.body
-    for index, stmt in enumerate(body):
-        if isinstance(stmt, ast.If) and stmt.lineno <= call.lineno <= (
-            stmt.end_lineno or stmt.lineno
-        ):
-            prefix = ast.Module(body=body[:index], type_ignores=[])
-            return not _bindings(prefix, namespace_only=True)[name]
+    for index, step in enumerate(body):
+        if not step.lineno <= call.lineno <= (step.end_lineno or step.lineno):
+            continue
+        prefix = body[:index]
+        if missing:
+            # A local guard can alias the body. Count only bindings that
+            # precede the guard, not writes to the result afterwards.
+            if not isinstance(step, ast.If) or missing not in caller.parameters:
+                return False
+            scope = ast.Module(body=prefix, type_ignores=[])
+            if _bindings(scope, namespace_only=True)[missing]:
+                return False
+            prefix.extend(item for item in step.body if item.lineno < call.lineno)
+        for stmt in prefix:
+            match stmt:
+                case ast.Assign([target], _) | ast.AnnAssign(target, _):
+                    if target is targets[0]:
+                        return True
+        return False
     return False
 
 
@@ -768,9 +777,7 @@ def _lookup_terms(
     """The named input and the destination must belong to the same nested call."""
     if not lookup.source or not isinstance(expr, ast.IfExp):
         return frozenset()
-    # A local guard can be an alias for the body. Only a distinct,
-    # unchanged parameter can be missing independently of that input.
-    if missing and not _input_guard(caller, missing, call, lookup.source):
+    if not _lookup_input(caller, missing, call, lookup.source):
         return frozenset()
     # The prior input check ties the encoding to the lookup. Exclude an
     # expression that can change the input before its bytes reach the helper.
