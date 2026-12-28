@@ -152,32 +152,65 @@ def _roots(helper: ast.FunctionDef, arg: str) -> bool:
             pass
         case _:
             return False
+    writes = _bindings(helper)
+    if writes[local] != 1:
+        return False
+    # Track the names that have a value on entry to each arm. A binding
+    # inside a conditional does not establish a value on the missing path.
+    prefix = steps[:-1]
+    unconditional = {arg}
+    pending = [(prefix, unconditional)]
     present = False
-    for step in steps[:-1]:
-        if not isinstance(step, (ast.Assign, ast.If)):
-            return False
-        for node in ast.walk(step):
-            match node:
-                case ast.If(orelse=[_, *_]):
-                    # Two returning arms can make the final fallback unreachable.
-                    return False
-                case ast.Constant(None):
-                    # Before the final fallback we need a path, including
-                    # after destructuring or testing membership in a tuple.
-                    return False
-                case (
-                    ast.If(ast.Attribute() | ast.Compare() | ast.Call() | ast.Name()) | ast.Assign()
-                ):
-                    continue
-                case ast.Return(ast.Tuple([value, ast.Name(other)])) if (
-                    other == local
-                    and isinstance(value, (ast.Name, ast.Call, ast.Attribute))
-                    and _name(value) != local
+    while pending:
+        body, bound = pending.pop()
+        for step in body:
+            match step:
+                case ast.Assign([target], value):
+                    targets = target.elts if isinstance(target, ast.Tuple) else [target]
+                    if isinstance(value, ast.Tuple):
+                        if len(targets) != len(value.elts):
+                            return False
+                        values = value.elts
+                    else:
+                        values = [value]
+                    if not all(map(_name, targets)) or not all(
+                        _path_value(v, bound) for v in values
+                    ):
+                        return False
+                    bound.update(map(_name, targets))
+                case ast.If(ast.Attribute() | ast.Compare() | ast.Call() | ast.Name(), arm, []):
+                    if not any(
+                        isinstance(n, ast.Name) and n.id in bound for n in ast.walk(step.test)
+                    ):
+                        return False
+                    if any(
+                        isinstance(n, ast.Constant) and n.value is None for n in ast.walk(step.test)
+                    ):
+                        return False
+                    pending.append((arm, bound.copy()))
+                case ast.Return(ast.Tuple([root, ast.Name(other)])) if (
+                    step is body[-1]
+                    and body is not prefix
+                    and other == local
+                    and local in bound
+                    and _name(root) != local
+                    and _path_value(root, bound)
                 ):
                     present = True
-                case ast.stmt() | ast.Yield() | ast.YieldFrom():
+                case _:
                     return False
-    return present
+    return present and local in unconditional
+
+
+def _path_value(value: ast.expr, bound: set[str]) -> bool:
+    if isinstance(value, ast.Name):
+        return value.id in bound
+    return isinstance(value, (ast.Call, ast.Attribute)) and not any(
+        isinstance(n, (ast.Yield, ast.YieldFrom, ast.NamedExpr))
+        or isinstance(n, ast.Constant)
+        and n.value is None
+        for n in ast.walk(value)
+    )
 
 
 def _join(step: ast.stmt, start: str) -> list[ast.expr]:

@@ -113,6 +113,15 @@ def test_both_join_calls_must_match_their_respective_tuple_items(old: str, new: 
         ("return region.root, local", "return local, local"),
         ("return region.root, local", "return None, local"),
         ("if region.mounted:", "if False:"),
+        ("if region.mounted:", "if 1 == 1:"),
+        ("if region.mounted:", "if 0 == 1:"),
+        (
+            "local = region.location\n    if region.mounted:",
+            "if region.mounted:\n        local = region.location",
+        ),
+        ("return None, local", "local = False\n    return None, local"),
+        ("local = region.location", "local = False"),
+        ("return region.root, local", "return undefined_root, local"),
         ("return None, local", "else:\n        return region.other, local\n    return None, local"),
         ("if region.mounted:", "return None, local\n    if region.mounted:"),
     ],
@@ -247,3 +256,16 @@ def test_a_tuple_can_hide_a_missing_root(assignment: str, guard: str) -> None:
     return None, local
 """
     _check({**_FILES, _TARGET: src}, _QUERY, (), links=_LINKS)
+
+
+def test_the_fallback_may_be_a_parameter_or_come_from_destructuring() -> None:
+    for assignment, name in (
+        ("", "region"),
+        ("    root, local = region.root, region.location\n", "local"),
+    ):
+        source = f"""def roots(region):
+{assignment}    if region.mounted:
+        return region.root, {name}
+    return None, {name}
+"""
+        _check({**_FILES, _TARGET: source}, _QUERY, (_CALLER,), links=_LINKS)
