@@ -1209,12 +1209,23 @@ backends. `LOOM_EXTERNAL_ERASURE_TIMEOUT_S` bounds each call. Setup:
 ### The residue census
 
 The last step, `verify.residue`, counts the rows in scope, tombstoned ones too, in every
-table the read paths touch. Any row left fails the saga; the terminal row carries
+table the read paths touch. Any row it counts fails the saga; the terminal row carries
 `residue_count`, `residue` (per table), `verified_at` and `census` (every count, below).
 A resumed saga re-runs the step that owns any table the last census found rows in, even
 if its checkpoint says it finished, and always counts again; a resumed user erasure also
 always runs `document_people.scrub` again, its rewrite of the user's name on other
 writers' documents.
+
+The record of what runs read in a namespace, in a session, or as or for a user
+(`loom.run_reads`, and `loom.run_read_items` under the Postgres authority) is counted up to
+the second of the request. A later read leaves a row that holds names, no content, and
+expires after `run_reads_retention_days`. The row of a document read holds its address too.
+A session or a user erasure also leaves the row of a later document read. A namespace
+erasure counts every document-read row, so a document read while the erasure runs can fail
+that run; the next run deletes the row. The latency readings of a namespace
+(`loom.events`), which a slow read of an erased name adds to, are counted up to the same
+second; they name the namespace, the op, the agent, the client and the request, and hold no
+content.
 
 ### The receipt
 
@@ -1230,7 +1241,8 @@ written by a build that keeps no census. The receipt's fields:
   `objects.code_scip_parts` for its compiler-tier upload parts there), and
   `provider_rebuild_copies` summed over a
   provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
-  no org column). A count is every row of the scope, a tombstoned one too ([the census
+  no org column). A count is every row of the scope, a tombstoned one too, but for the
+  tables counted only up to the second of the request ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   Each `objects.` count is a first listing page, so it reads as "at least".
 - `derived_outside_scope`, on a `namespace` or `namespace_list` erasure: the rows of other
