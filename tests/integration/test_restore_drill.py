@@ -119,7 +119,7 @@ def production(request: pytest.FixtureRequest) -> Iterator[Production]:
     databases of its own, its workers on so the drainer fills the journal, once the
     journal's coverage starts a reconcile's margin before now: a backup taken earlier
     would replay from before the journal's first record."""
-    from server.cli.restore import margin
+    from server.core import pg
 
     authority = request.param
     database = f"loom_drill_{authority}"
@@ -147,7 +147,7 @@ def production(request: pytest.FixtureRequest) -> Iterator[Production]:
             loom_server(f"drill-{authority}", env, ready_timeout=_BOOT_S, processes=processes)
         )
         journal.first_key(env)
-        time.sleep(margin().total_seconds() + 5)
+        time.sleep(pg.write_margin().total_seconds() + 5)
         yield Production(authority, url, env, processes[0], cleanup, admin, name)
 
 

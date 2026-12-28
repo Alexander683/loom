@@ -923,6 +923,7 @@ async def _memory_set(
                         "memory_key": key,
                         "memory_type": "semantic",
                         "value": value,
+                        "labels": [],  # a bot's write declares its derivation
                     },
                 )
                 _require(response.status_code == 200, "memory.set HTTP status")
