@@ -433,7 +433,8 @@ the writer and a helper in the same package. With `include_links=True`
 and the Python SDK's `scip` extra, the client checks that the writer
 passes the grouped map to the helper. The helper must move an existing
 value to a prefixed key and delete the original. The writer must then
-write the input field under the same configured key. Inspect the files
+write the field or the result of a method on that field under the same
+configured key. The method must take no arguments. Inspect the files
 to confirm which settings apply at runtime.
 
 When the SDK has its `scip` extra, a Java source catalog can answer

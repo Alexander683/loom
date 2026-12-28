@@ -255,6 +255,28 @@ def test_helper_must_move_the_same_lookup_result_and_delete_its_old_key(old, new
         },
         {"extra": {"tags.go": "//go:build linux\n\n" + _HELPER}},
         {"extra": {"other_arm.go": "package records\nfunc (*XMLWriter) Render(row *Record) {}\n"}},
+        {"extra": {"other_arm.go": "package records\nfunc (* XMLWriter) Render(row *Record) {}\n"}},
+        {
+            "extra": {
+                "other_arm.go": "package records\nfunc (* /*x*/ XMLWriter) Render(row *Record) {}\n"
+            }
+        },
+        {
+            "extra": {
+                "other_arm.go": "package records\nfunc (other (*XMLWriter)) Render(row *Record) {}\n"
+            }
+        },
+        {
+            "extra": {
+                "other_arm.go": "package records\nfunc (*Alias) Render(row *Record) {}\n",
+                "shared.go": "package records\ntype Alias = XMLWriter\n",
+            }
+        },
+        {
+            "extra": {
+                "other_arm.go": "package records\nfunc ( Names ) lookup(id string) string { return id }\n"
+            }
+        },
         {"extra": {"misc.go": "package records\nvar make = custom\n"}},
         {"extra": {"other.go": "package records\nfunc delete(m Values, k string) {}\n"}},
         {"extra": {"other.go": _OTHER_WRITER.replace("XMLWriter", "XMLEncoder")}},

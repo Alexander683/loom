@@ -305,6 +305,18 @@ def _conditional_import(spec: Node) -> bool:
     return not path or "\\" in path or path[1:-1].replace("\r", "") == "C"
 
 
+def _receiver_type(node: Node) -> str:
+    """Count competing methods regardless of the spelling of the receiver."""
+    params = _items(node.child_by_field_name("receiver"))
+    part = params[0].child_by_field_name("type") if len(params) == 1 else None
+    while part and part.type in ("pointer_type", "parenthesized_type"):
+        parts = _items(part)
+        part = parts[0] if len(parts) == 1 else None
+    if part and part.type == "generic_type":
+        part = part.child_by_field_name("type")
+    return _text(part) if part and part.type == "type_identifier" else ""
+
+
 def _decls(
     catalog: FileCatalog,
     sources: Mapping[str, str],
@@ -316,6 +328,7 @@ def _decls(
     result: dict[str, _Decl] = {}
     package = ""
     seen = set()
+    aliases = set()
     for path, source in sources.items():
         if variants is None and (
             path.rpartition("/")[2].startswith(".")
@@ -351,6 +364,7 @@ def _decls(
         for node in items[1:]:
             if node.type == "type_declaration":
                 specs = _items(node)
+                aliases.update(_child(x, "name") for x in specs if x.type == "type_alias")
                 if len(specs) != 1:
                     # A group cannot verify an individual span, but each
                     # member can compete with a declaration in another file.
@@ -370,13 +384,12 @@ def _decls(
             owner = ""
             if node.type == "method_declaration":
                 if variants is not None:
-                    # Even a method with an unnamed receiver competes for this name.
-                    params = _items(node.child_by_field_name("receiver"))
-                    owner = _child(params[0], "type").removeprefix("*") if len(params) == 1 else ""
+                    if not (owner := _receiver_type(node)):
+                        return {}
                 else:
                     _, owner = _receiver(node)
-                if not owner:
-                    continue
+                    if not owner:
+                        continue
             tail = owner + "::" + name if owner else name
             if tail in seen:
                 if variants is None:
@@ -401,6 +414,10 @@ def _decls(
                     if tail in result:
                         return {}
                     result[tail] = _Decl(row, node)
+    # An alias can introduce methods on a different receiver, including in a
+    # file visited earlier. Resolving aliases needs the target build.
+    if variants is not None and any(k.partition("::")[0] in aliases for k in seen if "::" in k):
+        return {}
     return result
 
 
