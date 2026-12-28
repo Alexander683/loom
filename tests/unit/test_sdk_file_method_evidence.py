@@ -201,3 +201,30 @@ def test_a_branch_or_an_extra_request_is_outside_the_direct_lookup(query: str) -
     assert not local.shortlist(query, expected_commit=_COMMIT)
     assert not deferred.shortlist(query, expected_commit=_COMMIT)
     read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "display the bill after the address is formatted",
+        "display the bill after successfully checking the formatted address",
+        "display the bill by checking the formatted address",
+        "display the bill that the sender formatted",
+        "display the bill in the absence of a formatted address",
+        "display the bill regardless of a formatted address",
+        "always format the bill",
+        "format the bill",
+        "display the self-service address",
+        "display the cls address",
+    ],
+)
+def test_only_a_direct_object_can_support_the_other_role(tail: str) -> None:
+    query = _QUERY.replace("display the formatted address", tail)
+    files = _files()
+    catalog = _catalog(_listing(files))
+    read = Mock(return_value=files)
+    local = catalog.with_sources(files, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local and deferred
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    assert not deferred.shortlist(query, expected_commit=_COMMIT)

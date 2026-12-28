@@ -621,19 +621,27 @@ def _nouns(text: str) -> str:
 
 
 def _details(action: str, terms: _Terms) -> _Words:
-    # Never let a subordinate condition or an additional request supply
-    # a detail. Keep prepositions relating values in the same operation.
-    tail = action.partition(" ")[2]
+    # Accept short noun groups related by prepositions. Longer clauses
+    # and conditions could lend an unrelated detail to the request.
+    verb, _, tail = action.partition(" ")
     if (
-        not tail
+        _ADVERB.fullmatch(verb)
         or _SEPARATOR.search(action)
         or _COMMAND.search(tail)
         or _REPORT_REQUEST.search(_nouns(tail))
-        or re.search(r"\b(?:you|they|we|i|it|he|she|must|should)\b", tail, re.I)
-        or any(re.match(r" +[a-z]+ing\b", tail[m.end() :]) for m in _TEMPORAL.finditer(tail))
+        or re.search(
+            r"\b(?:you|they|we|i|it|he|she|must|should|that|which|is|are|was|were)\b", tail, re.I
+        )
     ):
         return frozenset()
-    return frozenset(terms(tail))
+    groups = re.split(r" (?:before|after|to|by|on) ", tail)
+    for group in groups:
+        item = re.sub(r"^(?:an?|the) ", "", group)
+        if not re.fullmatch(r"[a-zA-Z]+(?: [a-zA-Z]+)?", item) or re.search(
+            r"\w+(?:ing|ly)\b", item
+        ):
+            return frozenset()
+    return frozenset(terms(" ".join(groups))).difference(terms("self cls"))
 
 
 def _related_actions(

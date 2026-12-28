@@ -558,8 +558,10 @@ formatted address?” The SDK checks both class and method spans against
 the checkout. A direct method in each class must use an identifier from
 its own question. One method must use a reported value alongside a word
 from the other class name. Both details must occur in that method’s
-question. Comments, strings and nested functions cannot supply these
-identifiers. A direct method can do the work without an `if` statement.
+question. Keep the objects short. The check accepts one or two words
+per noun group, skips some ambiguous endings and excludes requests for
+a specific branch. Comments, strings and nested functions cannot supply
+these identifiers. A direct method can do the work without an `if` statement.
 The SDK suggests the two files in question order. Check the methods
 before inferring a call between them.
 
