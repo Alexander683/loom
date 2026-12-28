@@ -127,7 +127,7 @@ def string_request(catalog: FileCatalog, query: str) -> str | None:
     prose = query.lower()
     # A different follow-up cannot resolve a report by filename alone.
     order = re.search(
-        rf"\b(?:{_FORMATTER}|where does str\(\)) .*?\b(?:orders?|sorts?)\b",
+        rf"\b(?:{_FORMATTER}|where does str\(\)) [^?.;!]*?\b(?:orders?|sorts?)\b",
         prose,
     ) or ("str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)))
     split = "archive" in prose and (

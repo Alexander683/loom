@@ -524,6 +524,16 @@ def test_archive_fields_can_share_method_names() -> None:
             "Where does InvoiceBuilder select a formatter? Which method in OrderService submits the order?",
         ),
         (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter for the invoice? Which method in OrderService submits the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter for the invoice; which method in OrderService submits the order?",
+        ),
+        (
             "parse_shipment",
             "store_revision",
             "Our archive filename has a hyphenated shipment code. Where does InvoiceBuilder parse the shipment and where does OrderService store the revision?",
