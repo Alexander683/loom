@@ -339,7 +339,7 @@ def _field(body: list[ast.stmt], item: str, key: str, *, builtin_len: bool) -> b
 
 
 def _strips(
-    helper: ast.FunctionDef, param: str, key: str, *, builtin_len: bool
+    helper: ast.FunctionDef, param: str, key: str, *, builtin_len: bool, encoded: bool
 ) -> frozenset[bytes] | None:
     """Check a returned value on the input itself or a named part of the input."""
     steps = _body(helper)
@@ -352,7 +352,7 @@ def _strips(
         for node in ast.walk(step)
         if isinstance(node, ast.Constant) and isinstance(node.value, str | bytes)
     }
-    if len(literal_types) != 1:
+    if len(literal_types) != 1 or (encoded and bytes not in literal_types):
         return None
     media = _media(steps, param)
     if media:
@@ -426,12 +426,13 @@ def _stops(step: ast.stmt) -> bool:
     return not isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
 
 
-def _assigned_calls(body: list[ast.stmt], missing: str = "") -> Iterator[tuple[ast.Call, str]]:
-    """Visit direct assignment values inside at most one optional input check."""
+def _assigned_calls(body: list[ast.stmt], missing: str = "") -> Iterator[tuple[ast.Call, str, str]]:
+    """Only use a lookup immediately preceding an assignment in the same block."""
+    lookup = ""
     for step in body:
         match step:
             case ast.Assign(_, ast.Call() as call) | ast.AnnAssign(_, _, ast.Call() as call):
-                yield call, missing
+                yield call, missing, lookup
             case ast.If(ast.Compare(ast.Name(name), [ast.Is()], [ast.Constant(None)]), yes, _) if (
                 not missing
             ):
@@ -441,20 +442,26 @@ def _assigned_calls(body: list[ast.stmt], missing: str = "") -> Iterator[tuple[a
             and any(isinstance(n, (ast.Return, ast.Raise)) for n in ast.walk(step))
         ):
             return
+        dest, value = _assigned(step)
+        match value:
+            case ast.Call(
+                ast.Attribute(ast.Attribute(ast.Name("self"), _), "get"), [ast.Constant(str())], []
+            ):
+                lookup = dest
+            case _:
+                lookup = ""
 
 
 class Frame(NamedTuple):
     calls: dict[tuple[str, str], ast.Call | None]
-    forwarded: dict[ast.Call, tuple[str, str, str]]
+    forwarded: dict[ast.Call, tuple[str, str, str, str]]
     parameters: frozenset[str]
-    lookups: dict[str, int]
 
 
 def frame(fn: ast.FunctionDef) -> Frame | None:
     """Index direct calls and the receiver of a forwarded value once per caller."""
     calls: dict[tuple[str, str], ast.Call | None] = {}
     parameters = frozenset(a.arg for a in (*fn.args.args, *fn.args.kwonlyargs))
-    lookups: dict[str, int] = {}
     for node in ast.walk(fn):
         if isinstance(
             node,
@@ -470,15 +477,6 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
             ),
         ) or (isinstance(node, ast.FunctionDef) and node != fn):
             return None
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
-            dest, value = _assigned(node)
-            match value:
-                case ast.Call(
-                    ast.Attribute(ast.Attribute(ast.Name("self"), _), "get"),
-                    [ast.Constant(str())],
-                    [],
-                ):
-                    lookups[dest] = node.lineno
         if not isinstance(node, ast.Call):
             continue
         match node.func:
@@ -491,15 +489,15 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
         calls[key] = None if key in calls else node
     forwarded = {}
     if fn.name == "__init__":
-        for call, missing in _assigned_calls(_body(fn)):
+        for call, missing, lookup in _assigned_calls(_body(fn)):
             if receiver := _name(call.func):
                 for kw in call.keywords:
                     if kw.arg and isinstance(kw.value, ast.Call):
-                        forwarded[kw.value] = (receiver, kw.arg, missing)
-    return Frame(calls, forwarded, parameters, lookups)
+                        forwarded[kw.value] = (receiver, kw.arg, missing, lookup)
+    return Frame(calls, forwarded, parameters)
 
 
-def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int]) -> bool:
+def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int], lookup: str) -> bool:
     """Follow an unchanged argument or a guarded encoding of an earlier lookup."""
     match expr:
         case ast.Name(name):
@@ -509,11 +507,7 @@ def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int]) -> bool:
             ast.Call(ast.Attribute(ast.Name(value), "encode"), _, []),
             ast.Constant(None),
         ):
-            return (
-                checked == value
-                and bindings.get(value) == 1
-                and caller.lookups.get(value, expr.lineno) < expr.lineno
-            )
+            return checked == value and bindings.get(value) == 1 and lookup == value
     return False
 
 
@@ -537,9 +531,9 @@ def _forward(
     if call.keywords and call.keywords[0].arg != param:
         return None
     source = call.args[0] if call.args else call.keywords[0].value
-    if not _input(source, caller, bindings):
+    receiver, field, missing, lookup = caller.forwarded[call]
+    if not _input(source, caller, bindings, lookup):
         return None
-    receiver, field, missing = caller.forwarded[call]
     if (
         bindings.get(receiver)
         or not ordinary(receiver)
@@ -552,7 +546,13 @@ def _forward(
     verb = receiver.partition("_")[0]
     if len(verb) < 3:
         return None
-    media = _strips(helper, param, field, builtin_len=builtin_len and not _bindings(helper)["len"])
+    media = _strips(
+        helper,
+        param,
+        field,
+        encoded=isinstance(source, ast.IfExp),
+        builtin_len=builtin_len and not _bindings(helper)["len"],
+    )
     if media is None:
         return None
     return Use(
@@ -702,6 +702,9 @@ def _replace(
     steps = _body(fn)
     parameters = {arg.arg for arg in (*fn.args.args, *fn.args.kwonlyargs)}
     supplied = registry in parameters
+    incoming = value in parameters
+    if registry == value or value == "self":
+        return None
     aliases: set[str] = set()
     seen: set[tuple[str, str]] = set()
     origin: tuple[str, str] | None = None
@@ -722,6 +725,7 @@ def _replace(
             continue
         if (
             supplied
+            and incoming
             and target == value
             and source == call
             and (used := _consumer(steps[i + 1], value, writes, ordinary))
@@ -729,14 +733,33 @@ def _replace(
             return Use(
                 "replace", frozenset({_digest(key)}), owner, _digest(used[1]), _digest(used[0])
             )
+        if (
+            not incoming
+            and target == value
+            and isinstance(source, ast.Call)
+            and source != call
+            and not any(_name(n) == value for n in ast.walk(source))
+        ):
+            incoming = True
+        elif any(
+            isinstance(n, ast.Name) and n.id == value and isinstance(n.ctx, ast.Store | ast.Del)
+            for n in ast.walk(stmt)
+        ):
+            return None
         # A prior use can change the registry through a subscript, a call or an alias.
         for node in ast.walk(stmt):
             if _name(node) == registry:
                 return None
-            if isinstance(node, (ast.Assign, ast.AnnAssign)) and (alias := _name(node.value)):
-                if origin and alias == origin[0]:
-                    return None
-                aliases.add(alias)
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value:
+                pending = [node.value]
+                while pending:
+                    expr = pending.pop()
+                    if isinstance(expr, (ast.Tuple, ast.List)):
+                        pending.extend(expr.elts)
+                    elif isinstance(expr, ast.Name):
+                        if origin and expr.id == origin[0]:
+                            return None
+                        aliases.add(expr.id)
             if isinstance(node, ast.Attribute):
                 attribute = (_name(node.value), node.attr)
                 if origin == attribute:

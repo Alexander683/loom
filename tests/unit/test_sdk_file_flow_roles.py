@@ -449,6 +449,7 @@ def test_a_missing_or_ambiguous_input_cannot_supply_one_field(report: str) -> No
     "setup",
     [
         "owner = self\n        owner.callbacks.clear()",
+        "owner, = (self,)\n        owner.callbacks.clear()",
         "owner = self\n        owner.callbacks = {}",
         "owner = self\n        other = owner\n        other.callbacks.clear()",
     ],
@@ -497,3 +498,55 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
         (),
         links=_LINK,
     )
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "alias = convert\nalias.total_items = foreign",
+        "from parcels import convert as alias\nalias.total_items = foreign",
+    ],
+)
+def test_writes_through_an_alias_can_replace_the_helper(prefix: str) -> None:
+    dest = _UNITS[_DEST].replace("class Invoice", prefix + "\nclass Invoice")
+    _check({**_UNITS, _DEST: dest}, _TOTAL, (), links=_LINK)
+
+
+def test_a_replaced_value_must_be_available_before_the_callback() -> None:
+    dest = _HOOK[_DEST].replace("self, callbacks, parcel", "self, callbacks")
+    _check({**_HOOK, _DEST: dest}, _REPLACE, (), links=_LINK)
+    valid = dest.replace("parcel = run_checks", "parcel = self.next()\n        parcel = run_checks")
+    _check({**_HOOK, _DEST: valid}, _REPLACE, _ORDER, links=_LINK)
+    empty = dest.replace("parcel = run_checks", "parcel = None\n        parcel = run_checks")
+    _check({**_HOOK, _DEST: empty}, _REPLACE, (), links=_LINK)
+
+
+def test_the_lookup_must_run_on_the_path_that_encodes_it() -> None:
+    before = (
+        _TEXT[_DEST]
+        .replace("self, header", "self, payload")
+        .replace(
+            "read_shipping_label(header)",
+            "read_shipping_label(header.encode() if header else None)",
+        )
+    )
+    dest = before.replace(
+        "self.content =",
+        'if payload is not None:\n            header = self.fields.get("label")\n        if payload is None:\n            self.content =',
+    )
+    src = (
+        _TEXT[_SRC]
+        .replace('split(";"', 'split(b";"')
+        .replace('startswith("label="', 'startswith(b"label="')
+        .replace(".strip(", ".strip(b")
+    )
+    _check({_SRC: src, _DEST: dest}, _QUOTES, (), links=_LINK)
+    plain = before.replace(
+        "self.content =", 'header = self.fields.get("label")\n        self.content ='
+    )
+    _check({**_TEXT, _DEST: plain}, _QUOTES, (), links=_LINK)
+
+
+def test_changes_after_iteration_cannot_remove_the_earlier_use() -> None:
+    dest = _HOOK[_DEST] + "        parcel = self.next()\n"
+    _check({**_HOOK, _DEST: dest}, _REPLACE, _ORDER, links=_LINK)
