@@ -136,6 +136,7 @@ from bench.goal_records import (
 from bench.goal_report import RULES
 from bench.judge_configs import SPEC_JUDGES, config_from
 from bench.judges import achat, is_claude
+from bench.raw_sessions import plural
 from server.core.hashing import sha256_text
 from server.core.llm_provider import provider_for_model
 from server.core.naming import DECLARED_ID
@@ -1998,6 +1999,29 @@ def _refuse_judged_twice(path: str, rows_of: Mapping[str, Sequence[Mapping[str, 
         raise ValueError(f"{path}: judged twice: {'; '.join(twice)}")
 
 
+def _refuse_cohorts_apart(
+    path: str, rows: Sequence[Mapping[str, Any]], items: Mapping[str, Item]
+) -> None:
+    """ValueError for `--by`, which counts a judgment in its own cohort and a receipt in
+    its item's in `items`: a judgment without a cohort, or one in another cohort than its
+    item's, as an `--items` other than the judged one holds. Such an item would count in
+    two cohorts."""
+    if any(not r.get("cohort") for r in rows):
+        raise ValueError(f"{path}: a judgment has no cohort, which --by reads")
+    apart = sorted(
+        {
+            (str(r["item_id"]), str(r["cohort"]))
+            for r in rows
+            if str(r["cohort"]) != items[str(r["item_id"])].cohort
+        }
+    )
+    if apart:
+        raise ValueError(
+            f"{path}: a judgment's cohort is not its item's in --items: "
+            + "; ".join(f"item {i} judged in {c}, listed in {items[i].cohort}" for i, c in apart)
+        )
+
+
 def gate(args: argparse.Namespace) -> int:
     """`gate`: arm B against arm A over one judgments file of one judge, under its trust
     snapshot and the few-cluster rule. ERROR answers, and with `--from-run` the run's
@@ -2016,8 +2040,6 @@ def gate(args: argparse.Namespace) -> int:
                 f"{args.judgments} is a --record-confidence run: its rows choose thresholds "
                 "and carry no verdict; gate a run without that flag"
             )
-        if args.by and any(not r.get("cohort") for r in compared):
-            raise ValueError(f"{args.judgments}: a judgment has no cohort, which --by reads")
         judged = require_one_fingerprint(
             *(
                 {"judge": rows_fingerprint(g, source=f"arm {arm}"), "source": f"arm {arm}"}
@@ -2031,6 +2053,8 @@ def gate(args: argparse.Namespace) -> int:
             )
         items = read_items(Path(args.items))
         gold = _gold_of(items, {str(r["item_id"]) for r in compared})
+        if args.by:
+            _refuse_cohorts_apart(args.judgments, compared, items)
         receipts = _run_receipts(args.from_run, items)
         ctx = judge_context(
             args,
@@ -2102,11 +2126,11 @@ def _cohort_lines(
 ) -> list[str]:
     """`--by cohort`: the gate of each cohort the judgments or the compared arms' receipts
     name, under the pooled gate's judge and the few-cluster rule. A receipt counts in its
-    item's cohort in `items`, so an item whose every compared trial broke, which no
-    judgment names, counts in its cohort as in the pooled gate. A cohort of fewer than
-    `RULES.min_units` items is reported, never gated: it prints its gate's lines without a
-    verdict, so the rule, which confirms a verdict, is off. No cohort changes the exit
-    code, which the pooled verdict sets."""
+    item's cohort in `items`, the one `gate` holds each judgment to, so an item whose every
+    compared trial broke, which no judgment names, counts in its cohort as in the pooled
+    gate. A cohort of fewer than `RULES.min_units` items is reported, never gated: it
+    prints its gate's lines without a verdict, so the rule, which confirms a verdict, is
+    off. No cohort changes the exit code, which the pooled verdict sets."""
     receipts_of: dict[str, list[TrialRecord]] = {}
     for t in receipts:
         if t.arm in rows_of:
@@ -2120,11 +2144,12 @@ def _cohort_lines(
         gated = n >= RULES.min_units
         result = _paired(args, of, judge, broke, confirm_few_clusters=FEW_CLUSTERS if gated else 0)
         if gated:
-            lines.append(f"cohort {cohort}: {n} items, gated")
+            lines.append(f"cohort {cohort}: {plural(n, 'item')}, gated")
             lines += [f"  {line}" for line in result.lines()]
         else:
             lines.append(
-                f"cohort {cohort}: {n} items, below {RULES.min_units}: reported, not gated"
+                f"cohort {cohort}: {plural(n, 'item')}, below {RULES.min_units}: reported, "
+                "not gated"
             )
             lines += [f"  {line}" for line in _reported(result)]
     return lines

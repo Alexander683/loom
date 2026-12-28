@@ -905,12 +905,14 @@ class GateResult:
         if self.stable and self.stable["verdict"] != "withheld":
             st = self.stable
             disc = st.get("discordance")
-            out.append(
+            line = (
                 f"  stable items only (excl. {self.n_unstable} unstable within-run): n={st['n']} "
                 f"delta {st['delta_pp']:+.2f} pp  CI [{st['lb_pp']:+.2f}, {st['ub_pp']:+.2f}]  "
                 f"discordance {'-' if disc is None else f'{100 * disc:.1f}%'}"
-                + (f"  {st['verdict']}" if verdict else "")
             )
+            if verdict:
+                line += f"  {st['verdict']}"
+            out.append(line)
         if self.small_sample and verdict:
             out.append(_small_sample_line(self.small_sample))
         band = (

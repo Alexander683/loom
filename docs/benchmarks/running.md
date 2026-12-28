@@ -592,7 +592,9 @@ both arms counts in its cohort as in the pooled gate. A cohort of 30 items or mo
 (`min_units` in `bench/goal_report.py`) prints its own verdict block. A smaller one is
 reported: it prints the block's run health and intervals, the judge-calibrated one and the
 one over stable items included, and no verdict. Only the pooled verdict sets the exit
-code, and a judgments line without a cohort refuses.
+code. A judgments line without a cohort refuses, and so does one whose cohort is not its
+item's in `--items`, as an items file other than the judged one can hold: that item would
+count in two cohorts.
 
 `answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
 folder as an `--answers` file, and calls no model. Its `--items` is the items file the run
