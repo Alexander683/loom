@@ -48,6 +48,7 @@ import httpx
 import pytest
 from loom import cli, cli_memory_import
 from loom.cli_memory_import import (
+    BATCH_CHARS,
     BATCH_MAX,
     BATCH_TIMEOUT_S,
     CATEGORY_MAX,
@@ -64,6 +65,7 @@ from loom.cli_memory_import import (
     TAGS_MAX,
     TRACE_MAX,
     VALUE_MAX,
+    cut_batches,
     withheld_line,
 )
 from loom.pointers import redact_secrets
@@ -441,6 +443,24 @@ def test_batches_hold_at_most_200_and_each_has_its_own_key(
         "batch 2/3: duplicates 0, written 400, left as stored 0, refused 0",
         "batch 3/3: duplicates 0, written 450, left as stored 0, refused 0",
     ]
+
+
+def test_a_batch_holds_at_most_200_rows_and_240_000_characters_of_text() -> None:
+    """The server embeds the chunks of a long text before it answers its batch: a batch of
+    long rows holds fewer of them, each batch as full as both bounds let it be."""
+
+    def rows(*sizes: int) -> list[cli_memory_import.Row]:
+        return [cli_memory_import.Row(i, {"value": "x" * n}, b"") for i, n in enumerate(sizes)]
+
+    def sizes(cut: tuple[tuple[cli_memory_import.Row, ...], ...]) -> list[int]:
+        return [len(batch) for batch in cut]
+
+    assert BATCH_CHARS == 240_000
+    assert sizes(cut_batches(rows(*[VALUE_MAX] * 20))) == [8, 8, 4]
+    assert sizes(cut_batches(rows(*[1_200] * 450))) == [200, 200, 50]
+    assert sizes(cut_batches(rows(*[1_201] * 201))) == [199, 2]
+    assert sizes(cut_batches(rows(10, VALUE_MAX, *[1_200] * 199))) == [176, 25]
+    assert cut_batches([]) == ()
 
 
 def _stored_once_with_their_fields(server: _Server, rows: list[dict[str, Any]]) -> None:

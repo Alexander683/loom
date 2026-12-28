@@ -82,7 +82,7 @@ _STORED_AS: dict[str, Reason] = {
 class _Answer(NamedTuple):
     """An entry's outcome, its reason, for an identity_duplicate the key holding it, for a
     refused entry why, as its bulk result's `next` says it, and for a written one what its
-    row's chunk step does with its text."""
+    row's chunk step did with its text (on a dry run, would do)."""
 
     outcome: Outcome
     reason: Reason
@@ -360,8 +360,8 @@ def _output(
     chunks: list[SetChunks],
 ) -> MemoryImportOutput:
     """The response: the totals, each entry's result, how many entries' `labels` were
-    applied, and how many written texts are cut into chunks and clipped (`chunks`, one per
-    text the import answered)."""
+    applied, and how many written texts had chunks stored and of those were clipped
+    (`chunks`, one per text the import answered)."""
     counts = Counter(r.outcome for r in results)
     return MemoryImportOutput(
         totals=_MemoryImportTotals(

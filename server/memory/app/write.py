@@ -1387,12 +1387,13 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
     """What the answer says of what the write stored: its label, the row (none on a noop),
-    what its chunk step does with the row's value (a dry run's would do), the step an
+    what its chunk step did with the row's value (a dry run's would do), the step an
     agent's pin takes, and, once the row it stored or merged into states its facts
     (`_set_merge` decides a merge's), its notes and the count of its types."""
     out._label = w.label
     if not out.noop or out.dry_run:
-        out._set_chunks = set_chunks.planned(w.memory_row, w.input.value)
+        planned = set_chunks.planned(w.memory_row, w.input.value)
+        out._set_chunks = planned if out.dry_run else planned.stored(out.chunks_written)
     if not out.noop:
         out._row = w.memory_row
         if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again

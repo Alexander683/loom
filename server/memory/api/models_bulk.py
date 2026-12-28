@@ -659,9 +659,9 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # Not on the wire: the entry's row states its facts (`bulk_set._mark_stated_facts`);
     # its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
-    # Not on the wire: what the chunk step does, or on a dry run would do, with the value
-    # of the row the entry stores (`set_chunks.planned`), for an entry written alone or of
-    # a call that asks for long values' chunks (`handle_memory_bulk_set`).
+    # Not on the wire: what the chunk step did, or on a dry run would do, with the value
+    # of the row the entry stores (`set_chunks.planned`, `SetChunks.stored`), for an entry
+    # written alone or of a call that asks for long values' chunks (`handle_memory_bulk_set`).
     _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
 
 

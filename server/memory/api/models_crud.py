@@ -1061,9 +1061,9 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     # the verdict `rejected` (a pinned key, a pinned peer, or an agent's pin beside a
     # protected memory); None for any other answer.
     _refusal: dict[str, Any] | None = PrivateAttr(default=None)
-    # Not on the wire: what the write's chunk step does with the value of the row it
-    # stored, or on a dry run would store (`set_chunks.planned`). A bulk write answers it
-    # for an entry it wrote alone.
+    # Not on the wire: what the write's chunk step did with the value of the row it
+    # stored, or on a dry run would do (`set_chunks.planned`, `SetChunks.stored`). A bulk
+    # write answers it for an entry it wrote alone.
     _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
 
 

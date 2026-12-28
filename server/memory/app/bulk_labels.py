@@ -351,7 +351,7 @@ def _answer_alone(
 ) -> _BulkSetResult:
     """The result of `entry` written alone under `label` (`done`, what the write came to),
     as the batch answers an entry: with the version and id the batch would answer
-    (`_stored`) and, for a row it stores, what its chunk step does with the value, listed
+    (`_stored`) and, for a row it stores, what its chunk step did with the value, listed
     in `out` where the batch lists its verdict; a 4xx refusal of the write, and the one a
     dry run's pinned rejection stands for, as the batch answers it. Its `next` names the
     call options (`skipped`) and the entry fields the write alone did not apply."""

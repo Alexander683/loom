@@ -373,16 +373,18 @@ _LONG_ITEM = (
     )
     + "\n\nThe export bucket is named saffron-ledger."
 )
+_UNSTORED = "Embedder down: "
 
 
 @pytest.fixture
 def chunk_writes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, dict[str, Any]]]:
-    """Each chunk write the batch asks for: the write and the row it is over."""
+    """Each chunk write the batch asks for: the write and the row it is over. A write
+    over a value holding `_UNSTORED` stores no chunk, as one whose embedder failed."""
     calls: list[tuple[Any, dict[str, Any]]] = []
 
     async def _write(input: Any, *, head: dict[str, Any], **_: Any) -> int:
         calls.append((input, head))
-        return 1
+        return 0 if _UNSTORED in input.value else 1
 
     monkeypatch.setattr("server.memory.app.set_chunks.write_set_chunks_fail_open", _write)
     return calls
@@ -436,6 +438,27 @@ async def test_an_item_past_the_chunk_cap_counts_as_clipped(
 
 
 @pytest.mark.asyncio
+async def test_an_item_whose_chunks_are_not_stored_is_not_counted(
+    harness, chunk_writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The counts are of the chunks stored: an item whose chunk write stores none (its
+    embedder failed, or the key's head changed meanwhile) is neither chunked nor clipped,
+    though its dry run counts it."""
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
+    lost = _UNSTORED + _LONG_ITEM
+    ch = _StoreCH()
+    harness(ch)
+    dry = await handle_memory_import(_input({"value": lost}, {"value": _LONG_ITEM}, dry_run=True))
+    out = await handle_memory_import(_input({"value": lost}, {"value": _LONG_ITEM}))
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (dry.chunked, dry.clipped) == (2, 2)
+    assert (out.chunked, out.clipped) == (1, 1)
+    assert sorted(w.memory_key for w, _ in chunk_writes) == sorted(
+        map(import_key, (lost, _LONG_ITEM))
+    )
+
+
+@pytest.mark.asyncio
 async def test_only_a_written_embedded_item_that_is_no_duplicate_is_chunked(
     harness, chunk_writes
 ) -> None:
@@ -456,7 +479,7 @@ async def test_only_a_written_embedded_item_that_is_no_duplicate_is_chunked(
     assert again.chunked == 0 and len(chunk_writes) == 1
 
 
-def test_an_entry_written_alone_answers_its_writes_chunks() -> None:
+def test_an_entry_written_alone_answers_its_write_chunk_plan() -> None:
     """A labelled entry is written alone by memory.set, which writes its chunks: the
     entry's result carries what that write's chunk step did, or on a dry run would do, and
     nothing for a merge, which stores no row."""

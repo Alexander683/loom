@@ -1,5 +1,5 @@
 """`loom memory import`: import a memory store another system exported as JSON lines into
-one agent's memory, in batches of at most 200 that a stopped run continues.
+one agent's memory, in batches that a stopped run continues.
 
   loom memory import --namespace team --agent bot --file notes.jsonl --dry-run
   loom memory import --namespace team --agent bot --file notes.jsonl
@@ -33,20 +33,20 @@ written whose text runs past the excerpt they are embedded by and would also be 
 chunks, and those of them past the chunk cap, whose tail no search finds. It writes no
 checkpoint.
 
-The import sends the rows in batches of at most 200, in file order, each with an
-idempotency key drawn from the run, the file and the batch. After each batch the server
-answered, the checkpoint (FILE.loom-import.json, or `--checkpoint`) records how far the
-import got and the server and identity it went to: counts, never a row's text, readable
-by its owner alone. An import that stops, refused or killed, continues with `--resume`:
-the batch in flight is sent again under its key, which the server answers as before,
-once its first send is done, so no row is stored twice. An import of a file the
-checkpoint says was imported to the same server and identity prints that import's
-counts and sends nothing; with the checkpoint deleted, the file is imported again and
-stores nothing new. When a row carries `valid_to` or a label field, the first batch that
-does is sent as a dry run before anything is written: a server that would store the rows
-without it stops the command there. A later batch a server stores without it stops the
-import unrecorded, and the command lists the lines of that batch's rows that sent a field
-it dropped, and how to import the rest.
+The import sends the rows in file order, in batches of at most 200 rows and 240,000
+characters of text, each with an idempotency key drawn from the run, the file and the
+batch. After each batch the server answered, the checkpoint (FILE.loom-import.json, or
+`--checkpoint`) records how far the import got and the server and identity it went to:
+counts, never a row's text, readable by its owner alone. An import that stops, refused
+or killed, continues with `--resume`: the batch in flight is sent again under its key,
+which the server answers as before, once its first send is done, so no row is stored
+twice. An import of a file the checkpoint says was imported to the same server and
+identity prints that import's counts and sends nothing; with the checkpoint deleted, the
+file is imported again and stores nothing new. When a row carries `valid_to` or a label
+field, the first batch that does is sent as a dry run before anything is written: a
+server that would store the rows without it stops the command there. A later batch a
+server stores without it stops the import unrecorded, and the command lists the lines of
+that batch's rows that sent a field it dropped, and how to import the rest.
 
 Progress and refusals go to standard error. The summary goes to standard output: the
 counts, then the next step, a preview of merges of near-duplicates. `--json` prints one
@@ -165,6 +165,11 @@ KEY_PREFIX: Final = "import-batch:"
 ERRORS_SHOWN: Final = 20
 # How long one batch may take: the server embeds and conflict-checks each entry.
 BATCH_TIMEOUT_S: Final = 120.0
+# The most characters of text one batch carries, the text of 200 rows the server's
+# 1,200-character excerpt holds whole: the server also embeds a chunk for about every 700
+# characters of a longer text before it answers, and this keeps those to a few hundred a
+# batch, within `BATCH_TIMEOUT_S`.
+BATCH_CHARS: Final = 240_000
 OUTCOMES: Final = ("written", "held", "skipped", "refused")
 # The words of the progress lines and the summary for the rows written, left as stored
 # and refused; a dry run's say what it would do, since it writes nothing.
@@ -201,7 +206,7 @@ class InputError(Exception):
 def add_parser(commands: Any) -> None:
     p = commands.add_parser(
         "import",
-        help="import a memory store exported as JSON lines in batches of 200: "
+        help="import a memory store exported as JSON lines in batches: "
         "--dry-run previews, --resume continues a stopped import",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -421,8 +426,8 @@ def _parsed(n: int, raw: bytes) -> tuple[dict[str, Any], bytes] | None:
 
 
 def plan(path: Path) -> ImportPlan:
-    """The file at `path`, read line by line, checked and cut into batches of `BATCH_MAX`
-    in file order; raises InputError naming each refused line, at most `ERRORS_SHOWN`."""
+    """The file at `path`, read line by line, checked and cut into batches in file order
+    (`cut_batches`); raises InputError naming each refused line, at most `ERRORS_SHOWN`."""
     digest = hashlib.sha256()
     errors: list[str] = []
     rows: list[Row] = []
@@ -465,8 +470,24 @@ def plan(path: Path) -> ImportPlan:
         rows=count,
         file_duplicates=repeats,
         held_line_numbers=tuple(held),
-        batches=tuple(tuple(rows[i : i + BATCH_MAX]) for i in range(0, len(rows), BATCH_MAX)),
+        batches=cut_batches(rows),
     )
+
+
+def cut_batches(rows: Sequence[Row]) -> tuple[tuple[Row, ...], ...]:
+    """`rows` in order, cut into batches of at most `BATCH_MAX` rows and `BATCH_CHARS`
+    characters of text, each as full as both bounds let it be."""
+    cut: list[tuple[Row, ...]] = []
+    batch: list[Row] = []
+    chars = 0
+    for row in rows:
+        n = len(row.entry["value"])
+        if batch and (len(batch) == BATCH_MAX or chars + n > BATCH_CHARS):
+            cut.append(tuple(batch))
+            batch, chars = [], 0
+        batch.append(row)
+        chars += n
+    return (*cut, tuple(batch)) if batch else tuple(cut)
 
 
 def batch_key(run_id: str, file_sha256: str, index: int, batch_sha256: str) -> str:

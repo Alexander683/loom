@@ -17,6 +17,11 @@ class SetChunks(NamedTuple):
     chunked: bool = False
     clipped: bool = False
 
+    def stored(self, written: int) -> SetChunks:
+        """What the step did once it wrote `written` chunk rows: this plan, or nothing when
+        it wrote none (the embedder failed, or the key's head changed while they embedded)."""
+        return self if written else SetChunks()
+
 
 def set_chunk_session_id(memory_key: str) -> str:
     """The deterministic `session_id` (and `source_url`) of a key's memory.set chunks."""

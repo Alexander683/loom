@@ -689,6 +689,8 @@ async def test_memory_set_succeeds_when_the_chunk_insert_fails(
     out = await write_mod.handle_memory_set(_input(_NOTE_5KB))
     assert out.memory_id and out.version > 0 and out.noop is False
     assert out.chunks_written == 0
+    # What a bulk write answers for an entry it wrote alone: no chunk was stored.
+    assert out._set_chunks == SetChunks()
     assert any(t == "loom.memory" for t, _, _ in ch.inserts)
 
 

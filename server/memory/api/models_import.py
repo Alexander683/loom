@@ -171,10 +171,11 @@ class MemoryImportOutput(PerItemApplied):
     # How many entries sent `labels` and had their label computed from them, on a dry run
     # too; a server that does not take per-entry labels answers none.
     labels_applied: int = 0
-    # Entries written (on a dry run, to be written) whose text runs past the excerpt their
-    # row is embedded by, so it is also stored as verbatim chunks that search reads, as a
-    # long memory.set value is. A `high` entry, never embedded, and one written as a
-    # `duplicate`, whose canonical answers for it, are not chunked.
+    # Entries written whose text runs past the excerpt their row is embedded by and whose
+    # verbatim chunks, which search reads, were stored, as a long memory.set value's are;
+    # on a dry run, those whose chunks would be. A `high` entry, never embedded, and one
+    # written as a `duplicate`, whose canonical answers for it, are not chunked, nor is an
+    # entry whose chunks failed to embed.
     chunked: int = 0
     # Of the `chunked` entries, those whose text runs past the chunk cap
     # (LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS): no search finds a passage past it.
