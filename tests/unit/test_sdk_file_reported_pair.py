@@ -131,6 +131,8 @@ async def test_a_numbered_python_stub_is_insufficient() -> None:
         "/* TODO */ ;",
         'panic("not implemented")',
         'panic ("TODO")',
+        "return nil",
+        "return reject(orders)",
     ],
 )
 def test_go_package_functions_can_span_the_first_and_last_files(body: str) -> None:
@@ -138,8 +140,11 @@ def test_go_package_functions_can_span_the_first_and_last_files(body: str) -> No
 
     from tests.unit.test_sdk_file_sources import _row
 
+    result = " error" if body.startswith("return") else ""
     sources = {
-        "src/guards.go": "package shop\nfunc RejectDuplicateOrders(orders []Order) { "
+        "src/guards.go": "package shop\nfunc RejectDuplicateOrders(orders []Order)"
+        + result
+        + " { "
         + body
         + " }",
         "src/storage.go": "package shop\nfunc StoreDeliveryReceipts(receipts []Receipt) { delivery.Store(receipts) }",
@@ -164,7 +169,7 @@ def test_go_package_functions_can_span_the_first_and_last_files(body: str) -> No
     assert catalog
     local = catalog.with_sources(sources, expected_commit=_COMMIT)
     assert local
-    expected = (b, a) if body.startswith("if") else ()
+    expected = (b, a) if body.startswith(("if", "return reject")) else ()
     assert local._check_preview(_QUERY, "org", "code-a", page) == expected
 
 
@@ -438,3 +443,53 @@ async def test_a_command_can_name_a_cross_cutting_operation_but_a_report_cannot(
     ask = "Where is the order inspected and where does it store delivery receipts?"
     assert await _select(page, "Find both ends of duplicate processing. " + ask, files) == (a, b)
     assert not await _select(page, "The duplicate processing fails. " + ask, files)
+
+
+@pytest.mark.parametrize("subject", ["that service", "the application", "a worker", "the queue"])
+async def test_an_unbound_subject_and_one_modifier_do_not_confirm_an_action(subject: str) -> None:
+    files = _files("py")
+    _, b, c = files
+    word = subject.split()[-1]
+    files[c] = (
+        f"def nightly_invoice_reconciliation({word}, duplicate):\n    return render({word}, duplicate)"
+    )
+    query = _QUERY.replace("the service", subject)
+    assert not await _select(_page(files, (b, c)), query, files)
+
+
+@pytest.mark.parametrize("message", ["Not implemented", "TODO", "not-implemented", "unimplemented"])
+async def test_a_guarded_typescript_placeholder_is_not_an_implementation(message: str) -> None:
+    files = _files("ts")
+    a, b, c = files
+    files[a] = (
+        'function rejectDuplicateOrders(orders:string[]){if (orders) throw new Error("'
+        + message
+        + '")}'
+    )
+    assert not await _select(_page(files, (b, c, a)), _QUERY, files)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "The duplicate report fails to show invoices. ",
+        "The duplicate check cannot find anything. ",
+        "The duplicate check fails to find invoices. ",
+    ],
+)
+async def test_a_command_word_inside_a_report_cannot_supply_an_operation(report: str) -> None:
+    files = _files("py")
+    a, b, _ = files
+    ask = "Where is the order inspected and where does it store delivery receipts?"
+    assert not await _select(_page(files, (a, b)), report + ask, files)
+
+
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+async def test_no_phrase_can_span_the_two_questions(order: tuple[int, ...]) -> None:
+    files = _files("py")
+    a, b, c = files
+    files["src/extra.py"] = (
+        "def delivery_receipts_reject_duplicate(invoice):\n    return render(invoice)"
+    )
+    paths = tuple((a, b, c)[idx] for idx in order)
+    assert await _select(_page(files, paths), _QUERY, files) == tuple(p for p in paths if p != c)

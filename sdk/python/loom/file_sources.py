@@ -1288,8 +1288,8 @@ def _filename_context(
 
 
 _ACTOR = re.compile(
-    r"where (does|can|could|would|will|should|may|might|must|did|do) "
-    r"(?:(?:the|an?|our|my|their|this|that|your) )?([a-z]+) (.+)",
+    rf"where ({_AUXILIARY}) "
+    r"(?:(?P<article>the|an?|our|my|their|this|that|your) )?(?P<actor>[a-z]+) (?P<action>.+)",
     re.I,
 )
 _GENERIC_SUBJECTS = frozenset("it service app server client system program".split())
@@ -1305,11 +1305,11 @@ def _plain_actions(query: str) -> tuple[str, str] | None:
         if (
             not match
             or match[1].lower() != "does"
-            or match[2] not in _GENERIC_SUBJECTS
-            or not re.fullmatch("[a-z ]+", match[3])
+            or match["actor"] not in _GENERIC_SUBJECTS
+            or not re.fullmatch("[a-z ]+", match["action"])
         ):
             return None
-        action = re.sub(r"\b(?:an?|the) ", "", match[3])
+        action = re.sub(r"\b(?:an?|the) ", "", match["action"])
         if len(set(_subject_terms(action))) < 2:
             return None
         actions.append(action)
@@ -1321,13 +1321,16 @@ def _action_words(clause: str, catalog: FileCatalog) -> tuple[bytes, ...]:
     # Keep a bound name, including a subject like "the Client".
     if not (match := _ACTOR.fullmatch(" ".join(clause.split()))):
         return ()
-    if match[2][0].isupper() and match[2] in catalog._owners:
+    if match["actor"][0].isupper() and match["actor"] in catalog._owners:
         return ()
     # A specific subject such as "finalization" can be evidence itself.
     # Only demand a literal verb from a generic actor.
-    if match[2].lower() not in _GENERIC_SUBJECTS:
+    if not match["article"] and match["actor"].lower() not in _GENERIC_SUBJECTS:
         return ()
-    return tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", match[3])))
+    return tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", match["action"])))
+
+
+_PLACEHOLDER = re.compile(rb"(?:not[ _-]*implemented|unimplemented|\btodo\b|\bfixme\b)", re.I)
 
 
 def _substantive(node: Node, *, guarded: bool = False) -> bool:
@@ -1341,18 +1344,22 @@ def _substantive(node: Node, *, guarded: bool = False) -> bool:
             if (child := node.child_by_field_name(branch))
         )
     if node.type in ("throw_statement", "raise_statement"):
-        return guarded and b"NotImplemented" not in (node.text or b"")
+        return guarded and not _PLACEHOLDER.search(node.text or b"")
     value = next((n for n in node.named_children if not n.is_extra), None)
     if not value or node.type not in ("return_statement", "expression_statement"):
+        return False
+    # Go wraps even a single return value in an expression list.
+    if value.type == "expression_list":
+        value = value.named_child(0) if value.named_child_count == 1 else None
+    if not value or _PLACEHOLDER.search(value.text or b""):
         return False
     if node.type == "return_statement" and value.type in (
         "identifier",
         "attribute",
         "member_expression",
         "subscript",
-        "expression_list",
     ):
-        return value.text != b"undefined" and b"NotImplemented" not in (value.text or b"")
+        return value.text not in (b"nil", b"undefined")
     if value.type not in (
         "call",
         "call_expression",
@@ -1901,7 +1908,8 @@ class SourceCatalog:
             # Only a report is set aside for both evidence checks.
             requested = set(_terms(actions[0]))
             required &= requested
-            if not _COMMAND.search(query.partition(actions[0])[0]):
+            lead = query.partition(actions[0])[0]
+            if not any(_COMMAND.match(part.strip()) for part in re.split(r"[,.] +", lead)):
                 operation = left & requested
             first = _action_words(
                 re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I), catalog=self.catalog
@@ -1965,10 +1973,12 @@ class SourceCatalog:
         request = _preview_request(self.catalog, query, org, namespace, preview)
         return self._confirm_request(query, request) if request else ()
 
-    def _ranked(self, query: str) -> list[_Match]:
-        words = tuple(_terms(query))
-        terms = sorted(set(words))
-        adjacent = {(a, b) for a, b in pairwise(words) if a != b}
+    def _ranked(self, *clauses: str) -> list[_Match]:
+        # The last word of one operation and the first word of the next
+        # cannot support a phrase, regardless of the live result order.
+        parts = [tuple(_terms(text)) for text in clauses]
+        terms = sorted(set(chain.from_iterable(parts)))
+        adjacent = {(a, b) for part in parts for a, b in pairwise(part) if a != b}
         return sorted(
             (self._match(doc, terms, adjacent, b"", 0) for doc in self._documents),
             key=lambda m: -m.score,
@@ -1989,13 +1999,13 @@ class SourceCatalog:
         if isinstance(request, Behavior):
             return behavior_paths(query, request, self._branches.preview)
         paths, stages, anchors, actions = request
-        if actions:
-            query = " ".join(actions)
-        ranked = self._ranked(query)
+        ranked = self._ranked(*actions) if actions else self._ranked(query)
         if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):
             return ()
         pair = ranked[0].doc, ranked[1].doc
-        if {d.path for d in pair} != set(paths) or not self._corroborated(pair, stages, query):
+        if {d.path for d in pair} != set(paths) or not self._corroborated(
+            pair, stages, "" if actions else query
+        ):
             return ()
         if actions:
             docs = {d.path: d for d in pair}
