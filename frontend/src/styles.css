@@ -769,11 +769,6 @@ textarea[aria-invalid="true"]:focus-visible {
 tr[data-row]:focus-visible {
   outline-offset: -2px;
 }
-/* Click UI's split button clips its halves (overflow: hidden), so its focus ring is drawn
-   inside each half; on any split button, wherever it sits (ui/SplitButton). */
-.split-button button:focus-visible {
-  outline-offset: -2px;
-}
 /* A list row's body is one stretched button (`data-row-open`): the ring goes round the
    row, meta slot included, and the button draws none of its own. */
 .list-row [data-row-open]:focus-visible {
