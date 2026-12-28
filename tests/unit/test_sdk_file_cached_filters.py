@@ -141,6 +141,13 @@ def test_ambiguous_sites_abstain_even_when_the_report_names_one_module(field):
     [
         ("state.list = None", ()),
         ("state.filter = None", ()),
+        ("labels = [filter.name for filter in filters]", ()),
+        ("labels = {key: list for key, list in counts}", ()),
+        ("key = lambda filter: filter.name", ()),
+        ("types = (list for list in rows)", ()),
+        ("list: type", ()),
+        ("key = lambda arg=(filter := custom): arg", (_OWNER,)),
+        ("labels = [(list := key) for key in keys]", (_OWNER,)),
         ("list = custom", (_OWNER,)),
         ("from custom import filter", (_OWNER,)),
     ],
