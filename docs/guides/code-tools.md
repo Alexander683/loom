@@ -370,6 +370,15 @@ and call in the checkout. Each action must match a method name, a call or
 a check. The same method must use identifiers from that part of the
 question. Verify the behavior in the suggested files before relying on it.
 
+With `include_links=True`, a Python question can also follow parsed
+records into a lookup table. For example, “A ticket row contains several
+entries. Where are the codes and fields split and where does the counter
+select a key for a ticket without a label?” The SDK checks that the
+parser appends each dictionary to the list it returns. The calling
+property must store each record under a key such as
+`ticket.get("label") or ticket.get("code")`. This expression falls
+back to the code for any false value, including an empty label.
+
 A question can also describe the two branches of a check. For example,
 “Where does the Courier worker keep a list of receipts intact when
 collecting exceptions and where does Ledger decide whether to wrap
