@@ -186,6 +186,15 @@ def _positive(factor: ast.expr) -> bool:
     return isinstance(factor, ast.Constant) and type(factor.value) is int and factor.value > 0
 
 
+def _weight(factor: ast.expr) -> bool:
+    return _positive(factor) or (
+        isinstance(factor, ast.BinOp)
+        and isinstance(factor.op, ast.Mult)
+        and _positive(factor.left)
+        and _positive(factor.right)
+    )
+
+
 def _integer_inputs(expr: ast.expr, param: str) -> frozenset[bytes]:
     """Accept a sum of fields with positive integral weights, all on the same object."""
     fields = set()
@@ -198,14 +207,9 @@ def _integer_inputs(expr: ast.expr, param: str) -> frozenset[bytes]:
             case ast.BinOp(left, ast.Add(), right):
                 pending.extend((left, right))
             case ast.BinOp(left, ast.Mult(), right):
-                if _positive(left):
+                if _weight(left):
                     pending.append(right)
-                elif _positive(right) or (
-                    isinstance(right, ast.BinOp)
-                    and isinstance(right.op, ast.Mult)
-                    and _positive(right.left)
-                    and _positive(right.right)
-                ):
+                elif _weight(right):
                     pending.append(left)
                 else:
                     return frozenset()
@@ -439,7 +443,9 @@ def _stops(step: ast.stmt) -> bool:
     return not isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
 
 
-def _invalidated(node: ast.AST) -> tuple[str, str] | None:
+def _invalidated(
+    node: ast.AST, parameters: frozenset[str], initializers: set[ast.AST]
+) -> tuple[str, str] | None:
     """Only trust a direct lookup on an input with no competing source."""
     match node:
         case ast.Assign(_, ast.Attribute(ast.Name("self"), attr)) | ast.AnnAssign(
@@ -458,12 +464,16 @@ def _invalidated(node: ast.AST) -> tuple[str, str] | None:
             ast.Attribute(ast.Attribute(ast.Name("self"), attr), "pop"), [key, *_], _
         ) | ast.Subscript(ast.Attribute(ast.Name("self"), attr), key, ast.Del() | ast.Store()):
             return attr, _literal(key).lower()
-        case ast.Assign([ast.Attribute(ast.Name("self"), attr)], value) | ast.AnnAssign(
-            ast.Attribute(ast.Name("self"), attr), _, value
+        case ast.Assign([ast.Attribute(ast.Name("self"), _) as target], value) | ast.AnnAssign(
+            ast.Attribute(ast.Name("self"), _) as target, _, value
         ):
-            if isinstance(value, ast.Constant | ast.Dict | ast.List | ast.Tuple) or (
-                isinstance(value, ast.Call) and not value.args and not value.keywords
-            ):
+            # Accept a directly wrapped input. Other assignments can alias
+            # an arbitrary mutable object, even if the local later changes.
+            match value:
+                case ast.Call(ast.Name(), [ast.Name(name)], []) if name in parameters:
+                    initializers.add(target)
+        case ast.Attribute(ast.Name("self"), attr, ast.Store() | ast.Del()):
+            if node not in initializers:
                 return attr, ""
     return None
 
@@ -521,8 +531,9 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
     parameters = frozenset(a.arg for a in (*fn.args.args[1:], *fn.args.kwonlyargs))
     attribute_writes: dict[str, int] = {}
     cleared: dict[tuple[str, str], int] = {}
+    initializers: set[ast.AST] = set()
     for node in ast.walk(fn):
-        if fn.name == "__init__" and (invalid := _invalidated(node)):
+        if fn.name == "__init__" and (invalid := _invalidated(node, parameters, initializers)):
             line = getattr(node, "lineno", 0)
             cleared[invalid] = min(cleared.get(invalid, line), line)
         if (

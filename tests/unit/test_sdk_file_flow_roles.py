@@ -516,6 +516,10 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
         'self.headers["billing"] = None',
         'self.headers["billing"] = ""',
         "self.headers.update(billing=None)",
+        "self.headers = payload; payload.clear()",
+        'self.headers = payload; payload["billing"] = None',
+        "self.headers = dict(billing=None)",
+        'self.headers |= {"billing": None}',
     ]:
         changed = billing.replace(
             "header = self.headers", mutation + "\n        header = self.headers"
@@ -524,6 +528,7 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
     for before in [
         'self.headers.pop("other", None)',
         "self.other.clear()",
+        "self.headers = Headers(payload)",
         "headers = self.other; headers.clear()",
         'self.headers["other"] = None',
     ]:
@@ -727,3 +732,9 @@ def test_a_media_type_does_not_replace_a_separate_input_name(
     query = _QUOTES.replace("A manifest", prefix)
     _check({_SRC: src, _DEST: dest}, query, (), links=_LINK)
     _check({_SRC: src, _DEST: dest}, query.replace("shipping", "billing"), _ORDER, links=_LINK)
+
+
+def test_an_integer_weight_can_precede_the_input() -> None:
+    source = _UNITS[_SRC].replace("amount.crates * (2 * 6)", "(2 * 6) * amount.crates")
+    _check({**_UNITS, _SRC: source}, _TOTAL, _ORDER, links=_LINK)
+    _check({**_UNITS, _SRC: source.replace("2 * 6", "0 * 6")}, _TOTAL, (), links=_LINK)
