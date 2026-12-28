@@ -25111,7 +25111,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N wrote; no step is needed. `tests/unit/test_pin_keeps_source.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1008. **A tracker binding on Loom's store reads link tables**
+1009. **A tracker binding on Loom's store reads link tables**
       (`500_tracker_link_tables_gate.sql`, no statement;
       `store_loom.LINK_TABLES_MIGRATION`; wire change: `explode_links` and `targets` on a
       table of a `store_spec`, and the `target` and `link:<attribute>` column sources, on

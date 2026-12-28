@@ -1304,7 +1304,7 @@ Migration 500 holds no statement: it marks the release that reads a link table
 spec that does not parse and serves nothing of the binding, so an add, a switch or a spec
 change that stores one answers 503 `OVERLOADED`, reason `rollout_incomplete`, until every
 live replica runs migration 500 ([rolling upgrades](../architecture/rolling-upgrades.md),
-rule 1008). Before a rollback below it, give each such binding a spec without a link table
+rule 1009). Before a rollback below it, give each such binding a spec without a link table
 with `tracker.source.set_mapping`.
 
 ## Tracker store switching
