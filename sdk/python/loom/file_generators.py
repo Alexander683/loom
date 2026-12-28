@@ -59,8 +59,10 @@ class Request(NamedTuple):
 
     def paths(self, sites: tuple[Site, ...]) -> tuple[str, ...]:
         role = _digest(self.role)
-        paths = {
-            s.path
+        # Partial overlap can signal an alternative. Only a single site that
+        # explains the whole context can support a suggestion.
+        candidates = [
+            s
             for s in sites
             if s.role == role
             and s.field == self.field
@@ -68,8 +70,11 @@ class Request(NamedTuple):
             and (not self.flag or self.flag == s.flag)
             and (not self.context or not self.context.isdisjoint(s.context))
             and (not self.observed or self.observed in s.observed)
-        }
-        return tuple(paths) if len(paths) == 1 else ()
+        ]
+        paths = {s.path for s in candidates}
+        if len(paths) == 1 and any(self.context <= s.context for s in candidates):
+            return tuple(paths)
+        return ()
 
 
 def _eligible(link: Link) -> bool:
@@ -252,6 +257,23 @@ def _caller(fn: ast.FunctionDef, helper: str) -> tuple[str, str] | None:
     return (data, flag) if supplied else None
 
 
+def _context(cls: str, fn: ast.FunctionDef, helper: str, terms: _Terms) -> _Words:
+    words = frozenset(terms(f"{cls} {fn.name} {helper}"))
+    # A response read as a stream can be described as a download. A
+    # stream alone says nothing about the content or transfer direction.
+    if set(terms("response stream")) <= words and any(
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr in {"read", "stream"}
+        and isinstance(call.func.value, ast.Attribute)
+        and isinstance(call.func.value.value, ast.Name)
+        and call.func.value.value.id == "self"
+        for call in ast.walk(fn)
+    ):
+        return words | frozenset(terms("download"))
+    return words
+
+
 def sites(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
 ) -> tuple[Site, ...]:
@@ -336,7 +358,7 @@ def sites(
                 _digest(guard.field),
                 _digest(data),
                 frozenset(terms(flag)),
-                frozenset(terms(f"{cls} {fn.name} {b.name}")),
+                _context(cls, fn, b.name, terms),
                 frozenset((guard.observed, _digest(data))),
             )
         )

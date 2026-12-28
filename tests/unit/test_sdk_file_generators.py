@@ -134,6 +134,7 @@ def test_a_call_link_alone_cannot_confirm_the_flag_or_argument(old: str, new: st
         ("packing", "filtering"),
         ("frame", "image"),
         ("streamed archive", "live video"),
+        ("streamed archive", "streamed video"),
         ("got bytes", "got strings"),
         ("format", "mode"),
         ("unknown", "known"),
@@ -194,3 +195,35 @@ def test_direct_yield_and_a_constructor_chosen_by_the_setting() -> None:
         "yield packer.pack(record)",
     )
     _check({**_FILES, _HELPER: helper}, _QUERY, (_HELPER,), links=_LINK)
+
+
+@pytest.mark.parametrize("body", ["return chunks", "yield from chunks"])
+def test_an_ordinary_request_without_a_link_still_uses_local_search(body: str) -> None:
+    files = {
+        "lib/packing.py": f"def packer(chunks, format):\n    if format is None:\n        {body}\n    return pack(chunks)\n",
+        "lib/errors.py": "def issue(): return 0\n",
+    }
+    query = "Where does the packer return chunks unchanged when the format is None?"
+    _check(files, query, ("lib/packing.py",), links=())
+
+
+def test_a_shared_stream_word_does_not_override_the_reported_subject() -> None:
+    another = {
+        "lib/video.py": _FILES[_SOURCE]
+        .replace("Archive", "Video")
+        .replace(".filters", ".encoder")
+        .replace("stream_pack_frames", "pack_video_frames"),
+        "lib/encoder.py": _FILES[_HELPER]
+        .replace("stream_pack_frames", "pack_video_frames")
+        .replace("archive.format", "archive.codec"),
+    }
+    _check(_FILES | another, _QUERY.replace("archive", "Video"), (), links=(*_LINK, (3, 1, 4, 0)))
+
+
+def test_a_streamed_download_needs_a_read_on_a_response() -> None:
+    query = _QUERY.replace("archive", "download")
+    response = _FILES[_SOURCE].replace("Archive", "Response")
+    _check({**_FILES, _SOURCE: response}, query, (), links=_LINK)
+    for name, expected in (("read", (_HELPER,)), ("send", ())):
+        src = response.replace("self.reader", f"self.reader.{name}()")
+        _check({**_FILES, _SOURCE: src}, query, expected, links=_LINK)

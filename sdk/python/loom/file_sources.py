@@ -804,7 +804,10 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     if (forward := file_generators.request(query, _terms)) and all(
         p.endswith(".py") for p in paths
     ):
-        return any(forward.candidate(link) for link in catalog._links)
+        if any(forward.candidate(link) for link in catalog._links):
+            return True
+        if forward.flag:
+            return False
     if file_cached_filters.request(query, _terms):
         return all(p.endswith(".py") for p in paths) and bool(_locations(query, paths[:1]))
     if (part := string_request(catalog, query)) is not None:
@@ -2200,7 +2203,8 @@ class SourceCatalog:
         if (forward := file_generators.request(query, _terms)) and all(
             d.path.endswith(".py") for d in self._documents
         ):
-            return _locations(query, forward.paths(self._generators))
+            if forward.flag or any(forward.candidate(link) for link in self.catalog._links):
+                return _locations(query, forward.paths(self._generators))
         if cached := file_cached_filters.request(query, _terms):
             return _locations(query, cached.paths(self._cached_filters))
         if file_java_conditions.needs_condition(self.catalog, query):
