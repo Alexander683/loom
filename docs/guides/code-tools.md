@@ -637,6 +637,13 @@ evidence for the action. A direct question can name a class such as
 sentence or a reference to a test run can supply context. Asking for the
 tests themselves still needs a separate search.
 
+A test can supply the context in “We switched a test to OrderPage.
+How does JobRouter decide whether to await the callback’s result?” With local Python
+sources, the SDK checks that a method on JobRouter tests, conditionally
+awaits and returns the same result. For a per-instance size limit,
+it checks the property getter and setter against the field and the
+configuration key that supplies the default.
+
 When a report names two Python classes, a conditional question can
 point to one of them. For example, “OrderPage wraps my TaxService
 during billing and the charge changes. How does TaxService compute

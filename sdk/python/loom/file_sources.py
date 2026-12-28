@@ -21,6 +21,7 @@ from loom import (
     file_action_details,
     file_aggregate_errors,
     file_cached_filters,
+    file_class_choices,
     file_field_writes,
     file_java_conditions,
     file_paired_inputs,
@@ -127,7 +128,7 @@ from loom.pointers import (
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser
 
-    from loom.file_catalog import FileCatalog
+    from loom.file_catalog import FileCatalog, _Declaration
 
 _FILE_BYTES = 256 * 1024
 _TOTAL_BYTES = 4 * 1024 * 1024
@@ -872,10 +873,14 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
                 or file_action_details.request(catalog, query, _terms) is not None
                 or file_paired_inputs.request(catalog, query) is not None
                 or reported_owner(catalog, query) is not None
-                or class_question(catalog, query) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
+        )
+        or (
+            (question := class_question(catalog, query)) is not None
+            and all(p.endswith(".py") for p in paths)
+            and (question.choice is not None or _available(catalog) is not None)
         )
         or can_pair_operations(catalog, query)
         or file_field_writes.can_locate(catalog, query)
@@ -1195,6 +1200,7 @@ def source_catalog(
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
+        _class_choices=file_class_choices.sites(catalog, python_files, trees),
         _hooks=MappingProxyType(hook_sites(catalog, python_files, trees)),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
@@ -1733,6 +1739,7 @@ class SourceCatalog:
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
+    _class_choices: frozenset[tuple[_Declaration, file_class_choices.Choice]] = field(repr=False)
     _bounds: Mapping[bytes, str] = field(repr=False)
     _queries: Mapping[bytes, str] = field(repr=False)
     _escapes: Mapping[bytes, EscapeSite | None] = field(repr=False)
@@ -2189,7 +2196,9 @@ class SourceCatalog:
             return (subject.owner.path,) if subject.supports(self._branches.direct, _terms) else ()
         if question := class_question(self.catalog, query):
             return (
-                (question.owner.path,) if question.supports(self._branches.direct, _terms) else ()
+                (question.owner.path,)
+                if question.supports(self._branches.direct, _terms, self._class_choices)
+                else ()
             )
         if writer := file_writer_flags.request(self.catalog, query):
             return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
