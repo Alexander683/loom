@@ -554,7 +554,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     they leave the disk within about 4 days (the outbox is read for 3 days and drops a
     day's part once its last row is 3 days old). Rolling forward again, N's worker sends
     none of an erased user's events, because it skips an event whose key has no history
-    left in `loom.memory_versions`, which every build's erasure deletes.
+    left in `loom.memory_versions`, which every build's erasure deletes. The chunks N cuts
+    from a long `memory.import` item are another: an import an N-1 replica serves writes
+    the item with none and answers no `chunked` or `clipped`, which a client reads as 0,
+    and a re-run on N answers the item `skipped` (`unchanged`) and writes none, so the
+    item is found by its excerpt alone until its key is written again. The chunks N
+    writes are a `memory.set` key's, which N-1 serves, retires and erases as its own.
 23. **Assistant-turn learnings** (`memory_extract_agent_learnings`): N-1 does not
     erase `loom.learnings_supporters`, where a user's quotes behind a bot's rule live,
     and on `learnings.review` it promotes an `assistant_turn` candidate as the
@@ -24840,26 +24845,51 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      answered with `access` in `ignored_args` and leaves each source's access as it was.
      N-1's `ignored_args` on a stored add needs a Drive store the gate does not run.
 
-999. **A tracker binding on Loom's store reads link tables**
-     (`498_tracker_link_tables_gate.sql`, no statement;
-     `store_loom.LINK_TABLES_MIGRATION`; wire change: `explode_links` and `targets` on a
-     table of a `store_spec`, and the `target` and `link:<attribute>` column sources, on
-     `tracker.source.add` and `tracker.source.set_mapping`). N-1's spec takes no unknown
-     key, so it reads a stored spec that holds a link table as one that does not parse,
-     and serves nothing of the binding: its tracker reads answer `tracker_unavailable`.
-     So N stores such a spec, by an add, a switch to Loom's store or a spec change, only
-     once `machines.require_fleet` says every live process runs migration 498 (503
-     `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and no
-     N-1 process is live when the first one exists. N leaves both fields out of the
-     stored text of a table that does not set them, so a spec with no link table is
-     stored as N-1 stores it, with the same digest, and N-1 reads it. N-1 refuses a
-     request that sends either field or either source with 422 `VALIDATION_FAILED`.
-     Rollback: a binding whose spec holds a link table serves nothing on N-1, so set a
-     spec without one with `tracker.source.set_mapping` on N before rolling back
-     ([upgrades](../operations/upgrades.md#tracker-bindings-on-looms-store)).
-     `tests/unit/test_tracker_source_add.py` checks N's gate and
-     `tests/unit/test_tracker_store_loom.py` the stored text; the mixed-version gate does
+999. **A connected source stores only what no central copy admits its owner to** (no
+     migration; `source_covering`). N's connected page store and tracker turns skip an
+     item that an active shared source of the same upstream tenant holds and admits the
+     owner to, retire the copy they stored of it under `scope_change`, and count it in
+     the mirror row's sync state (`covered`, with the tenant under `tenant_key`). N-1
+     stores every item, as before: wider storage, never wider reads, since a connected
+     copy reads for its owner alone. Connected turns run in one process at a time, the
+     leader's or the holder of the workers' deployment lease
+     (`leader.runs_deployment_part`), so a roll hands them between builds only as
+     leadership moves; each turn N-1 takes after N fetches and embeds again, within its
+     pass bound, the covered items N retired, and N's next turn retires them again. That churn ends
+     with the roll and widens no read, so no fleet mark gates covering. N keeps a shared
+     source's tenant and an admin's reason in two new keys of a native row's
+     `options_json` (`tenant_key`, `duplicate_reason`); N-1 rewrites a row's options
+     from the keys it knows and drops both, so N learns the tenant again after the
+     source's next turn that ends ok, and the reason is set again with
+     `knowledge.source.update`. An N-1 replica names `duplicate_reason` in `ignored_args`
+     on `knowledge.source.add` and `knowledge.source.update`, answers no `warnings`,
+     `covered` or `overlaps`, and `connection.list` from N-1 answers no `covered`. A
+     rollback needs no step: N-1 ignores the option keys and the `covered`, `overlaps`
+     and tenant keys of the sync state, and a connected source stores the items it had
+     left to a central copy at its next pass. `tests/unit/test_source_covering.py` and
+     `tests/unit/test_source_duplicates.py` check N's side; the mixed-version gate does
      not check this rule.
+
+1000. **A tracker binding on Loom's store reads link tables**
+      (`498_tracker_link_tables_gate.sql`, no statement;
+      `store_loom.LINK_TABLES_MIGRATION`; wire change: `explode_links` and `targets` on a
+      table of a `store_spec`, and the `target` and `link:<attribute>` column sources, on
+      `tracker.source.add` and `tracker.source.set_mapping`). N-1's spec takes no unknown
+      key, so it reads a stored spec that holds a link table as one that does not parse,
+      and serves nothing of the binding: its tracker reads answer `tracker_unavailable`.
+      So N stores such a spec, by an add, a switch to Loom's store or a spec change, only
+      once `machines.require_fleet` says every live process runs migration 498 (503
+      `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and no
+      N-1 process is live when the first one exists. N leaves both fields out of the
+      stored text of a table that does not set them, so a spec with no link table is
+      stored as N-1 stores it, with the same digest, and N-1 reads it. N-1 refuses a
+      request that sends either field or either source with 422 `VALIDATION_FAILED`.
+      Rollback: a binding whose spec holds a link table serves nothing on N-1, so set a
+      spec without one with `tracker.source.set_mapping` on N before rolling back
+      ([upgrades](../operations/upgrades.md#tracker-bindings-on-looms-store)).
+      `tests/unit/test_tracker_source_add.py` checks N's gate and
+      `tests/unit/test_tracker_store_loom.py` the stored text; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

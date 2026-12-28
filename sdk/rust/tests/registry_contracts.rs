@@ -741,6 +741,11 @@ fn memory_keys() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.keys:truncated"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.keys:applied"
+    );
 }
 #[test]
 fn memory_list() {
@@ -1155,6 +1160,11 @@ fn memory_search() {
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.search:coverage"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.search:applied"
     );
     assert_eq!(
         encoded["code_note"],
@@ -2393,6 +2403,11 @@ fn memory_bulk_get() {
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.bulk_get:coverage"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.bulk_get:applied"
     );
 }
 #[test]
@@ -3712,6 +3727,11 @@ fn memory_export_evidence() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.export_evidence:own"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.export_evidence:applied"
+    );
 }
 #[test]
 fn memory_import_evidence() {
@@ -4745,6 +4765,16 @@ fn memory_import() {
         encoded["labels_applied"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.import:labels_applied"
+    );
+    assert_eq!(
+        encoded["chunked"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.import:chunked"
+    );
+    assert_eq!(
+        encoded["clipped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.import:clipped"
     );
 }
 #[test]
@@ -7410,6 +7440,21 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:access_rule"
     );
     assert_eq!(
+        encoded["covered"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:covered"
+    );
+    assert_eq!(
+        encoded["overlaps"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:overlaps"
+    );
+    assert_eq!(
+        encoded["duplicate_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:duplicate_reason"
+    );
+    assert_eq!(
         encoded["permission_evidence"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:permission_evidence"
@@ -7939,6 +7984,11 @@ fn knowledge_source_add() {
         encoded["mining_origin"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.add:mining_origin"
+    );
+    assert_eq!(
+        encoded["warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.add:warnings"
     );
 }
 #[test]
