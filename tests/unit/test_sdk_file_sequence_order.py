@@ -332,3 +332,30 @@ def test_only_candidate_links_count_toward_the_limit(related: bool) -> None:
     else:
         assert result == tuple(sources)
         read.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize(("source", "prefix"), [(_BUILD, "Read"), (_CACHED, "List")])
+def test_named_inputs_cannot_include_terms_from_the_accessor(source: str, prefix: str) -> None:
+    sources = _files(source)
+    c = _catalog(_listing(sources))
+    for local in (
+        c.with_sources(sources, expected_commit=_COMMIT),
+        c.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert not local.shortlist(
+            _NAMED.replace("Image-Effect", prefix + "-Image-Effect"), expected_commit=_COMMIT
+        )
+        assert local.shortlist(_NAMED, expected_commit=_COMMIT) == tuple(sources)
+
+
+@pytest.mark.parametrize("assignment", ["self.cache = None", "self.cache: object = None"])
+def test_a_cache_initialized_on_construction_suppresses_the_builder(assignment: str) -> None:
+    sources = _files(
+        _CACHED.replace(
+            "class Canvas:", f"class Canvas:\n    def __init__(self):\n        {assignment}"
+        )
+    )
+    rows = _listing(sources)
+    rows[0]["links"] = [[2, 1, 0, "calls"]]
+    _assert_abstains(sources, rows)

@@ -24,9 +24,14 @@ if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
 
+class _Input(NamedTuple):
+    key: tuple[bytes, ...]
+    listed: bool = False
+
+
 class Site(NamedTuple):
     source: _Construction
-    inputs: frozenset[tuple[bytes, ...]]
+    inputs: _Input
     operations: frozenset[bytes]
 
 
@@ -201,7 +206,23 @@ def _key(text: str, terms: _Terms) -> tuple[bytes, ...]:
     return words if len(words) == len(parts) else ()
 
 
-def _inputs(check: Constructor, arg: str, terms: _Terms) -> frozenset[tuple[bytes, ...]]:
+def _initialized(cls: ast.ClassDef, field: str) -> bool:
+    """A field already present on a fresh instance prevents the guarded build."""
+    if field in _bindings(cls):
+        return True
+    for member in cls.body:
+        if isinstance(member, ast.FunctionDef) and member.name == "__init__":
+            for step in member.body:
+                if isinstance(step, ast.Assign) and any(
+                    _attr(item) == field for item in step.targets
+                ):
+                    return True
+                if isinstance(step, ast.AnnAssign) and step.value and _attr(step.target) == field:
+                    return True
+    return False
+
+
+def _inputs(check: Constructor, arg: str, terms: _Terms) -> _Input | None:
     steps = _body(check.fn)
     field = ""
     match steps:
@@ -220,21 +241,21 @@ def _inputs(check: Constructor, arg: str, terms: _Terms) -> frozenset[tuple[byte
                         [],
                     )
                 ] if attr == result:
-                    if result in _bindings(check.cls):
-                        return frozenset()
+                    if _initialized(check.cls, result):
+                        return None
                     steps = body
     match steps:
         case [first, *before, ast.For() as loop, last]:
             pass
         case _:
-            return frozenset()
+            return None
     match first:
         case ast.Assign([ast.Name(dest)], ast.List([])) | ast.AnnAssign(
             ast.Name(dest), _, ast.List([])
         ):
             pass
         case _:
-            return frozenset()
+            return None
     target = check.source.link.target.name
     if (
         check.bound["self"] != 1
@@ -243,7 +264,7 @@ def _inputs(check: Constructor, arg: str, terms: _Terms) -> frozenset[tuple[byte
         or not _appends(loop, dest)
         or not _result(last, dest, field, target, arg)
     ):
-        return frozenset()
+        return None
     match before:
         case []:
             source = loop.iter
@@ -252,17 +273,17 @@ def _inputs(check: Constructor, arg: str, terms: _Terms) -> frozenset[tuple[byte
         ):
             pass
         case _:
-            return frozenset()
+            return None
     match source:
         case ast.Call(ast.Attribute(receiver, method), [ast.Constant(str() as key)], options) if (
             _attr(receiver) or _name(receiver) == "self"
         ) and all(k.arg and isinstance(k.value, ast.Constant) for k in options):
             if label := _key(key, terms):
-                return frozenset((label, (*terms(method), *label)))
+                return _Input(label, method.split("_")[-1] == "list")
         case ast.Attribute(ast.Name("self"), name):
             if label := _key(name, terms):
-                return frozenset((label,))
-    return frozenset()
+                return _Input(label)
+    return None
 
 
 def sites(
@@ -288,6 +309,7 @@ class _Request(NamedTuple):
     report: str
     action: bytes
     inputs: tuple[bytes, ...]
+    listed: bool
 
     def matches(self, site: _Construction, terms: _Terms) -> bool:
         owner, link = site
@@ -346,9 +368,14 @@ def _request(query: str, terms: _Terms) -> _Request | None:
             return None
         inputs, action, owner = select.groups()
         target, report = role.name, ""
+    # A description can refer to listed values. A named key can never
+    # borrow a missing component from the name of its accessor.
+    listed = not target and inputs.startswith("listed ")
+    if listed:
+        inputs = inputs.removeprefix("listed ")
     if not (words := _key(inputs, terms)):
         return None
-    return _Request(owner, target, report, next(terms(action), b""), words)
+    return _Request(owner, target, report, next(terms(action), b""), words, listed)
 
 
 def paths(
@@ -367,7 +394,8 @@ def paths(
         site.source
         for site in evidence
         if request.matches(site.source, terms)
-        and request.inputs in site.inputs
+        and request.inputs == site.inputs.key
+        and (not request.listed or site.inputs.listed)
         and (request.target or request.action in site.operations)
     ]
     if len(matches) != 1:
