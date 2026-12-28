@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from loom.file_intent import _COMMAND, Sentence, paired_locations, sentences
+from loom.file_intent import _COMMAND, _FILE_ROLE, _LOCATION, Sentence, paired_locations, sentences
 from loom.file_lookups import _body, _params
 from loom.file_validators import _attr, _bindings, _name
 
@@ -32,13 +32,8 @@ _ORDER_HINT = re.compile(
     rf"(?:{_DECIDE}|changes?|preserves?|reverses?|alters?) (?:the |their |its )?order|"
     r"order (?:of|by|set|chosen|controlled|determined))\b"
 )
-# A qualifier or a negation can precede the verb. Avoid a noun in
-# "formatter for order numbers" or a second location request.
-_ORDER_VERB = re.compile(
-    rf"\b(?:{_FORMATTER}|where does str\(\)) +"
-    r"(?:(?!(?:where|which|how|what|when|why)\b|(?:for|of|an?|the) +orders?\b)[^ ,;?!]+ +)*"
-    r"orders?\b"
-)
+# "Formatter for order numbers" does not say that a formatter orders anything.
+_ORDER_NOUN = re.compile(r"\b(?:for|of|an?|the) +orders?\b")
 _ORDER = re.compile(
     rf"(?:{_FORMAT_STEP}|where does (?-i:str)\(\) )"
     rf"(?:{_DECIDE} (?:the )?order (?:of|for)|sorts?|orders?) "
@@ -85,11 +80,13 @@ _BOUNDARY = re.compile(
 _SPLIT = re.compile(
     r"\b(?:boundary|separat(?:es|ed|ing|ors?|ion)|r?split(?:s|ting)?|r?partition(?:s|ed|ing)?|"
     r"divides?|divided|dividing|delimit\w*)\b"
-    # The adjective in "separate shipments" does not request a split.
+    # "Parse separate shipments with tracking codes" uses an adjective.
+    # A later preposition alone cannot establish a split.
     r"|\b(?:to separate|separate (?:the|their|its|an?))\b"
-    r"|\b(?:do(?:es)?|can|will|should|which|what) (?:the |an? )?[\w.()]+ separate\b"
-    r"|\bseparate (?=(?:\w+ +){1,6}(?:from|into|at|on|with|using|"
-    r"and (?!where |which |how |what ))\b)"
+    r"|(?:^|[.?!] )separate "
+    r"|\b(?:do(?:es)?|can|will|should) (?:(?:the|an?) (?:[\w.()]+ ){1,3}|[\w.()]+ )"
+    r"(?:(?:not|never) )?separate\b"
+    r"|\b(?:which|what) (?:code )?[\w.()]+ separate\b"
 )
 _SEPARATORS = {
     "hyphen": "-",
@@ -149,9 +146,15 @@ def _order_request(parts: tuple[Sentence, ...]) -> tuple[str, str] | None:
 _QUESTION = re.compile(r"(?<!\S)(?:where|which|what|how) (?!to )")
 
 
+def _location_head(text: str) -> bool:
+    # A relative clause ("the formatter, which sorts ...") modifies the
+    # current request. A second location ("which method ...") starts a new one.
+    return bool(_LOCATION.match(text) or _FILE_ROLE.match(text) or text.startswith("how "))
+
+
 def _requests(prose: str) -> Iterator[str]:
     """A report can qualify both requests. A modifier in one cannot qualify the other."""
-    if pair := paired_locations(prose):
+    if (pair := paired_locations(prose)) and _location_head(pair.second):
         for step in (pair.first, pair.second):
             yield f"{pair.report} {step}"
         return
@@ -165,6 +168,8 @@ def _requests(prose: str) -> Iterator[str]:
     for text in scopes:
         start = 0
         for first, second in pairwise(_QUESTION.finditer(text)):
+            if not _location_head(text[second.start() :]):
+                continue
             # Keep a lead-in like "and in the other class, which ..." together.
             gap = text[first.end() : second.start()]
             join = max(gap.rfind(" and "), gap.rfind("; "))
@@ -181,11 +186,13 @@ def _reports_order(query: str, prose: str, *, named: bool) -> bool:
     def claim(text: str) -> bool:
         if not (formatter := _FORMAT_HINT.search(text)):
             return False
-        # Even an ambiguous "order" following a formatter rules out a
-        # filename guess. Keep independent locations separate below.
-        if not named and re.search(r"\borders?\b", text[formatter.end() :]):
+        if _ORDER_HINT.search(text):
             return True
-        return bool(_ORDER_HINT.search(text) or _ORDER_VERB.search(text))
+        # The word "order" alone is enough to rule out a filename guess.
+        tail = text[formatter.end() :]
+        if named:
+            tail = _ORDER_NOUN.sub(" ", tail)
+        return bool(re.search(r"\borders?\b", tail))
 
     if "str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)):
         return True

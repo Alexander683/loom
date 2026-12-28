@@ -548,6 +548,10 @@ def test_a_reported_operand_is_not_an_independent_location() -> None:
         "What divides PackageName from ReleaseTag at a dot?",
         "Which dot is the delimiter between PackageName and ReleaseTag?",
         "Where does the parser separate ReleaseTag values?",
+        "Where does the archive parser separate ReleaseTag from PackageName?",
+        "Where does the parser not separate ReleaseTag from PackageName?",
+        "Which code paths separate ReleaseTag from PackageName?",
+        "How do we separate ReleaseTag from PackageName?",
         "Which dots separate ReleaseTag values?",
     ],
 )
@@ -779,6 +783,18 @@ def test_two_separate_locations_can_mention_string_parts(
         ("Where does InvoiceBuilder select a formatter", "select_formatter", "round trip tickets"),
         (
             "Our archive filename has a hyphenated shipment code. "
+            "Where does InvoiceBuilder parse separate shipments with tracking codes",
+            "parse_shipment",
+            "revision",
+        ),
+        (
+            "Our archive filename has a hyphenated shipment code. "
+            "Where does InvoiceBuilder parse separate shipments from the dock",
+            "parse_shipment",
+            "revision",
+        ),
+        (
+            "Our archive filename has a hyphenated shipment code. "
             "Where does InvoiceBuilder parse separate shipments",
             "parse_shipment",
             "revision",
@@ -806,6 +822,16 @@ def test_an_imperative_and_a_question_can_request_different_locations(object_nam
         },
         "I would like to find where InvoiceBuilder selects a formatter. "
         f"Will you tell me where OrderService submits the {object_name}?",
+    )
+
+
+@pytest.mark.parametrize("verb", ["sorts", "orders", "rearranges", "changes the order of"])
+def test_a_relative_clause_can_qualify_the_formatter(verb: str) -> None:
+    _check(
+        "class InvoiceBuilder:\n    def select_formatter(self): pass\n",
+        f"Where is the InvoiceBuilder formatter, which {verb} the labels from OrderService?",
+        rival="class OrderService:\n    def submit_order(self): pass\n",
+        reads=0,
     )
 
 
