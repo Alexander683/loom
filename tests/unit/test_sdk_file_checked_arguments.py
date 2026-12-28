@@ -382,3 +382,13 @@ def test_a_callback_needs_its_operation_on_the_linked_class_before_reading() -> 
         _NAMED.replace("encoding", "rendering"), expected_commit=_REV
     )
     reader.assert_not_called()
+
+
+def test_a_different_named_receiver_does_not_trigger_a_local_read() -> None:
+    files = {**_SETTINGS, _CLIENT: _SETTINGS[_CLIENT].replace("def bind(", "def _bind_to_account(")}
+    reader = Mock(return_value=files)
+    lazy = _catalog(files, links=_LINK).defer_sources(reader, expected_commit=_REV)
+    assert lazy and not lazy.shortlist(_NAMED, expected_commit=_REV)
+    reader.assert_not_called()
+    assert lazy.shortlist(_NAMED.replace("record", "account"), expected_commit=_REV)
+    reader.assert_called_once()

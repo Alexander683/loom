@@ -164,6 +164,11 @@ def _candidates(catalog: FileCatalog) -> list[_Candidate]:
     return candidates
 
 
+def _named_receiver(name: str) -> str:
+    source = name.strip("_")
+    return source.removeprefix("bind_to_") if source.startswith("bind_to_") else ""
+
+
 def paths(
     catalog: FileCatalog, query: str, evidence: tuple[Site, ...] | None = None
 ) -> tuple[str, ...] | None:
@@ -178,6 +183,9 @@ def paths(
                 if not any(req.owner == _digest(_actor(op)) for op in _parts(link.caller.name)):
                     continue
             else:
+                receiver = _named_receiver(link.caller.name)
+                if req.receiver and receiver and req.receiver != _digest(receiver):
+                    continue
                 # The later operation has to be declared on this same class.
                 if operations is None:
                     operations = {
@@ -364,8 +372,7 @@ def _callbacks(
     steps = _body(fn)
     if len(args) < 2 or len(steps) > 8 or len(cls.body) > 128:
         return
-    source = fn.name.strip("_")
-    receiver = source.removeprefix("bind_to_") if source.startswith("bind_to_") else args[-1]
+    receiver = _named_receiver(fn.name) or args[-1]
     roles = []
     for i, stmt in enumerate(steps):
         if match := _saved(stmt, cls, args[-1], module, item.link.target.name):
