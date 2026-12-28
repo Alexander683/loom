@@ -72295,6 +72295,8 @@ pub enum QueryDatasetKind {
     Dataset,
     #[serde(rename = "facets")]
     Facets,
+    #[serde(rename = "documents")]
+    Documents,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

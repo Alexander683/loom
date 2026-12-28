@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from loom import (
     file_aggregate_errors,
     file_field_writes,
+    file_java_conditions,
     file_paired_inputs,
     file_rust_reports,
     file_scoped_pairs,
@@ -80,6 +81,7 @@ from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs
 from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
 from loom.file_preview_owners import Members, method_roles, requested_members
 from loom.file_query_values import query_request, query_sites
+from loom.file_reported_owner import request as reported_owner
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
 from loom.file_script_errors import ScriptError, can_trace_error, script_error_paths, script_errors
@@ -821,6 +823,8 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if file_java_conditions.needs_condition(catalog, query):
+        return bool(file_java_conditions.request(query, cold=True) and _locations(query, paths[:1]))
     if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
         return bool(order)
     if needs_recovery(query, catalog):
@@ -850,6 +854,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
                 file_scoped_pairs.request(catalog, query, _terms) is not None
                 or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
                 or file_paired_inputs.request(catalog, query) is not None
+                or reported_owner(catalog, query) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
@@ -1183,6 +1188,9 @@ def source_catalog(
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _fallbacks=java_fallbacks(catalog, java, _digest),
         _constructions=MappingProxyType(construction_sites(catalog, java, _digest)),
+        _java_conditions=MappingProxyType(
+            file_java_conditions.sites(catalog, java, _digest) if len(java) == len(paths) else {}
+        ),
         _writer_flags=MappingProxyType(file_writer_flags.sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
         _recoveries=recovery_sites(catalog, scripts),
@@ -1707,6 +1715,7 @@ class SourceCatalog:
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _fallbacks: tuple[Fallback, ...] = field(repr=False)
     _constructions: Mapping[bytes, Construction | None] = field(repr=False)
+    _java_conditions: Mapping[bytes, file_java_conditions.Site | None] = field(repr=False)
     _writer_flags: Mapping[bytes, tuple[str, ...]] = field(repr=False)
     _intervals: Mapping[bytes, str] = field(repr=False)
     _strings: Mapping[bytes, str] = field(repr=False)
@@ -2111,6 +2120,24 @@ class SourceCatalog:
                 return (shared.path,)
         return None
 
+    def _specific_paths(self, query: str) -> tuple[str, ...] | None:
+        """A recognized condition, writer flag or string request requires source evidence."""
+        if file_java_conditions.needs_condition(self.catalog, query):
+            condition = file_java_conditions.request(query)
+            return (
+                _locations(query, condition.paths(self._java_conditions, _digest))
+                if condition
+                else ()
+            )
+        if subject := reported_owner(self.catalog, query):
+            return (subject.owner.path,) if subject.supports(self._branches.direct, _terms) else ()
+        if writer := file_writer_flags.request(self.catalog, query):
+            return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
+        if (part := string_request(self.catalog, query)) is not None:
+            chosen = self._strings.get(_digest(part))
+            return _locations(query, (chosen,)) if chosen else ()
+        return None
+
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Check declarations, then source evidence for one path or a linked pair."""
         if type(query) is not str or expected_commit != self.catalog.commit:
@@ -2120,11 +2147,8 @@ class SourceCatalog:
         if paths:
             return paths
         query = source_command(query, self.catalog._owners)
-        if writer := file_writer_flags.request(self.catalog, query):
-            return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
-        if (part := string_request(self.catalog, query)) is not None:
-            chosen = self._strings.get(_digest(part))
-            return _locations(query, (chosen,)) if chosen else ()
+        if (specific := self._specific_paths(query)) is not None:
+            return specific
         if needs_recovery(query, self.catalog):
             link = recovery_call(query, self.catalog)
             return (

@@ -25345,7 +25345,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_sync_qualification.py` that a worker sends the result only
       to a server that lists the word; the mixed-version gate does not check this rule.
 
-1020. **A search's `linked_to` reads a board and matches link attributes** (no
+1020. **A mining asks another link scope's documents to compare a decision again only
+      once every live build keeps the asks** (`504_decision_mining_compare_keys.sql`,
+      additive: the column `compare_keys Array(String) DEFAULT []` of
+      `loom.decision_mining`; `mining.COMPARE_ASKS_MIGRATION`). When N's extractor writes
+      a decision whose comparison could not be shown a link scope's closest decisions,
+      and that scope may be shown the written one, it adds their keys to the mining rows
+      of their one source documents and turns a mined row `pending`; N's worker mines
+      such a row again at its revision, comparing those decisions again, and clears the
+      key of each decision compared once it is mined, keeping every key when an ask
+      reached the row during the run. N-1's worker settles a row mined at its revision
+      without mining it, and writes every row whole without the column, which drops the
+      keys; so N sends no ask until every live process runs migration 504
+      (`instances.fleet_at_cached`), and a decision written before then is linked to a
+      decision mined before it on the other side only as N-1 links it, when the side that
+      may be shown both mines after the other. N's ask rewrites a row with
+      `INSERT … SELECT *`, which keeps every column N-1 wrote. **Rollback**: N-1 settles
+      a row that still holds keys as mined without the comparison and drops them, so
+      those decisions stay unlinked, as N-1 would leave them; the column stays and N-1
+      reads nothing else of it. `tests/unit/test_decision_mining_pass.py`,
+      `tests/unit/test_decision_mining_store.py` and
+      `tests/unit/test_decision_lineage_write.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1021. **A search's `linked_to` reads a board and matches link attributes** (no
       migration; wire change; nothing stored). N's `linked_to` takes `attributes`, the
       values a link's attributes hold, with `relations`, and at a board's address,
       `github://<owner>/projects/<n>`, reads the board's links, where no item is stored.
