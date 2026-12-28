@@ -3493,8 +3493,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "permission list admits (with a shared credential, gdrive and recording only); or "
         "`observed`, each copy only the presenters whose own connected account's complete "
         "listing held it (with a shared credential, on a kind whose conformance run proves "
-        "person_listing). A recording source's follows its config.audience (`participants` "
-        "reads `mirrored`): send none or the matching one.",
+        "person_listing). A recording source's access follows its config.audience "
+        "(`participants` is `mirrored`): send none or the matching one.",
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export
