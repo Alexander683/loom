@@ -289,6 +289,10 @@ def test_a_numeric_example_cannot_supply_a_missing_operand() -> None:
     [
         " along with the method for closing the account",
         " together with the code for issuing a refund",
+        " in conjunction with another record",
+        " in conjunction with a cleanup",
+        " paired with a cleanup",
+        " followed up with a cleanup",
         " before deleting rows for the invoice",
         " before deleting earlier invoices",
         " before trying smaller cards",
@@ -305,11 +309,40 @@ def test_an_additional_request_cannot_hide_behind_the_last_operand(tail: str) ->
 
 @pytest.mark.parametrize(
     "check",
-    ["invoice is None", "invoice.invalid", "receipt.total < 0", "invoice.total > 0"],
+    [
+        "invoice is None",
+        "invoice.invalid",
+        "receipt.total < 0",
+        "invoice.total > 0",
+        "invoice.total > 0 and allow_negative_invoices",
+        "invoice.negative_total > 0",
+        "-invoice.total < 0",
+        "invoice.total == negative",
+    ],
 )
 def test_a_different_condition_in_the_right_method_is_not_a_match(check: str) -> None:
     second = _SECOND.replace("invoice.total < 0", check)
     assert not _local(second=second).shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("modifier", "check"),
+    [
+        ("positive", "invoice.positive_total < 0"),
+        ("empty", "invoice.empty_total"),
+        ("empty", "invoice.total and allow_empty"),
+    ],
+)
+def test_a_name_cannot_supply_a_condition_modifier(modifier: str, check: str) -> None:
+    query = _REQUEST.replace("negative", modifier)
+    second = _SECOND.replace("invoice.total < 0", check)
+    assert not _local(second=second).shortlist(query, expected_commit=_COMMIT)
+
+
+def test_a_guard_can_reject_a_positive_total() -> None:
+    query = _REQUEST.replace("negative", "positive")
+    second = _SECOND.replace("invoice.total < 0", "invoice.total > 0")
+    assert _local(second=second).shortlist(query, expected_commit=_COMMIT) == _PAIR
 
 
 def test_a_compound_target_cannot_supply_both_halves_of_a_split() -> None:
@@ -357,12 +390,15 @@ def test_one_side_of_from_cannot_name_both_destinations(left: str) -> None:
 @pytest.mark.parametrize(
     "join", ["in conjunction with", "paired with", "combined with", "including"]
 )
-def test_a_third_location_in_the_object_prevents_a_read(join: str) -> None:
+@pytest.mark.parametrize("noun", ["method", "helper", "handler", "component"])
+def test_a_third_location_in_the_object_prevents_a_read(join: str, noun: str) -> None:
     reader = Mock(side_effect=AssertionError)
     sources = dict(zip(_PAIR, (_FIRST, _SECOND), strict=True))
-    local = _catalog(_listing(sources)).defer_sources(reader, expected_commit=_COMMIT)
+    catalog = _catalog(_listing(sources))
+    local = catalog.defer_sources(reader, expected_commit=_COMMIT)
     assert local
-    query = _REQUEST[:-1] + " " + join + " the method for closing the account."
+    query = _REQUEST[:-1] + f" {join} the {noun} for closing the account."
+    assert not catalog.source_paths_for(query, expected_commit=_COMMIT)
     assert not local.shortlist(query, expected_commit=_COMMIT)
     reader.assert_not_called()
 

@@ -26,8 +26,8 @@ _OTHER = re.compile(
     r"\b(?:not|no|never|cannot|without|instead|except|excluding|unless|neither|nor|or|only|"
     r"also|else|another|caller|callee|reference|definition|trace|follow|plus|alongside|"
     r"where|who|why|which|what|how|then|rather|but|whose|that|it|they|as|if|"
-    r"(?:along|together) with|in addition|as well|followed|besides|"
-    r"while|when|after|by|against|via|to|since|because|once|including|"
+    r"(?:along|together|in conjunction|[a-z]+ed) with|in addition|as well|followed|besides|"
+    r"while|when|after|by|against|via|to|since|because|once|including|for|"
     r"locations?|methods?|class(?:es)?|functions?|branch(?:es)?|files?|paths?|declarations?|"
     r"(?:part|code|logic|source|implementation) (?:that|for|of|in|which))\b"
 )
@@ -96,12 +96,17 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> tuple[_Location,
     return left, right
 
 
+class Rejection(NamedTuple):
+    words: _Words
+    modifiers: _Words
+
+
 class Method(NamedTuple):
     owner: str
     verbs: _Words
     identifiers: _Words
     splits: tuple[tuple[_Words, _Words], ...]
-    rejections: tuple[_Words, ...]
+    rejections: tuple[Rejection, ...]
 
 
 def owner(catalog: FileCatalog, fn: Node, label: str, path: str) -> str:
@@ -209,7 +214,7 @@ def _protected_target(guard: Node, call: Node) -> str:
     return ""
 
 
-def rejection(node: Node, words: Callable[[str], _Words]) -> _Words:
+def rejection(node: Node, words: Callable[[str], _Words]) -> Rejection | None:
     """Keep the operands of the condition that leads to this raise."""
     block = node.parent
     guard = block.parent if block else None
@@ -221,14 +226,20 @@ def rejection(node: Node, words: Callable[[str], _Words]) -> _Words:
         or block.named_child_count != 1
         or not (test := guard.child_by_field_name("condition"))
     ):
-        return frozenset()
+        return None
     found: set[bytes] = set()
+    # An identifier such as allow_negative is not a comparison with zero.
+    modifiers: _Words = frozenset()
     if test.type == "comparison_operator" and test.child_count == 3:
         left, op, right = test.children
-        if right.text == b"0" and op.type in ("<", ">"):
-            found.update(words("negative" if op.type == "<" else "positive"))
+        if (
+            right.text == b"0"
+            and op.type in ("<", ">")
+            and left.type in ("identifier", "attribute")
+        ):
+            modifiers = words("negative" if op.type == "<" else "positive")
         if op.type == "in" and left.text in (b'""', b"''"):
-            found.update(words("empty"))
+            modifiers = words("empty")
             if name := _protected_target(guard, right):
                 found.update(words(name))
     pending = [test]
@@ -237,10 +248,10 @@ def rejection(node: Node, words: Callable[[str], _Words]) -> _Words:
         if part.type == "identifier":
             found.update(words((part.text or b"").decode()))
         elif part.type in ("lambda", "true", "false", "not_operator"):
-            return frozenset()
+            return None
         elif part.type not in ("comment", "string"):
             pending.extend(part.named_children)
-    return frozenset(found)
+    return Rejection(frozenset(found), modifiers) if found else None
 
 
 def split(node: Node, words: Callable[[str], _Words]) -> tuple[_Words, _Words] | None:
@@ -282,8 +293,8 @@ def _supports(action: _Location, other: _Location, method: Method, terms: _Terms
         sign = action.words.intersection(terms("positive negative"))
         modifiers = sign | action.words.intersection(terms("empty"))
         return any(
-            modifiers <= guard
-            and len(hits := (action.words & guard) - sign) >= 2
+            modifiers <= guard.modifiers
+            and len(hits := (action.words & (guard.words | guard.modifiers)) - sign) >= 2
             and hits - other.words
             for guard in method.rejections
         )
