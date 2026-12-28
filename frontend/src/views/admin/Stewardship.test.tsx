@@ -1545,6 +1545,22 @@ describe("the review", () => {
     }
   });
 
+  it("reviews the text alone when a correction leaves no remaining period", async () => {
+    seed("writer");
+    vi.mocked(getMemory).mockResolvedValue(
+      memory("The stored plan", HASH_READ, { valid_at: "2020-10-24T01:00:00+01:00", valid_to: "2020-10-24T00:00:00" }),
+    );
+    const box = await open("The stored plan");
+    const notice = within(box).getByText(/no remaining period/);
+    expect(notice).toHaveTextContent("Oct 24, 2020 at 00:00:00 UTC");
+    expect(notice).toHaveTextContent("Check memory history for earlier dates");
+    expect(within(box).queryByText(/applied from|Accurate for that period|Still right/)).toBeNull();
+    expect(record(box)).toBeDisabled();
+    await choose(box, "Confirm stored text");
+    await userEvent.click(record(box));
+    await waitFor(() => expect(reviewStewardship).toHaveBeenCalledWith(SCOPE, TARGET, "confirmed", HASH_READ));
+  });
+
   it("distinguishes a correct historical record from current guidance", async () => {
     seed("writer");
     vi.mocked(getMemory).mockResolvedValue(

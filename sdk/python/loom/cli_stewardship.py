@@ -63,10 +63,12 @@ review binds the hash served with the content: `show` and `review` without `--ap
 print it with the text, the command computes no hash, and content that changed since is
 refused. `review --apply` needs `--sha256` and sends one request.
 
-`--result` says what you found. `confirmed` records that the content is still right and
-attests a memory as `memory.verify` does. `correction-requested` records that it needs a
-correction and `needs-evidence` that it needs a source; each removes a live attestation
-of a memory. A document has no attestation. A review holds no text: what is wrong is
+`--result` says what you found. `confirmed` verifies the content and attests a memory
+as `memory.verify` does. If a correction left the same start and end time, only the
+stored text remains to review. Check memory history for earlier dates.
+`correction-requested` records that the content needs a correction. `needs-evidence`
+records that it needs a source. Both remove a live attestation of a memory.
+A document has no attestation. A review holds no text: what is wrong is
 said in a report filed first with `loom reports file`, and `review --result
 correction-requested` without `--apply` prints that command.
 
@@ -523,6 +525,40 @@ def _verified(read: Mapping[str, Any]) -> str:
     return "no: edited since it was verified" if verification == "stale" else "no"
 
 
+def _period_lines(read: Mapping[str, Any]) -> list[str]:
+    start = _time(read.get("valid_at"))
+    end = _time(read.get("valid_to"))
+    schedule = "  Scheduled reviews continue until an admin stops them."
+    # A correction through the end leaves a stored copy that covers no dates.
+    if end and start == end:
+        return [
+            _fact("start and end", end.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")),
+            "  This version has no remaining period. Check memory history for earlier dates.",
+            "  Current searches skip this memory. Confirm only the stored text.",
+            schedule,
+        ]
+    lines = []
+    if start:
+        lines.append(_fact("valid from", start.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")))
+    if end:
+        ended = end.timestamp() <= time.time()
+        stamp = end.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        lines.append(_fact("ended" if ended else "valid until", stamp))
+        if ended:
+            lines.extend(
+                [
+                    "  Current searches skip this memory. Confirm only for the period it covered.",
+                    schedule,
+                    "  If the guidance still applies, request a correction to the end date.",
+                ]
+            )
+        else:
+            lines.append("  Confirming the memory keeps that end date.")
+    elif start:
+        lines.append("  No end date is set.")
+    return lines
+
+
 def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
     """The content under review: its hash and what names the write, then the text."""
     lines = ["content", _fact("sha256", read.get("content_sha256"))]
@@ -530,26 +566,7 @@ def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
         if read.get("version_text"):
             lines.append(_fact("version", read["version_text"]))
         lines.append(_fact("verified", _verified(read)))
-        if start := _time(read.get("valid_at")):
-            lines.append(
-                _fact("valid from", start.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"))
-            )
-        if end := _time(read.get("valid_to")):
-            ended = end.timestamp() <= time.time()
-            stamp = end.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-            lines.append(_fact("ended" if ended else "valid until", stamp))
-            if ended:
-                lines.append(
-                    "  Current searches skip this memory. Confirm only for the period it covered."
-                )
-                lines.append("  Scheduled reviews continue until an admin stops them.")
-                lines.append(
-                    "  If the guidance still applies, request a correction to the end date."
-                )
-            else:
-                lines.append("  Confirming the memory keeps that end date.")
-        elif start:
-            lines.append("  No end date is set.")
+        lines.extend(_period_lines(read))
         value = read.get("value")
         text = (
             value
@@ -660,15 +677,20 @@ async def _show(args: argparse.Namespace, agent: Any) -> int:
 
 
 def _reviewable(args: argparse.Namespace, read: Mapping[str, Any]) -> list[str]:
-    """The content `show` read, and the command that records that it is still right."""
+    """The content `show` read, and the command that confirms it."""
+    prompt = "To record that this content is still right, run:"
+    if args.kind == "memory" and (end := _time(read.get("valid_to"))):
+        prompt = (
+            "To confirm the stored text only, run:"
+            if _time(read.get("valid_at")) == end
+            else "To confirm the content for the period it covers, run:"
+        )
     confirm = ("--result", "confirmed", "--sha256", str(read["content_sha256"]), "--apply")
     return [
         "",
         *_content_lines(args.kind, read),
         "",
-        "To confirm the content for the period it covers, run:"
-        if args.kind == "memory" and read.get("valid_to")
-        else "To record that this content is still right, run:",
+        prompt,
         _command(args, "review", *confirm),
         "For another result, write correction-requested or needs-evidence in place of confirmed.",
     ]

@@ -4184,7 +4184,10 @@ that hold more than what waits, while nothing waits in them.
   Current searches skip a memory once its end date (`valid_to`) passes. Scheduled
   reviews continue until an admin stops them. Choose
   **Accurate for that period** if the historical record is correct. A review leaves the end date
-  in place. If the guidance still applies, choose **Needs a correction** and
+  in place. When a correction covers the rest of the period, the stored version
+  has the same start and end time. Choose **Confirm stored text** to verify
+  the text alone. Check memory history to see what applied on earlier dates.
+  If the guidance still applies, choose **Needs a correction** and
   explain what should change. An agent can read `valid_to` with `memory.get`
   for the listed key and writer before asking a person to review it.
   The dashboard checks the displayed period again before sending your choice.

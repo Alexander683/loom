@@ -532,6 +532,22 @@ def test_a_review_distinguishes_the_period_from_the_next_review_date(
     assert "this content is still right" not in out
 
 
+@pytest.mark.parametrize("action", ["show", "review"])
+def test_a_correction_leaves_no_remaining_period(
+    server: _Server, capsys: pytest.CaptureFixture[str], action: str
+) -> None:
+    server.memory = _memory(valid_at="2020-10-24T01:00:00+01:00", valid_to="2020-10-24T00:00:00")
+    flags = ["--result", "confirmed"] if action == "review" else []
+    code, out, err = _run(capsys, action, *MEMORY, *flags)
+    assert (code, err) == (0, "")
+    assert server.ops() == [GET, MEMORY_GET]
+    assert "2020-10-24 00:00:00 UTC" in out and "no remaining period" in out
+    assert "Check memory history for earlier dates" in out
+    assert "for the period" not in out and "still right" not in out
+    if action == "show":
+        assert "To confirm the stored text only" in out
+
+
 def test_show_of_an_open_period(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
     server.memory = _memory(valid_at="2020-10-18T01:30:00+01:30")
     code, out, err = _run(capsys, "show", *MEMORY)

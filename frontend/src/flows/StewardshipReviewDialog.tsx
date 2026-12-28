@@ -61,9 +61,17 @@ function reviewTime(at: Date): string {
 
 const PERIOD_CHANGED = "The review period changed or ended while you were reading. Check the dates and choose again.";
 
-function periodNotice(start: Date | null | undefined, end: Date | null | undefined, ended: boolean): string {
+function emptyPeriod({ validAt, validTo }: Shown): boolean {
+  return !!validTo && validAt?.getTime() === validTo.getTime();
+}
+
+function periodNotice(shown: Shown): string {
+  const { validAt: start, validTo: end, ended } = shown;
   if (!end) return start ? `Valid from ${reviewTime(start)}. No end date is set.` : "No end date is set.";
   const until = reviewTime(end);
+  if (emptyPeriod(shown)) {
+    return `This version has no remaining period. Its start and end are both ${until}. Current searches skip it. Check memory history for earlier dates.`;
+  }
   if (ended) {
     const period = start
       ? `This memory applied from ${reviewTime(start)} until ${until}.`
@@ -74,14 +82,17 @@ function periodNotice(start: Date | null | undefined, end: Date | null | undefin
   return `This memory applies${from} until ${until}. Confirming it keeps that end date.`;
 }
 
-const HISTORICAL_CHOICES: readonly ChoiceOption<ReviewResult>[] = CHOICES.map((choice) =>
-  choice.value === "confirmed"
-    ? {
-        ...choice,
-        label: "Accurate for that period",
-        hint: "Verifies this version and sets the next review date. The end date stays the same.",
-      }
-    : choice,
+function withConfirmation(label: string, hint: string): readonly ChoiceOption<ReviewResult>[] {
+  return CHOICES.map((choice) => (choice.value === "confirmed" ? { ...choice, label, hint } : choice));
+}
+
+const HISTORICAL_CHOICES = withConfirmation(
+  "Accurate for that period",
+  "Verifies this version and sets the next review date. The end date stays the same.",
+);
+const TEXT_ONLY_CHOICES = withConfirmation(
+  "Confirm stored text",
+  "Verifies the stored text and sets the next review date. The dates stay the same.",
 );
 
 // A document has no verification: its review records the result and nothing else.
@@ -271,7 +282,8 @@ export function StewardshipReviewDialog({
   const shown = content ?? null;
   const end = shown?.validTo;
   const ended = !!shown?.ended;
-  const options = document ? DOCUMENT_CHOICES : ended ? HISTORICAL_CHOICES : CHOICES;
+  const textOnly = !!shown && emptyPeriod(shown);
+  const options = document ? DOCUMENT_CHOICES : textOnly ? TEXT_ONLY_CHOICES : ended ? HISTORICAL_CHOICES : CHOICES;
   const reporting = choice === "correction_requested" && !noReports;
   const words = problem.trim();
   const reread = (message: string) => {
@@ -395,7 +407,7 @@ export function StewardshipReviewDialog({
           <>
             {changed && <Alert role="alert" state="warning" text={changed} />}
             {(end || shown.validAt || changed === PERIOD_CHANGED) && (
-              <Alert role="status" state={ended ? "warning" : "info"} text={periodNotice(shown.validAt, end, ended)} />
+              <Alert role="status" state={ended || textOnly ? "warning" : "info"} text={periodNotice(shown)} />
             )}
             {/* A named, focusable region: a keyboard reaches and scrolls the whole text. */}
             <section
@@ -415,7 +427,7 @@ export function StewardshipReviewDialog({
             {shown.sha ? (
               <>
                 <p className="m-0 text-xs text-text-muted">
-                  {ended
+                  {ended || textOnly
                     ? "Review history shows who checked this version and when. An admin can stop future reviews."
                     : document
                       ? "Review history shows who checked this version and when. Only Still right sets the next review date."
