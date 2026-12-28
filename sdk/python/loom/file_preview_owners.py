@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from loom.file_intent import ClassRole, class_role, class_roles, sentences, simple_report
 from loom.file_scoped_pairs import (
     OTHER_CLASS_TARGET,
-    GuardedCall,
+    ObservationSite,
     directories_agree,
     indexed_class,
     indexed_method,
@@ -196,7 +196,8 @@ def requested_members(
 
 
 _REQUEST = re.compile(
-    r"\b(?:sources?|targets?|implementations?|must|should|needs?|needed|wanted|"
+    r"\b(?:checked out|check out|snapshot|release|sources?|targets?|implementations?|must|"
+    r"should|needs?|needed|wanted|"
     r"require[ds]?|requested|please|include[ds]?|shown|listed|both|instead|via|"
     r"tagged|besides|else|namespaces?|first|nor|rather|also|not|never|avoid|"
     r"plus|including|or|another|asked|expected|except)\b",
@@ -232,7 +233,12 @@ def _leaf(node: Node | None, words: Callable[[str], _Words], *, operation: bool 
     if node and node.type == "attribute":
         node = node.child_by_field_name("attribute")
     if node and node.type == "identifier" and node.text:
-        return words(node.text.decode()) if operation else _noun(node.text, words)
+        name = node.text
+        # Installing a collection names what it holds. Keep a suffix
+        # such as "logging" or "suppression" as part of the operation.
+        if operation and name.startswith(b"attach_"):
+            name = re.sub(rb"_(?:multi)?(?:dict|set|list|map)$", b"", name)
+        return _noun(name, words)
     return frozenset()
 
 
@@ -288,21 +294,36 @@ def _destination(
     return frozenset()
 
 
-def observed_calls(
+def observation_sites(
     guard: Node, test: _Words, calls: dict[Node, _Call], words: Callable[[str], _Words]
-) -> Iterator[GuardedCall]:
-    """Keep calls in the guarded block separate, including formatted arguments."""
+) -> Iterator[ObservationSite]:
+    """Record each assigned field or call in the guarded block separately."""
     block = guard.child_by_field_name("consequence")
     if not block or not test:
         return
     for stmt in block.named_children:
-        if stmt.type in {"comment", "import_statement", "import_from_statement"}:
+        if stmt.type in {
+            "comment",
+            "import_statement",
+            "import_from_statement",
+            "assert_statement",
+        }:
             continue
         if stmt.type != "expression_statement" or not (expr := stmt.named_child(0)):
             return
-        if expr in calls and (fn := expr.child_by_field_name("function")):
+        if expr.type == "assignment":
+            target = expr.child_by_field_name("left")
+            if (
+                target
+                and target.type == "attribute"
+                and (obj := target.child_by_field_name("object"))
+                and obj.text == b"self"
+                and (field := _leaf(target, words))
+            ):
+                yield ObservationSite(test, frozenset(), field, frozenset(), ())
+        elif expr in calls and (fn := expr.child_by_field_name("function")):
             receiver = fn.child_by_field_name("object")
-            yield GuardedCall(
+            yield ObservationSite(
                 test,
                 calls[expr][0],
                 _leaf(fn, words, operation=True),
@@ -325,17 +346,15 @@ class _Observation(NamedTuple):
         # The report must describe a condition and the question must add
         # a detail from the body. A class name alone supports neither.
         observed = self.context & site.body
-        if not self.verbs:
-            return (
-                len(observed) >= 2
-                and self.action <= site.body
-                and any(
-                    self.action - test and (observed - self.action) & test
-                    for test in site.conditions
-                )
-            )
-        for call in site.guarded_calls:
-            if self.verbs.isdisjoint(call.verb) or not (observed - self.action) & call.test:
+        for call in site.observations:
+            if not (observed - self.action) & call.test:
+                continue
+            # An empty operation verb identifies a direct assignment.
+            if not self.verbs:
+                if not call.verb and len(observed) >= 2 and self.action <= call.operation:
+                    return True
+                continue
+            if self.verbs.isdisjoint(call.verb):
                 continue
             # Name an option in the call itself or pass a reported object
             # to the operation. A different call cannot supply the object.

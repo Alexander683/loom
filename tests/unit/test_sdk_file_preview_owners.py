@@ -943,3 +943,36 @@ def test_a_reported_class_cannot_supply_its_own_condition() -> None:
     local = _catalog(rows).with_sources(src, expected_commit=_PIN)
     assert local
     assert not local._check_preview(_REPORT + _DECISION, "org", "code-a", preview)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "query"),
+    [
+        ("enable_envelope_error", "enable_envelope_error_logging", _MIXED + _TWO_ACTIONS),
+        ("enable_envelope_error", "enable_envelope_error_suppression", _MIXED + _TWO_ACTIONS),
+        ("self.region =", "self.region_count =", _REPORT + _DECISION),
+        ("self.region =", "other.region =", _REPORT + _DECISION),
+        (
+            "self.region = stamp[2] if len(stamp) > 2 else None",
+            "self.increment_region_count()",
+            _REPORT + _DECISION,
+        ),
+    ],
+)
+def test_an_operation_cannot_name_a_different_outcome(old: str, new: str, query: str) -> None:
+    assert old in _OBSERVED[_ONE]
+    src = {**_OBSERVED, _ONE: _OBSERVED[_ONE].replace(old, new)}
+    rows, preview = _evidence(src)
+    local = _catalog(rows).with_sources(src, expected_commit=_PIN)
+    assert local
+    assert not local._check_preview(query, "org", "code-a", preview)
+
+
+async def test_a_checkout_change_skips_the_read() -> None:
+    rows, preview = _evidence(_OBSERVED)
+    reader = Mock(side_effect=AssertionError)
+    local = _catalog(rows).defer_sources(reader, expected_commit=_PIN)
+    assert local
+    question = "I checked out an older snapshot and " + _REPORT + _DECISION
+    assert not await local._check_preview(question, "org", "code-a", preview)
+    reader.assert_not_called()

@@ -2088,7 +2088,7 @@ class SourceCatalog:
         self, query: str, request: _Pair | Behavior | Members | Observations
     ) -> tuple[str, ...]:
         if isinstance(request, Observations):
-            return request.paths(self._branches.direct)
+            return request.paths(self._branches.scoped)
         if isinstance(request, Members):
             return request.paths(self._branches.scoped, self._leads)
         if isinstance(request, Behavior):
