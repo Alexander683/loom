@@ -230,7 +230,7 @@ def _scale(
         len(helper.args.args) != 1
         or len(call.args) != 1
         or call.keywords
-        or not _name(call.args[0])
+        or _name(call.args[0]) not in {arg.arg for arg in (*fn.args.args[1:], *fn.args.kwonlyargs)}
     ):
         return None
     inputs = _integer_inputs(value, helper.args.args[0].arg)
@@ -690,7 +690,12 @@ def _replace(
         or (
             call.keywords
             and (
-                not helper.args.kwarg or len(call.keywords) != 1 or call.keywords[0].arg is not None
+                not helper.args.kwarg
+                or not fn.args.kwarg
+                or len(call.keywords) != 1
+                or call.keywords[0].arg is not None
+                or _name(call.keywords[0].value) != fn.args.kwarg.arg
+                or writes.get(fn.args.kwarg.arg) != 1
             )
         )
     ):

@@ -550,3 +550,32 @@ def test_the_lookup_must_run_on_the_path_that_encodes_it() -> None:
 def test_changes_after_iteration_cannot_remove_the_earlier_use() -> None:
     dest = _HOOK[_DEST] + "        parcel = self.next()\n"
     _check({**_HOOK, _DEST: dest}, _REPLACE, _ORDER, links=_LINK)
+
+
+@pytest.mark.parametrize("name", ["size", "items", "unknown", "self"])
+def test_a_scaled_input_must_be_supplied_by_the_caller(name: str) -> None:
+    dest = (
+        _UNITS[_DEST]
+        .replace("        if amount is None:\n            return None\n", "")
+        .replace("total_items(amount)", f"total_items({name})")
+    )
+    _check({**_UNITS, _DEST: dest}, _TOTAL, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "extra,same",
+    [
+        ("**kwargs", True),
+        ('**{"flag": callbacks.clear()}', False),
+        ('**{"key": "other"}', False),
+        ("**unknown", False),
+    ],
+)
+def test_forwarded_keywords_only_come_from_the_parameter(extra: str, same: bool) -> None:
+    helper = _HOOK[_SRC].replace("callbacks, value):", "callbacks, value, **kwargs):")
+    dest = (
+        _HOOK[_DEST]
+        .replace("callbacks, parcel):", "callbacks, parcel, **kwargs):")
+        .replace("callbacks, parcel)\n", f"callbacks, parcel, {extra})\n")
+    )
+    _check({_SRC: helper, _DEST: dest}, _REPLACE, _ORDER if same else (), links=_LINK)
