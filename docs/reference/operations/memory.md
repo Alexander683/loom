@@ -1058,6 +1058,22 @@ WHAT: Tombstone a memory by key (no undo: its value stays refused).
 | `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
 | `dependents_downgraded` | `int` | Summaries you can read built from this key that keep a live source: set to `conflicted`. |
 
+## `memory.delete_unreadable`
+
+Delete a memory that reads for nobody, by its id, without reading its content.
+
+`POST /v1/memory.delete_unreadable` · not served over MCP · role `viewer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the worklist listed the memory in: its target, or the personal collection it was kept in. |
+| `memory_id` | `str` | required | The memory. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `deleted` | `bool` | True when the memory was deleted; false, with nothing changed, for a memory that is not there or that you may not delete. |
+
 ## `memory.delete_version`
 
 Tombstone one version of a key under this exact identity, or nothing when the row under it has moved on.
@@ -1947,7 +1963,7 @@ The identity and key of every row memory.list serves with `include_superseded` a
 | --- | --- | --- |
 | `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", `include_superseded` and `include_duplicates`, read by one statement, so the set is the namespace at one moment (memory.list reads a page at a time). |
 | `truncated` | `bool` | True when the namespace holds more than `limit` such rows. |
-| `applied` | `list[Applied]` | The `include_per_item` entry, as memory.list answers it: `left_out` counts the documents of the rows carrying per-item entries that the read's label scope leaves out and the caller's per-item check admits. |
+| `applied` | `list[Applied]` | The `include_per_item` entry: `left_out` counts the documents of the rows carrying per-item entries that the read's label scope leaves out and the caller's per-item check admits, where memory.list counts those rows themselves. |
 
 ## `memory.lineage`
 

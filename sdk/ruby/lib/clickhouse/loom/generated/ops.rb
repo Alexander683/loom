@@ -125,15 +125,15 @@ module ClickHouse
         "context.fetch" => OpSpec.new("context.fetch", "context", "fetch", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent user_id session_id run_id blob_key offset limit pattern context_lines include_per_item].freeze, %w[org namespace agent blob_key].freeze),
         "context.offload" => OpSpec.new("context.offload", "context", "offload", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id content blob_key content_type summary ttl_seconds include_per_item].freeze, %w[org namespace agent content].freeze),
         "context.pack" => OpSpec.new("context.pack", "context", "pack", true, true, "viewer", "stable", %w[audience reply_chars org namespace agent user_id session_id run_id query situation procedure_explore_rate token_budget top_k exclude_keys read_scope namespace_scope mode startup_pins_only include_knowledge include_conversations history_cue include_runs runs_limit include_chunks section_token_budgets block_order session_block only_sections include_decisions reviewed_only deadline_ms scoped_ended_since attention_slot include_vocabulary vocabulary_seen vocabulary_query vocabulary_manifest include_per_item].freeze, %w[org namespace agent].freeze),
-        "conversation.append" => OpSpec.new("conversation.append", "conversation", "append", true, false, "writer", "stable", %w[org namespace agent thread_id msg_id role content reasoning user_id run_id metadata tokens].freeze, %w[org namespace agent thread_id role content].freeze),
+        "conversation.append" => OpSpec.new("conversation.append", "conversation", "append", true, false, "writer", "stable", %w[per_item_outcome org namespace agent thread_id msg_id role content reasoning user_id run_id metadata tokens].freeze, %w[org namespace agent thread_id role content].freeze),
         "conversation.compact" => OpSpec.new("conversation.compact", "conversation", "compact", true, false, "writer", "experimental", %w[org namespace agent thread_id keep_recent min_to_compact].freeze, %w[org namespace agent thread_id].freeze),
         "conversation.create" => OpSpec.new("conversation.create", "conversation", "create", true, false, "writer", "experimental", %w[org namespace agent thread_id title metadata run_id user_id].freeze, %w[org namespace agent thread_id].freeze),
         "conversation.delete" => OpSpec.new("conversation.delete", "conversation", "delete", true, false, "writer", "experimental", %w[org namespace agent thread_id ref confirm_thread_id].freeze, %w[org namespace agent confirm_thread_id].freeze),
         "conversation.get" => OpSpec.new("conversation.get", "conversation", "get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent thread_id ref window max_chars include_messages limit offset order include_per_item].freeze, %w[org namespace agent].freeze),
-        "conversation.import" => OpSpec.new("conversation.import", "conversation", "import", true, false, "writer", "experimental", %w[org namespace agent thread_id msg_id role content reasoning user_id run_id metadata tokens ts source_class].freeze, %w[org namespace agent thread_id role content].freeze),
+        "conversation.import" => OpSpec.new("conversation.import", "conversation", "import", true, false, "writer", "experimental", %w[per_item_outcome org namespace agent thread_id msg_id role content reasoning user_id run_id metadata tokens ts source_class].freeze, %w[org namespace agent thread_id role content].freeze),
         "conversation.list" => OpSpec.new("conversation.list", "conversation", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent thread_id run_id limit cursor include_per_item].freeze, %w[org namespace agent thread_id].freeze),
         "conversation.list_saved_messages" => OpSpec.new("conversation.list_saved_messages", "conversation", "list_saved_messages", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id conversation_id limit cursor fields include_per_item].freeze, %w[org namespace agent user_id].freeze),
-        "conversation.save_message" => OpSpec.new("conversation.save_message", "conversation", "save_message", true, false, "writer", "experimental", %w[org namespace agent conversation_id message_id role content user_id].freeze, %w[org namespace agent conversation_id message_id role content user_id].freeze),
+        "conversation.save_message" => OpSpec.new("conversation.save_message", "conversation", "save_message", true, false, "writer", "experimental", %w[per_item_outcome org namespace agent conversation_id message_id role content user_id].freeze, %w[org namespace agent conversation_id message_id role content user_id].freeze),
         "conversation.saved_status" => OpSpec.new("conversation.saved_status", "conversation", "saved_status", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id conversation_id message_ids].freeze, %w[org namespace agent user_id conversation_id message_ids].freeze),
         "conversation.search" => OpSpec.new("conversation.search", "conversation", "search", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent query phrase search_mode order since until repo mine thread_id run_id role user_id top_k namespace_scope lexical_weight page include_per_item].freeze, %w[org namespace agent].freeze),
         "conversation.search_saved_messages" => OpSpec.new("conversation.search_saved_messages", "conversation", "search_saved_messages", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id query conversation_id role top_k search_mode lexical_weight include_per_item].freeze, %w[org namespace agent user_id query].freeze),
@@ -376,6 +376,7 @@ module ClickHouse
         "memory.definitions.disputes" => OpSpec.new("memory.definitions.disputes", "memory", "definitions_disputes", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace term include_per_item].freeze, %w[org namespace].freeze),
         "memory.definitions.list" => OpSpec.new("memory.definitions.list", "memory", "definitions_list", true, false, "admin", "experimental", %w[audience org namespace known_as_of include_per_item].freeze, %w[org namespace].freeze),
         "memory.delete" => OpSpec.new("memory.delete", "memory", "delete", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
+        "memory.delete_unreadable" => OpSpec.new("memory.delete_unreadable", "memory", "delete_unreadable", true, false, "viewer", "experimental", %w[org namespace memory_id].freeze, %w[org namespace memory_id].freeze),
         "memory.delete_version" => OpSpec.new("memory.delete_version", "memory", "delete_version", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id memory_key version withdraw_version].freeze, %w[org namespace agent memory_key version].freeze),
         "memory.demonstrate" => OpSpec.new("memory.demonstrate", "memory", "demonstrate", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent query k example_tag label_prefix namespace_scope min_margin max_block_chars page include_per_item].freeze, %w[org namespace query].freeze),
         "memory.demote" => OpSpec.new("memory.demote", "memory", "demote", true, false, "admin", "experimental", %w[org namespace memory_key rationale].freeze, %w[org namespace memory_key].freeze),
@@ -689,6 +690,9 @@ module ClickHouse
         "code.repo.set_documents" => { "auto_anchor_exclude" => "", "auto_anchors" => "", "body_marks" => "", "description" => "card", "item_descriptions" => "card", "tags" => "card", "audience" => "audience" }.freeze,
         "code.repo.set_pr_decisions" => { "read_back" => "read_back" }.freeze,
         "collection.settings_set" => { "assistant_default_namespaces" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "bulk_per_item" => "bulk_per_item", "decision_categories" => "", "declassify_review" => "", "declassify_role" => "", "default_label" => "", "dry_run" => "", "facet_person_grouping" => "", "label_person_writes" => "label_person_writes", "mine_uploads" => "", "recall_per_item" => "recall_per_item", "working_for" => "" }.freeze,
+        "conversation.append" => { "per_item_outcome" => "" }.freeze,
+        "conversation.import" => { "per_item_outcome" => "" }.freeze,
+        "conversation.save_message" => { "per_item_outcome" => "" }.freeze,
         "conversation.search" => { "page" => "", "audience" => "audience" }.freeze,
         "cost.summary" => { "measures" => "", "reply_offset" => "" }.freeze,
         "decision.precedents" => { "decision_maker" => "", "origin" => "", "owner" => "", "since" => "", "until" => "", "namespaces" => "", "page" => "", "audience" => "audience" }.freeze,
@@ -3668,6 +3672,13 @@ module ClickHouse
         # Required: org, namespace, agent, memory_key.
         def delete(body = nil, request_options: nil, **fields)
           call_op("memory.delete", body, fields, request_options)
+        end
+
+        # `memory.delete_unreadable` (viewer, Idempotency-Key, experimental).
+        # Delete a memory that reads for nobody, by its id, without reading its content.
+        # Required: org, namespace, memory_id.
+        def delete_unreadable(body = nil, request_options: nil, **fields)
+          call_op("memory.delete_unreadable", body, fields, request_options)
         end
 
         # `memory.delete_version` (writer, Idempotency-Key, experimental).

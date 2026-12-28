@@ -7328,6 +7328,15 @@ fn default_context_fetch_output_expires_at() -> Option<String> {
 fn default_context_offload_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conversation_append_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_append_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_append_output_withheld_from_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_conversation_append_output_stored() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -7429,6 +7438,15 @@ fn default_conversation_list_saved_messages_output_audience() -> Option<String> 
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conversation_list_saved_messages_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_save_message_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_save_message_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_save_message_output_withheld_from_readers() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conversation_save_message_output_reason() -> ConversationSaveMessageOutputReason {
