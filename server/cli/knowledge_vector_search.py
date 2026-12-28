@@ -17,8 +17,8 @@ one load balancer the apply can still reach such a server after another answered
 run, so an apply whose answer ignored either field says where the server applied the
 method instead and exits 1. `status --class` read by a server that ignored the class
 exits 1 the same way. With `--json` each command prints the op's answer, and `report
---all` the pages as one document that holds their notes; the text of each ends with its
-answers' notes on standard error.
+--all` the pages as one document with every page's `degraded` entries; the text of each
+ends with its answers' notes on standard error.
 """
 
 from __future__ import annotations
@@ -653,8 +653,9 @@ def _report_page(
 
 def _merged(pages: list[dict[str, Any]]) -> dict[str, Any]:
     """The pages `--all` read as one document: their entries in order, the last page's
-    pass and share, and every page's notes, each key only when a page holds it, as in one
-    page's answer, so a script tests for the key."""
+    pass and share, and every page's `degraded` entries, sorted and once each. As in one
+    page's answer, the key is there only when a page holds an entry, so a script tests
+    for it. The op's input refuses an unknown key, so no page names an ignored one."""
     last = pages[-1]
     merged: dict[str, Any] = {
         "entries": [e for page in pages for e in page.get("entries") or []],
@@ -663,11 +664,6 @@ def _merged(pages: list[dict[str, Any]]) -> dict[str, Any]:
     }
     if degraded := sorted({str(d) for page in pages for d in page.get("degraded") or []}):
         merged["degraded"] = degraded
-    if ignored := sorted({str(n) for page in pages for n in page.get("ignored_args") or []}):
-        merged["ignored_args"] = ignored
-        guesses = {k: v for page in pages for k, v in (page.get("did_you_mean") or {}).items()}
-        if guesses:
-            merged["did_you_mean"] = guesses
     return merged
 
 
@@ -700,7 +696,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         print(json.dumps(merged if args.all else pages[-1], indent=2, sort_keys=True))
     else:
         _show_report(merged, args, org, cursor)
-        # The state line words the report's own partial reads; the notes name, from each
-        # page, every field the server did not apply and every part it could not read.
+        # The state line words the report's own partial reads; the notes name every
+        # part a page could not read, those included.
         print_notes(*pages)
     return 0

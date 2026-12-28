@@ -33,7 +33,7 @@ from server.cli import knowledge_source
 from server.cli import knowledge_vector_search as cli
 from server.cli._client import not_applied_line
 from server.knowledge.domain.vector_search_option import duration_text, size
-from tests.unit.cli_notes import NOTED, NOTES
+from tests.unit.cli_notes import DEGRADED_NOTE, NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
 ROOT = Path(__file__).resolve().parents[2]
@@ -1039,46 +1039,50 @@ def test_report_prints_the_state_line_and_a_refusal(
     assert capsys.readouterr().err.startswith("knowledge.vector_search_report → ")
 
 
-def test_the_report_text_ends_with_each_pages_notes_and_the_json_form_prints_none(
+def test_the_report_text_ends_with_each_pages_notes_and_its_json_holds_them(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the report's text drops the field a server did not apply or a part a
-    page could not read, prints a note twice when every page carries it, prints another
-    standard output for pages that carry them, when `--json`, whose standard output is
-    the page itself, prints them as lines, or when the `--all --json` document drops a
-    page's notes or holds a key of them that no page held."""
+    """Fails when the report's text drops a part a page could not read, notes it twice
+    when every page carries it, changes its standard output for pages that carry a part
+    it does not word, or drops the line it words for one of the report's own; when
+    `--json`, whose standard output is the page itself, prints the notes as lines; and
+    when the `--all --json` document drops a page's `degraded` entry or holds the key
+    while no page does."""
     clean = _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY])
     _report_server(monkeypatch, *clean)
     args = _parse_report("--org", "acme", "--all", "--json")
     assert args.func(args) == 0
-    assert not {"ignored_args", "did_you_mean", "degraded"} & set(
-        json.loads(capsys.readouterr().out)
-    )
+    assert "degraded" not in json.loads(capsys.readouterr().out)
     _report_server(monkeypatch, *clean)
     args = _parse_report("--org", "acme", "--all")
     assert args.func(args) == 0
     plain = capsys.readouterr()
     assert plain.out and plain.err == ""
-    noted = _page(next_cursor="c1") | NOTED, _page(entries=[MIRROR_ENTRY]) | NOTED
-    _report_server(monkeypatch, *noted)
+    _report_server(monkeypatch, *(page | {"degraded": ["zz_part"]} for page in clean))
     assert args.func(args) == 0
-    assert capsys.readouterr() == (plain.out, NOTES)
-    _report_server(monkeypatch, _page() | NOTED)
+    assert capsys.readouterr() == (plain.out, f"{DEGRADED_NOTE}\n")
+    _report_server(monkeypatch, _page(degraded=["knowledge: watch_stale"]))
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines()[0] == (
+        "Partial: the threshold watch last completed a pass at 2026-01-01T00:05:00Z."
+    )
+    assert printed.err == "degraded: knowledge: watch_stale\n"
+    _report_server(monkeypatch, _page(degraded=["zz_part"]))
     args = _parse_report("--org", "acme", "--json")
     assert args.func(args) == 0
     printed = capsys.readouterr()
-    assert json.loads(printed.out) == _page() | NOTED and printed.err == ""
-    guessed = {"ignored_args": ["zz_field", "pagesize"], "did_you_mean": {"pagesize": "page_size"}}
-    _report_server(monkeypatch, _page(next_cursor="c1") | NOTED, _page(entries=[]) | guessed)
+    assert json.loads(printed.out) == _page(degraded=["zz_part"]) and printed.err == ""
+    _report_server(
+        monkeypatch,
+        _page(next_cursor="c1", degraded=["zz_part"]),
+        _page(entries=[], degraded=["knowledge: watch_stale", "zz_part"]),
+    )
     args = _parse_report("--org", "acme", "--all", "--json")
     assert args.func(args) == 0
     printed = capsys.readouterr()
-    merged = json.loads(printed.out)
-    assert {k: merged[k] for k in ("ignored_args", "did_you_mean", "degraded")} == {
-        "ignored_args": ["pagesize", "zz_field"],
-        "did_you_mean": {"pagesize": "page_size"},
-        "degraded": ["zz_part"],
-    }
+    assert json.loads(printed.out)["degraded"] == ["knowledge: watch_stale", "zz_part"]
     assert printed.err == ""
 
 
