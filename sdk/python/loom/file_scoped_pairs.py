@@ -531,8 +531,8 @@ def restricted_location(text: str) -> bool:
         _SCOPE.search(text)
         or _SEPARATE.search(text)
         or re.search(
-            r"\b(?:from|on|against|using|as[ -]+of|checkout|branch|tag|ref|commit|"
-            r"revision|version|fork|HEAD)\b",
+            r"\b(?:from|on|against|using|as[ -]+of|checkouts?|branch(?:es)?|"
+            r"tags?|refs?|commits?|revisions?|versions?|forks?|heads?)\b",
             text,
             re.I,
         )

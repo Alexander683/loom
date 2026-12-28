@@ -82,8 +82,7 @@ def _observation(text: str) -> bool:
     # request for a definition or caller elsewhere in the sentence.
     text = re.sub(r"^(Two|Several|Multiple) included (?=[a-z]+s give me )", r"\1 ", text)
     if class_request(text) or re.search(
-        r"\b(?:requests?|caller|callee|references?|target|implementations?|required|"
-        r"must|both|also|code|shown|needed|please|want|desire|seek|list)\b",
+        r"\b(?:requests?|callers?|callees?|references?|targets?|both|also|desire)\b",
         text,
         re.I,
     ):
