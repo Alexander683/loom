@@ -486,6 +486,10 @@ def test_embedded_questions_and_missing_targets_cannot_establish_two_locations()
         "Where does ParcelItem load its data? Where is label_names stored? Which formatter sets the order?",
         "Where does ParcelItem load its data? Where is label_names stored? Why does the formatter change the order?",
         "Where does ParcelItem load its data? Where is label_names stored? Does the formatter set the order?",
+        "Where does ParcelItem load its data? Where is label_names stored and does the formatter set the order?",
+        "Where does ParcelItem load its data? Where is label_names stored, is the order set by the formatter?",
+        "Where does ParcelItem load its data and can the formatter set the order? Where is label_names stored?",
+        "Can the formatter set the order and where does ParcelItem load its data? Where is label_names stored?",
     ):
         _check(
             "class ParcelItem: pass\n",
@@ -569,6 +573,21 @@ def test_archive_fields_can_share_method_names() -> None:
             "where",
             "submit_order",
             "Where does InvoiceBuilder.where() select a formatter and where does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select the formatter for the invoice? In OrderService, where is the order submitted?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select the formatter for the invoice and in OrderService, where is the order submitted?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "In InvoiceBuilder, where is the formatter selected? In OrderService, where is the order submitted?",
         ),
         (
             "select_formatter",

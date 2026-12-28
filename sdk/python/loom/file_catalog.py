@@ -41,6 +41,7 @@ from loom.file_selection import (
 )
 from loom.file_slices import split_matcher
 from loom.file_sources import (
+    _YES_NO,
     DeferredSources,
     SourceCatalog,
     can_use_sources,
@@ -361,7 +362,7 @@ def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
             if _TARGET_START.match(action):
                 # Keep an empty target so an unaddressed question vetoes the pair.
                 targets.append(names)
-            elif names or _REQUEST.match(action):
+            elif names or _REQUEST.match(action) or _YES_NO.match(action):
                 return False
         if part.asked and len(targets) == before:
             return False
