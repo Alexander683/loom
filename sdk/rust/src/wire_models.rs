@@ -5009,6 +5009,8 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.synthesize",
     "knowledge.vector_search_report",
     "memory.instructions_sync",
+    "memory.publish_decline",
+    "memory.publish_request",
     "namespace.list",
     "org.create",
     "org.delete",
@@ -124637,6 +124639,17 @@ impl ChangedFile {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetFromMessagesInputExtractProfile {
+    #[serde(rename = "balanced")]
+    Balanced,
+    #[serde(rename = "quality")]
+    Quality,
+    #[serde(rename = "compact")]
+    Compact,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
@@ -124756,6 +124769,12 @@ pub struct MemorySetFromMessagesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub extract_profile: Option<Option<MemorySetFromMessagesInputExtractProfile>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub judge_extraction: Option<bool>,
@@ -124871,6 +124890,7 @@ impl MemorySetFromMessagesInput {
             count_user_corrections: None,
             served_keys: None,
             max_tokens: None,
+            extract_profile: None,
             judge_extraction: None,
             record_schema: None,
             memory_key: None,
@@ -124965,6 +124985,17 @@ impl MemorySetFromMessagesInput {
     }
     pub fn max_tokens(mut self, max_tokens: impl Into<Integer>) -> Self {
         self.max_tokens = Some(max_tokens.into());
+        self
+    }
+    pub fn extract_profile(
+        mut self,
+        extract_profile: MemorySetFromMessagesInputExtractProfile,
+    ) -> Self {
+        self.extract_profile = Some(Some(extract_profile));
+        self
+    }
+    pub fn extract_profile_null(mut self) -> Self {
+        self.extract_profile = Some(None);
         self
     }
     pub fn judge_extraction(mut self, judge_extraction: bool) -> Self {

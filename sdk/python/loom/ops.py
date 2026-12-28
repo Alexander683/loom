@@ -6251,6 +6251,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        replays=False,
     ),
     "memory.publish_request": OpSpec(
         "memory.publish_request",
@@ -6263,6 +6264,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         False,
         False,
+        replays=False,
     ),
     "memory.recall": OpSpec(
         "memory.recall",
@@ -42317,6 +42319,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     count_user_corrections: NotRequired[bool]
     served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
+    extract_profile: NotRequired[Optional[Literal["balanced", "quality", "compact"]]]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
     memory_key: NotRequired[Optional[str]]
@@ -42368,6 +42371,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     count_user_corrections: NotRequired[bool]
     served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
+    extract_profile: NotRequired[Optional[Literal["balanced", "quality", "compact"]]]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
     memory_key: NotRequired[Optional[str]]

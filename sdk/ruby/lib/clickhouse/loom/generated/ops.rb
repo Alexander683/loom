@@ -415,8 +415,8 @@ module ClickHouse
         "memory.proposal_decide" => OpSpec.new("memory.proposal_decide", "memory", "proposal_decide", true, false, "writer", "experimental", %w[org namespace memory_keys decision approved_sha256 approved_rows reason].freeze, %w[org namespace memory_keys decision].freeze),
         "memory.proposals" => OpSpec.new("memory.proposals", "memory", "proposals", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace prefix tags memory_keys only limit order cursor count_only mine offered_before corrected include_per_item].freeze, %w[org namespace].freeze),
         "memory.provenance" => OpSpec.new("memory.provenance", "memory", "provenance", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id memory_key include_per_item].freeze, %w[org namespace agent memory_key].freeze),
-        "memory.publish_decline" => OpSpec.new("memory.publish_decline", "memory", "publish_decline", true, false, "viewer", "experimental", %w[org request_id].freeze, %w[org request_id].freeze),
-        "memory.publish_request" => OpSpec.new("memory.publish_request", "memory", "publish_request", true, false, "viewer", "experimental", %w[org memory_id target dry_run].freeze, %w[org memory_id].freeze),
+        "memory.publish_decline" => OpSpec.new("memory.publish_decline", "memory", "publish_decline", true, false, "viewer", "experimental", %w[org request_id].freeze, %w[org request_id].freeze, false),
+        "memory.publish_request" => OpSpec.new("memory.publish_request", "memory", "publish_request", true, false, "viewer", "experimental", %w[org memory_id target dry_run].freeze, %w[org memory_id].freeze, false),
         "memory.recall" => OpSpec.new("memory.recall", "memory", "recall", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id query since until thread role match order top_k cursor offset max_chars read_scope include_per_item].freeze, %w[org namespace agent].freeze),
         "memory.record.conflicts" => OpSpec.new("memory.record.conflicts", "memory", "record_conflicts", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace schema_name memory_key open_only limit include_per_item].freeze, %w[org namespace].freeze),
         "memory.record.history" => OpSpec.new("memory.record.history", "memory", "record_history", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace record_id limit include_per_item].freeze, %w[org namespace record_id].freeze),
@@ -433,7 +433,7 @@ module ClickHouse
         "memory.search_trace_log" => OpSpec.new("memory.search_trace_log", "memory", "search_trace_log", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace since_hours agent run_id limit include_per_item].freeze, %w[org namespace].freeze),
         "memory.set" => OpSpec.new("memory.set", "memory", "set", true, false, "writer", "stable", %w[disclosure preview_sha256 per_item_outcome audience org namespace agent user_id session_id run_id derived_from_run labels derived_from_complete memory_key memory_type value tags stage only_for private entities relations entity_types files confidence source_trace source_class evidence_class source_resource_id ttl_seconds clear_expiry on_expire expire_reason valid_at valid_to pinned classify if_match_sha256 char_limit sensitivity dry_run wait_for_verdict proposed citations derived_from include_per_item].freeze, %w[org namespace agent memory_key value].freeze),
         "memory.set_aside" => OpSpec.new("memory.set_aside", "memory", "set_aside", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id memory_key reason note restore include_per_item].freeze, %w[org namespace agent memory_key].freeze),
-        "memory.set_from_messages" => OpSpec.new("memory.set_from_messages", "memory", "set_from_messages", false, false, "writer", "stable", %w[per_item_outcome audience org namespace agent user_id session_id run_id messages extra_tags source_class session_values changed_files count_user_corrections served_keys max_tokens judge_extraction record_schema memory_key observation_date llm_cache detect_updates last_messages extraction_instructions coverage_sweep agent_learnings proposed expire_offered_before pipeline_steps valid_at defer include_per_item].freeze, %w[org namespace agent messages].freeze),
+        "memory.set_from_messages" => OpSpec.new("memory.set_from_messages", "memory", "set_from_messages", false, false, "writer", "stable", %w[per_item_outcome audience org namespace agent user_id session_id run_id messages extra_tags source_class session_values changed_files count_user_corrections served_keys max_tokens extract_profile judge_extraction record_schema memory_key observation_date llm_cache detect_updates last_messages extraction_instructions coverage_sweep agent_learnings proposed expire_offered_before pipeline_steps valid_at defer include_per_item].freeze, %w[org namespace agent messages].freeze),
         "memory.stack" => OpSpec.new("memory.stack", "memory", "stack", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent user_id session_id run_id token_budget pinned_limit recent_limit include_knowledge knowledge_top_k seed_query procedure_limit include_per_item].freeze, %w[org namespace agent].freeze),
         "memory.statuses" => OpSpec.new("memory.statuses", "memory", "statuses", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace memory_ids].freeze, %w[org namespace memory_ids].freeze),
         "memory.suggest_change" => OpSpec.new("memory.suggest_change", "memory", "suggest_change", true, false, "writer", "experimental", %w[org namespace memory_id memory_key action value reason if_version agent session_id run_id].freeze, %w[org namespace].freeze),
@@ -3935,14 +3935,14 @@ module ClickHouse
           call_op("memory.provenance", body, fields, request_options)
         end
 
-        # `memory.publish_decline` (viewer, Idempotency-Key, experimental).
+        # `memory.publish_decline` (viewer, Idempotency-Key, no replay, experimental).
         # Decline a publication request that names you; its person sees it declined.
         # Required: org, request_id.
         def publish_decline(body = nil, request_options: nil, **fields)
           call_op("memory.publish_decline", body, fields, request_options)
         end
 
-        # `memory.publish_request` (viewer, Idempotency-Key, experimental).
+        # `memory.publish_request` (viewer, Idempotency-Key, no replay, experimental).
         # Ask the people who could publish your kept memory to publish it to a namespace you name.
         # Required: org, memory_id.
         def publish_request(body = nil, request_options: nil, **fields)
