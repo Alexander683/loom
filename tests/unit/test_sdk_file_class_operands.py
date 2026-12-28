@@ -131,6 +131,7 @@ def test_the_same_arguments_and_guarded_fallback_must_supply_the_results(
     ("first", "second"),
     [
         (_PREFIX.replace("#.", ".#"), _MATCH),
+        (_PREFIX.replace("#.", r"\ud800."), _MATCH),
         (_PREFIX.replace("startswith", "endswith"), _MATCH),
         (_PREFIX.replace("path[2:]", "path[1:]"), _MATCH),
         (_PREFIX.replace("path[2:]", "other[2:]"), _MATCH),
@@ -209,6 +210,7 @@ def test_a_transformed_prefix_must_come_from_the_argument() -> None:
     assert _select(query, code, _MATCH) == _PAIR
     for wrong in (
         code.replace("parse(path)", "parse(other)"),
+        code.replace("parse(path)", "parse(path)\n        parsed.name = self.default"),
         code.replace("parsed.name[2:]", "parsed.root[2:]"),
         code.replace("parsed.name[2:]", "path[2:]"),
     ):
@@ -225,6 +227,8 @@ def test_a_transformed_prefix_must_come_from_the_argument() -> None:
         (_CASE, _FALLBACK.replace("def choose", "@property\n    def choose")),
         (_CASE, _FALLBACK.replace("best_mirror = next", "return\n        best_mirror = next")),
         (_CASE, _FALLBACK.replace("if mirror.ready", "if item.ready")),
+        (_CASE, _FALLBACK.replace("mirror.ready", "any(mirror.ready for mirror in item.nodes)")),
+        (_CASE, _FALLBACK.replace("mirror.ready", "(lambda mirror: mirror.ready)(item)")),
         (_CASE, _FALLBACK.replace("yield item, item.local_copy", "return item.local_copy")),
         (_CASE, _FALLBACK + "    choose = another\n"),
     ],

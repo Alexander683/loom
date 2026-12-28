@@ -2149,7 +2149,7 @@ class SourceCatalog:
         return paths
 
     def _class_paths(self, query: str) -> tuple[str, ...] | None:
-        """An empty match vetoes further search for a recognized sequence request."""
+        """An empty result stops a recognized sequence or class operand request."""
         if (
             ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
         ) is not None:

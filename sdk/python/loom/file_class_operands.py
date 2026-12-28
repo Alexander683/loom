@@ -157,11 +157,11 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
     return None
 
 
-def _prefix(branch: ast.If, inputs: set[str]) -> str:
+def _prefix(branch: ast.If, inputs: set[str], writes: Counter[tuple[str, str]]) -> str:
     """Require the branch to remove exactly the tested characters from the same input."""
     match branch.test:
         case ast.Call(ast.Attribute(source, "startswith"), [ast.Constant(str() as chars)], []) if (
-            len(chars) == 2 and branch.body
+            len(chars) == 2 and all(c in _CHARACTERS.values() for c in chars) and branch.body
         ):
             pass
         case _:
@@ -175,7 +175,7 @@ def _prefix(branch: ast.If, inputs: set[str]) -> str:
     match value:
         case ast.Subscript(obj, ast.Slice(ast.Constant(2), None, None)):
             if isinstance(source, ast.Attribute) and isinstance(obj, ast.Attribute):
-                if source.attr != obj.attr:
+                if source.attr != obj.attr or writes[(_name(source.value), source.attr)]:
                     return ""
                 source, obj = source.value, obj.value
             if _name(source) == _name(obj) and _name(source) in inputs:
@@ -190,7 +190,7 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
     inputs = {a.arg for a in fn.args.args[1:] + fn.args.kwonlyargs if bound[a.arg] == 1}
     receivers = inputs.copy()
     writes = Counter(
-        _attr(n)
+        (_name(n.value), n.attr)
         for n in ast.walk(fn)
         if isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load)
     )
@@ -201,7 +201,7 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
                 op in ("lower", "upper", "strip", "casefold")
                 and arg in inputs
                 and _attr(target) in (arg, "_" + arg)
-                and writes[_attr(target)] == 1
+                and writes[("self", _attr(target))] == 1
             ):
                 fields.setdefault(op, set()).add(arg)
             case ast.Assign([ast.Name(name)], ast.Call(_, [ast.Name(arg)], [])) if (
@@ -210,7 +210,7 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
                 receivers.add(name)
             case ast.If():
                 while isinstance(step, ast.If):
-                    if chars := _prefix(step, receivers):
+                    if chars := _prefix(step, receivers, writes):
                         yield _key("prefix", chars)
                     if len(step.orelse) != 1:
                         break
@@ -257,6 +257,21 @@ def _mapping(fn: ast.FunctionDef) -> bytes | None:
     return None
 
 
+def _tests_item(test: ast.expr, name: str) -> bool:
+    """A name inside a nested filter can refer to a different candidate."""
+    pending: list[ast.AST] = [test]
+    while pending:
+        node = pending.pop()
+        if isinstance(
+            node, (ast.Lambda, ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)
+        ):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id == name:
+            return True
+        pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def _candidate(step: ast.stmt) -> tuple[str, str, str] | None:
     """Bind the optional result of a search to its input collection."""
     match step:
@@ -288,7 +303,7 @@ def _candidate(step: ast.stmt) -> tuple[str, str, str] | None:
             if isinstance(item, ast.Tuple) and len(item.elts) == 2 and selector:
                 item = item.elts[0]
             if _name(item) == name and (
-                selector or any(_name(n) == name for test in filters for n in ast.walk(test))
+                selector or any(_tests_item(test, name) for test in filters)
             ):
                 return candidate, owner, name
     return None
