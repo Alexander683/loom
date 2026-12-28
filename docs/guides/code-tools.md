@@ -229,6 +229,13 @@ The catalog checks each name separately and returns paths in question
 order only if each question identifies a distinct file. A condition or
 a follow-up about behavior rules out this shortcut.
 
+When two class names identify two files, one name can describe a
+symptom. For example, “My TicketLog shows two entries, but the screen
+displays one. Where does AccountData load the balance?” asks about
+AccountData. The catalog can suggest its file alone. To inspect both
+files, name both classes in the request. Check the implementation before
+relying on the behavior.
+
 Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it

@@ -18,9 +18,11 @@ from loom.file_headers import response_header
 from loom.file_intent import (
     _COMMAND,
     Sentence,
+    class_role,
     class_roles,
     inline_names,
     sentences,
+    simple_report,
 )
 from loom.file_intervals import names_boundary
 from loom.file_java_conditions import needs_condition
@@ -31,11 +33,14 @@ from loom.file_reported_owner import request as reported_owner
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
+    _OTHER_INTENT,
+    _OTHER_OWNER,
     _QUESTION_START,
     _complete,
     _is_package_reference,
     _locations,
     _ordered_anchors,
+    class_request,
     definition_reference,
     join_locations,
     looks_named,
@@ -65,6 +70,73 @@ _DEFINITION_INTENT = re.compile(
     re.I,
 )
 _WHERE_IMPLEMENTED = re.compile(r"\bwhere\s+(?:is|are)\s+.+?\s+implemented\b", re.I)
+
+
+def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
+    """The first name can describe an observation about the second class."""
+    if len(parts) != 2 or parts[0].asked or not parts[1].asked:
+        return False
+    lead, question = parts
+    if (
+        _ordered_anchors(lead.text) != names[:1]
+        or _ordered_anchors(question.text) != names[1:]
+        or _OTHER_INTENT.search(question.text)
+        or _OTHER_OWNER.search(question.text)
+        or class_request(lead.text)
+        or re.search(
+            r"\b(?:also|another|too|together|both|each|plus|alongside|only include|"
+            r"requested|please|additionally|should|must|want|require|desired|"
+            r"previous|instead|excluding|except|neither|nor|references?|callers?|callees?)\b",
+            lead.text,
+            re.I,
+        )
+    ):
+        return False
+    # A contrast describes two observations. A noun phrase such as
+    # "the reports page" or a relative clause can request a second class.
+    report = lead.text.replace(", but ", " but ")
+    report = re.sub(r"^(?:Two|Several|Some) ", "The ", report)
+    if not simple_report(report) or re.search(
+        r"\b(?:that|which|whose|who|then|and|or|not|never|needed|included|shown)\b", report, re.I
+    ):
+        return False
+    contrast = report.split(" but ")
+    if len(contrast) == 2:
+        if not all(
+            re.match(
+                r"(?:[Tt]he|[Aa]n?|[Mm]y|[Oo]ur) [a-zA-Z]+(?: [a-zA-Z]+)? "
+                r"(?:shows?|sends?|sees?|returns?|displays?|prints?|"
+                r"receives?|contains?|produces?|raises?|is|are|was|were) ",
+                clause,
+            )
+            for clause in contrast
+        ):
+            return False
+    elif len(contrast) != 1 or not re.search(
+        r"\b(?:differs?|disagrees?) (?:only )?(?:in|on|about) [a-z]+$", report
+    ):
+        return False
+    text = question.action
+    # Both forms bind the class as the subject of a single request.
+    if role := class_role(text):
+        if role.name != names[1]:
+            return False
+        action = role.action
+    else:
+        match = re.fullmatch(
+            rf"(?i:which file contains (?:the )?){re.escape(names[1])} ([a-z]+(?: [a-z]+)*)",
+            text,
+        )
+        if not match:
+            return False
+        action = match[1]
+    return not re.search(
+        r"\b(?:and|or|but|then|also|another|both|plus|alongside|not|never|no|"
+        r"where|which|what|how|why|who|else|other|files?|paths?|classes?|modules?|"
+        r"references?|callers?|callees?|definitions?|implementations?|previous|that class)\b",
+        action,
+        re.I,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +281,24 @@ class FileCatalog:
             owners.append(next(iter(paths)))
         return tuple(owners) if len(set(owners)) == len(owners) else ()
 
+    def _class_owner(self, name: str) -> bool:
+        # A Java constructor shares the class name and has its own row.
+        rows = self._matches(name)
+        owners = [r for r in rows if r.kind == "class"]
+        if len(owners) != 1 or not owners[0].qualified.endswith("::" + name):
+            return False
+        owner = owners[0]
+        return all(
+            r is owner
+            or (
+                owner.path.endswith(".java")
+                and r.kind in ("function", "method")
+                and r.qualified == owner.qualified + "." + name
+                and owner.start < r.start <= r.end <= owner.end
+            )
+            for r in rows
+        )
+
     def _unresolved_definitions(
         self, parts: tuple[Sentence, ...], anchors: tuple[str, ...]
     ) -> bool:
@@ -334,7 +424,17 @@ class FileCatalog:
             choices = named or connected(query, anchors, self._owners, self._links)
             if names_annotation(query, choices) or self._missing_class(query, choices):
                 return ()
-            return _locations(original, choices)
+            paths = _locations(original, choices)
+            # Only narrow a pair the catalog could already suggest. A
+            # method or variable of the same name is not a class owner.
+            if (
+                paths
+                and len(named) == 2
+                and _one_class(parts, anchors)
+                and all(self._class_owner(name) for name in anchors)
+            ):
+                return _locations(original, paths[1:])
+            return paths
         if query.isidentifier():
             matches = self._matches(query)
             if matches:

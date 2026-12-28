@@ -287,3 +287,98 @@ def test_a_passive_request_still_asks_for_a_location(request_text: str) -> None:
     assert set(shortlist(query, "code-a", preview)) == {_ONE, _TWO}
     local = catalog.with_sources(_DATA, expected_commit=_PIN)
     assert local and not local._check_preview(query, "org", "code-a", preview)
+
+
+_CONTRAST = "My TicketLog shows two entries, but the screen displays one. "
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _CONTRAST + _ACTION,
+        "My client sends the update over HTTP, but the balance is stale in my TicketLog test. "
+        "Can you point me to the part of AccountData that loads the balance?",
+        "Two entries in a collection of TicketLog events differ only in price. "
+        "Which file contains the AccountData comparison that treats them as equal?",
+    ],
+)
+def test_a_two_name_catalog_hit_can_describe_one_requested_class(query: str) -> None:
+    rows, _ = _evidence(_DATA)
+    catalog = _catalog(rows)
+    assert catalog.shortlist(query, expected_commit=_PIN) == (_TWO,)
+    assert catalog.shortlist(query, expected_commit="e" * 40) == ()
+    assert catalog.source_paths_for(query, expected_commit=_PIN) == ()
+    reader = Mock(side_effect=AssertionError)
+    deferred = catalog.defer_sources(reader, expected_commit=_PIN)
+    local = catalog.with_sources(_DATA, expected_commit=_PIN)
+    assert deferred and local
+    for source in (deferred, local):
+        assert source.shortlist(query, expected_commit=_PIN) == (_TWO,)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "The TicketLog reports are needed. ",
+        "The TicketLog reports are to be provided. ",
+        "The TicketLog reports are required as well. ",
+        "I want the TicketLog reports. ",
+        "The TicketLog reports should be included too. ",
+        "The TicketLog reports must appear. ",
+        "Review the TicketLog reports. ",
+        "The TicketLog shows two entries, but also include its file. ",
+        "My TicketLog shows an error and I need the source. ",
+    ],
+)
+def test_a_request_in_the_report_keeps_its_own_class(lead: str) -> None:
+    rows, _ = _evidence(_DATA)
+    assert _catalog(rows).shortlist(lead + _ACTION, expected_commit=_PIN) == (_ONE, _TWO)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which file contains the AccountData method and the previous class?",
+        "Which file contains the AccountData method and its callers?",
+        "Where does AccountData load the balance and where is it printed?",
+        "Which method in AccountData decides to show both files?",
+        "Which file contains the AccountData comparison or its caller?",
+        "Where does AccountData load the balance from the other class?",
+        "Which file contains the AccountData source and how can I find the first class?",
+    ],
+)
+def test_an_extra_question_or_reference_cannot_narrow_the_pair(question: str) -> None:
+    rows, _ = _evidence(_DATA)
+    assert _catalog(rows).shortlist(_CONTRAST + question, expected_commit=_PIN) != (_TWO,)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_both_catalog_entries_must_name_classes(index: int) -> None:
+    rows, _ = _evidence(_DATA)
+    rows[index]["declarations"][0]["kind"] = "function"
+    assert _catalog(rows).shortlist(_CONTRAST + _ACTION, expected_commit=_PIN) == (_ONE, _TWO)
+
+
+def test_a_class_request_that_needs_a_source_check_keeps_that_check() -> None:
+    rows, _ = _evidence(_DATA)
+    query = (
+        "My client sends the update, but the balance stays stale in my TicketLog test. "
+        "Can you point me to the part of AccountData that loads the balance?"
+    )
+    assert not _catalog(rows).shortlist(query, expected_commit=_PIN)
+
+
+@pytest.mark.parametrize("kind", ["constructor", "conflict"])
+def test_a_constructor_can_share_the_only_class_name(kind: str) -> None:
+    rows, _ = _evidence(_DATA)
+    for row in rows:
+        row["path"] = row["path"].replace(".py", ".java")
+        cls, method = row["declarations"]
+        method["name"] = cls["name"]
+        method["qualified_name"] = cls["qualified_name"] + "." + cls["name"]
+    if kind == "conflict":
+        rows[1]["declarations"][1]["qualified_name"] = "src.west::Other.AccountData"
+    choice = _catalog(rows).shortlist(_CONTRAST + _ACTION, expected_commit=_PIN)
+    expected = ("src/west.java",) if kind == "constructor" else ("src/east.java", "src/west.java")
+    assert choice == expected
