@@ -8,7 +8,8 @@ journal holds. Under the ClickHouse authority it places the grant revocation aft
 journal's end when the journal lacks it; under the Postgres authority, whose outbox
 outlives ch-1, it drains the revocation and makes it again or lists it. Once what it lists
 is made again through a server no client uses, that server refuses the revoked token and
-serves no deleted memory. A new replica then joins in place of the lost one under its name.
+returns the deleted memory as absent to a person. Once a new replica takes the lost one's
+name, the writing bot reads the same answer.
 
 Under the ClickHouse authority the journal is a bucket on a local S3-compatible store
 (`LOOM_TEST_S3_ENDPOINT`); under the Postgres authority it is Postgres (`LOOM_PG_DSN`).
@@ -207,10 +208,10 @@ def _new_replica(stack: ReplicaStack) -> None:
             stack.query(
                 1,
                 "SELECT active_replicas FROM system.replicas"
-                " WHERE database = {db:String} AND table = 'read_receipts'",
+                " WHERE database = {db:String} AND table IN ('read_receipts', 'run_reads')",
                 db=stack.database,
             )
-            == [(2,)]
+            == [(2,), (2,)]
         ),
         max_wait=_QUEUE_S,
         interval=2,
@@ -239,13 +240,22 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
     stack = deployment.stack
     org, namespace = unique_org("recovery"), "team"
     admin = token(org, namespace, f"sa:admin-{uuid.uuid4().hex[:6]}", role="admin")
+    reader = token(org, namespace, f"reader-{uuid.uuid4().hex[:6]}")
     leaver = token(org, namespace, f"sa:leaver-{uuid.uuid4().hex[:6]}", role="writer")
     at = {"org": org, "namespace": namespace, "agent": AGENT}
     memory = {**at, "memory_key": "fact/plan"}
     grant = {**at, "subject": _SUBJECT}
-    ok(post(stack.url, admin, "memory.set", {**memory, "value": "the plan moves to friday"}))
+    ok(
+        post(
+            stack.url,
+            admin,
+            "memory.set",
+            {**memory, "value": "the plan moves to friday", "labels": []},
+        )
+    )
     ok(post(stack.url, admin, "grants.create", {**grant, "role": "writer"}))
-    ok(post(stack.url, leaver, "memory.get", memory))
+    for bearer in (leaver, reader, admin):
+        assert ok(post(stack.url, bearer, "memory.get", memory))["found"] is True
 
     # 1. ch-2 stops; the point is a little before, as the runbook takes it.
     point = datetime.now(UTC) - timedelta(seconds=5)
@@ -311,7 +321,9 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
                 assert kind == "namespace_grants", again
                 ok(post(url_b, admin, "grants.revoke", grant))
         assert post(url_b, leaver, "memory.get", memory).status_code == 401
-        got = post(url_b, admin, "memory.get", memory)
-        assert got.status_code == 404 or not got.json().get("found"), got.text[:300]
+        # A person can read while the run record lacks a quorum. A writing bot needs
+        # both replicas back before its read can prove the deletion.
+        assert ok(post(url_b, reader, "memory.get", memory))["found"] is False
 
-    _new_replica(stack)
+        _new_replica(stack)
+        assert ok(post(url_b, admin, "memory.get", memory))["found"] is False
