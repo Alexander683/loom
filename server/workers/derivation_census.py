@@ -138,6 +138,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "publishes a record head again at its version with the label columns of its "
             "writer's memory row, which every Postgres read of the head judges it by",
         ),
+        "label_item_upkeep": (
+            "no_content",
+            "stores the ids of the label sets whose items left Loom, beside the rows",
+        ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),
         "org_backfill": ("no_content", _DIRECTORY),
