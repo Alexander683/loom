@@ -529,6 +529,11 @@ async def credential_for(src: KnowledgeSource, *, deadline: float) -> Credential
     return credential_of(src)
 
 
+def _require_credential(credential: str) -> None:
+    if not credential.strip():
+        raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
+
+
 def _require_sealable(credential: str) -> None:
     """NO_ROOT_SECRET before a probe when this deployment cannot store a credential."""
     seal(_CREDENTIAL_PURPOSE, credential)
@@ -2271,8 +2276,7 @@ async def handle_knowledge_source_list(
                 **shown,
             )
         )
-    rates = await _list_rates(input.org, rated, viewer)
-    _fill_rates(found, entries, rates, sync_details, now)
+    _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
     await _fill_revocations(
         input.org,
@@ -2699,14 +2703,26 @@ async def _fill_disclosure(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[Any]
 ) -> None:
     """The `disclosure` option of each mirrored source, from its stored controls
-    (`source_controls.disclosures`): a mirrored source has no governance view to fill the
-    field from, and it is the one access that stores the option."""
-    from server.knowledge.app import source_controls  # it imports this module
-
-    options = await source_controls.disclosures(org, namespace, found)
-    for src, entry in zip(found, entries, strict=True):
-        if src.name in options:
-            entry.disclosure = options[src.name]
+    (`controls_domain.disclosure_of`): a mirrored source has no governance view to fill
+    the field from, and it is the one access that stores the option. One statement,
+    whatever the count, and none with no mirrored source. A failed read answers `off` for
+    each, never the default, which allows disclosure, and is noted in `degraded`."""
+    mirrored = [
+        (src, entry)
+        for src, entry in zip(found, entries, strict=True)
+        if src.access == domain.MIRRORED_ACCESS
+    ]
+    if not mirrored:
+        return
+    try:
+        rows = await controls_store.read_controls(org, namespace, [src.name for src, _ in mirrored])
+    except Exception as e:  # noqa: BLE001 — the list or inspect answers; the option reads `off`
+        degradations.partial("knowledge.source", "disclosure_unread", e)
+        for _, entry in mirrored:
+            entry.disclosure = "off"
+        return
+    for src, entry in mirrored:
+        entry.disclosure = controls_domain.disclosure_of(rows.get(src.name), src.source_id)
 
 
 async def _fill_controls(
@@ -2717,10 +2733,12 @@ async def _fill_controls(
 ) -> None:
     """The inspect fields of the source's controls: its governance fields
     (`_fill_governance`), its stored `disclosure` option when it is mirrored
-    (`_fill_disclosure`), then its `unfurl` option (`source_unfurl.view`, from the
-    controls its governance view read, when it has one)."""
+    (`_fill_disclosure`, read sequentially: a replica behind the update that set the
+    option would answer the one before it), then its `unfurl` option
+    (`source_unfurl.view`, from the controls its governance view read, when it has one)."""
     _fill_governance([src], [output], views)
-    await _fill_disclosure(src.org, src.namespace, [src], [output])
+    with sequential_reads():
+        await _fill_disclosure(src.org, src.namespace, [src], [output])
     output.unfurl = await source_unfurl.view(src, lambda: viewer.admin(src), views.get(src.name))
 
 
@@ -3634,8 +3652,7 @@ async def _add_shared(
         input, kind, backfill, items, mining=choice.on, retention_days=_retention_days(controls)
     )
     notice = await _recording_add_notice(input, kind)
-    if not input.credential.strip():
-        raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
+    _require_credential(input.credential)
     await _require_source_namespace(input.org, input.namespace)
     repo = await _source_repo(input.org, input.repo)
     await _require_no_erasure(input.org, input.namespace)
@@ -4569,8 +4586,7 @@ async def _rotate(
         return await rotate(src, input.credential)
     _require_served(src)
     _require_supported_recording_provider(src)
-    if not input.credential.strip():
-        raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
+    _require_credential(input.credential)
     # A deployment that cannot store the credential says so before the probe.
     _require_sealable(input.credential)
     await _require_source_namespace(input.org, input.namespace)
@@ -6488,15 +6504,20 @@ async def handle_knowledge_source_parse_links(
     )
 
 
-async def handle_knowledge_source_remove(
-    input: KnowledgeSourceRemoveInput,
-) -> KnowledgeSourceRemoveOutput:
+def _confirmed_removal_name(input: KnowledgeSourceRemoveInput) -> str:
     name = domain.normalize_name(input.name)
     if domain.normalize_name(input.confirm) != name:
         raise ValidationError(
             f"type the source name ({domain.shown(name)}) in `confirm` to retire it",
             code="CONFIRM_REQUIRED",
         )
+    return name
+
+
+async def handle_knowledge_source_remove(
+    input: KnowledgeSourceRemoveInput,
+) -> KnowledgeSourceRemoveOutput:
+    name = _confirmed_removal_name(input)
     reason, requester = _removal_asked_by(input)
     if input.delete_documents:
         from server.knowledge.app import source_rules  # it imports this module

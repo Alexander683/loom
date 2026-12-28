@@ -25777,6 +25777,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_source_sync.py` check the gate, and the mixed-version gate
       does not check this rule.
 
+1035. **A report sorts a set's documents by the first of several sets that holds each**
+      (no migration; no wire field added; nothing stored). N's `insights.query` accepts
+      a `multiIf(source_uri IN docs_<name>, '<label>', ..., '<label>') AS <alias>` field
+      in a report over a document set. N-1's parser does not know the form and refuses
+      such a report with 422 `VALIDATION_FAILED` before it resolves a set or reads a
+      row, as it refuses any syntax it does not know. So while both builds serve, the
+      same call answers the counts or that refusal by the replica that answers. A report
+      without the form compiles to the same statement on both builds. Nothing is stored,
+      so a rollback needs no step. `tests/unit/test_insights_reports.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
