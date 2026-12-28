@@ -44,13 +44,15 @@ _IMPLIED_BY: dict[str, tuple[str, ...]] = {
 class Grant:
     """One privilege a user holds: `database` None for a global grant, `table` None for the
     whole database; a `database` ending in `*` is a prefix grant. `revoked` marks a partial
-    revoke, which narrows a grant: no grant counts it, and attach's own user refuses one."""
+    revoke, which narrows a grant: no grant counts it, and attach's own user refuses one.
+    `write_only` marks `WRITE ON <source>`, whose access is the source: it reads nothing."""
 
     access: str
     database: str | None = None
     table: str | None = None
     grant_option: bool = False
     revoked: bool = False
+    write_only: bool = False
 
     def covers(self, database: str | None) -> bool:
         """Whether this grant reaches all of `database` (None: every database)."""
@@ -73,7 +75,10 @@ def _db_match(grant: Grant, database: str) -> bool:
 def holds(grants: Iterable[Grant], access: str, database: str | None = None) -> bool:
     """Whether `grants` give `access` on all of `database` (None: globally)."""
     wanted = {access, *_IMPLIED_BY.get(access, ())}
-    return any(g.access in wanted and g.covers(database) and not g.revoked for g in grants)
+    return any(
+        g.access in wanted and g.covers(database) and not (g.revoked or g.write_only)
+        for g in grants
+    )
 
 
 def narrowing(grants: Iterable[Grant], access: str, database: str | None = None) -> list[Grant]:
@@ -84,6 +89,7 @@ def narrowing(grants: Iterable[Grant], access: str, database: str | None = None)
         g
         for g in grants
         if g.revoked
+        and not g.write_only
         and g.access in wanted
         and (database is None or g.database is None or _db_match(g, database))
     ]
@@ -137,7 +143,14 @@ def parse_show_grants(lines: Iterable[str]) -> list[Grant]:
                 # `READ ON REMOTE` is printed `REMOTE ON *.*`; a newer server may print it
                 # as written.
                 if access in ("READ", "WRITE"):
-                    out.append(Grant(target, grant_option=option, revoked=revoked))
+                    out.append(
+                        Grant(
+                            target,
+                            grant_option=option,
+                            revoked=revoked,
+                            write_only=access == "WRITE",
+                        )
+                    )
                 continue
             out.append(Grant(access, target[0], target[1], option, revoked))
     return out
@@ -185,7 +198,9 @@ def _row_grant(r: Mapping[str, Any]) -> Grant:
     `REMOTE` there, read as `REMOTE` (as `SHOW GRANTS` prints it), and a wildcard database
     as a prefix."""
     access = str(r["access_type"])
-    if access in ("READ", "WRITE") and r.get("access_object"):
+    of_source = access in ("READ", "WRITE") and bool(r.get("access_object"))
+    write_only = of_source and access == "WRITE"
+    if of_source:
         access = str(r["access_object"])
     database = None if r.get("database") is None else str(r["database"])
     if database is not None and r.get("is_wildcard") and not database.endswith("*"):
@@ -196,6 +211,7 @@ def _row_grant(r: Mapping[str, Any]) -> Grant:
         None if r.get("table") is None else str(r["table"]),
         bool(r.get("grant_option")),
         bool(r.get("is_partial_revoke")),
+        write_only,
     )
 
 
