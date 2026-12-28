@@ -170,8 +170,8 @@ async def _single_search(
         extra_terms, expand_calls = await _expand_query(input, org, ns, budget)
         if memo_key is None:
             rerank = await _request_rerank(input, org, ns)
-        elif expand_calls and input.rerank == BUILTIN_PICK:
-            # Expansion can spend the pick's budget. A capped search shares the unpicked memo.
+        elif input.expand and input.rerank == BUILTIN_PICK:
+            # A cap can stop expansion or take effect after it. Check the pick in both cases.
             current = await _request_rerank(input, org, ns)
             if current != rerank:
                 rerank = current

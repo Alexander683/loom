@@ -185,6 +185,7 @@ async def test_a_repeated_search_reuses_the_expanded_ranking(ranked, expansion, 
     expansion.complete.assert_awaited_once()
     assert expansion.run.await_args.kwargs["extra_terms"] == ["process_jobs"]
     assert first.retrieval_work["llm_query_expand_calls"] == 1
+    assert "stage_ms_query_expand" in first.retrieval_work
     assert "query_expand" in ranked.traces[0]["stage_ms"]
     org, ns, key, answer = expansion.store.call_args.args
     expansion.lookup.return_value = {
@@ -233,6 +234,41 @@ async def test_a_short_deadline_still_skips_expansion_on_a_miss(expansion):
     assert expansion.run.await_args.kwargs["extra_terms"] is None
     assert result.partial and "query expansion skipped" in result.partial_reason
     expansion.store.assert_not_called()
+
+
+async def test_a_cap_reached_during_the_probe_skips_both_models(expansion, monkeypatch):
+    from server.code.app.search import rerank
+
+    monkeypatch.setattr(rerank, "_pick_client", lambda *, issue: object() if issue else None)
+    request = CodeSearchInput(
+        query="job errors when a queue is empty",
+        annotate=False,
+        bodies="none",
+        expand=True,
+        rerank="builtin:pick",
+    )
+    expansion.cap.return_value = True
+    first = await handler.handle_code_search(request.model_copy(update={"rerank": "none"}))
+    _, _, key, answer = expansion.store.call_args.args
+    cached = {
+        "payload": answer.model_dump_json(exclude={"trace_run_id", "as_of"}),
+        "indexed_commit": first.as_of["commit"],
+    }
+
+    def lookup(org, ns, candidate):
+        expansion.cap.return_value = True
+        return cached if candidate == key else None
+
+    expansion.cap.return_value = False
+    expansion.lookup.reset_mock()
+    expansion.lookup.side_effect = lookup
+    replay = await handler.handle_code_search(request)
+    assert [call.args[2] == key for call in expansion.lookup.await_args_list] == [False, True]
+    assert replay.route == first.route + "+memo"
+    assert replay.results == first.results
+    expansion.complete.assert_not_awaited()
+    expansion.run.assert_awaited_once()
+    expansion.store.assert_called_once()
 
 
 async def test_expansion_can_spend_the_budget_for_the_pick(expansion, monkeypatch):
