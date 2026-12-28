@@ -735,18 +735,23 @@ serves the scans, such as a promotion's conflict check and a read at a time fiel
 A promotion, a definition and a demote commit the head and its job in one transaction, with
 no ClickHouse statement while it is open, and send the job's rows after the commit, and for
 a definition after its claim, as its first run (`jobs.enqueue_held`: the job is enqueued
-already held, under a lease of `LOOM_PG_PUBLISH_LEASE_SECONDS`). A send that fails or
-outruns the lease releases the job to `pg_delivery` and answers 503 `PUBLICATION_PENDING`
-with `committed: true`. A promotion locks the key's head, or inserts a placeholder that its
-commit fills, so two first promotions of a key make one head and keep its memory id. The
-definition checks read the heads, and a definition's version is drawn above the newest
-shared vector of its key, which ClickHouse is asked before the transaction opens. A demote's
-tombstone keeps the row's value and sources while those name provable users and no erasure
-refuses their value; otherwise the demote scrubs the key's pending versions from their jobs
-and leaves a version-only head, whose job deletes the key's rows below it once no scrubbed
-run can still land a send. A shared vector's repair commits a job that carries no row, so a
-later erasure, redaction or demote scrubs it and waits its lease out, and sends the vector
-after the commit.
+already held, under a lease of `LOOM_PG_PUBLISH_LEASE_SECONDS`). Once the send returns and
+ClickHouse has answered every insert it made, the writer deletes the job
+(`jobs.finish_held`): no other run held it, so nothing of it can still land, and a purge, an
+erasure or a demote after it has no run to wait out. When an insert lost its connection and
+was sent again, the first one may still run on the server: the job is left done, and those
+fences wait the insert bound out. On a driver release whose resends Loom does not count,
+every insert is taken as sent again. A send that fails or outruns the lease releases the job
+to `pg_delivery` and answers 503 `PUBLICATION_PENDING` with `committed: true`. A promotion
+locks the key's head, or inserts a placeholder that its commit fills, so two first
+promotions of a key make one head and keep its memory id. The definition checks read the
+heads, and a definition's version is drawn above the newest shared vector of its key, which
+ClickHouse is asked before the transaction opens. A demote's tombstone keeps the row's value
+and sources while those name provable users and no erasure refuses their value; otherwise
+the demote scrubs the key's pending versions from their jobs and leaves a version-only head,
+whose job deletes the key's rows below it once no scrubbed run can still land a send. A
+shared vector's repair commits a job that carries no row, so a later erasure, redaction or
+demote scrubs it and waits its lease out, and sends the vector after the commit.
 
 A `record.publish` job carries the rows themselves (`server/memory/store/pg_records.py`).
 `records` holds one row per active keyed record: one head a key, and for a requirement,
@@ -806,7 +811,9 @@ job is held by the writer from the commit that inserts it
 (`jobs.enqueue_held`): running under its first claim, which the writer's send runs under
 before the write answers, so the next `memory.record.query` sees it. Once its send
 returns, the writer deletes the job (`jobs.finish_held`): no other run held it, so nothing
-of it can still land, and a redaction after it has no run to wait out. A send that fails
+of it can still land, and a redaction after it has no run to wait out. A send that had to
+repeat an insert after a dropped connection leaves the job done instead, as a shared head's
+does, and a fence waits the insert bound out. A send that fails
 releases the job for the publish loop; `memory.record.write` then answers 503
 `PUBLICATION_PENDING` with `committed` and the `record_id`, while a decision or kind op,
 whose reads serve the head, goes on to its edges, supersedes and status as after a send. A

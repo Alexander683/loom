@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom import (
     file_call_defaults,
     file_conflicts,
+    file_encoded_fields,
     file_flow_roles,
     file_keyed_records,
     file_result_uses,
@@ -357,6 +358,9 @@ def pair_paths(query: str, evidence: Calls, terms: _Terms) -> tuple[str, ...]:
         }
         return _locations(query, choices.pop()) if len(choices) == 1 else ()
     if links and (flow := file_result_uses.request(query, terms)):
+        if isinstance(flow, file_encoded_fields.Field):
+            choices = {(e.target.path, e.caller.path) for e in links if e.use is flow}
+            return _locations(query, choices.pop()) if len(choices) == 1 else ()
         if isinstance(flow, file_flow_roles.Request):
             choices = {
                 (e.target.path, e.caller.path)
