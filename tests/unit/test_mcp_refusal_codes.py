@@ -409,9 +409,11 @@ def test_an_ops_own_step_stands_in_for_its_reasons_row(error: LoomServerError) -
     carries."""
     from server.assistant.api.ops import assistant_ask
 
+    assert assistant_ask.error_detail is not None
     row = REFUSALS_BY_REASON[error.extra["reason"]]
-    resp = {"jsonrpc": "2.0", "id": 1, "result": refusal_result(error)}
-    assert f"Next: {row.next_step}" in resp["result"]["content"][0]["text"]
+    result = refusal_result(error)
+    assert f"Next: {row.next_step}" in result["content"][0]["text"]
+    resp = {"jsonrpc": "2.0", "id": 1, "result": result}
     out = classify_tool_errors(with_error_detail(resp, assistant_ask.error_detail))["result"]
     text, step = out["content"][0]["text"], out["structuredContent"]["next_step"]
     assert step != row.next_step
@@ -424,6 +426,7 @@ def test_an_ops_own_step_stands_in_for_its_reasons_row_in_an_error_message() -> 
     row names the row's step in its message while its data carries the assistant's."""
     from server.assistant.api.ops import assistant_ask
 
+    assert assistant_ask.error_detail is not None
     error = BackendUnavailableError("not read", retry_after_s=5, reason="rate_limiter_unavailable")
     resp = mcp_call.gate_unavailable(1, assistant_ask.name, error)
     assert "Next:" in resp["error"]["message"]
