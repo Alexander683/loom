@@ -14,6 +14,7 @@ from typing import Any
 from loom.file_annotations import names_annotation
 from loom.file_intent import (
     _COMMAND,
+    class_role,
     class_roles,
     command_text,
     inline_names,
@@ -624,6 +625,14 @@ def _context_only(query: str) -> bool:
         for part in sentences(query)
         if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
     ]
+    # A report can name another class without asking for its file.
+    # Keep explicit operands in the request, including a second owner.
+    if (
+        len(questions) == 1
+        and (role := class_role(questions[0]))
+        and not _ordered_anchors(role.action)
+    ):
+        return True
     for part in questions or [query]:
         prose = re.sub(r"\w+(?:(?:\.|::)\w+)+", "@", part)
         if _OTHER_INTENT.search(prose):

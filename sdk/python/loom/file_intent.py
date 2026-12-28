@@ -271,6 +271,17 @@ _CLASS_ACTION = re.compile(
 )
 
 
+def class_role(step: str, *, shared_command: bool = False) -> ClassRole | None:
+    """Bind one action to its explicit class, leaving other operands intact."""
+    clause = _PAIR_OPEN.sub("", step, count=1)
+    if clause.lower().startswith("the ") and not (_COMMAND.match(step) or shared_command):
+        return None
+    hit = _CLASS_ACTION.fullmatch(clause)
+    if not hit or _REQUEST.search(hit[2]) or " and " in hit[2].lower():
+        return None
+    return ClassRole(hit[1], hit[2])
+
+
 def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
     """Bind two separately requested actions. A class in a report is not a request."""
     if len(query) > 256 or (" and " not in query.lower() and "?" not in query[:-1]):
@@ -289,15 +300,6 @@ def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
             return None
     if len(steps) != 2:
         return None
-    roles: list[ClassRole] = []
-    for step in steps:
-        clause = _PAIR_OPEN.sub("", step, count=1)
-        if clause.lower().startswith("the ") and not (
-            _COMMAND.match(step) or (roles and shared_command)
-        ):
-            return None
-        hit = _CLASS_ACTION.fullmatch(clause)
-        if not hit or _REQUEST.search(hit[2]) or " and " in hit[2].lower():
-            return None
-        roles.append(ClassRole(hit[1], hit[2]))
-    return (roles[0], roles[1]) if roles[0].name != roles[1].name else None
+    first = class_role(steps[0])
+    second = class_role(steps[1], shared_command=shared_command)
+    return (first, second) if first and second and first.name != second.name else None

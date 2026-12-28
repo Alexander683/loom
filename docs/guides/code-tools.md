@@ -483,6 +483,14 @@ name and line range.
 A suggestion identifies a file to inspect. It does not establish that
 the branch ran.
 
+A report can name two classes even when the question asks about one.
+For example, a stale entry in a ticket log can lead to a question
+about which method in the account class loads the balance. Naming both
+classes does not suffice to suggest both files. For a simple report the
+SDK can check the requested Python class and method against the catalog.
+An exact action and a complete implementation in the live preview can
+identify a single file without a source read.
+
 “Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
 This check handles plain prose. It skips calls and quoted expressions.

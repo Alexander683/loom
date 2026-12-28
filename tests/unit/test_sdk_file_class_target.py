@@ -1,0 +1,136 @@
+"""A report can mention another class without requesting its source."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from loom.code import CodeClient
+from loom.file_selection import shortlist, tool_files
+
+from tests.unit.test_sdk_file_preview_owners import (
+    _ASK,
+    _FILES,
+    _ONE,
+    _PIN,
+    _TWO,
+    _catalog,
+    _evidence,
+)
+
+_DATA = {
+    k: v.replace("Ticket", "TicketLog").replace("Account", "AccountData") for k, v in _FILES.items()
+}
+_REPORT = "The TicketLog shows an old balance after AccountData refreshes. "
+_ACTION = "Where does AccountData load the balance?"
+_SINGLE = _REPORT + _ACTION
+_PAIR = _ASK.replace("Ticket", "TicketLog").replace("Account", "AccountData")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _SINGLE,
+        "The TicketLog shows a stale balance. " + _ACTION,
+        _REPORT + "Which method in AccountData loads the balance?",
+        "The AccountData balance disagrees with TicketLog. Which method in AccountData loads the balance?",
+        _REPORT + "Could you tell me where AccountData loads the balance?",
+    ],
+)
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_one_explicit_action_can_match_a_single_verified_owner(
+    question: str, reverse: bool
+) -> None:
+    rows, preview = _evidence(_DATA)
+    if reverse:
+        preview["results"].reverse()
+    catalog = _catalog(rows)
+    assert not catalog.shortlist(question, expected_commit=_PIN)
+    assert not shortlist(question, "code-a", preview)
+    assert tool_files(question, "code-a", preview) == (None, ())
+    read = Mock(side_effect=AssertionError)
+    eager = catalog.with_sources(_DATA, expected_commit=_PIN)
+    deferred = catalog.defer_sources(read, expected_commit=_PIN)
+    assert eager and deferred
+    for local in eager, deferred:
+        agent = Mock(org="org")
+        post = agent.transport.post = AsyncMock(return_value=preview)
+        reply = await CodeClient(agent).file_selection(question, namespace="code-a", sources=local)
+        assert reply.shortlist == (_TWO,)
+        assert reply.preview is preview
+        post.assert_awaited_once()
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPORT + "Where does Mailbox route the notification?",
+        _REPORT + "Where does AccountData balance the load?",
+        _REPORT + "Where does AccountData load the balance in the tests?",
+        _REPORT + "Where does AccountData load the balance under billing?",
+        _REPORT + "Where does AccountData print the statement?",
+        _REPORT + "Where does AccountData never load the balance?",
+        _REPORT + "Which method in AccountData loads another balance?",
+        "The TicketLog shows a stale balance. Where does OtherClass load the balance?",
+    ],
+)
+async def test_a_conflict_or_another_action_cannot_confirm_a_class(query: str) -> None:
+    rows, preview = _evidence(_DATA)
+    catalog = _catalog(rows)
+    read = Mock(side_effect=AssertionError)
+    deferred = catalog.defer_sources(read, expected_commit=_PIN)
+    assert deferred
+    assert not catalog.shortlist(query, expected_commit=_PIN)
+    assert not shortlist(query, "code-a", preview)
+    assert not await deferred._check_preview(query, "org", "code-a", preview)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["clip", "owner", "method", "rank", "stub", "range", "commit", "org", "namespace", "role"],
+)
+async def test_the_single_owner_must_have_a_complete_agreeing_preview(bad: str) -> None:
+    rows, preview = _evidence(_DATA)
+    row = next(r for r in preview["results"] if r["path"] == _TWO)
+    if bad == "clip":
+        row["body"] = row["body"].splitlines()[0] + "\n"
+    if bad == "owner":
+        row["symbol"] = row["symbol"].replace("AccountData", "OtherClass")
+    if bad == "method":
+        row["symbol"] = row["symbol"].replace("load_balance", "store_receipt")
+    if bad == "rank":
+        row["via"] = "lexical"
+    if bad == "stub":
+        row["body"] = row["body"].replace("return record.read()", "pass")
+    if bad == "range":
+        rows[1]["declarations"][1]["end_line"] += 1
+    if bad == "commit":
+        preview["as_of"]["commit"] = "b" * 40
+    if bad == "role":
+        row["kind"] = "class_skeleton"
+    read = Mock(side_effect=AssertionError)
+    local = _catalog(rows).defer_sources(read, expected_commit=_PIN)
+    assert local
+    assert not await local._check_preview(
+        _SINGLE,
+        "other" if bad == "org" else "org",
+        "other" if bad == "namespace" else "code-a",
+        preview,
+    )
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize("query", [_PAIR, _REPORT + _PAIR])
+def test_two_explicitly_requested_classes_keep_both_locations(query: str) -> None:
+    rows, preview = _evidence(_DATA)
+    assert _catalog(rows).shortlist(query, expected_commit=_PIN) == (_ONE, _TWO)
+    assert set(shortlist(query, "code-a", preview)) == {_ONE, _TWO}
+
+
+def test_a_separate_request_for_the_first_class_preserves_both_paths() -> None:
+    rows, preview = _evidence(_DATA)
+    query = "Show the TicketLog. " + _ACTION
+    assert _catalog(rows).shortlist(query, expected_commit=_PIN) == (_ONE, _TWO)
+    assert set(shortlist(query, "code-a", preview)) == {_ONE, _TWO}
