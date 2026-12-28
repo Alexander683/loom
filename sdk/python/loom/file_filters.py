@@ -152,6 +152,13 @@ def _uses(roots: list[Node]) -> Iterator[tuple[Node, bool]]:
             node.type == "unary_expression" and _child(node, "operator") == "delete"
         ):
             target = node.child_by_field_name("argument")
+        if writing and node.type in (
+            "assignment_pattern",
+            "object_assignment_pattern",
+            "pair_pattern",
+        ):
+            target = node.child_by_field_name("value" if node.type == "pair_pattern" else "left")
+            writing = False
         if writing and node.type in ("member_expression", "subscript_expression"):
             # The property or computed index is read to choose the write target.
             target = node.child_by_field_name("object")
@@ -255,9 +262,9 @@ def _iteration(loop: Node, keys: str) -> tuple[str, str] | None:
     return i, key
 
 
-def _caught(steps: list[Node]) -> set[str]:
+def _caught(steps: list[Node]) -> dict[str, Node]:
     """An uninitialized binding can hold an error from a catch block."""
-    captured = set()
+    captured = {}
     for declaration, check in pairwise(steps):
         name, value = _binding(declaration)
         if not name or value or check.type != "try_statement":
@@ -266,8 +273,17 @@ def _caught(steps: list[Node]) -> set[str]:
         if not catch or not (arg := _child(catch, "parameter")).isidentifier():
             continue
         statements = _steps(catch)
-        if len(statements) == 1 and _compact(statements[0]).removesuffix(";") == f"{name}={arg}":
-            captured.add(name)
+        if len(statements) != 1 or statements[0].type != "expression_statement":
+            continue
+        assignments = _items(statements[0])
+        if (
+            len(assignments) == 1
+            and assignments[0].type == "assignment_expression"
+            and (lhs := assignments[0].child_by_field_name("left"))
+            and _text(lhs) == name
+            and _child(assignments[0], "right") == arg
+        ):
+            captured[name] = lhs
     return captured
 
 
@@ -303,15 +319,16 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
         return False
     if len(tail) == 2 and _text(returned[0]) == filtered:
         return True
+    captured = _caught(tail[1:-1])
     if (
         returned[0].type != "function_expression"
-        or _shadowed(returned[0], {result, filtered})
+        or _shadowed(returned[0], {result, filtered, *captured})
         or not _falls_through(tail[1:-1], set())
     ):
         return False
     # Ignore type queries. A later read of the original entries or a
     # second write into the filtered object invalidates the evidence.
-    captured = _caught(tail[1:-1])
+    key_reads = 0
     for node, writing in _uses(tail[1:]):
         if node.type in (
             "identifier",
@@ -321,21 +338,28 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
             token = _text(node)
             if token in (keys, source) and (not node.parent or node.parent.type != "type_query"):
                 return False
+            if writing and token in captured and captured[token] != node:
+                return False
             if writing and token in (filtered, result):
                 return False
             if token == filtered:
                 parent = node.parent
                 if not parent or parent.child_by_field_name("object") != node:
                     return False
-                if parent.type != "subscript_expression" and not (
+                if parent.type == "subscript_expression":
+                    key_reads += 1
+                elif not (
                     parent.type == "member_expression" and _child(parent, "property") == "length"
                 ):
                     return False
+    # The loop below must contain the only indexed use of the key array.
+    if key_reads != 1:
+        return False
     consumer = _steps(returned[0])
     for i, loop in enumerate(consumer):
         if loop.type != "for_statement" or not (pair := _iteration(loop, filtered)):
             continue
-        if not _falls_through(consumer[:i], captured):
+        if not _falls_through(consumer[:i], set(captured)):
             return False
         body = _steps(loop)
         if (

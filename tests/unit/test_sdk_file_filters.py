@@ -293,6 +293,7 @@ def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:
     assert _check(_INCLUDED, source) == (_PATH,)
     for change in (
         "filtered.splice(0)",
+        'filtered["splice"](0)',
         "filtered.pop()",
         "filtered.reverse()",
         "take(filtered)",
@@ -329,6 +330,10 @@ def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:
         "return function visit() { if (failure) { throw failure }",
     )
     assert _check(_REPORT, captured) == (_PATH,)
+    assert not _check(_REPORT, captured.replace("validate(active)", "failure = new Error()"))
+    assert not _check(
+        _REPORT, captured.replace("visit() { if", "visit() { const failure = new Error(); if")
+    )
     assert not _check(_REPORT, captured.replace("let failure: unknown;", "let failure = true;"))
     for where in ("return function visit", "for (let i = 0; i < filtered.length"):
         for exit_statement in ("return 7;", "throw new Error();", "if (true) return 7;"):
@@ -351,3 +356,16 @@ def test_exporting_a_function_on_a_registry_does_not_replace_it(property_access:
         + " = collectHandlers;\n"
     )
     assert _check(_REPORT, prefix=prefix) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "let chosen: unknown; [chosen = collectHandlers] = [];",
+        "const registry: Record<string, unknown> = {}; let chosen: unknown; ({[collectHandlers.name]: chosen} = registry);",
+    ],
+)
+def test_a_destructuring_default_or_computed_key_does_not_write_the_function(
+    statement: str,
+) -> None:
+    assert _check(_REPORT, prefix=statement + "\n") == (_PATH,)
