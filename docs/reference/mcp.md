@@ -1104,7 +1104,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `reply_chars`         | yes    | At most this many characters in the reply.                                                        |
 | `format`              | yes    | `table` sends each section's hits as columns and rows.                                            |
 | `live`                | yes    | Also search the asker's connected sources.                                                        |
-| `linked_to`           | yes    | Only documents with a visible link to one item or board, `direction` read from its side.          |
+| `linked_to`           | yes    | Only documents with a visible link to one item, `direction` read from the item's side.            |
 | `not_linked`          | yes    | Only documents with no visible link of these relations, `direction` read from the document's.     |
 | `facets`              | yes    | Only knowledge items whose facets match; the other sections are skipped.                          |
 | `facet_counts`        | yes    | Facet fields counted over every readable item that passes the filters.                            |
@@ -1186,8 +1186,8 @@ sentence does. Every option of `links`, `authority`, `cursor`, `as_of` and `deri
 included, is served when sent, and a value past a bound is refused by name. A read serves
 strong links unless `authority` is `all`. `loom_search` lists its `linked_to` and
 `not_linked` the same way: the sentence of `linked_to` names `address`, `namespace`,
-`relations`, `direction` and `attributes`, and that of `not_linked` names `relations` and
-`direction`, which it requires. `authority` is served on both when sent
+`relations` and `direction`, and that of `not_linked` names `relations` and `direction`,
+which it requires. `authority` is served on both when sent
 ([link filters](../features/knowledge.md#link-filters)). Its `facets` is listed as an
 object alone too: the sentence names a value, a list and `{gte, lte}`, the forms a
 field's condition takes
@@ -1333,7 +1333,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,461 | 74.5 | 18,615 |
 | `assistant`, `standard` | 39 | 73,641 | 73.6 | 18,410 |
-| `all`, `standard` | 89 | 149,970 | 150.0 | 37,492 |
+| `all`, `standard` | 89 | 150,195 | 150.2 | 37,548 |
 | `context`, `standard` | 4 | 12,867 | 12.9 | 3,216 |
 | `core+context`, `standard` | 11 | 30,530 | 30.5 | 7,632 |
 | `coding+context`, `standard` | 26 | 51,647 | 51.6 | 12,911 |
@@ -1347,16 +1347,16 @@ Other combinations of the selectors:
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,631 | 57.6 | 14,407 |
 | `assistant`, `compact` | 39 | 58,895 | 58.9 | 14,723 |
-| `all`, `compact` | 89 | 111,448 | 111.4 | 27,862 |
+| `all`, `compact` | 89 | 111,659 | 111.7 | 27,914 |
 | `context`, `compact` | 4 | 10,970 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,060 | 22.1 | 5,515 |
 | `coding+context`, `compact` | 26 | 39,571 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 728,829 | 728.8 | 182,207 |
+| `all`, `full` | 89 | 732,536 | 732.5 | 183,134 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,825 | 172.8 | 43,206 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 173,050 | 173.1 | 43,262 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,316 | 97.3 | 24,329 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,377 | 44.4 | 11,094 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,860 | 173.9 | 43,465 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 174,085 | 174.1 | 43,521 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
