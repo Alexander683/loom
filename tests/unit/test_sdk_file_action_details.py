@@ -125,6 +125,8 @@ def test_an_excluded_target_or_scope_is_not_part_of_the_data(query: str) -> None
         "The definition of the price parser is required." + _ASK.split(".", 1)[1],
         "The source of the price object should be shown." + _ASK.split(".", 1)[1],
         "The price validator must be included." + _ASK.split(".", 1)[1],
+        _ASK.replace("flags the maximum price", "flags price before"),
+        _ASK.replace("flags the maximum price", "flags when price"),
         _BOTH.replace("for comparison", "daily"),
         _BOTH.replace("normalize units", "always normalize"),
         _BOTH.replace("where does Product normalize", "which branch of Product normalizes"),

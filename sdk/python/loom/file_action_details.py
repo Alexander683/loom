@@ -166,8 +166,11 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
             or not (hit := _ACTION.fullmatch(action))
             or _PREPOSITION.search(hit[2])
             or restricted_location(hit[2])
-            or re.search(r"\b(?:when|if|before|after|since|during|while|for)\b", hit[2])
         ):
+            return None
+        # A position can qualify an object. It cannot stand in for one.
+        detail = _details(action[: hit.end(2)], terms)
+        if not detail or not all(detail.words.intersection(terms(part)) for part in hit[2].split()):
             return None
         owner = indexed_class(catalog, role.name)
         if not owner or not any(
@@ -175,10 +178,6 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
         ):
             return None
         name = frozenset(terms(role.name))
-        # A position can qualify an object. It cannot stand in for one.
-        detail = _details(action[: hit.end(2)], terms)
-        if not detail or not all(detail.words.intersection(terms(part)) for part in hit[2].split()):
-            return None
         operands = detail.words.union(terms(hit[3] or ""))
         if not name or operands & name:
             return None
