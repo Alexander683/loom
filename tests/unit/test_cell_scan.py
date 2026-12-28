@@ -216,11 +216,11 @@ async def test_a_user_without_read_on_remote_is_named_before_any_cluster_read() 
 
 async def test_a_refused_cluster_read_names_the_grant_it_needs() -> None:
     """`SHOW GRANTS` prints `WRITE ON REMOTE` as `REMOTE ON *.*`: only the read tells."""
-    denied = _DatabaseError(
-        "Code: 497. DB::Exception: attach: Not enough privileges. READ ON REMOTE"
-    )
+    relayed = "Received from ch-1.example.internal:9000. DB::Exception: " * 3
+    lacks = "attach: Not enough privileges. It needs the grant SELECT ON system.clusters"
+    denied = _DatabaseError(f"Code: 497. DB::Exception: {relayed}{lacks}")
     ch = _granted(FakeCH().on("clusterAllReplicas", denied))
-    with pytest.raises(Refused, match="user attach.*first read.*497.*SHOW GRANTS prints WRITE"):
+    with pytest.raises(Refused, match="user attach.*497.*ON system.clusters.*READ ON REMOTE"):
         await cell_catalog.host_names(ch, TWO)
     # Any other failure of the read is no missing grant.
     lost = _DatabaseError("Code: 279. DB::Exception: All connection tries failed")
