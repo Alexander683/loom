@@ -352,6 +352,10 @@ def test_a_python_type_check_counts_once_for_each_spelling() -> None:
         ("dispatches", "sends a billing report using"),
         ("stores", "deletes"),
         ("invoice", "renewal invoice"),
+        ("balance", "balance in a file"),
+        ("payload", "payload file"),
+        ("invoice", "invoice code"),
+        ("payload", "payload when empty"),
         ("invoice", "invoice cancelled"),
         ("invoice", "invoice red"),
         ("invoice", "invoice shipment"),
@@ -440,6 +444,8 @@ def test_an_import_with_a_competing_module_cannot_support_the_call(
 @pytest.mark.parametrize(
     "statement",
     [
+        "class Alias:\n    global Ledger\n    Ledger = dict",
+        "class Alias:\n    class Nested:\n        global Ledger\n        Ledger = dict",
         "def factory(arg: (Ledger := dict)):\n    pass",
         "def factory() -> (Ledger := dict):\n    pass",
         "def factory(*, name: (Ledger := dict)):\n    pass",
@@ -601,3 +607,34 @@ def test_an_object_qualified_by_its_source_requires_both_names() -> None:
     query = _REQUEST.replace("invoice balance", "balance with those imported from the invoice")
     assert local.shortlist(query, expected_commit=_COMMIT) == tuple(_files(_FIRST, _SECOND))
     assert not local.shortlist(query.replace("invoice", "shipment"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "read", ["is_delete_allowed", "get_deleted_items", "canDelete", "should_delete"]
+)
+def test_a_query_about_permission_is_not_the_operation(read: str) -> None:
+    second = _SECOND.replace("self.write", "self." + read)
+    local = _catalog(_listing(_FIRST, second)).with_sources(
+        _files(_FIRST, second), expected_commit=_COMMIT
+    )
+    assert local is not None
+    assert not local.shortlist(_REQUEST.replace("stores", "deletes"), expected_commit=_COMMIT)
+
+
+def test_a_file_as_an_object_needs_evidence_from_the_method() -> None:
+    second = _SECOND.replace("invoice.balance", "invoice.balance.file")
+    local = _catalog(_listing(_FIRST, second)).with_sources(
+        _files(_FIRST, second), expected_commit=_COMMIT
+    )
+    assert local is not None
+    question = _REQUEST.replace("balance.", "balance in a file.")
+    assert local.shortlist(question, expected_commit=_COMMIT) == tuple(_files(_FIRST, second))
+
+
+def test_a_method_bound_outside_the_class_cannot_support_the_second_action() -> None:
+    second = _SECOND.replace("    def store", "    global store\n    def store")
+    local = _catalog(_listing(_FIRST, second)).with_sources(
+        _files(_FIRST, second), expected_commit=_COMMIT
+    )
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)

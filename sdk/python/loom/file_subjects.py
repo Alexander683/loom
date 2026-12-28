@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 _Terms = Callable[[str], Iterator[bytes]]
 _Words = frozenset[bytes]
 _STEP = re.compile(r"(?i:where) (does )?([A-Z][A-Za-z]+) ([a-z ]+)")
+_GRAMMAR = frozenset(
+    "a an the and for from in at on of with its own those these one both into".split()
+)
 _OTHER = re.compile(
     r"\b(?:not|never|cannot|no|neither|nor|unless|or|only|also|but|then|instead|without|"
     r"where|which|what|who|why|how|show|find|locate|caller|callee|plus|alongside|"
@@ -51,7 +54,7 @@ def _action(step: str, terms: _Terms) -> _Action | None:
         r" (?:when|while|after|before) filtering by ([a-z]+(?: and [a-z]+)?)$", rest
     )
     if qualifier:
-        filters = frozenset(terms(qualifier[1]))
+        filters = frozenset(terms(qualifier[1].replace(" and ", " ")))
         if len(filters) != len(qualifier[1].split(" and ")):
             return None
         rest = rest[: qualifier.start()]
@@ -75,7 +78,8 @@ def _action(step: str, terms: _Terms) -> _Action | None:
     # A pronoun can introduce the origin of a second object, for
     # example "ones imported from a file". Keep both object names.
     rest = re.sub(r"\b(?:those|ones) [a-z]{4,}ed (for|from|in|with) ", r"\1 ", rest, count=1)
-    words = frozenset(terms(rest)).difference(subject)
+    nouns = " ".join(word for word in rest.split() if word not in _GRAMMAR)
+    words = frozenset(terms(nouns)).difference(subject)
     if not objects <= words:
         return None
     verb = next(terms(first), b"")
@@ -191,15 +195,21 @@ class Site(NamedTuple):
     methods: tuple[_Method, ...]
 
 
-def _type_guards(tree: ast.Module) -> frozenset[str]:
-    return frozenset(
-        {"TYPE_CHECKING"}
-        | {
-            node.asname
-            for node in ast.walk(tree)
-            if isinstance(node, ast.alias) and node.name == "TYPE_CHECKING" and node.asname
-        }
-    )
+class _Scope(NamedTuple):
+    guards: frozenset[str]
+    redirected: frozenset[str]
+
+
+def _scope(tree: ast.Module) -> _Scope:
+    guards = {"TYPE_CHECKING"}
+    redirected: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.alias) and node.name == "TYPE_CHECKING" and node.asname:
+            guards.add(node.asname)
+        elif isinstance(node, ast.Global):
+            # Even a nested class body can replace an imported name.
+            redirected.update(node.names)
+    return _Scope(frozenset(guards), frozenset(redirected))
 
 
 def _method(
@@ -304,7 +314,7 @@ def sites(
     # Methods on one class share a namespace. Discard all syntax and
     # binding counts when this checkout has been indexed.
     bindings = cache(_bindings)
-    guards = cache(_type_guards)
+    scope = cache(_scope)
     found = []
     methods: dict[_Declaration, tuple[_Method, ...]] = {}
     for site, rows in candidates:
@@ -313,8 +323,11 @@ def sites(
         tree = trees[owner.path]
         member = _member(tree, owner, link.caller, bindings=bindings)
         here, there = bindings(tree), bindings(trees[target.path])
+        origin, destination = scope(tree), scope(trees[target.path])
         if (
             not member
+            or not origin.redirected.isdisjoint((owner.name, target.name, link.caller.name))
+            or target.name in destination.redirected
             or here[owner.name] != 1
             or here[target.name] != 1
             or here["*"]
@@ -330,15 +343,16 @@ def sites(
             continue
         if bindings(fn)[target.name]:
             continue
-        caller = _method(fn, terms, guards(tree), target.name)
+        caller = _method(fn, terms, origin.guards, target.name)
         if not caller:
             continue
         if target not in methods:
             methods[target] = tuple(
                 method
                 for row in rows
-                if (body := _member(trees[target.path], target, row, bindings=bindings))
-                and (method := _method(body[1], terms, guards(trees[target.path])))
+                if row.name not in destination.redirected
+                and (body := _member(trees[target.path], target, row, bindings=bindings))
+                and (method := _method(body[1], terms, destination.guards))
             )
         found.append(Site(site, caller, methods[target]))
     return tuple(found)

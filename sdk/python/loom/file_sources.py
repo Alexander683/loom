@@ -194,6 +194,12 @@ def _terms(text: str, *, keep_common: bool = False) -> Iterator[bytes]:
         yield _digest(root)
 
 
+def _subject_terms(text: str) -> Iterator[bytes]:
+    # A leading predicate such as "is" must still precede "delete".
+    # Object nouns such as "file" also matter for an exact action.
+    return _terms(text, keep_common=True)
+
+
 def _stages(query: str) -> tuple[str, str] | None:
     """Two location requests, or a trace from one operation to another."""
     if (
@@ -796,7 +802,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         )
         or (
             all(p.endswith(".py") for p in paths)
-            and file_subjects.can_locate(catalog, query, _terms)
+            and file_subjects.can_locate(catalog, query, _subject_terms)
         )
         or can_pair_operations(catalog, query)
         or can_follow(catalog, query)
@@ -1116,9 +1122,7 @@ def source_catalog(
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
-        _subjects=file_subjects.sites(
-            catalog, python_files, trees, lambda s: _cached_terms(s, memo)
-        ),
+        _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
@@ -1754,7 +1758,7 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
-        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _terms)):
+        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
             return pair
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
             return pair
