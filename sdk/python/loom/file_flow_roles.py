@@ -41,7 +41,8 @@ _RESTRICTED = re.compile(
     r"against|above|over|at|near|beneath|below|underneath|within|inside|outside|under|"
     r"other|first|last|different|separate|second|also|instead|alternate|elsewhere|"
     r"paths?|files?|repos?|repositor(?:y|ies)|modules?|branches|branch|tag|version|commit|"
-    r"directories|directory|folders?|packages?|revisions?|fork|main|from|another|checkout|want|requested|needed|requires?)\b",
+    r"directories|directory|folders?|packages?|revisions?|fork|main|from|another|checkout|want|"
+    r"cannot|missing|lacks?|requested|needed|requires?)\b|n['’]t\b",
     re.I,
 )
 _MEDIA = re.compile(r"\b(?:application|audio|image|multipart|text|video)/[a-z][a-z-]*\b")
@@ -133,6 +134,19 @@ def request(query: str, pair: LocationPair) -> Request | None:
                 _digest(use[2]),
             )
     return None
+
+
+def package_names(source: str) -> frozenset[str]:
+    """A package attribute can intercept a from-import before the submodule loads."""
+    if not source:
+        return frozenset()
+    if len(source) > 16384:
+        return frozenset({"*"})
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        return frozenset({"*"})
+    return frozenset(_bindings(tree))
 
 
 def module_import(tree: ast.Module, link: Link, sources: Mapping[str, str]) -> str:
@@ -258,9 +272,25 @@ def _literal(expr: ast.expr) -> str:
     return ""
 
 
+def _media(steps: list[ast.stmt], param: str) -> frozenset[bytes]:
+    """Credit only a required prefix checked before any value can be returned."""
+    match steps[0]:
+        case ast.If(check, [ast.Return(ast.Constant(None))], []):
+            match check:
+                case ast.BoolOp(ast.Or(), [ast.UnaryOp(ast.Not(), ast.Name(name)), required]) if (
+                    name == param
+                ):
+                    check = required
+            match check:
+                case ast.UnaryOp(
+                    ast.Not(), ast.Call(ast.Attribute(ast.Name(src), "startswith"), [arg], [])
+                ) if src == param:
+                    return frozenset({_digest(_literal(arg))})
+    return frozenset()
+
+
 def _strips(helper: ast.FunctionDef, param: str) -> frozenset[bytes] | None:
     """Follow a parameter or one part of a split to a returned strip operation."""
-    media = set()
     found = False
     pending = [(_body(helper), param)]
     while pending:
@@ -282,7 +312,7 @@ def _strips(helper: ast.FunctionDef, param: str) -> frozenset[bytes] | None:
                         return None
                     found = True
                 case ast.Return(ast.Constant(None)) | ast.Return(None):
-                    continue
+                    pass
                 case ast.For(
                     ast.Name(item),
                     ast.Call(ast.Attribute(ast.Name(name), "split"), [_], []),
@@ -293,18 +323,12 @@ def _strips(helper: ast.FunctionDef, param: str) -> frozenset[bytes] | None:
                 case ast.If(check, yes, no):
                     if isinstance(check, ast.Constant):
                         return None
-                    for test in ast.walk(check):
-                        match test:
-                            case ast.Call(
-                                ast.Attribute(ast.Name(name), "startswith"), [arg], []
-                            ) if name == param:
-                                media.add(_digest(_literal(arg)))
                     pending.extend(((yes, source), (no, source)))
                 case _:
                     return None
             if isinstance(step, ast.Return) and step != steps[-1]:
                 return None
-    return frozenset(media) if found else None
+    return _media(_body(helper), param) if found else None
 
 
 def _assigned_calls(body: list[ast.stmt], *, nested: bool = False) -> Iterator[ast.Call]:
@@ -359,17 +383,17 @@ def _forward(
     return None
 
 
-def _replacement(helper: ast.FunctionDef) -> int | None:
-    """Return the argument whose current value can be replaced by a callback."""
+def _replacement(helper: ast.FunctionDef) -> bool:
+    """Check that a callback can replace the last argument before returning it."""
     steps = _body(helper)
     if len(steps) < 2 or not isinstance(steps[-1], ast.Return):
-        return None
+        return False
     result = _name(steps[-1].value)
     names = [arg.arg for arg in helper.args.args]
     if result not in names or _bindings(helper)[result] != 2:
-        return None
-    if len(names) != 3 or names.index(result) != 2:
-        return None
+        return False
+    if len(names) != 3 or names[2] != result:
+        return False
     key, handlers, _ = names
     setup = steps[:-2]
     if len(setup) == 2:
@@ -379,7 +403,7 @@ def _replacement(helper: ast.FunctionDef) -> int | None:
             ) if dest == src == handlers:
                 setup = setup[1:]
             case _:
-                return None
+                return False
     match setup:
         case [
             ast.Assign(
@@ -389,7 +413,7 @@ def _replacement(helper: ast.FunctionDef) -> int | None:
         ] if name == handlers and field == key:
             pass
         case _:
-            return None
+            return False
     group = steps[-2]
     if isinstance(group, ast.If) and _name(group.test) == collection and not group.orelse:
         match group.body[:-1]:
@@ -404,7 +428,7 @@ def _replacement(helper: ast.FunctionDef) -> int | None:
             ] if dest == obj == src == collection:
                 pass
             case _:
-                return None
+                return False
         group = group.body[-1]
     match group:
         case ast.For(
@@ -426,11 +450,11 @@ def _replacement(helper: ast.FunctionDef) -> int | None:
             and source == collection
             and len({result, item, out, source}) == 4
         ):
-            return names.index(result)
-    return None
+            return True
+    return False
 
 
-def _consumer(step: ast.stmt, value: str) -> tuple[str, str] | None:
+def _consumer(step: ast.stmt, value: str, writes: Mapping[str, int]) -> tuple[str, str] | None:
     checked = ""
     if isinstance(step, ast.If):
         match step:
@@ -454,7 +478,8 @@ def _consumer(step: ast.stmt, value: str) -> tuple[str, str] | None:
         ) if record == value and (not checked or checked == member) and item != value:
             op, *parts = function.split("_")
             if (
-                op in {"read", "extract", "collect", "gather"}
+                not writes.get(function)
+                and op in {"read", "extract", "collect", "gather"}
                 and output in parts
                 and any(
                     _name(arg) == item
@@ -468,7 +493,11 @@ def _consumer(step: ast.stmt, value: str) -> tuple[str, str] | None:
 
 
 def _replace(
-    fn: ast.FunctionDef, helper: ast.FunctionDef, call: ast.Call, owner: frozenset[bytes]
+    fn: ast.FunctionDef,
+    helper: ast.FunctionDef,
+    call: ast.Call,
+    owner: frozenset[bytes],
+    writes: Mapping[str, int],
 ) -> Use | None:
     if (
         len(call.args) != 3
@@ -481,14 +510,24 @@ def _replace(
         )
     ):
         return None
-    index = _replacement(helper)
-    if not index or index >= len(call.args) or not (value := _name(call.args[index])):
+    registry = _name(call.args[1])
+    value = _name(call.args[2])
+    if not _replacement(helper) or not registry or not value or writes.get(registry) != 1:
         return None
     steps = _body(fn)
+    supplied = any(arg.arg == registry for arg in (*fn.args.args, *fn.args.kwonlyargs))
     for i, stmt in enumerate(steps[:-1]):
         if isinstance(stmt, (ast.Return, ast.Raise)):
             return None
-        if _assigned(stmt) == (value, call) and (used := _consumer(steps[i + 1], value)):
+        target, source = _assigned(stmt)
+        if target == registry and isinstance(source, ast.Attribute):
+            supplied = True
+        if (
+            supplied
+            and target == value
+            and source == call
+            and (used := _consumer(steps[i + 1], value, writes))
+        ):
             return Use(
                 "replace", frozenset({_digest(key)}), owner, _digest(used[1]), _digest(used[0])
             )
@@ -575,5 +614,5 @@ def inspect_call(
     return (
         _forward(fn, helper, call, owner)
         or _scale(fn, helper, call, owner)
-        or _replace(fn, helper, call, owner)
+        or _replace(fn, helper, call, owner, bindings)
     )

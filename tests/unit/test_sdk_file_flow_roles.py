@@ -241,3 +241,66 @@ def test_the_call_must_be_reachable_and_bind_the_parameters(
 )
 def test_a_constraint_in_the_report_cannot_be_ignored(report: str) -> None:
     _check(_TEXT, report + " Where" + _QUOTES.split(" Where")[1], (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("guard", "supports"),
+    [
+        ('not header.startswith("text/plain")', True),
+        ('not header or not header.startswith("text/plain")', True),
+        ('header.startswith("text/plain")', False),
+        ('not header.startswith("text/csv")', False),
+        ('not header and not header.startswith("text/plain")', False),
+    ],
+)
+def test_the_media_type_must_reach_the_quote_removal(guard: str, supports: bool) -> None:
+    helper = _TEXT[_SRC].replace(
+        "    for item", f"    if {guard}:\n        return None\n    for item"
+    )
+    question = _QUOTES.replace("shipping header", "text/plain header")
+    _check({**_TEXT, _SRC: helper}, question, _ORDER if supports else (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ('"shipment", callbacks, parcel', '"shipment", {}, parcel'),
+        ('"shipment", callbacks, parcel', '"shipment", None, parcel'),
+        ("parcel = run_checks", "callbacks = {}\n        parcel = run_checks"),
+        ("parcel = run_checks", "read_fares = delete_fares\n        parcel = run_checks"),
+        (
+            "parcel = run_checks",
+            "aliases = ()\n        read_fares = aliases\n        parcel = run_checks",
+        ),
+    ],
+)
+def test_an_empty_registry_or_replaced_collector_cannot_prove_callback_use(
+    before: str, after: str
+) -> None:
+    _check({**_HOOK, _DEST: _HOOK[_DEST].replace(before, after)}, _REPLACE, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    ["doesn't contain", "doesn’t contain", "cannot contain", "does not contain", "is missing"],
+)
+def test_a_negative_observation_does_not_supply_the_value(predicate: str) -> None:
+    _check(_TEXT, _QUOTES.replace("contains", predicate), (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "init",
+    [
+        "from . import backup as convert",
+        "from elsewhere import *",
+        "convert = backup",
+        "def __getattr__(name): return backup",
+    ],
+)
+def test_explicit_package_replacements_prevent_module_assumption(init: str) -> None:
+    _check(
+        {**_UNITS, "src/parcels/__init__.py": init, "src/parcels/backup.py": "total_items = sum"},
+        _TOTAL,
+        (),
+        links=_LINK,
+    )

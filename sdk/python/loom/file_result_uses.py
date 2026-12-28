@@ -557,6 +557,7 @@ class ResultIndex:
         self._replacements = cache(file_keyed_records.replacements)
         self._zeros = cache(_zeros)
         self._scope = cache(_scope)
+        self._package_names = cache(file_flow_roles.package_names)
         self._functions: dict[_Declaration, _Function] = {}
 
     def record(
@@ -627,6 +628,12 @@ class ResultIndex:
                 )
             if not use and cls and file_flow_roles.candidate(fn, target[0], link):
                 module = file_flow_roles.module_import(tree, link, self._sources)
+                if module:
+                    package = link.target.path.rpartition("/")[0] + "/__init__.py"
+                    if {module, "*", "__getattr__"} & self._package_names(
+                        self._sources.get(package, "")
+                    ):
+                        return None
                 use = file_flow_roles.inspect_call(fn, cls, target[0], module)
                 if use and (
                     (cls.name, fn.name) in self._replacements(tree)
