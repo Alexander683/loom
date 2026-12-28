@@ -2923,15 +2923,17 @@ namespace list names what the gate admits, and `grants.list`, its member count a
   other account holds as its login name, in any state, or as its verified email. The
   statement applies that rule itself, so an alias the claim check or a later account change
   ended admits by nothing.
-- The aliases are read in the statement that reads the person's accounts and grants, from
-  the store the accounts come from (`loom.person_aliases` beside `loom.namespaces` in
-  ClickHouse, the aliases' head beside the registry's under the Postgres memory authority),
-  so no decision joins rows of two stores. The read is one statement per (org, subject),
-  kept with the grant map, so a request reads no alias: the alias rows are read on their
-  primary key, at most 50 per person (the alias setting's upper bound) and 8 persons, and
-  the org's registry rows, in one pass for the accounts that hold one of the addresses,
-  only when the person has one. That pass reads every row of the org, as the claim check's
-  holder read does: the Kelvin fold below has no index.
+- The aliases are read in the statement that reads the person's accounts, from the store the
+  accounts come from (`loom.person_aliases` beside `loom.namespaces` in ClickHouse, the
+  aliases' head beside the registry's under the Postgres memory authority), so no decision
+  joins rows of two stores. Under Postgres that statement reads the grants too; under
+  ClickHouse alone a second statement reads the grants of the spellings it answered, since
+  each use of a `WITH` alias there resolves its scalar subqueries again. The read, per (org,
+  subject), is kept with the grant map, so a request reads no alias: the alias rows are read
+  on their primary key, at most 50 per person (the alias setting's upper bound) and 8
+  persons, and the org's registry rows, in one pass for the accounts that hold one of the
+  addresses, only when the person has one. That pass reads every row of the org, as the
+  claim check's holder read does: the Kelvin fold below has no index.
 - An address with a letter beyond ASCII ties nobody at the gate. Neither store folds such
   text as the claim check's `str.lower()` does, so the read could not show that no other
   account holds the address. An ASCII address is held by a name or email equal to it in

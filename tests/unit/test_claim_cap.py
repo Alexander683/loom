@@ -65,10 +65,12 @@ class _CH:
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict | None:
+        if "SELECT held, capping" in sql:  # the spellings the cap's grant read takes
+            return {"held": [(params or {})["sub"]], "capping": self.spellings}
         if "groupArray((namespace, rank, classes))" in sql:  # the cap's grant read
             self.grant_reads += 1
             grants = [(ns, grant_rank(self._live(ns)), []) for ns in self.grants]
-            return {"grants": grants, "spellings": self.spellings or [(params or {})["sub"]]}
+            return {"grants": grants}
         # The exact-subject grant read, which misses a grant held under another case.
         self.exact_reads += 1
         return None
@@ -195,8 +197,9 @@ def test_the_grant_read_folds_every_spelling_of_the_subject(
         return await read(sql, params)
 
     monkeypatch.setattr(ch, "query_one", _recording)
+    ch.spellings = ["alice"]
     asyncio.run(grant_cache.grant_map(ORG, "Alice@X.io"))
-    ((sql, params),) = seen
+    (sql, params), (ranks, ranks_params) = seen
     assert "loom.namespaces" in sql, "every spelling of the registry"
     assert sql.count("LIMIT") == 1 and "LIMIT {aliases:UInt32}" in sql, (
         "every account spelling, none cut off; only the verified aliases read is bounded"
@@ -204,7 +207,32 @@ def test_the_grant_read_folds_every_spelling_of_the_subject(
     assert "released_aliases" in sql, (
         "released accounts tie too (tests/integration/test_grant_cache_spellings.py)"
     )
-    assert params["sub"] == "alice@x.io" and params["human"] is True
+    assert params["sub"] == "alice@x.io"
+    assert "loom.namespace_grants" in ranks and "loom.namespaces " not in ranks
+    assert (ranks_params["held"], ranks_params["capping"]) == (["alice@x.io"], ["alice"]), (
+        "the rows of every spelling the first statement read"
+    )
+
+
+@pytest.mark.parametrize("subject", ["sa:ci", "public"])
+def test_a_subject_of_one_spelling_reads_its_grants_alone(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, subject: str
+) -> None:
+    """A service account or the public principal has no spellings to read: the grant read
+    is the rows statement alone, under the subject itself."""
+    seen: list[tuple[str, dict[str, Any]]] = []
+    read = ch.query_one
+
+    async def _recording(sql: str, params: dict[str, Any] | None = None) -> dict | None:
+        seen.append((sql, params or {}))
+        return await read(sql, params)
+
+    monkeypatch.setattr(ch, "query_one", _recording)
+    found = asyncio.run(grant_cache.grant_map(ORG, subject))
+    ((sql, params),) = seen
+    assert "groupArray((namespace, rank, classes))" in sql
+    assert (params["held"], params["capping"]) == ([subject], [])
+    assert (found.held, found.spellings) == ((subject,), frozenset({subject}))
 
 
 def test_a_grant_held_under_another_case_admits_up_to_it(ch: _CH) -> None:
@@ -386,7 +414,7 @@ def test_a_stale_exact_grant_read_does_not_loosen_the_cap(
     read = ch.query_one
 
     async def _stale(sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        if "groupArray((namespace, rank, classes))" in sql:
+        if "groupArray((namespace, rank, classes))" in sql or "SELECT held, capping" in sql:
             return await read(sql, params)
         return {"role": "writer"}  # a replica that has not seen the revoke
 

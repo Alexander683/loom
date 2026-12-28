@@ -775,8 +775,10 @@ def test_the_acted_for_check_reads_the_held_spellings_not_every_tied_one(
             return []
 
         async def query_one(self, sql: str, params: dict[str, Any], **k: Any) -> dict[str, Any]:
+            # One answer for both statements: the spellings, then the (no) grant rows.
             tied = [params["sub"], "mallory", "carol@corp.com"]
-            return {"grants": [], "spellings": tied, "held": tied if verified else tied[:1]}
+            held = tied if verified else tied[:1]
+            return {"held": held, "capping": tied[len(held) :], "grants": []}
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({"mallory"}))
@@ -790,9 +792,16 @@ def test_the_acted_for_check_reads_the_held_spellings_not_every_tied_one(
 
 
 @pytest.mark.claim_cap
-@pytest.mark.parametrize("key", ["acme/user:u-1@acme.example", "sa:ci@corp.example-0a1b2c"])
+@pytest.mark.parametrize(
+    ("key", "keeps"),
+    [
+        ("acme/user:u-1@acme.example", ("acme/user:u-1@acme.example", "person")),
+        # A service account's subject has one spelling: none is read for it.
+        ("sa:ci@corp.example-0a1b2c", ("sa:ci@corp.example-0a1b2c",)),
+    ],
+)
 def test_a_stored_address_that_spells_a_subject_key_is_not_held(
-    monkeypatch: pytest.MonkeyPatch, key: str
+    monkeypatch: pytest.MonkeyPatch, key: str, keeps: tuple[str, ...]
 ) -> None:
     """The grant read does not hold an account's stored address that spells an end
     user's revocation key or a service account's subject, so a trusted caller acts for
@@ -809,7 +818,7 @@ def test_a_stored_address_that_spells_a_subject_key_is_not_held(
 
         async def query_one(self, sql: str, params: dict[str, Any], **k: Any) -> dict[str, Any]:
             held = [params["sub"], *pairs[params["sub"]]]  # the subject, then its pair
-            return {"grants": [("team-x", 2, [])], "spellings": held, "held": held}
+            return {"held": held, "capping": [], "grants": [("team-x", 2, [])]}
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({key, "lee@corp.com"}))
@@ -823,7 +832,7 @@ def test_a_stored_address_that_spells_a_subject_key_is_not_held(
         asyncio.run(authz.check_acted_for(_acting("lee", "team"), "team"))
     # The subject itself stays first, whatever it spells.
     pairs[key] = ["person", key]
-    assert asyncio.run(grant_cache._read("team", key)).held == (key, "person")
+    assert asyncio.run(grant_cache._read("team", key)).held == keeps
 
 
 @pytest.mark.parametrize(
