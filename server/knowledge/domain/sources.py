@@ -25,6 +25,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple
 
 from pydantic import BaseModel
@@ -35,7 +36,7 @@ from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
-from server.knowledge.domain.native_proof import NATIVE_PROVEN
+from server.knowledge.domain.native_proof import NATIVE_PERSON_LISTING, NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.settings import settings
@@ -1743,6 +1744,26 @@ REASON_WORKER_PAUSED = "worker_paused"  # a paused worker registration
 LIMIT_GROUPS_NOT_EXPANDED = "groups_not_expanded"
 LIMIT_SELECTED_GROUPS_ONLY = "selected_groups_only"
 LIMIT_LINK_SHARES_NOT_READ = "link_shares_not_read"
+# Of an observed source: its kind's listing under one person's account may not name every
+# item they open, so an item leaves a presenter's list only once a lookup refuses it.
+LIMIT_ENUMERATION_INCOMPLETE = "enumeration_incomplete"
+# Of an observed source: an item only one presenter lists, or one the kind reports private
+# to one person, is stored only once that presenter opts in.
+LIMIT_SINGLE_PRESENTER_ITEMS_HELD = "single_presenter_items_held"
+
+# The one word of each `reader_policy` a person reads on a source's card, in `loom
+# knowledge source inspect` and in the dashboard's "Who reads" (`knowledgeSources.ts`
+# POLICY_SHORT, which a unit test holds equal to this).
+WHO_READS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        POLICY_COLLECTION_WIDE: "Collection-wide",
+        POLICY_SOURCE_PERMISSION_CHECKED: "Per item",
+        POLICY_OWNER_ONLY: "Own account",
+        POLICY_CURRENT_TEAM_ACCESS: "Own account",
+        POLICY_PRESENTERS_LISTED: "Observed",
+        POLICY_UNAVAILABLE: "Nobody for now",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -1845,7 +1866,7 @@ def access_rule(
         # A presenter reads a copy under their own authority: none while the switch is off.
         if not mirrors_on:
             return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
-        return AccessRule(POLICY_PRESENTERS_LISTED, stores_copy=True)
+        return AccessRule(POLICY_PRESENTERS_LISTED, stores_copy=True, limits=observed_limits(src))
     if owner_only(src):
         return AccessRule(POLICY_OWNER_ONLY, stores_copy=True)
     if src.kind == "recording":
@@ -1867,6 +1888,19 @@ def access_rule(
         )
     # A kind the sync gains states no rule until a row above names it.
     return AccessRule(POLICY_NOT_STATED)
+
+
+def observed_limits(src: KnowledgeSource) -> tuple[str, ...]:
+    """The limits of an observed source's `presenters_listed` rule: an item one presenter
+    alone lists is held until they opt in, always, and, unless its kind's committed live
+    verdict proves a person's listing names every item they open, an item leaves a list
+    only once a lookup refuses it."""
+    verdict = NATIVE_PERSON_LISTING.get(src.kind)
+    complete = verdict is not None and verdict.enumeration_complete is True
+    return (
+        *(() if complete else (LIMIT_ENUMERATION_INCOMPLETE,)),
+        LIMIT_SINGLE_PRESENTER_ITEMS_HELD,
+    )
 
 
 def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
@@ -2774,9 +2808,11 @@ __all__ = [
     "KIND_OPTIONS_MIGRATION",
     "LAST_OK_AT",
     "LISTING_TITLE_RE",
+    "LIMIT_ENUMERATION_INCOMPLETE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
+    "LIMIT_SINGLE_PRESENTER_ITEMS_HELD",
     "LINEAR_APP_CREDENTIAL_MIGRATION",
     "LINEAR_DATA_SETS",
     "LINEAR_DEFAULT_INCLUDE",
@@ -2851,6 +2887,7 @@ __all__ = [
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
+    "WHO_READS",
     "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
@@ -2913,6 +2950,7 @@ __all__ = [
     "names_teams",
     "normalize_name",
     "object_option",
+    "observed_limits",
     "notion_item_rules",
     "options_in",
     "org_identity_option",

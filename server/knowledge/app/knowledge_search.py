@@ -30,8 +30,10 @@ from server.core.evidence import hit_ref, ordered_matches
 from server.core.read_envelope import (
     Applied,
     Coverage,
+    CoverageNotes,
     LegCoverage,
     RerankLeg,
+    SourceNote,
     TrimmedReason,
     audience_marked,
     current_budget,
@@ -61,6 +63,7 @@ from server.knowledge.api.models_live_search import (
     LiveSourceRef,
 )
 from server.knowledge.app import (
+    connections,
     coverage_tally,
     discussion_hits,
     document_rules,
@@ -223,6 +226,8 @@ class _SearchRenderer:
     preferred: Sequence[str] = ()
     # The weights and k the search's legs fused by, which `prefer` `recent` weighs by too.
     fusion: Fusion = dataclasses.field(kw_only=True)
+    # The sources every render names for the caller to connect to (`connect_notes`).
+    connect: CoverageNotes = dataclasses.field(default_factory=CoverageNotes, kw_only=True)
 
     async def render(
         self,
@@ -354,6 +359,7 @@ class _SearchRenderer:
             output.next_cursor = _next_cursor(self.input, cut, denied, position)
         output._query_vec, output._missed = self.query_vec, missed
         output._seen_copies = seen
+        output._coverage_notes.add(self.connect)
         if self.input.recheck_permissions:
             output._coverage_notes.add(
                 permission_recheck.page_notes(self.input.recheck_permissions, top, current_auth())
@@ -1431,6 +1437,24 @@ async def _search_scope(input: KnowledgeSearchInput) -> tuple[Split, AudienceCut
     return fanned.split(input.namespace), fanned.audience_cut
 
 
+def connect_notes(plan: ReadPlan) -> CoverageNotes:
+    """A `connect_to_read` note for each observed source in the search's scope that the
+    caller's person could present to and does not (`ReadPlan.unpresented`): its name, its
+    collection and where to connect an account of its kind, never an item of it or a
+    count of its items."""
+    return CoverageNotes(
+        sources=[
+            (
+                "connect_to_read",
+                SourceNote(
+                    name=src.name, namespace=src.namespace, link=connections.connect_url(src.kind)
+                ),
+            )
+            for src in plan.unpresented()
+        ]
+    )
+
+
 async def checked_knowledge_search(
     input: KnowledgeSearchInput, *, gaps: bool = True
 ) -> CheckedSearch:
@@ -1653,6 +1677,7 @@ async def _ranked_search(
         rewrite=rewrite,
         preferred=preferred,
         fusion=fusion,
+        connect=connect_notes(plan),
     )
     lost = False
     try:

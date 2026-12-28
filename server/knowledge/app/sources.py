@@ -2839,11 +2839,11 @@ async def _fill_overlaps(
     details: bool,
 ) -> None:
     """Inspect's `duplicate_reason`, `covered` and `overlaps` of `src`, to a caller shown
-    its details: the items a connected source's last turn left to a central copy, and the
-    items each other registration of its upstream also holds, from the sync state its
-    turns write them to: a mirrored source's own row under its namespace's mirror, else
-    the namespace row's `detail`. A state that does not read leaves them out and is
-    noted."""
+    its details: the items a connected source's or an observed source's last turn left to
+    a central copy, and the items each other registration of its upstream also holds,
+    from the sync state its turns write them to: a mirrored or observed source's own row
+    under its namespace's mirror, else the namespace row's `detail`. A state that does
+    not read leaves them out and is noted."""
     if not details:
         return
     output.duplicate_reason = src.duplicate_reason
@@ -2851,9 +2851,9 @@ async def _fill_overlaps(
     if not (connected or source_covering.central(src)):
         return
     try:
-        if src.access == domain.MIRRORED_ACCESS:
+        if src.access in domain.MIRROR_ACCESS:
             detail = await _mirror_detail(src)
-        if connected:
+        if connected or domain.is_observed(src):
             covered = detail.get(source_covering.COVERED_KEY)
             output.covered = covered if type(covered) is int else 0
         output.overlaps = await overlap.shown(src, detail)

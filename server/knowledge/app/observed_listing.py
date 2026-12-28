@@ -21,8 +21,11 @@ one lacks stays in the presenter's listing while a lookup through their account 
 opens it; a lookup that fails fails the listing.
 
 Then the source's current listings are read back grouped by address
-(`store.current_addresses`). An item only one presenter lists, or one the kind reports
-private to one person, is held back unstored unless that presenter opted in. Every other
+(`store.current_addresses`). An item a collection-wide source of the same upstream holds in
+the source's own collection is covered (`source_covering.cover_for`): it is not stored, a
+copy stored before is retired, and the pass counts it. An item only one presenter lists,
+or one the kind reports private to one person, is held back unstored unless that presenter
+opted in. Every other
 item's presenter set is interned (`store.write_sets`) before any copy names it, a stored
 copy's list is rewritten with no embedding only when its set changed, and a new revision
 is fetched once, through the first presenter that listed it, and written as the kind's
@@ -60,6 +63,7 @@ from server.knowledge.app import (
     native_write,
     notion_paths,
     presenters,
+    source_covering,
     source_draw,
 )
 from server.knowledge.app import source_sync as sync
@@ -245,6 +249,8 @@ class _Pass:
     run: sync.Pass
     result: sync.TurnResult
     rows: dict[str, store.PresenterRow]
+    # What decides the items a collection-wide copy covers; None covers none.
+    cover: source_covering.Cover | None = None
     accesses: dict[str, CheckedAccess | None] = field(default_factory=dict)
     ended: Counter[str] = field(default_factory=Counter)
     requests: int = 0
@@ -287,23 +293,34 @@ async def _access(p: _Pass, row: store.PresenterRow) -> CheckedAccess | None:
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """An observed source's sync turn: its listing pass, run in its namespace's mirror
-    (`run_pass`). `state` is the namespace row, which holds only its sync request; the
-    turn's own state is under the mirror."""
+    (`run_pass`), with the items it left to a collection-wide copy counted
+    (`source_covering.COVERED_KEY`). `state` is the namespace row, which holds only its
+    sync request; the turn's own state is under the mirror."""
     result = sync.TurnResult()
     result.full = True  # every pass reads the current listings whole
     async with mirror_turn.in_mirror(src, state) as (src, detail, _stamp):
         result.mirror = src.mirror
         sync.start_waits(result, detail)
-        await run_pass(src, run, result)
+        cover = await source_covering.cover_for(src, detail)
+        await run_pass(src, run, result, cover=cover)
+        if cover is not None:
+            result.kind_state[source_covering.COVERED_KEY] = cover.covered
     return result
 
 
-async def run_pass(src: KnowledgeSource, run: sync.Pass, result: sync.TurnResult) -> None:
+async def run_pass(
+    src: KnowledgeSource,
+    run: sync.Pass,
+    result: sync.TurnResult,
+    *,
+    cover: source_covering.Cover | None = None,
+) -> None:
     """One listing pass of the observed `src`, which names its mirror: admit, list, store
-    and retire (the module's docstring), recording what it did in `result`."""
+    and retire (the module's docstring), recording what it did in `result`. `cover`
+    decides the items a collection-wide copy covers; None covers none."""
     adapter = adapter_for(src)
     rows = {r.person: r for r in await store.source_rows(src.org, src.source_id)}
-    p = _Pass(src, adapter, run, result, rows)
+    p = _Pass(src, adapter, run, result, rows, cover)
     copies = await sync.stored_copies_with_room(src, result)
     items = _largest_listing(rows.values(), len(result.copies or ()))
     cadence = cadence_of(src)
@@ -546,7 +563,7 @@ async def _store_current(p: _Pass, copies: Mapping[str, dict[str, str]]) -> _Cou
             p.src.org, p.src.source_id, current, after=after, limit=ADDRESSES_PER_READ
         )
         total += len(page)
-        kept = [a for a in page if not _held_back(p, a, counts)]
+        kept = [a for a in await _uncovered(p, page) if not _held_back(p, a, counts)]
         if not await _store_page(p, kept, by_uri, copies, listed):
             return None
         if len(page) < ADDRESSES_PER_READ:
@@ -557,6 +574,19 @@ async def _store_current(p: _Pass, copies: Mapping[str, dict[str, str]]) -> _Cou
         # Every copy whose item no current listing holds, or holds only held back.
         await sync.retire_absent(p.src, listed, _gone, p.run, p.result)
     return counts
+
+
+async def _uncovered(
+    p: _Pass, page: Sequence[observed.ListedAddress]
+) -> list[observed.ListedAddress]:
+    """The addresses of `page` no collection-wide copy covers, decided for the page at
+    once: a covered item is counted and not stored, and, since it joins no stored item, a
+    copy stored before is retired with the absent ones."""
+    if p.cover is None or not page:
+        return list(page)
+    uris = {a.address: stored_uri(p.src, a.address) for a in page}
+    await p.cover.prefetch(uris.values())
+    return [a for a in page if not await p.cover.covers(uris[a.address])]
 
 
 async def _gone(_item_id: str) -> bool:

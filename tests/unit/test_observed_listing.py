@@ -13,7 +13,8 @@ removed while a lookup still opens it; a pass whose listings hold nothing that r
 everything; a pass that writes over a present or stop made since it read the row; a
 waiting presenter admitted past what the rate lists, or out of the order they presented;
 a request drawn on a budget other than the presenter's own connection's; a cadence the
-rate cannot meet, or one past half the listing bound, taken.
+rate cannot meet, or one past half the listing bound, taken; an item a collection-wide
+copy covers stored, or its stored copy kept.
 """
 
 from __future__ import annotations
@@ -710,3 +711,75 @@ def test_the_pass_publishes_presenters_by_state_and_the_requests_once(
     )
     listing.publish([])
     assert published[-1] == ({}, {})
+
+
+@dataclasses.dataclass
+class _Cover:
+    """A cover that covers the addresses it holds, decided a page at a time."""
+
+    held: set[str]
+    covered: int = 0
+    pages: list[list[str]] = dataclasses.field(default_factory=list)
+
+    async def prefetch(self, uris: Any, **_: Any) -> None:
+        self.pages.append(list(uris))
+
+    async def covers(self, uri: str) -> bool:
+        hit = uri in self.held
+        self.covered += hit
+        return hit
+
+
+def test_an_item_a_collection_wide_copy_covers_is_not_stored_and_its_copy_is_retired(
+    world: World,
+) -> None:
+    world.rows = {
+        A: _complete(A, "old-a", timedelta(hours=1)),
+        B: _complete(B, "old-b", timedelta(hours=1)),
+    }
+    world.copies = [_copy(1, presenters=(A, B))]
+    world.kind.opens = {
+        A: [ListedItem(_page(1), EDITED), ListedItem(_page(2), EDITED)],
+        B: [ListedItem(_page(1), EDITED), ListedItem(_page(2), EDITED)],
+    }
+    cover = _Cover({domain.mirror_uri(_page(1), SID)})
+    result = sync.TurnResult()
+    result.full = True
+    started = time.monotonic()
+    run = sync.Pass(budget=PassBudget(started, started + 600), left=1000)
+    asyncio.run(listing.run_pass(WIKI, run, result, cover=cover))  # type: ignore[arg-type]
+    # The page of addresses is decided at once; page 1 is neither fetched nor relisted,
+    # and its stored copy is left out of what the listings hold, so it is retired.
+    assert cover.pages == [[domain.mirror_uri(_page(1), SID), domain.mirror_uri(_page(2), SID)]]
+    assert cover.covered == 1
+    assert [address for _, what, address in world.kind.calls if what == "fetch"] == [_page(2)]
+    assert [e for e in world.events if e[1][0] == domain.mirror_uri(_page(1), SID)] == []
+    assert world.retired_with == [{}]
+
+
+def test_a_turn_counts_the_items_it_left_to_a_collection_wide_copy(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import source_covering
+
+    world.rows = {A: _complete(A, "old-a", timedelta(hours=1), single_presenter_opt_in=True)}
+    world.kind.opens = {A: [ListedItem(_page(1), EDITED), ListedItem(_page(2), EDITED)]}
+    cover = _Cover({domain.mirror_uri(_page(2), SID)})
+    bound: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def _in_mirror(src: Any, state: Any) -> AsyncIterator[tuple[Any, dict[str, Any], Any]]:
+        yield src, {}, None
+
+    async def _cover_for(src: Any, detail: Any) -> _Cover:
+        bound.append(src.source_id)
+        return cover
+
+    monkeypatch.setattr(mirror_turn, "in_mirror", _in_mirror)
+    monkeypatch.setattr(source_covering, "cover_for", _cover_for)
+    started = time.monotonic()
+    run = sync.Pass(budget=PassBudget(started, started + 600), left=1000)
+    result = asyncio.run(listing.turn(WIKI, {}, run))
+    assert bound == [SID]
+    assert result.kind_state[source_covering.COVERED_KEY] == 1
+    assert [address for _, what, address in world.kind.calls if what == "fetch"] == [_page(1)]

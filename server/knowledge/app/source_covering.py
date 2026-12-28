@@ -21,14 +21,21 @@ permission check admits the source's owner as the pass reads it, with no request
 (the owner is not calling). A collection-wide copy admits an owner whose own grants give
 them at least viewer on its namespace (`sharing.person_role`); a per-item copy admits an
 owner whom its list names by a spelling the directory ties to them (`aliases.aliases_of`)
-while its source's listing is within the permission bound. A group, a domain or a link
-share admits no owner here, so such an item stays the owner's own. A read that fails
+while its source's listing is within the permission bound; an observed copy admits an
+owner its presenter set names while the owner's own presenter row on its source is
+presenting with a complete listing within that bound. A group, a domain or a link share
+admits no owner here, so such an item stays the owner's own. A read that fails
 covers nothing that pass: the owner keeps their copy. A covered item is not fetched, its
 stored copy is retired, and the turn counts it; the check runs again every pass, so an
 item the central copy retires or stops admitting the owner to is stored at the next one.
 A turn that knows its listing decides its addresses a page at a time (`prefetch`), in as
 few statements as a parameter carries for every central copy together; an address it did
 not name is decided alone.
+
+An observed source's pass binds a cover too (`cover_for`): a collection-wide source of its
+tenant in its own collection covers its items for every presenter, since each of them
+reads that collection, so the pass stores no copy of an item that source holds and
+retires one stored before.
 """
 
 from __future__ import annotations
@@ -55,7 +62,7 @@ from server.knowledge.api.models_sources import (
     hidden_words,
 )
 from server.knowledge.app import source_access
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, observed
 from server.knowledge.domain.connected_accounts import source_matches
 from server.knowledge.domain.document_access import fresh
 from server.knowledge.domain.kinds import linear as linear_kind
@@ -65,6 +72,7 @@ from server.knowledge.domain.sources import (
     TENANT_KEY,
     KnowledgeSource,
     copy_tag,
+    is_observed,
     is_worker_source,
     mirror_synced,
     mirror_uri_suffix,
@@ -72,6 +80,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import connected_accounts as account_store
 from server.knowledge.store import mirrors as mirrors_repo
+from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
 from server.operations.base import Role
@@ -203,11 +212,13 @@ async def warning_for(
 @dataclass(frozen=True, slots=True)
 class _Central:
     """A central source whose copies the cover reads: where they live and, for a per-item
-    one, that its list decides each item."""
+    one, that its list decides each item; for an observed one, the spellings its presenter
+    sets name the owner by."""
 
     src: KnowledgeSource
     home: str
     per_item: bool
+    presenter_spellings: tuple[str, ...] = ()
 
 
 class Cover:
@@ -223,6 +234,9 @@ class Cover:
         self._spellings: frozenset[str] = frozenset()
         self._suffix = mirror_uri_suffix(src.source_id)
         self._decided: dict[str, bool] = {}
+        # The (home, set id) of the observed central sets the page being decided names
+        # that name the owner (`_named_sets`).
+        self._named: set[tuple[str, str]] = set()
         self.covered = 0
 
     async def prefetch(self, uris: Iterable[str], *, credential: Credential = "") -> None:
@@ -293,6 +307,7 @@ class Cover:
                     got, got_heads = await source_access.evidence_rows(self.src.org, part)
                     rows += got
                     heads |= got_heads
+                self._named = await self._named_sets(rows, wanted)
         except Exception as e:  # noqa: BLE001 — an unread central copy covers nothing this pass
             log.warning(
                 "source %s: central copies unread, nothing covered: %s",
@@ -313,23 +328,58 @@ class Cover:
                 admitted.add(hit[1])
         self._decided.update({uri: address in admitted for uri, address in addresses.items()})
 
+    async def _named_sets(
+        self, rows: list[dict[str, Any]], wanted: dict[tuple[str, str], tuple[_Central, str]]
+    ) -> set[tuple[str, str]]:
+        """The (home, set id) of the presenter sets the observed central copies among
+        `rows` name that name the owner: one statement for the page, none when no observed
+        central copy is among them."""
+        sets: set[tuple[str, str]] = set()
+        spellings: set[str] = set()
+        for row in rows:
+            pair = (str(row.get("namespace") or ""), str(row.get("source_uri") or ""))
+            hit = wanted.get(pair)
+            if hit is None or not hit[0].presenter_spellings:
+                continue
+            access = access_list.from_json(str(row.get("access_json") or ""))
+            if access.presenters:
+                sets.add((pair[0], access.presenters))
+                spellings.update(hit[0].presenter_spellings)
+        if not sets:
+            return set()
+        return await presenter_store.sets_naming(
+            self.src.org,
+            {home for home, _ in sets},
+            {set_id for _, set_id in sets},
+            spellings,
+        )
+
     def _admits(self, c: _Central, row: dict[str, Any]) -> bool:
         """Whether `row`, a live copy at `c`'s home, is `c`'s and admits the owner: a
         collection-wide one by the role `cover_for` checked, a per-item one by a spelling
-        of the owner's its list names."""
+        of the owner's its list names, an observed one by its presenter set naming the
+        owner (`_named_sets`)."""
         if copy_tag(c.src) not in (row.get("tags") or ()):
             return False
         if not c.per_item:
             return True
-        access = access_list.named_only(access_list.from_json(str(row.get("access_json") or "")))
-        return access_list.allows(access, subject=self.src.owner_subject, emails=self._spellings)
+        access = access_list.from_json(str(row.get("access_json") or ""))
+        if c.presenter_spellings:
+            return bool(access.presenters) and (c.home, access.presenters) in self._named
+        named = access_list.named_only(access)
+        return access_list.allows(named, subject=self.src.owner_subject, emails=self._spellings)
 
 
 async def cover_for(src: KnowledgeSource, detail: dict[str, Any]) -> Cover | None:
     """The cover of a connected source's turn, from its sync-state `detail`
-    (`connected_tenant`); None for any other source and a kind that reports no tenant. A
-    tenant that does not read is unknown this turn."""
-    if src.credential_mode != "connected" or src.kind not in TENANT_KINDS:
+    (`connected_tenant`), or of an observed source's pass, from the tenant its options
+    keep; None for any other source and a kind that reports no tenant. A tenant that does
+    not read is unknown this turn."""
+    if src.kind not in TENANT_KINDS:
+        return None
+    if is_observed(src):
+        return Cover(src, src.tenant_key)
+    if src.credential_mode != "connected":
         return None
     try:
         tenant = await connected_tenant(src, detail)
@@ -348,22 +398,35 @@ async def _centrals_for(
 ) -> tuple[list[_Central], frozenset[str]]:
     """The central copies of `found` that may cover for `src`'s owner, with the owner's
     spellings a per-item list is matched against: a collection-wide one whose namespace the
-    owner's grants read, and a per-item one whose list is current. A standing check that
-    fails drops the copies it decides this pass."""
+    owner's grants read, a per-item one whose list is current, and an observed one the
+    owner presents to with a current listing (`_presented`). For an observed `src`, only
+    a collection-wide one in its own collection, which each of its presenters reads. A
+    standing check that fails drops the copies it decides this pass."""
+    if is_observed(src):
+        own = [r for r in found if r.access == NAMESPACE_ACCESS and r.namespace == src.namespace]
+        return [_Central(r, r.namespace, per_item=False) for r in own], frozenset()
     centrals = [c for r in found if r.access == NAMESPACE_ACCESS for c in await _by_role(src, r)]
     per_item = [r for r in found if r.access == MIRRORED_ACCESS]
-    if not per_item:
+    watched = [r for r in found if is_observed(r)]
+    if not per_item and not watched:
         return centrals, frozenset()
     try:
-        spelled = aliases.lowered(await aliases.aliases_of(src.org, src.owner_subject))
-        return centrals + await _current_lists(src.org, per_item), frozenset(spelled)
+        spelled: frozenset[str] = frozenset()
+        if per_item:
+            spelled = frozenset(
+                aliases.lowered(await aliases.aliases_of(src.org, src.owner_subject))
+            )
+            centrals += await _current_lists(src.org, per_item)
+        if watched:
+            centrals += await _presented(src, watched)
+        return centrals, spelled
     except Exception as e:  # noqa: BLE001 — unread spellings or listings cover nothing this pass
         log.warning(
             "source %s: per-item standing unread, none covered: %s",
             log_value(src.source_id),
             type(e).__name__,
         )
-        return centrals, frozenset()
+        return [c for c in centrals if not c.per_item], frozenset()
 
 
 async def _by_role(src: KnowledgeSource, central_src: KnowledgeSource) -> list[_Central]:
@@ -415,6 +478,34 @@ async def _current_lists(org: str, per_item: list[KnowledgeSource]) -> list[_Cen
     return [_Central(r, pair[0], per_item=True) for pair, r in pairs.items() if pair in current]
 
 
+async def _presented(src: KnowledgeSource, watched: list[KnowledgeSource]) -> list[_Central]:
+    """The observed sources of `watched` that may cover for `src`'s owner: each in its
+    namespace's one live mirror to which the owner's own presenter row is presenting with
+    a complete listing that ended within the permission bound (`observed.fresh`), matched
+    by the owner's login handle as the directory gives it."""
+    handle = await aliases.canonical_subject(src.org, src.owner_subject)
+    spellings = tuple(
+        sorted(
+            {
+                *source_access.person_spellings(src.owner_subject),
+                *source_access.person_spellings(handle),
+            }
+        )
+    )
+    with sequential_reads(), decision_reads():
+        homes = await live_homes(src.org, (r.namespace for r in watched))
+        rows = await presenter_store.own_rows(src.org, {r.source_id for r in watched}, spellings)
+    bound_s = int(settings.knowledge_source_acl_stale_seconds)
+    at = source_access.now()
+    return [
+        _Central(r, homes[r.namespace], per_item=True, presenter_spellings=spellings)
+        for r in watched
+        if r.namespace in homes
+        and (row := rows.get(r.source_id)) is not None
+        and observed.fresh(row, bound_s, at)
+    ]
+
+
 @contextmanager
 def bound(cover: Cover | None) -> Iterator[None]:
     """Bind `cover` for the turn that runs in the block."""
@@ -426,7 +517,8 @@ def bound(cover: Cover | None) -> Iterator[None]:
 
 
 def current() -> Cover | None:
-    """The cover bound for the running turn, None outside a connected turn."""
+    """The cover bound for the running turn, None outside a connected turn or an observed
+    pass."""
     return _CURRENT.get()
 
 
