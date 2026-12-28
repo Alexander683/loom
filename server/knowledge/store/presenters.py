@@ -11,8 +11,9 @@ counts the people who present to one source (`joined_count`); each decides what 
 may do or read, so they run as decision reads with sequential consistency, which finds a
 row a write committed a moment ago on another replica. A listing is written a page at a
 time under its pass id (`listing_row`, `write_listing`); the source's current listings,
-one pass id per presenter, are read back grouped by address (`current_addresses`), and
-the addresses one listing held that a later one did not (`dropped_addresses`). A read
+one pass id per presenter, are read back grouped by address (`current_addresses`), the
+presenters whose current listing holds one address (`listing_holders`), and the
+addresses one listing held that a later one did not (`dropped_addresses`). A read
 of a page of observed copies asks which of their sets name the reader (`sets_naming`). A
 source's rows leave with it (`delete_of_source`)."""
 
@@ -283,6 +284,30 @@ async def current_addresses(
         )
         for r in found
     ]
+
+
+async def listing_holders(
+    org: str,
+    source_id: str,
+    current: Mapping[str, str],
+    address: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The presenters, sorted, whose `current` listing (presenter -> the pass id of their
+    current listing) holds `address`, read on the sort key. None of `current` reads
+    nothing."""
+    if not current:
+        return []
+    with query_tag("knowledge.presenters.holders"), decision_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT presenter FROM {LISTING_TABLE} WHERE org = {{org:String}} "
+            "AND source_id = {id:String} "
+            "AND (presenter, pass_id) IN {passes:Array(Tuple(String, String))} "
+            "AND address = {address:String} ORDER BY presenter",
+            params={"org": org, "id": source_id, "passes": _passes(current), "address": address},
+        )
+    return [str(r["presenter"]) for r in found]
 
 
 async def dropped_addresses(

@@ -1585,6 +1585,9 @@ channels a source follows by name that wait for an admin to post and confirm the
 source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), the
 `channel_proposed` kind the public Slack channels a source's propose item offered that
 wait for an admin to confirm them ([below](#channels-a-propose-item-offered-in-the-worklist)),
+the `accountable_person_needed` kind the bots' audience bindings whose accountable person
+is no longer an active person of the org
+([below](#bindings-that-need-an-accountable-person-in-the-worklist)),
 the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
@@ -1655,8 +1658,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
 `entity_suggestion`, `stale_term`, `report`, `answer_report`, `duplicate`,
-`curator_draft`, `suite_draft`, `extractor_audit_due`, `channel_pending_notice` and
-`channel_proposed`, which are listed to an admin.
+`curator_draft`, `suite_draft`, `extractor_audit_due`, `channel_pending_notice`,
+`channel_proposed` and `accountable_person_needed`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit,
 read scope and label scope (two under the Postgres memory authority, where a call that
@@ -2340,6 +2343,24 @@ then waits for the app, shown on the source's details and `inspect`, and is read
 first sync after a person adds the app. A channel not to be read leaves the kind at once
 when an exclude pattern of the propose item matches its name, nothing joined or read.
 
+#### Bindings that need an accountable person in the worklist
+
+The `accountable_person_needed` kind lists the bindings of the bots enrolled on the
+namespace's sources ([per-item content under an audience bound to a
+bot](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot))
+whose accountable person is no longer an active person of the org: their account has no
+verified address, or SCIM deactivated one. While a binding's accountable person is
+inactive the bot reads none of the source's per-item items under that binding's group
+audience. The kind is listed to an admin of the namespace (`listing_role: admin`); a
+writer or a viewer gets it in `not_listed` with `cause: role`.
+
+Each binding is one entry, with `target_kind` `binding`, the source as `target_key`, the
+bot as `ref`, the group audience as `label`, `state` `accountable_person_inactive`, and
+`waiting_since` when the source's registration was last written. No entry names the
+person. A binding leaves the kind when an admin names a new accountable person for it or
+removes it (`settle_op: knowledge.source.update` with `audience_admission`, after its dry
+run; `settle_role: admin`).
+
 #### Questions in the worklist
 
 The `question` kind lists the namespace's open
@@ -2462,6 +2483,7 @@ loom worklist --namespace <ns> --kind suite_draft          # the suites whose dr
 loom worklist --namespace <ns> --kind extractor_audit_due  # the source extractors whose links serve as leads, for an admin
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
 loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
+loom worklist --namespace <ns> --kind accountable_person_needed  # the audience bindings whose accountable person left, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin

@@ -5,8 +5,8 @@ stored enrolment shows on inspect to the administrator alone, and clearing it ne
 preview. A bot the org does not hold is refused by name.
 
 The conversation checks, the accountable person's checks, the rollout gate and the counts
-over group evidence are `tests/unit/test_audience_admission_update.py`; a read under a
-bound audience still admits no per-item copy."""
+over group evidence are `tests/unit/test_audience_admission_update.py`; what a read under a
+bound audience admits is `tests/integration/test_audience_admission.py`."""
 
 from __future__ import annotations
 

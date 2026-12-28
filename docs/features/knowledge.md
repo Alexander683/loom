@@ -4178,9 +4178,13 @@ items' lists they are). A dry run of `[]` reads nothing. `audience_admission.bot
 each bot's write cost after an admitted read and what lowers it, and `preview_sha256` is
 what the confirm sends. Counts read the lists the source holds; `items` and its kin are null
 when a source holds more distinct lists than one dry run judges. `knowledge.source.inspect`
-shows the stored enrolments to the namespace's admins. This release stores and previews
-enrolments; a read under a group audience still serves no per-item item
+shows the stored enrolments to the namespace's admins. A bot's read under a group audience
+then serves a per-item item only while every binding of that bot and group on its source
+holds, and only when the item's list admits every member, every accountable person and the
+person the bot acts for; `knowledge.access.explain` with `audience` says why it does not
 ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+A binding whose accountable person is deactivated waits in the worklist as
+`accountable_person_needed`.
 
 ### Items a shared source already gives you
 
@@ -7975,7 +7979,8 @@ answer, so past the age their copies are withheld until the next listing:
 
 1. Any read made for an audience, even one that is only the person an agent reads as, such
    as a delegated or acting-for read: the live re-read answers for no audience. A group
-   audience reads no mirrored copy at all.
+   audience reads a mirrored copy only through a bot's audience admission
+   ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
 2. A read of a connected account's copies by anyone but the account's owner: only the
    owner's own session, and the owner's personal agent token that carries
    `live_accounts`, read the account live.

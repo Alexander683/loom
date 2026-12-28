@@ -10,7 +10,9 @@ document still serves it, its source's listing is current, and its list admits t
 reader. A copy shared with the whole org or by link is admitted to every reader its entry
 admits, though search and listing show it only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by whoever may fetch it. An
-audience-narrowed request gets a plain plan, which admits no item. The check is installed
+audience-narrowed request gets a plain plan, which admits no item, unless a bot reads
+under a group audience the item's source binds it to: then the item is admitted only when
+its list admits every person the bindings name (`audience_admission`). The check is installed
 by `server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item
 per request.
 
