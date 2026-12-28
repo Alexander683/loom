@@ -212,3 +212,25 @@ def test_the_first_split_may_leave_one_valid_attribute(separator):
         p: t.replace("item.split(';', 1)", f"item.split({separator})") for p, t in _SOURCE.items()
     }
     _check(sources, _QUERY, _FILES, links=_CALL)
+
+
+def test_the_property_must_read_the_imported_helper_by_its_bound_name():
+    sources = {
+        p: t.replace("parse_row_products", "__parse_row_products").replace(
+            "class Inventory:", "_Inventory__parse_row_products = list\nclass Inventory:"
+        )
+        for p, t in _SOURCE.items()
+    }
+    _check(sources, _QUERY, (), links=_CALL)
+
+
+def test_a_property_local_key_cannot_overwrite_the_record_after_name_mangling():
+    sources = dict(_SOURCE)
+    sources[_FILES[1]] = (
+        sources[_FILES[1]]
+        .replace("for product in", "for __product in")
+        .replace("product.get", "__product.get")
+        .replace("key = ", "_Inventory__product = ")
+        .replace("index[key] = product", "index[_Inventory__product] = __product")
+    )
+    _check(sources, _QUERY, (), links=_CALL)

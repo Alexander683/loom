@@ -292,6 +292,9 @@ def records(
             ),
         ):
             writes = _bindings(fn)
+            # A class can mangle distinct spellings into the same local name.
+            if any(n.startswith("__") and not n.endswith("__") for n in (name, *writes)):
+                return None
             if (
                 writes[name]
                 or any(writes[n] != 1 for n in (raw, index, rows, row, key))
