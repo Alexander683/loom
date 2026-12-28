@@ -25132,7 +25132,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_tracker_store_loom.py` the stored text; the mixed-version gate does
       not check this rule.
 
-1009. **A person preview reads the sources' user directories and answers the step
+1010. **A person preview reads the sources' user directories and answers the step
       `directory`** (no migration; no wire field removed; the preview record's rows keep
       their shape). N's `erasure.speaker_preview` asks each served `github`, `linear` and
       `notion` source, with the source's own credential, which accounts its user directory
