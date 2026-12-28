@@ -1286,12 +1286,12 @@ Before a rollback below this release, remove each binding on Loom's store with
 registry snapshot, so its tracker namespaces read as unconfigured there, and that build
 cannot remove it. The columns the migration adds stay, and an older build ignores them.
 
-Migration 498 holds no statement: it marks the release that reads a link table
+Migration 499 holds no statement: it marks the release that reads a link table
 (`explode_links`) in a binding's spec. An older replica reads a spec that holds one as a
 spec that does not parse and serves nothing of the binding, so an add, a switch or a spec
 change that stores one answers 503 `OVERLOADED`, reason `rollout_incomplete`, until every
-live replica runs migration 498 ([rolling upgrades](../architecture/rolling-upgrades.md),
-rule 1000). Before a rollback below it, give each such binding a spec without a link table
+live replica runs migration 499 ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 1001). Before a rollback below it, give each such binding a spec without a link table
 with `tracker.source.set_mapping`.
 
 ## Tracker store switching

@@ -60,7 +60,7 @@ TRACKER_STORE_MIGRATION: Final = 400
 # The schema version of the first build that reads a link table (`explode_links`): a spec
 # with one is written only once every live process runs it, as an earlier build reads such
 # a spec as one that does not parse.
-LINK_TABLES_MIGRATION: Final = 498
+LINK_TABLES_MIGRATION: Final = 499
 
 Family = item_ids.Family
 FIELD: Final = r"^[a-z][a-z0-9_.-]{0,63}$"  # a facet field or link relation name
