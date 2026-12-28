@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
@@ -210,6 +210,9 @@ class MemoryRecordWriteInput(LabelFields, PerItemInput, AudienceInput):
     valid_at: RecordTime | None = None
     # When the fact stops being true, between 1970 and 2106; None = open-ended.
     valid_to: RecordTime | None = None
+    # Seconds from the write until the record ends, 60 to ten years, sent instead of
+    # `valid_to`: the server stores `valid_to` as the write time plus this. None = no end.
+    ttl_seconds: int | None = Field(default=None, ge=60, le=3650 * 86_400)
     # The `version` memory.record.query served for the key's active record, or "absent"
     # for a key it served none: the write is refused 409 PRECONDITION_FAILED when the
     # active record the caller is served differs. None writes unconditionally.
@@ -233,6 +236,12 @@ class MemoryRecordWriteInput(LabelFields, PerItemInput, AudienceInput):
     @classmethod
     def _memory_id_is_uuid_or_none(cls, v: object) -> str | None:
         return _uuid_or_none(v, "memory_id must be a memory id (a UUID), or omitted")
+
+    @model_validator(mode="after")
+    def _one_end(self) -> MemoryRecordWriteInput:
+        if self.valid_to is not None and self.ttl_seconds is not None:
+            raise ValueError("send valid_to or ttl_seconds, not both")
+        return self
 
 
 class FindingLink(BaseModel):
@@ -355,8 +364,8 @@ class MemoryRecordRow(BaseModel):
 
 
 class MemoryRecordQueryOutput(AudienceEcho):
-    # The matching records, most recently recorded first: active ones, or under `as_of`
-    # the record that applied then, which may be `superseded`.
+    # The matching records, most recently recorded first: active ones whose `valid_to` has
+    # not passed, or under `as_of` the record that applied then, which may be `superseded`.
     rows: list[MemoryRecordRow]
     # True when more records matched than `limit`.
     truncated: bool = False

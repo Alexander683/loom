@@ -27,12 +27,21 @@ def _live_record(alias: str = "") -> str:
     return f"{alias}status = 'active' AND {alias}tombstoned_at IS NULL"
 
 
+def _unexpired(at: str) -> str:
+    """A record `r` that still holds at the time `at`: its `valid_to` is empty or after it,
+    so a time equal to `valid_to` is outside the record. Not part of `_live_record`: a
+    record past its end is still judged by its writer's memory row (`hidden_records`) and
+    counted among what the namespace holds."""
+    return f"(r.valid_to IS NULL OR r.valid_to > {at})"
+
+
 _OP_SQL = {"eq": "=", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 
 
 def _build_record_query(input: Any, label: label_scope.LabelScope) -> tuple[str, dict[str, Any]]:
     """Build (sql, params) for memory.record.query with no time field: the id and key of
-    each record `label` (the request's label scope of the namespace) admits after FINAL.
+    each record `label` (the request's label scope of the namespace) admits after FINAL,
+    while its `valid_to` has not passed.
     Pure (no I/O) so the predicate logic is unit-testable. Every value is parameterized;
     field names are validated against FIELD_RE; ops and states come from fixed
     allowlists, so no caller input is interpolated into SQL.
@@ -49,6 +58,7 @@ def _build_record_query(input: Any, label: label_scope.LabelScope) -> tuple[str,
         label_scope.namespaces_sql(label, params, alias="r"),
         "r.schema_name = {schema:String}",
         _live_record("r."),
+        _unexpired("now()"),
     ]
     having = _row_terms(_predicate_terms(input, params))
     if not having:
@@ -282,13 +292,15 @@ _DECIDERS_BY_INTERVAL = f"""
     )
     WHERE /*label*/"""
 
-# What `_live_record` serves, at the bound.
-_SERVED_AT_K = _live_record("r.")
+# The record time the bound `k` stands for, and what the query with no time field served
+# then.
+_K_TIME = "fromUnixTimestamp64Nano(toInt64({k:UInt64}))"
+_SERVED_AT_K = f"{_live_record('r.')} AND {_unexpired(_K_TIME)}"
 # The decider is served while it holds: a `rejected` or tombstoned one serves nothing,
 # and its end is half-open.
 _SERVED_AS_OF = (
     "r.status IN ('active', 'superseded') AND r.tombstoned_at IS NULL "
-    "AND (r.valid_to IS NULL OR r.valid_to > {as_of:DateTime})"
+    f"AND {_unexpired('{as_of:DateTime}')}"
 )
 
 # The records whose field rows pass every term. A record's field rows are written with it

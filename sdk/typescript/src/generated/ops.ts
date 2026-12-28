@@ -23846,6 +23846,7 @@ export interface MemoryRecordWriteInput {
   fields: Record<string, RecordFieldInput>;
   valid_at?: string | null;
   valid_to?: string | null;
+  ttl_seconds?: number | null;
   if_record_version?: string | null;
   source_class?: "derived" | "external" | "imported" | null;
   include_per_item?: boolean | "own" | null;

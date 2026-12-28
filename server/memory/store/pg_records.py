@@ -1142,9 +1142,10 @@ async def heads_by_ids(
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
     """The heads of `record_ids` the request may read (`_served`), newest update first, as
     memory.record.query hydrates them, and their field states by record id. An id no head
-    holds, or one whose writer's row the request's label scope leaves out, is not
-    answered: the scan judged the record by the label its published version carries,
-    which a version published before its writer's row took a removal lacks."""
+    holds, one whose writer's row the request's label scope leaves out, or one whose
+    `valid_to` has passed, is not answered: the scan judged the record by the label its
+    published version carries, which a version published before its writer's row took a
+    removal lacks, and by the projection, which can lag the head."""
     ids = _uuids(record_ids)
     if not ids or not _storable(org, namespace):
         return [], {}
@@ -1154,8 +1155,8 @@ async def heads_by_ids(
         "SELECT r.record_id::text AS rid, r.schema_name, r.memory_key, "
         "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, r.updated_at, "
         "r.version::text AS version, r.source_class FROM loom.records r "
-        f"WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]){served} "
-        "ORDER BY r.updated_at DESC",
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) "
+        f"AND (r.valid_to IS NULL OR r.valid_to > now()){served} ORDER BY r.updated_at DESC",
         *args,
     )
     states: dict[str, dict[str, str]] = {}

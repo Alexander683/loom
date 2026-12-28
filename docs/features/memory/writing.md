@@ -2150,6 +2150,13 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A record holds until its `valid_to`. For state a workflow keeps only for a while, such
+  as a hand-off key or a dedup marker, `ttl_seconds` (60 seconds to ten years, not with
+  `valid_to`) stores `valid_to` as the write time plus that many seconds.
+  `memory.record.query` with no time field serves no record whose `valid_to` has passed,
+  and the next write of its key folds nothing of it and takes `if_record_version: "absent"`
+  for it. Nothing deletes the record: `memory.record.history` lists its versions, and a
+  query with `as_of` inside its interval returns it.
 - A record stores where its text came from (`source_class`): `asserted`, or the `derived`,
   `external` or `imported` the write declares. A read names the class of a copied record,
   whose text the fence passes to a model as data
