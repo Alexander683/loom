@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -337,3 +338,43 @@ def detect_text_encoding(raw):
     ]:
         changed = {k: t.replace(old, new) for k, t in files.items()}
         _check(changed, _READ, (), links=_LINK)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="type parameter syntax")
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("def show(", "def show[calculate_scale]("),
+        ("class Thumbnail:", "class Thumbnail[calculate_scale]:"),
+        ("def read(", "def read[detect_text_encoding]("),
+        ("def detect_text_encoding(", "def detect_text_encoding[codecs]("),
+    ],
+)
+def test_a_type_parameter_can_hide_the_import(old: str, new: str) -> None:
+    data, query = (_FILES, _QUERY) if "calculate_scale" in new else (_BLOB, _READ)
+    assert any(old in s for s in data.values())
+    _check({k: s.replace(old, new) for k, s in data.items()}, query, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("return None", "yield None"),
+        ("if head[::2]", "if True: return None\n    if head[::2]"),
+        ("if head[::2]", "if False: yield None\n    if head[::2]"),
+        ('return ""', "yield from []"),
+    ],
+)
+def test_a_generator_or_prior_exit_cannot_supply_the_codec(old: str, new: str) -> None:
+    assert any(old in s for s in _BLOB.values())
+    _check({k: s.replace(old, new) for k, s in _BLOB.items()}, _READ, (), links=_LINK)
+
+
+def test_a_nested_class_can_replace_the_module_constant() -> None:
+    files = dict(_BLOB)
+    files["lib/detect.py"] = "zero = b'\\0'\nzeros = zero * 2\n" + files["lib/detect.py"].replace(
+        "b'\\0\\0'", "zeros"
+    )
+    _check(files, _READ, tuple(reversed(files)), links=_LINK)
+    files["lib/detect.py"] += "class Change:\n    global zeros\n    zeros = b'xx'\n"
+    _check(files, _READ, (), links=_LINK)

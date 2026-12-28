@@ -246,9 +246,10 @@ def _zeros(tree: ast.Module) -> dict[str, int] | None:
     """Recognize named null bytes and short repeated nulls in declaration order."""
     counts: dict[str, int] = {}
     writes = _bindings(tree)
+    redirected = _scope(tree).redirected
     if (
         writes["codecs"] != 1
-        or "codecs" in _scope(tree).redirected
+        or "codecs" in redirected
         or not any(
             isinstance(node, ast.Import)
             and any(item.name == "codecs" and not item.asname for item in node.names)
@@ -260,7 +261,7 @@ def _zeros(tree: ast.Module) -> dict[str, int] | None:
         if not isinstance(node, ast.Assign) or len(node.targets) != 1:
             continue
         name = _name(node.targets[0])
-        if not name or writes[name] != 1:
+        if not name or writes[name] != 1 or name in redirected:
             continue
         match node.value:
             case (
@@ -378,8 +379,29 @@ def _formats(
                         break
                     if codec in marks:
                         formats.add(codec)
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=key), ops=[ast.Eq()], comparators=[ast.Constant(value=0)]
+                ),
+                body=[ast.Return(value=ast.Constant(value="utf-8"))],
+                orelse=[],
+            ) if key == counter:
+                continue
+            case ast.If(
+                test=ast.Compare(
+                    left=head,
+                    ops=[ast.Eq()],
+                    comparators=[ast.Attribute(value=ast.Name(id="codecs"), attr="BOM_UTF8")],
+                ),
+                body=[ast.Return(value=ast.Constant(value="utf-8-sig"))],
+                orelse=[],
+            ) if _indices(head, sample) == (0, 1, 2):
+                continue
             case ast.If():
-                if (codec := _probe(step, sample, zeros)) in marks:
+                # An unrecognized earlier branch could make the probe unreachable.
+                if not (codec := _probe(step, sample, zeros)):
+                    break
+                if codec in marks:
                     formats.add(codec)
             case _:
                 break
@@ -493,6 +515,11 @@ def _codec(
     )
 
 
+def _generator(fn: ast.FunctionDef) -> bool:
+    # Even a yield after an unconditional return makes a generator.
+    return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(fn))
+
+
 class ResultIndex:
     """Reduce candidate call sites once while building the handoff index."""
 
@@ -503,6 +530,7 @@ class ResultIndex:
         # Several callers can share one helper or module.
         self._bindings = cache(_bindings)
         self._returns = cache(_returning)
+        self._generator = cache(_generator)
         self._formats = cache(_formats)
         self._zeros = cache(_zeros)
         self._scope = cache(_scope)
@@ -527,7 +555,9 @@ class ResultIndex:
         ):
             return None
         fn, cls, tree = caller
-        if fn.decorator_list:
+        if fn.decorator_list or any(
+            getattr(decl, "type_params", ()) for decl in (cls, fn, target[0])
+        ):
             return None
         owner = cls.name if cls else ""
         use = _use(fn, link.target.name, self._terms, owner)
@@ -541,7 +571,12 @@ class ResultIndex:
                 owner,
                 lambda: self._formats(target[0], target[2], self._zeros),
             )
-        if not use or not _direct_import(tree, link, self._sources):
+        if (
+            not use
+            or self._generator(fn)
+            or self._generator(target[0])
+            or not _direct_import(tree, link, self._sources)
+        ):
             return None
         for scope, name in (
             (tree, link.target.name),
