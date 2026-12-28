@@ -362,6 +362,7 @@ def test_named_inputs_cannot_include_terms_from_the_accessor(source: str, prefix
         'object.__setattr__(self, "cache", None)',
         'self.__dict__["cache"] = None',
         'vars(self)["cache"] = None',
+        'builtins.vars(self)["cache"] = None',
     ],
 )
 @pytest.mark.parametrize("receiver", ["self", "obj"])
@@ -369,7 +370,8 @@ def test_a_cache_initialized_on_construction_suppresses_the_builder(
     assignment: str, receiver: str
 ) -> None:
     sources = _files(
-        _CACHED.replace(
+        "import builtins\n"
+        + _CACHED.replace(
             "class Canvas:",
             f"class Canvas:\n    def __init__(self):\n        {assignment}".replace(
                 "self", receiver

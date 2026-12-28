@@ -213,13 +213,11 @@ def _initialized(cls: ast.ClassDef, field: str) -> bool:
         return True
     for member in cls.body:
         if isinstance(member, ast.FunctionDef) and member.name == "__init__":
-            # The receiver can have another name or alias. Check the assigned
-            # attribute even in an unpacking target or nested statement.
-            # Dynamic writes can be bound, unbound or aliased.
+            # The receiver and its setters can have aliases.
             if any(
                 _name(n) in {"setattr", "vars"}
                 or isinstance(n, ast.Attribute)
-                and n.attr in {"__setattr__", "__dict__", "setattr"}
+                and n.attr in {"__setattr__", "__dict__", "setattr", "vars"}
                 for n in ast.walk(member)
             ):
                 return True
