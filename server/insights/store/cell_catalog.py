@@ -299,14 +299,12 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
         except Exception as e:  # only a refused read is judged here; the rest pass on
             if error_code(e) != _ACCESS_DENIED:
                 raise
-            # The user's `SHOW GRANTS` passed, but it lists a role that is not a default
-            # role and prints a source's write half alone as it prints a read, and it says
-            # nothing of the user another host runs the read as.
+            # The user's `SHOW GRANTS` passed, but it shows none of these causes.
             reason = (
-                f"attach's first read of every host was denied ({error_line(e)}): it needs "
-                "READ ON REMOTE through a default role (SHOW GRANTS prints WRITE ON REMOTE "
-                "alone as REMOTE), and each host must run it as this user (an interserver "
-                "secret in the cluster's definition)"
+                f"the first read of every host was denied ({error_line(e)}): it needs READ ON "
+                "REMOTE, granted directly or through a default role (SHOW GRANTS prints WRITE "
+                "ON REMOTE alone as REMOTE), and each host must run it as this user (an "
+                "interserver secret, or the cluster's user set to attach's)"
             )
             raise Refused([Refusal(f"user {await _own_user(ch)}", reason)]) from e
     where = f"cluster {topology.cluster}"
