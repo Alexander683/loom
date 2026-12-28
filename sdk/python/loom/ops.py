@@ -18234,6 +18234,7 @@ class ContextPackInput(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    snippet_chars: NotRequired[Optional[int]]
     exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
@@ -18297,6 +18298,7 @@ class ContextPackBody(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    snippet_chars: NotRequired[Optional[int]]
     exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
@@ -21790,6 +21792,7 @@ class SpeakerNameSuggestion(TypedDict, total=False):
     label: Required[str]
     sources: Required[list["SpeakerSuggestionSource"]]
     sample_turn: Required[str]
+    upstream_id: NotRequired[str]
 
 
 class SpeakerSuggestionSource(TypedDict, total=False):
@@ -21838,7 +21841,7 @@ class SpeakerMatchedId(TypedDict, total=False):
     kind: Required[str]
     id: Required[str]
     id_sha256: Required[str]
-    step: Required[Literal["email", "slack_id", "supplied"]]
+    step: Required[Literal["email", "directory", "slack_id", "supplied"]]
     display_names: NotRequired[list[str]]
     current_name: NotRequired[str]
     no_display_name: NotRequired[bool]
@@ -41750,6 +41753,7 @@ class MemorySearchInput(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -41863,6 +41867,7 @@ class MemorySearchBody(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

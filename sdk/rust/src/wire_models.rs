@@ -6544,6 +6544,12 @@ pub struct ContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub snippet_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub exclude_keys: Option<Vec<String>>,
@@ -6719,6 +6725,7 @@ impl ContextPackInput {
             procedure_explore_rate: None,
             token_budget: None,
             top_k: None,
+            snippet_chars: None,
             exclude_keys: None,
             read_scope: None,
             namespace_scope: None,
@@ -6809,6 +6816,14 @@ impl ContextPackInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {
+        self.snippet_chars = Some(Some(snippet_chars.into()));
+        self
+    }
+    pub fn snippet_chars_null(mut self) -> Self {
+        self.snippet_chars = Some(None);
         self
     }
     pub fn exclude_keys(
@@ -14709,6 +14724,12 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub snippet_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySearchInput {
@@ -14802,6 +14823,7 @@ impl MemorySearchInput {
             until: None,
             entity_type: None,
             coverage: None,
+            snippet_chars: None,
             include_per_item: None,
         }
     }
@@ -15303,6 +15325,14 @@ impl MemorySearchInput {
     }
     pub fn coverage(mut self, coverage: MemorySearchInputCoverage) -> Self {
         self.coverage = Some(coverage);
+        self
+    }
+    pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {
+        self.snippet_chars = Some(Some(snippet_chars.into()));
+        self
+    }
+    pub fn snippet_chars_null(mut self) -> Self {
+        self.snippet_chars = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -53787,6 +53817,8 @@ pub struct SpeakerNameSuggestion {
     pub label: String,
     pub sources: Vec<SpeakerSuggestionSource>,
     pub sample_turn: String,
+    #[serde(default = "default_speaker_name_suggestion_upstream_id")]
+    pub upstream_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53846,6 +53878,8 @@ pub struct SpeakerNamingDecision {
 pub enum SpeakerMatchedIdStep {
     #[serde(rename = "email")]
     Email,
+    #[serde(rename = "directory")]
+    Directory,
     #[serde(rename = "slack_id")]
     SlackId,
     #[serde(rename = "supplied")]
@@ -180795,6 +180829,9 @@ fn default_speaker_preview_namespace_documents_more() -> Integer {
 }
 fn default_speaker_unchecked_documents() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_name_suggestion_upstream_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_speaker_title_decisions_citing() -> Integer {
     serde_json::from_str("0").expect("schema default")
