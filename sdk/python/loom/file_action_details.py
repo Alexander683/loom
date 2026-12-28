@@ -77,6 +77,16 @@ class Pair(NamedTuple):
         return together and len(covered) == 2
 
 
+# Match one observed outcome. An observation in the first clause cannot
+# account for a request for more code in a later clause.
+_OUTCOME = re.compile(
+    r"(?:A|An|The|My|Our) [a-z]+(?: [a-z]+){0,2}(?: of (?:an?|the) [a-z]+){0,2} "
+    r"(?:shows? up|appears?|disappears?|fails?|"
+    r"(?:produces?|yields?|becomes?|remains?) [a-z]+(?: [a-z]+){0,2}"
+    r"(?: with [a-z]+(?: [a-z]+){0,2})?)"
+)
+
+
 def _observation(text: str) -> bool:
     # A leading participle can describe a plural subject. Keep any
     # request for a definition or caller elsewhere in the sentence.
@@ -85,17 +95,10 @@ def _observation(text: str) -> bool:
         r"The \1 produce ",
         text,
     )
-    if not re.search(
-        r"\b(?:shows? up|appears?|produces?|yields?|"
-        r"disappears?|fails?|becomes?|remains?)\b",
-        text,
-    ):
-        return False
     if class_request(text) or re.search(
-        r"\b(?:questions?|answers?|requests?|callers?|callees?|references?|"
-        r"tasks?|scope|targets?|both|also|too|desire|covers?|wants?|wish|interest|seeking|"
-        r"finding|locating|identifying|listing|showing|including|across|releases?|worktrees?|"
-        r"branches|commits|revisions|versions|checkouts|forks|refs|tags|heads)\b",
+        r"\b(?:and|or|then|but|also|too|both|questions?|answers?|requests?|callers?|callees?|"
+        r"references?|tasks?|scope|targets?|across|releases?|worktrees?|branches|commits|"
+        r"revisions|versions|checkouts|forks|refs|tags|heads)\b",
         text,
         re.I,
     ):
@@ -108,7 +111,7 @@ def _observation(text: str) -> bool:
     text = _POSITION.sub("", text)
     if restricted_location(text):
         return False
-    return simple_report(text)
+    return bool(_OUTCOME.fullmatch(text) and simple_report(text))
 
 
 def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:

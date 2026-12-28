@@ -129,6 +129,8 @@ def test_an_excluded_target_or_scope_is_not_part_of_the_data(query: str) -> None
         _BOTH.replace("Two categories", "Multiple commits"),
         _BOTH.replace("Two categories", "Several revisions"),
         _BOTH.replace("Two categories", "Several modules"),
+        "A price appears and my goal includes tracing the parser as well." + _ASK.split(".", 1)[1],
+        "A price appears and the parser fails." + _ASK.split(".", 1)[1],
         "My task includes finding the price parser." + _ASK.split(".", 1)[1],
         "The scope includes the price parser." + _ASK.split(".", 1)[1],
         "The price appears across multiple releases." + _ASK.split(".", 1)[1],

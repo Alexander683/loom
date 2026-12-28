@@ -659,11 +659,12 @@ methods before relying on the match.
 A question can name a class with just one capital letter alongside
 a compound class name. In “Which code in Invoice flags the maximum
 price, and where does ChargeLog store the price under the index?”
-the index describes the data. If a report also mentions the price,
-the Python source catalog can check for both objects in their own
-methods. One method must also use words from the other class name
-and the report. Read the code before drawing conclusions about what
-the application does or omits.
+the index describes the data. A single observation such as “A price on
+one line shows up under that line number” can supply context. The Python
+source catalog can check for both objects in their own methods. One
+method must also use words from the other class name and the report.
+Read the code before drawing conclusions about what the application
+does or omits.
 
 Two classes in different Python files can explain separate parts of a
 report. For example, “The receipt looks wrong. Where does Invoice add
