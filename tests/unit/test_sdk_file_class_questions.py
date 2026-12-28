@@ -1,0 +1,156 @@
+"""Distinguish a Python class in a report from the class named in a question."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_scoped_pairs import _COMMIT, _PAIR, _catalog, _listing
+
+_PAGE = """class OrderPage:
+    def submit(self, basket):
+        return basket.submit()
+"""
+_SERVICE = """class TaxService:
+    def record_charge(self, charge):
+        if charge.pending:
+            return self.store(charge.amount)
+        return None
+"""
+
+_FILES = dict(zip(_PAIR, (_PAGE, _SERVICE), strict=True))
+_ASK = "Where does TaxService record the pending charge?"
+_REPORT = "My OrderPage returns a receipt."
+_TEST = "In an OrderPage test, sending a pending charge records the amount but sending an empty one does nothing."
+_AGAIN = "Where does TaxService make this distinction?"
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"{_ASK} {_REPORT}",
+        f"{_TEST} {_AGAIN}",
+        "My basket has a pending charge, but the amount is missing in my OrderPage test. Can you point me to the part of TaxService that records the charge?",
+        "I registered an OrderPage for a new account. Which part of TaxService records the pending charge?",
+    ],
+)
+def test_the_class_with_the_requested_action_supplies_the_file(query: str, deferred: bool) -> None:
+    c = _catalog(_listing(_FILES))
+    reader = Mock(return_value=_FILES)
+    local = (
+        c.defer_sources(reader, expected_commit=_COMMIT)
+        if deferred
+        else c.with_sources(_FILES, expected_commit=_COMMIT)
+    )
+    assert local
+    assert not c.shortlist(query, expected_commit=_COMMIT)
+    assert not local.shortlist(query, expected_commit="b" * 40)
+    reader.assert_not_called()
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_PAIR[1],)
+    if deferred:
+        reader.assert_called_once_with(_COMMIT, c.source_paths)
+
+
+def test_a_titlecase_name_identifies_a_class_in_the_subject_position() -> None:
+    files = {**_FILES, _PAIR[1]: _SERVICE.replace("TaxService", "Ledger")}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    query = "I registered an OrderPage for a new account. Which part of Ledger records the pending charge?"
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_PAIR[1],)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"{_ASK} Please locate OrderPage.",
+        f"{_ASK} My OrderPage is also required.",
+        f"{_ASK} My OrderPage returns a receipt and I want the source.",
+        f"{_ASK} My OrderPage returns a receipt, then show its caller.",
+        f"{_ASK} My OrderPage in a different package returns a receipt.",
+        f"{_ASK} My OrderPage tests return a receipt.",
+        f"{_ASK} My OrderPage returns a receipt. Locate its caller.",
+        f"Where does TaxService record the pending charge in tests? {_REPORT}",
+        f"Where does TaxService never record the pending charge? {_REPORT}",
+        f"Where does TaxService record the pending charge and print the amount? {_REPORT}",
+        f"Where does TaxService record the pending charge on another branch? {_REPORT}",
+        f"Where do callers of TaxService record the pending charge? {_REPORT}",
+        f"Where does TaxService submit a basket? {_REPORT}",
+        f"Where does TaxService issue a refund? {_REPORT}",
+        f"{_TEST} Where does TaxService send the refund?",
+        f"{_TEST} Where does TaxService record the pending charge except in billing?",
+    ],
+)
+def test_another_action_or_scope_cannot_be_discarded(query: str) -> None:
+    c = _catalog(_listing(_FILES))
+    local = c.with_sources(_FILES, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(query, expected_commit=_COMMIT) != (_PAIR[1],)
+
+
+def test_terms_outside_a_direct_method_do_not_verify_the_action() -> None:
+    files = {
+        **_FILES,
+        _PAIR[
+            1
+        ]: "class TaxService:\n    def process(self, item):\n        # record a pending charge\n        return item\n",
+    }
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(f"{_ASK} {_REPORT}", expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does TaxService delete the pending charge?",
+        "Where does TaxService store the pending charge in legacy?",
+        "Where does TaxService charge the pending record?",
+        "Where does TaxService email that receipt?",
+        "Where does TaxService record the pending charge with its caller?",
+        "Where does TaxService record the pending charge on staging?",
+    ],
+)
+def test_two_shared_terms_cannot_supply_a_different_action(question: str) -> None:
+    files = _FILES
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(f"{question} {_REPORT}", expected_commit=_COMMIT) != (_PAIR[1],)
+
+
+def test_an_explicit_decision_needs_a_matching_condition() -> None:
+    question = "Where does TaxService decide to round the final charge in retail mode? My OrderPage returns a receipt."
+    for name, expected in [("retail", (_PAIR[1],)), ("wholesale", ())]:
+        files = {
+            **_FILES,
+            _PAIR[1]: _SERVICE.replace("charge.pending", "charge." + name).replace(
+                "store", "round"
+            ),
+        }
+        c = _catalog(_listing(files))
+        local = c.with_sources(files, expected_commit=_COMMIT)
+        assert local and local.shortlist(question, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize("part", ["class", "method"])
+def test_verify_both_class_and_method_spans(part: str) -> None:
+    rows = _listing(_FILES)
+    entry = rows[1]["declarations"][int(part == "method")]
+    entry["end_line"] -= 1
+    c = _catalog(rows)
+    local = c.with_sources(_FILES, expected_commit=_COMMIT)
+    assert local and not local.shortlist(f"{_ASK} {_REPORT}", expected_commit=_COMMIT)
+
+
+def test_both_requested_classes_are_retained() -> None:
+    c = _catalog(_listing(_FILES))
+    local = c.with_sources(_FILES, expected_commit=_COMMIT)
+    assert local
+    question = (
+        "Where does OrderPage submit a basket and where does TaxService record a pending charge?"
+    )
+    assert local.shortlist(question, expected_commit=_COMMIT) == _PAIR

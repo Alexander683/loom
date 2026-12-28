@@ -591,6 +591,13 @@ or “we” because it may ask for another location. An exact action
 and a complete implementation in the live preview can identify a single
 file without a source read.
 
+A question can also come first. In “Where does TaxService record the
+pending charge? My OrderPage returns a receipt.” the second sentence
+describes the observation. The Python source catalog can suggest the
+file that defines TaxService if a direct method contains evidence for
+the action. A reference to a test run can supply context. Asking for
+the tests themselves still needs a separate search.
+
 When a report names two Python classes, a conditional question can
 point to one of them. For example, “OrderPage wraps my TaxService
 during billing and the charge changes. How does TaxService compute

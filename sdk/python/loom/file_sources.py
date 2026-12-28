@@ -44,6 +44,7 @@ from loom.file_behaviors import (
 from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
 from loom.file_callback_recovery import needs_recovery, recovery_call, recovery_sites
+from loom.file_class_questions import request as class_question
 from loom.file_construction import (
     Construction,
     can_construct,
@@ -859,6 +860,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
                 or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
                 or file_paired_inputs.request(catalog, query) is not None
                 or reported_owner(catalog, query) is not None
+                or class_question(catalog, query) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
@@ -2144,6 +2146,10 @@ class SourceCatalog:
             )
         if subject := reported_owner(self.catalog, query):
             return (subject.owner.path,) if subject.supports(self._branches.direct, _terms) else ()
+        if question := class_question(self.catalog, query):
+            return (
+                (question.owner.path,) if question.supports(self._branches.direct, _terms) else ()
+            )
         if writer := file_writer_flags.request(self.catalog, query):
             return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
         if (part := string_request(self.catalog, query)) is not None:
