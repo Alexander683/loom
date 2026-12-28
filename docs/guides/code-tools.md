@@ -358,6 +358,14 @@ must contain a condition, a matching operation and identifiers from its
 part of the question. A pair of file suggestions does not establish a
 call or verify an example input.
 
+A constructor can also answer one part of a pair. For example, “Which
+fields does Label uppercase during initialization, and where does Resolver
+fall back to the local copy when no mirror matches?” The SDK checks that
+the constructor stores multiple converted arguments and that the second
+class returns or yields the fallback after a failed search. For a prefix
+and a routing question, it checks the characters removed from the input
+and the value returned for a matching key.
+
 A question can also name the class that creates an object and ask
 about the resulting class. For example, “Where does Shipment create
 a label from a decoded value and where does Label apply printer
