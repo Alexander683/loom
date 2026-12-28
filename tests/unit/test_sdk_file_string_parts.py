@@ -520,6 +520,15 @@ def test_embedded_questions_and_missing_targets_cannot_establish_two_locations()
         "Which formatter for the ParcelItem emits label_names in the same order?",
         "Which formatter for the ParcelItem sets the order of label_names?",
         "Which formatter for the ParcelItem keeps the order of label_names?",
+        "Which default formatter for the ParcelItem keeps the order of label_names?",
+        "Which custom formatter for the ParcelItem orders label_names?",
+        "Which formatter for ParcelItem orders label_names used in reports?",
+        "Which formatter for the ParcelItem orders label_names selected by customers?",
+        "Where does the formatter for ParcelItem order label_names used here?",
+        "Which formatter for ParcelItem orders label_names created by the user?",
+        "Where does ParcelItem select the default formatter for orders that sorts label_names?",
+        "Where does ParcelItem choose a JSON formatter for ordered goods that orders label_names?",
+        "Where is the formatter for ordered items that sorts label_names selected in ParcelItem?",
         "Which formatter for the ParcelItem keeps their order when formatting label_names?",
         "Where does the formatter for the ParcelItem order label_names?",
         "Where is the formatter for the ParcelItem that orders label_names?",
@@ -876,6 +885,10 @@ def test_a_relative_clause_can_qualify_the_formatter(verb: str) -> None:
         "an order of goods",
         "the order of goods",
         "customer orders with tracking codes",
+        "round trip tickets",
+        "round-trip travel",
+        "ordered items",
+        "sorted lists",
         "orders placed yesterday",
         "customer orders placed yesterday",
         "pending customer orders sent by mail",
@@ -883,15 +896,25 @@ def test_a_relative_clause_can_qualify_the_formatter(verb: str) -> None:
         "orders from a customer",
     ],
 )
-@pytest.mark.parametrize("article", ["a", "the"])
-def test_a_formatter_can_target_business_orders(object_name: str, article: str) -> None:
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "Where does InvoiceBuilder select a formatter for {}",
+        "Where does InvoiceBuilder select the formatter for {}",
+        "Where does InvoiceBuilder select the default formatter for {}",
+        "Where does InvoiceBuilder choose a custom formatter for {}",
+        "Where does InvoiceBuilder pick a JSON formatter for {}",
+        "Where is the formatter for {} selected in InvoiceBuilder",
+        "Where is the default formatter for {} chosen in InvoiceBuilder",
+    ],
+)
+def test_a_formatter_can_target_business_orders(object_name: str, selection: str) -> None:
     _check_locations(
         {
             _PATH: "class InvoiceBuilder:\n    def select_formatter(self): pass\n",
             "lib/sales.py": "class OrderService:\n    def send_receipt(self): pass\n",
         },
-        f"Where does InvoiceBuilder select {article} formatter for {object_name} "
-        "and where does OrderService send the receipt?",
+        selection.format(object_name) + " and where does OrderService send the receipt?",
     )
 
 
@@ -956,6 +979,34 @@ def test_an_archive_in_one_request_and_a_split_in_another_are_independent(
     if question.startswith("Where does OrderService"):
         sources = dict(reversed(list(sources.items())))
     _check_locations(sources, question.format(first=first))
+
+
+@pytest.mark.parametrize(
+    "modifier",
+    [
+        "dot-separated",
+        "underscore-delimited",
+        "comma-separated",
+        "hyphen separated",
+        "dash delimited",
+    ],
+)
+def test_a_separator_adjective_in_a_possessive_report_is_not_a_split_action(modifier: str) -> None:
+    report = f"Our archive filename's shipment code is {modifier}. "
+    _check_locations(
+        {
+            _PATH: "class InvoiceBuilder:\n    def parse_shipment(self): pass\n",
+            "lib/sales.py": "class OrderService:\n    def store_revision(self): pass\n",
+        },
+        report
+        + "Where does InvoiceBuilder parse the shipment and where does OrderService store the revision?",
+    )
+    _check(
+        "class ParcelItem: pass\n",
+        report + "Where does the parser split ParcelItem from ReleaseTag?",
+        rival="class ReleaseTag: pass\n",
+        reads=0,
+    )
 
 
 def test_three_independent_locations_can_mention_string_parts() -> None:

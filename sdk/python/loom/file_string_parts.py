@@ -33,15 +33,20 @@ _ORDER_HINT = re.compile(
     rf"(?:{_DECIDE}|changes?|preserves?|reverses?|alters?) (?:the |their |its )?order|"
     r"order (?:by|set|chosen|controlled|determined))\b"
 )
-# Selecting a formatter for orders makes the formatter an object.
-# If it is the subject, keep the full predicate, including "keeps the order".
-_FORMAT_OBJECT = re.compile(
-    r"\b(?!(?:is|are|was|were|do|does|did|can|could|will|would|should|may|might|must)\b)"
-    r"[a-z]+ +(?:a|the|its|their) +$"
+# When the request is about selecting a formatter, its input can be
+# "customer orders" or "round trip tickets". Keep any later predicate.
+_SELECT_FORMATTER = re.compile(
+    r"\b(?:selects?|chooses?|picks?|uses?|creates?|builds?|loads?|registers?) +"
+    r"(?:[\w-]+ +){0,4}$"
 )
-_ORDER_NOUN = re.compile(
+_PASSIVE_FORMATTER = re.compile(r"\b(?:is|are|was|were|gets?|got) +(?:[\w-]+ +){0,4}$")
+_FORMATTER_SELECTED = re.compile(
+    r"\b(?:selected|chosen|picked|used|created|built|loaded|registered)\b"
+)
+_FORMAT_TOPIC = re.compile(
     r" +(?:for|of) +(?:(?:the|an?) +)?"
-    r"(?:(?!(?:the|an?|their|its|to|and|that|which|in|by|with)\b)[\w-]+ +){0,4}?orders?\b"
+    r"(?:(?!(?:the|an?|their|its|to|and|that|which|in|by|with)\b)[\w-]+ +){0,4}?"
+    r"(?:orders?|ordered|sorted|round[ -]?trip)\b"
 )
 _ORDER = re.compile(
     rf"(?:{_FORMAT_STEP}|where does (?-i:str)\(\) )"
@@ -108,6 +113,9 @@ _SEPARATORS = {
     "period": ".",
     "plus": "+",
 }
+_SEPARATOR_ADJECTIVE = re.compile(
+    rf"\b(?:[a-z]+-|(?:{'|'.join(_SEPARATORS)}|comma) +)(?:separated|delimited)\b"
+)
 _PLURALS = {
     word + ("es" if word.endswith(("sh", "s")) else "s"): char for word, char in _SEPARATORS.items()
 }
@@ -221,17 +229,23 @@ def _reports_order(query: str, prose: str, *, named: bool) -> bool:
     def claim(text: str) -> bool:
         if not (formatter := _FORMAT_HINT.search(text)):
             return False
-        if _ORDER_HINT.search(text) or re.search(r"\border of\b", text[: formatter.start()]):
-            return True
-        # The word "order" alone is enough to rule out a filename guess.
+        before = text[: formatter.start()]
         tail = text[formatter.end() :]
         if (
             named
-            and _FORMAT_OBJECT.search(text[: formatter.start()])
-            and (noun := _ORDER_NOUN.match(tail))
+            and (
+                _SELECT_FORMATTER.search(before)
+                or (_PASSIVE_FORMATTER.search(before) and _FORMATTER_SELECTED.search(tail))
+            )
+            and (topic := _FORMAT_TOPIC.match(tail))
         ):
-            tail = tail[noun.end() :]
-        return bool(re.search(r"\borders?\b", tail))
+            tail = tail[topic.end() :]
+        return bool(
+            _ORDER_HINT.search(before)
+            or re.search(r"\border of\b", before)
+            or _ORDER_HINT.search(tail)
+            or re.search(r"\borders?\b", tail)
+        )
 
     if "str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)):
         return True
@@ -244,10 +258,14 @@ def _reports_split(text: str, *, named: bool) -> bool:
     # A description alone can rule out a filename guess. A named lookup
     # needs a split request distinct from the archive adjective.
     if description := _DESCRIBED.match(text):
-        return not named or bool(_SPLIT.search(text[description.end() :]))
-    if "whose " not in text and not re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", text):
+        if not named:
+            return True
+        text = text[description.end() :]
+    elif "whose " not in text and not re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", text):
         return False
-    return (not named and "separat" in text) or bool(_SPLIT.search(text))
+    if named:
+        return bool(_SPLIT.search(_SEPARATOR_ADJECTIVE.sub(" ", text)))
+    return "separat" in text or bool(_SPLIT.search(text))
 
 
 def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> str | None:
