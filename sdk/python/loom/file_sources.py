@@ -1176,7 +1176,7 @@ def source_catalog(
         _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
-        _cached_filters=file_cached_filters.sites(catalog, python_files, trees, _terms),
+        _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _hooks=MappingProxyType(hook_sites(catalog, python_files, trees)),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),

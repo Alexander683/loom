@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom.file_intent import cached_filter, sentences, simple_report
 from loom.file_lookups import _body, _function
 from loom.file_selection import _ordered_anchors, _separate_request
-from loom.file_validators import _bindings
+from loom.file_validators import _bindings, _digest
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
@@ -26,15 +26,15 @@ class Site(NamedTuple):
 
 
 class Request(NamedTuple):
-    subject: tuple[bytes, ...]
+    subjects: frozenset[tuple[bytes, ...]]
     facet: bytes
 
     def paths(self, sites: tuple[Site, ...]) -> tuple[str, ...]:
-        paths = {s.path for s in sites if s.subject == self.subject and s.facet == self.facet}
+        paths = {s.path for s in sites if s.subject in self.subjects and s.facet == self.facet}
         return tuple(paths) if len(paths) == 1 else ()
 
 
-def _subject(report: str, terms: _Terms, facet: bytes) -> tuple[bytes, ...]:
+def _subject(report: str, facet: str) -> tuple[str, ...]:
     # A counted plural can describe the readers of the collection. Keep
     # its nouns in the check for a separate request.
     text = re.sub(
@@ -46,7 +46,8 @@ def _subject(report: str, terms: _Terms, facet: bytes) -> tuple[bytes, ...]:
     if not simple_report(text):
         return ()
     words = report.lower().split()
-    hits = [i for i, word in enumerate(words) if tuple(terms(word)) == (facet,)]
+    plural = facet[:-1] + "ies" if re.search("[^aeiou]y$", facet) else facet + "s"
+    hits = [i for i, word in enumerate(words) if word in {facet, plural}]
     if len(hits) != 1:
         return ()
     i = hits[0]
@@ -66,7 +67,7 @@ def _subject(report: str, terms: _Terms, facet: bytes) -> tuple[bytes, ...]:
         start, end = i + 2, i + 4
     if end < len(words) and words[end] not in {"during", "in", "on", "while", "for"}:
         return ()
-    return tuple(terms(" ".join(words[start : start + 2])))
+    return tuple(words[start : start + 2])
 
 
 def request(query: str, terms: _Terms) -> Request | None:
@@ -77,12 +78,13 @@ def request(query: str, terms: _Terms) -> Request | None:
     if not 1 <= len(parts) <= 2 or _ordered_anchors(query) or _separate_request(query):
         return None
     action = cached_filter(parts[-1].action)
-    if not action or len(facet := tuple(terms(action[1]))) != 1:
+    if not action or len(tuple(terms(action[1]))) != 1:
         return None
+    facet = action[1]
     if len(parts) == 1:
         if not re.fullmatch(r"[a-z]+ [a-z]+", action[0]):
             return None
-        subject = tuple(terms(action[0]))
+        subject = tuple(action[0].split())
     else:
         report = parts[0]
         if (
@@ -92,10 +94,21 @@ def request(query: str, terms: _Terms) -> Request | None:
             or report.has("and", "or", "not", "never", "no", "only", "also", "then")
         ):
             return None
-        subject = _subject(report.text, terms, facet[0])
-    if len(subject) != 2 or subject[0] == subject[1] or facet[0] in subject:
+        subject = _subject(report.text, facet)
+    if (
+        len(subject) != 2
+        or subject[0] == subject[1]
+        or facet in subject
+        or not all(tuple(terms(w)) for w in subject)
+    ):
         return None
-    return Request(subject, facet[0])
+    # A collection can take a participle as its modifier. Keep the noun
+    # and filter parameter exact. Stemming both can equate state and stats.
+    modifier, noun = subject
+    variants = {modifier}
+    if len(modifier) >= 3 and not modifier.endswith(("ed", "ing", "s")):
+        variants.add(modifier + ("d" if modifier.endswith("e") else "ed"))
+    return Request(frozenset((_digest(v), _digest(noun)) for v in variants), _digest(facet))
 
 
 def _refill(expr: ast.expr) -> str:
@@ -211,7 +224,7 @@ def _cache_filter(fn: ast.FunctionDef, module: Mapping[str, int]) -> str:
 
 
 def sites(
-    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
+    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
 ) -> tuple[Site, ...]:
     """Keep only hashed collection and parameter names from indexed functions."""
     found = []
@@ -241,8 +254,6 @@ def sites(
             name = re.sub(r"^(?:get|read|fetch|load|list)_", "", fn.name)
             if not re.fullmatch(r"[a-z]+_[a-z]+", name):
                 continue
-            subject = tuple(terms(name))
-            facet = tuple(terms(role[1]))
-            if len(subject) == 2 and len(facet) == 1:
-                found.append(Site(path, subject, facet[0]))
+            subject = tuple(map(_digest, name.split("_")))
+            found.append(Site(path, subject, _digest(role[1])))
     return tuple(found)

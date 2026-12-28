@@ -287,3 +287,28 @@ def test_a_competing_comprehension_can_take_keyword_only_parameters(parameter):
         "[entry for entry in tracks if entry[0] in tag_filter]",
     )
     _check({**_FILES, "src/other.py": other})
+
+
+@pytest.mark.parametrize(
+    ("collection", "facet", "function", "parameter", "expected"),
+    [
+        ("sales orders", "state", "sales_orders", "state", (_OWNER,)),
+        ("sales orders", "state", "sales_orders", "stats", ()),
+        ("state records", "tag", "state_records", "tag", (_OWNER,)),
+        ("state records", "tag", "stats_records", "tag", ()),
+        ("packing labels", "stage", "packing_labels", "stage", (_OWNER,)),
+        ("packing labels", "stage", "packing_labels", "stages", ()),
+        ("pack labels", "tag", "packed_labels", "tag", (_OWNER,)),
+    ],
+)
+def test_distinct_identifiers_cannot_match_through_stemming(
+    collection, facet, function, parameter, expected
+):
+    source = (
+        _SOURCE.replace("music_entries", function)
+        .replace("tag_filter", parameter + "_filter")
+        .replace("state.", "cache.")
+    )
+    files = {"src/ui.py": "def render_page(): return None", _OWNER: source}
+    query = f"The dashboard lists {collection} by {facet}. Where is the list kept before the {facet} filter runs?"
+    _check(files, query, expected)
