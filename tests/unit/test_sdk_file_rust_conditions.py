@@ -493,3 +493,36 @@ def test_a_standard_qualified_optional_callback_competes(ty: str, kind: str) -> 
 def test_do_not_explain_a_different_condition(query: str) -> None:
     local = _catalog(_FILES).with_sources(_FILES, expected_commit=_HEAD)
     assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("query", "path", "token"), [(_LAZY, _BIND, "match self"), (_ROWS, _DRAW, "if let Some")]
+)
+@pytest.mark.parametrize(
+    "mark",
+    ["#[must_use]", "#[track_caller]", "#[inline (always)]", "#[cold]", '#[doc = "example"]', ""],
+)
+def test_comments_and_attributes_cannot_hide_a_competitor(
+    query: str, path: str, token: str, mark: str
+) -> None:
+    files = _FILES.copy()
+    files[_LIB] += "mod rival;\n"
+    source = (
+        files[path].replace("Admit", "Other").replace("admit", "other").replace("Board", "Panel")
+    )
+    if mark:
+        source = source.replace("fn ", mark + "\n    fn ", 1)
+    else:
+        source = source.replace(token, "// " + "x" * 8200 + "\n        " + token, 1)
+    files["src/rival.rs"] = source
+    for competing in True, False:
+        if not competing:
+            files[path] = ""
+        catalog = _catalog(files)
+        for local in (
+            catalog.with_sources(files, expected_commit=_HEAD),
+            catalog.defer_sources(lambda *_: files, expected_commit=_HEAD),
+        ):
+            assert local and local.shortlist(query, expected_commit=_HEAD) == (
+                () if competing else ("src/rival.rs",)
+            )

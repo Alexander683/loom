@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from loom.file_intent import _COMMAND, _REPORT_REQUEST, _REPORT_START, location_request
 from loom.file_rust import _code, _steps, ok_value
-from loom.file_rust_reports import _INERT, _SCOPE, _arm, _library, _unary_call
+from loom.file_rust_reports import _SCOPE, _arm, _library, _unary_call
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _root
 from loom.file_stage_links import (
     _BUDGET,
@@ -120,18 +120,21 @@ _ONCE = _standard_type("ops", "FnOnce")
 _OPTION = re.compile(_standard_type("option", "Option") + r"<\w+>")
 _DEBUG = re.compile(_standard_type("fmt", "Debug"))
 _FORMATTER = re.compile(_standard_type("fmt", "Formatter") + r"(?:<'\w+>)?")
-_LINT = re.compile(r"#\s*\[\s*(?:allow|warn|deny|forbid|expect)\s*\(")
+_INACTIVE = re.compile(
+    r"#\s*\[\s*(?:(?:allow|warn|deny|forbid|expect)\s*\(|"
+    r"(?:track_caller|inline|must_use|cold|doc|deprecated)\s*(?:\]|=|\())"
+)
 
 
 def _declarations(parent: Node) -> Iterator[Node]:
-    # Trust just the lint prefix, preserving whitespace. Any other attribute
-    # on that declaration can still suppress or redirect it.
+    # Trust only known inert attribute names and their delimiters. Other attributes
+    # on the same declaration can still suppress or redirect it.
     prefixes = {
-        lint[0]
+        attr[0]
         for node in parent.named_children
-        if node.type == "attribute_item" and (lint := _LINT.match(_text(node)))
+        if node.type == "attribute_item" and (attr := _INACTIVE.match(_text(node)))
     }
-    return _items(parent, trusted=(*_INERT, *prefixes))
+    return _items(parent, trusted=tuple(prefixes))
 
 
 def _calls(node: Node, name: str) -> bool:
@@ -367,7 +370,7 @@ def _conditions(root: Node) -> Iterator[tuple[str, str, Node]]:
         ty = _code(impl.child_by_field_name("type"))
         owner = ty.partition("<")[0].rsplit("::", 1)[-1]
         for fn in _declarations(body):
-            if fn.type != "function_item" or fn.end_byte - fn.start_byte > 8192:
+            if fn.type != "function_item":
                 continue
             steps = _steps(fn.child_by_field_name("body"))
             if _OPTION.fullmatch(ty) and _lazy(fn, steps):
