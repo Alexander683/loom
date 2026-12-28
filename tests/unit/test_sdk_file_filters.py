@@ -330,6 +330,8 @@ def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:
         "return function visit() { if (failure) { throw failure }",
     )
     assert _check(_REPORT, captured) == (_PATH,)
+    for binding in (r"\u{61}", "[]", "a" * 129):
+        assert not _check(_REPORT, captured.replace("failure", binding))
     assert not _check(
         _REPORT,
         captured.replace("failure", "undefined").replace(

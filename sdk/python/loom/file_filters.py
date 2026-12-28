@@ -119,6 +119,7 @@ def _warning(step: Node, access: str, block: Node) -> bool:
     if (
         call.type != "call_expression"
         or not (callee := _child(call, "function")).isidentifier()
+        or len(callee) > 128
         or _shadowed(block, {callee})
         or len(args) != 1
     ):
@@ -231,7 +232,7 @@ def _copy(guard: Node, source: str, result: str, key: str) -> bool:
 
 def _enumerates(step: Node, obj: str) -> bool:
     name, value = _binding(step)
-    if not name.isidentifier() or value != f"Object.keys({obj})":
+    if not name.isidentifier() or len(name) > 128 or value != f"Object.keys({obj})":
         return False
     call = step.named_children[0].child_by_field_name("value")
     return bool(
@@ -267,7 +268,13 @@ def _caught(steps: list[Node]) -> dict[str, Node]:
     captured = {}
     for declaration, check in pairwise(steps):
         name, value = _binding(declaration)
-        if not name or name == "undefined" or value or check.type != "try_statement":
+        if (
+            not name.isidentifier()
+            or len(name) > 128
+            or name == "undefined"
+            or value
+            or check.type != "try_statement"
+        ):
             continue
         catch = check.child_by_field_name("handler")
         if not catch or not (arg := _child(catch, "parameter")).isidentifier():
@@ -321,7 +328,8 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
         return True
     captured = _caught(tail[1:-1])
     if (
-        returned[0].type != "function_expression"
+        len(captured) > 1
+        or returned[0].type != "function_expression"
         or _shadowed(returned[0], {result, filtered, *captured})
         or not _falls_through(tail[1:-1], set())
     ):
@@ -332,7 +340,6 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
     for node, writing in _uses(tail[1:]):
         if node.type in (
             "identifier",
-            "undefined",
             "shorthand_property_identifier",
             "shorthand_property_identifier_pattern",
         ):
