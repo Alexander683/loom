@@ -241,13 +241,24 @@ def comparing_runs(query: str) -> bool:
     # Keep the activity separate from what the user saw. A tag or
     # checkout can also describe a product feature or an input.
     activity = re.split(rf" (?:and|but|then) (?:I |we )?{_SAW} ", rest)[0]
-    if _REVISION.search(activity) and (
-        verb in ("switched", "compared")
-        or re.search(
-            r"\b(?:two|both|several|other|another|different|older|newer|earlier|"
-            r"previous|latest|alternate|separate|multiple)\b",
-            activity,
-            re.I,
+    # A modifier belongs to the following noun. A different payment
+    # card in a checkout flow does not imply a different checkout.
+    revisions = [
+        r
+        for r in _REVISION.finditer(activity)
+        if not re.match(r" (?:flow|page|screen|form|button|field|process)s?\b", activity[r.end() :])
+    ]
+    if revisions and (
+        len(revisions) > 1
+        or verb in ("switched", "compared")
+        or any(
+            re.search(
+                r"\b(?:two|both|several|other|another|different|older|newer|earlier|"
+                r"previous|latest|alternate|separate|multiple|main|stable) $",
+                activity[: r.start()],
+                re.I,
+            )
+            for r in revisions
         )
     ):
         return True
@@ -531,10 +542,31 @@ def _check_action(
     return None
 
 
-def reported_field(method: _Declaration, action: str, context: _Words, terms: _Terms) -> _Words:
-    """Only a decision about a field can rely on a branch testing that field."""
+def reported_field(
+    method: _Declaration, action: str, context: _Words, terms: _Terms
+) -> _Words | None:
+    """A field decision needs its own test. Other behavior can still match."""
     check = _check_action(method, action, context, terms)
-    return check.action if check and not check.verbs else frozenset()
+    if check:
+        # An explicit operation needs positive evidence from a guarded call.
+        return None if check.verbs else check.action
+    if action.partition(" ")[0] in ("decide", "choose", "determine"):
+        return None
+    return frozenset()
+
+
+def tested_field(node: Node, words: Callable[[str], _Words]) -> _Words:
+    """The end of a value in a condition can identify the field being tested."""
+    parent = node.parent
+    if not parent or parent.type not in (
+        "if_statement",
+        "boolean_operator",
+        "not_operator",
+        "comparison_operator",
+        "parenthesized_expression",
+    ):
+        return frozenset()
+    return _leaf(node, words)
 
 
 def observed_methods(

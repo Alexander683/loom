@@ -66,6 +66,7 @@ class _Branch(NamedTuple):
     conditions: tuple[_Words, ...]
     compounds: tuple[_Words, ...]
     method: _Declaration | None
+    tested: _Words
 
 
 class _Snapshot(NamedTuple):
@@ -159,9 +160,10 @@ def behavior_request(
         if not checked:
             return None
         method = checked[0]
-        field = file_preview_owners.reported_field(method, role.action, request[0], terms)
-        if not field:
+        target = file_preview_owners.reported_field(method, role.action, request[0], terms)
+        if target is None:
             return None
+        field = target
     words = request[0] | request[1]
     if any(len(words.intersection(terms(name))) >= 2 for name in catalog._owners):
         return Behavior(candidates, *request, method=method, field=field)
@@ -237,6 +239,7 @@ class _MethodActions:
         self.invocations: dict[Node, tuple[_Words, tuple[_Words, ...]]] = {}
         self.reordered: list[file_scoped_pairs.MappingKey] = []
         self.condition_operands: list[_Words] = []
+        self.tested: set[bytes] = set()
 
     def observe(self, node: Node, words: Callable[[str], _Words], *, condition: bool) -> None:
         if (
@@ -245,6 +248,7 @@ class _MethodActions:
             and (not node.parent or node.parent.type != "attribute")
         ):
             self.condition_operands.append(file_class_questions.operand(node, words))
+            self.tested.update(file_preview_owners.tested_field(node, words))
         if node.type == "raise_statement" and (check := file_scoped_pairs.rejection(node, words)):
             self.rejections.append(check)
         elif node.type == "assignment":
@@ -378,7 +382,10 @@ def _branch(
         operation = words("equality")
         identifiers.update(operation | words("compare"))
         compounds.add(words(owner) | operation)
-    return _Branch(path, operation, frozenset(identifiers), checks, tuple(compounds), method)
+    tested = frozenset(actions.tested) if actions else frozenset()
+    return _Branch(
+        path, operation, frozenset(identifiers), checks, tuple(compounds), method, tested
+    )
 
 
 def _enclosing_type(fn: Node) -> str:
@@ -520,9 +527,7 @@ def _supports(site: Branch, request: Behavior) -> bool:
 def behavior_paths(query: str, request: Behavior, sites: tuple[Branch, ...]) -> tuple[str, ...]:
     matched = [site for site in sites if _supports(site, request)]
     if request.method and not any(
-        isinstance(site, _Branch)
-        and site.method is request.method
-        and any(request.field <= test for test in site.conditions)
+        isinstance(site, _Branch) and site.method is request.method and request.field <= site.tested
         for site in matched
     ):
         return ()
