@@ -6526,7 +6526,11 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 - how its addresses name numbered items (`numbered`), which a
   [tracker binding on Loom's store](../features/tracker/loom-store.md) reads as its items:
   the address root, and whether the container is lower-cased. Only `github` has one: an
-  item address ends in the number, under `github://`, with the repository lower-cased.
+  item address ends in the number, under `github://`, with the repository lower-cased;
+- the permission paths it offers a source (`permission_paths`, given whether per-item
+  paths are on): each path's `access`, whether a person must first acknowledge what the
+  source exposes, and the capability word the kind must have proven for it. Only
+  `notion` states them ([a page store's permission paths](#a-page-stores-permission-paths)).
 
 **What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
 `source_author` and `source_item_type` from what each kind's listing says of the item
@@ -7077,6 +7081,64 @@ suppression first:
   row, is read again at its unchanged revision at its next listing, until it has one
   ([rolling upgrades](rolling-upgrades.md), rule 748). A turn that cannot read the maps
   marks none, and the next one reads them again.
+
+### A page store's permission paths
+
+The store reports no page's sharing to an integration, so a shared `notion` source is
+never offered per-item (`mirrored`) access (`kinds.notion.permission_paths`). It is
+offered collection-wide (`namespace`) access once a person acknowledges what it exposes,
+and `observed` access, read through the accounts people connect themselves, once the
+kind's committed live verdict proves `person_listing`
+(`native_proof.NATIVE_PERSON_LISTING`, never `NATIVE_PROVEN`) and per-item paths are on.
+A person's own source is read by its owner alone and is offered no path.
+
+- **What a source exposes** (`notion_paths.exposure`, `kinds.Exposure`). A workspace
+  source's roots are the pages and data sources at the workspace's top that its sync
+  state knows (`child_pages`, `data_sources`), each with the pages under it at any depth.
+  A page found gone or unread counts nowhere, and so does a page an exclusion keeps out
+  and what sits under it; a page whose chain of holders leaves what was read, or loops,
+  counts under no root (`other`). The exposure is complete while the latest generation
+  has ended with nothing left out: once another starts, it is incomplete until that one
+  ends. A page root is titled as its stored copy (`sources.copy_titles`). A data source
+  or database root is titled as the store answers it, one request each for the first 20
+  (`EXPOSURE_TITLE_READS`); one the store answers not found or refused, which the state
+  holds until the sync next opens it, stays untitled. A source that names its pages and
+  databases exposes those, uncounted. At most 200 roots are named, the largest first,
+  and the rest counted (`kinds.EXPOSURE_ROOTS_MAX`). What an acknowledgement confirms is
+  a digest of every root's id, named or not, and the narrower flags
+  (`Exposure.hash_parts`): the page counts, and so which roots are named, are shown, not
+  confirmed, so a page added between the two does not refuse it. A reading that stopped
+  short confirms only that it did, not its roots: which roots a bounded reading reaches
+  moves with each page added or edited.
+- **A source being added** (`notion_paths.preview`) is read from the search before
+  anything is stored: its data sources, then its pages, at most 20 result pages in all
+  (`EXPOSURE_PREVIEW_PAGES`), with the source's exclusions judged on what the search
+  answers. A partial object carries no creator, and the preview reads no page for one,
+  so a creator exclusion keeps out only what the search answers whole and the counts may
+  hold pages it keeps out; an excluded data source keeps out its rows either way. A page
+  whose parents the preview did not reach counts under no root. The preview is complete
+  only when both searches ended inside the bound and no result page said the store left
+  results out; it reads on past such a page, so its counts hold what the bound let in. A
+  source that names its pages and databases previews those, uncounted, each titled as
+  the store answers it, one request each for the first 20.
+- **A person's own listing** (`notion_paths.list_for`) is every page the search lists to
+  that person's account, at the address the sync writes and with its last edit; a page
+  the search answers without its link is read for it, and a page in the trash or
+  archived is left out. A result page that says the store left results out fails the
+  listing, as a failed request does. The search lists the latest edit first, so a page
+  edited while the listing reads moves ahead of where it stands: once the search ends,
+  the listing reads it again from its head back to its own start, less the settle
+  margin, and lists a page it met twice once. A listing that ends holds every page the
+  person opened throughout, but one edited again while that last round reads, which the
+  next listing holds. `lookup` answers whether the account opens a page now, a page the
+  store answers not found or refused, or in the trash or archived, being one the person
+  cannot open. `fetch` composes a page the account opens as the sync composes its copy
+  (`kinds.notion.page_document`) without writing it. It raises not found for a page
+  `lookup` answers no for; for a page the sync writes no copy of
+  (`source_sync_notion.unwritten`) it raises `NoText` when the page holds no text and
+  `TooLarge` past the size bound. Whether only one person may open a listed page cannot
+  be told (`private_to_one` answers unknown). Every request draws on the caller's
+  upstream budget scope.
 
 ## Surfaces
 

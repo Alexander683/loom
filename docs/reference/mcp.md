@@ -997,9 +997,8 @@ minus a declared set: the identity and caller fields the server or the client fi
 (`org`, `agent`, `user_id`, `session_id`, `consumer`, `audience`), the options marked
 hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
 schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
-ceilings (more `loom_search` options, on `coding` the `labels` and `per_item_outcome` of
-`memory.set` and `working_memory.set` and three options of `decision.record`, and on `atomic` the overflow
-options of `working_memory.append`), the fixed sets of
+ceilings (more `loom_search` options, and on `coding` the `labels` of `memory.set` and
+`working_memory.set` and three options of `decision.record`), the fixed sets of
 `context` and `recall`, the `include_superseded` of the other roster's `loom_search` on a union
 with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
 drops itself. Each omitted field keeps its own rules. On authenticated calls, the
@@ -1331,8 +1330,8 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
 | `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
-| `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
-| `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
+| `atomic`, `standard` | 11 | 25,853 | 25.9 | 6,463 |
+| `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,317 | 74.3 | 18,579 |
 | `assistant`, `standard` | 39 | 73,563 | 73.6 | 18,390 |
@@ -1345,8 +1344,8 @@ Other combinations of the selectors:
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| `atomic`, `compact` | 11 | 20,360 | 20.4 | 5,090 |
-| `tasks`, `compact` | 16 | 15,095 | 15.1 | 3,773 |
+| `atomic`, `compact` | 11 | 20,582 | 20.6 | 5,145 |
+| `tasks`, `compact` | 16 | 14,421 | 14.4 | 3,605 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,539 | 57.5 | 14,384 |
 | `assistant`, `compact` | 39 | 58,728 | 58.7 | 14,682 |
