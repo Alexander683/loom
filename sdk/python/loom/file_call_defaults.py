@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_flow_roles import _stops
 from loom.file_intent import paired_locations, simple_report
 from loom.file_lookups import _assigned, _body
 from loom.file_selection import (
@@ -26,8 +27,8 @@ if TYPE_CHECKING:
 _LITERAL = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+")
 _SETTING = re.compile(r"(?<!\S)([A-Z][A-Z0-9]*_[A-Z0-9_]+)=[a-zA-Z0-9]+(?= |,|$)")
 _MEDIA = re.compile(
-    r"\b(text|application|audio|video|image|message|multipart)/[a-z0-9+.-]+ "
-    r"without (?:a |an |the )?([a-z]+)\b"
+    r"(?<!\S)(text|application|audio|video|image|message|multipart)/[a-z0-9+.-]+ "
+    r"without (?:a |an |the )?([a-z]+)(?= |,|$)"
 )
 _DEFAULT = re.compile(
     r"(?:which (?:code|helper|function) (?:picks|selects|returns|chooses) (?:the|that|this) default"
@@ -48,9 +49,10 @@ _OPTION = re.compile(
 )
 _SCOPE = re.compile(
     r"\b(?:under|within|outside|inside|path|directory|folder|module|package|revision|branch|"
-    r"repo|repository|tests?|examples?|instead|elsewhere|only|except|excluding|never|not|also|"
+    r"repo|repository|tests?|examples?|instead|elsewhere|only|except|excluding|never|not|cannot|also|"
     r"unrelated|another|both|extra|other|using|versus|against|commit|checkout|no|or|"
-    r"excludes?|additional|wrong|different|without|unless|either|neither|nor)\b|n't\b",
+    r"excludes?|additional|require[sd]?|requested|must|should|needed|mandatory|"
+    r"helpers?|functions?|callers?|files|wrong|different|without|unless|either|neither|nor)\b|n't\b",
     re.I,
 )
 
@@ -266,7 +268,7 @@ def _receiver(body: list[ast.stmt], name: str, bindings: Mapping[str, int], para
     if not body or not isinstance(body[-1], ast.Return):
         return ""
     returned = _name(body[-1].value)
-    if any(isinstance(stmt, (ast.Return, ast.Raise)) for stmt in body[:-1]):
+    if any(_stops(stmt) for stmt in body[:-1]):
         return ""
     created = False
     for stmt in body[:-1]:
@@ -297,12 +299,24 @@ def _receiver(body: list[ast.stmt], name: str, bindings: Mapping[str, int], para
     return ""
 
 
+def _passes(step: ast.stmt) -> bool:
+    """Before the option check, reject an earlier return on the missing input."""
+    if isinstance(step, ast.Try):
+        # The call can follow a successful setup even if failure raises.
+        return all(not _stops(stmt) for stmt in (*step.body, *step.orelse, *step.finalbody))
+    if isinstance(step, ast.If) and any(
+        isinstance(part, (ast.Return, ast.Raise)) for part in ast.walk(step)
+    ):
+        return False
+    return not _stops(step)
+
+
 def _option(
     fn: ast.FunctionDef, name: str, bindings: Mapping[str, int]
 ) -> tuple[str, str, int] | None:
     params = {p.arg for p in fn.args.args + fn.args.kwonlyargs}
     for pos, (stmt, guard) in enumerate(pairwise(fn.body)):
-        if isinstance(stmt, (ast.Return, ast.Raise)):
+        if not _passes(stmt):
             break
         local, value = _assigned(stmt)
         if not local or bindings.get(local) != 1 or not _called(value, name, 0):
@@ -344,7 +358,7 @@ def consumption(
                 passed |= option in names
             if isinstance(step, ast.Return):
                 passed |= _name(step.value) == option
-            if isinstance(step, (ast.Return, ast.Raise)):
+            if not _passes(step):
                 break
         if passed:
             return Default(

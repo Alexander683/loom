@@ -861,6 +861,34 @@ def test_link_a_default_to_its_assignment(sources: dict[str, str], query: str) -
     [
         (_FORMAT, _DEFAULT_VALUE, 0, "receipt.headers", "receipt.payload"),
         (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "return invoice"),
+        (
+            _FORMAT,
+            _DEFAULT_VALUE,
+            0,
+            "return receipt",
+            "if ok: return invoice\n    else: raise ValueError\n    return receipt",
+        ),
+        (
+            _CONFIG,
+            _SETTING,
+            0,
+            "trace = read_trace()",
+            "if audit is None: return\n    trace = read_trace()",
+        ),
+        (
+            _CONFIG,
+            _SETTING,
+            0,
+            "send_mail(audit)",
+            "if not audit: return\n    else: raise ValueError\n    send_mail(audit)",
+        ),
+        (
+            _CONFIG,
+            _SETTING,
+            0,
+            "trace = read_trace()",
+            "try:\n        return\n    finally:\n        pass\n    trace = read_trace()",
+        ),
         (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "return invoice\n    return receipt"),
         (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "raise ValueError()\n    return receipt"),
         (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "receipt.style = None\n    return receipt"),
@@ -925,6 +953,7 @@ def test_a_literal_alone_cannot_verify_a_call(
     "query",
     [
         _SETTING.replace("I set", "I never set"),
+        _SETTING.replace("I set", "I cannot set"),
         _SETTING.replace("I set", "I didn't set"),
         _SETTING.replace("I set", "After I set").replace("=1.", "=1, show the handler."),
         _SETTING.replace("I set", "After I set").replace(
@@ -956,6 +985,9 @@ def test_a_setting_question_must_name_the_checked_option(query: str) -> None:
         _DEFAULT_VALUE.replace("the receipt uses", "the receipt doesn't use"),
         _DEFAULT_VALUE.replace("the receipt uses", "the receipt excludes"),
         _DEFAULT_VALUE.replace("ITEM-24", "ITEM-25"),
+        _DEFAULT_VALUE.replace("text/html", "x-text/html"),
+        _DEFAULT_VALUE.replace("style", "style-header"),
+        _DEFAULT_VALUE.replace("uses", "cannot use"),
         _DEFAULT_VALUE.replace("style", "section"),
         _DEFAULT_VALUE.replace("text/html", "image/gif"),
         _DEFAULT_VALUE.replace("new receipt", "new invoice"),

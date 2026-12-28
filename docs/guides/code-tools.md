@@ -404,7 +404,7 @@ job and that the exception handler adds failures to the same list
 passed to the exception raised after the loop.
 
 A literal in a report can identify a default and its use. For example,
-“I set ORDER_TRACE=1. Where is the environment setting read, and how
+“I set `ORDER_TRACE=1`. Where is the environment setting read, and how
 does the caller use the result when the audit flag is omitted?” With
 call links and Python sources, the SDK checks the setting name, the
 imported call and the assignment under a missing option. It can also
