@@ -349,7 +349,10 @@ async def test_a_shared_ranking_needs_a_usable_replay_cursor(
     request = request.model_copy(update=requested)
     expansion.cap.return_value = False
     first = await handler.handle_code_search(request)
+    decode = Mock(wraps=paging.decode)
+    monkeypatch.setattr(paging, "decode", decode)
     replay = await handler.handle_code_search(request)
+    decode.assert_called_once()
     assert first.has_more and replay.has_more and replay.route.endswith("+memo")
     page = await handler.handle_code_search(
         request.model_copy(update={"cursor": replay.next_cursor})

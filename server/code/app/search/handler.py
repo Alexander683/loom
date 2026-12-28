@@ -3,7 +3,6 @@ the post-ranking steps (risk annotations, top-hit escalation)."""
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from collections.abc import Sequence
@@ -149,7 +148,7 @@ async def _single_search(
     # commit disclosed.
     from server.code.app import search_memo as memo
 
-    async def probe(rerank: str) -> tuple[str, dict[str, Any] | None]:
+    async def probe(rerank: str) -> tuple[str, CodeSearchOutput | None]:
         key = memo.key_for(
             input.model_copy(update={"bodies": bodies}),
             embedding_model=embedding_model,
@@ -159,7 +158,9 @@ async def _single_search(
             thresholds=(abstain_threshold, noise_floor, confident_similarity),
             shipment=across.applied or "",
         )
-        return key, await _memo_for_request(org, ns, key, input, embedding_model, scope)
+        return key, await _probe_memo(
+            key, input, across, embedding_model=embedding_model, started=started, scope=scope
+        )
 
     memo_key, hit = None, None
     # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
@@ -177,9 +178,7 @@ async def _single_search(
                 rerank = current
                 memo_key, hit = await probe(rerank)
     if hit is not None:
-        return await _replay_memo_hit(
-            hit, input, across, embedding_model=embedding_model, started=started, scope=scope
-        )
+        return hit
 
     async with read.prepare_preview(
         org, ns, enabled=bodies == "preview" and budget is None
@@ -541,57 +540,37 @@ async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
         return 0
 
 
-async def _memo_for_request(
-    org: str, ns: str, key: str, input: CodeSearchInput, embedding_model: str, scope: SearchScope
-) -> dict[str, Any] | None:
-    """A shared ranking may carry a cursor issued for a different request."""
-    from server.code.app import search_cursor as paging
-    from server.code.app import search_memo as memo
-
-    with code_span("search.memo_probe"):
-        hit = await memo.get(org, ns, key)
-        if hit is None:
-            return None
-        payload = json.loads(hit["payload"])
-        cursor = payload.get("next_cursor")
-        if not cursor:
-            return None if payload.get("has_more") else hit
-        if not paging.enabled():
-            return None
-        try:
-            fields = paging.decode(
-                cursor, kind="s", params=_search_params_hash(input, embedding_model)
-            )
-        except paging.CursorError:
-            return None
-        if str(fields["r"]).partition(".")[2] != paging.search_scope_digest(scope):
-            return None
-        return hit
-
-
-async def _replay_memo_hit(
-    hit: dict[str, Any],
+async def _probe_memo(
+    key: str,
     input: CodeSearchInput,
     across: AsOfAcross,
     *,
     embedding_model: str,
     started: float,
     scope: SearchScope,
-) -> CodeSearchOutput:
-    """A memo hit replayed with the current freshness block, traced and stamped on the span like
-    a computed search."""
+) -> CodeSearchOutput | None:
+    """Reuse the ranked page only if this request can also follow its cursor."""
     from server.code.app import search_memo as memo
 
     org, ns = across.org, across.ns
+    with code_span("search.memo_probe"):
+        hit = await memo.get(org, ns, key)
+    if hit is None:
+        return None
+    out = CodeSearchOutput.model_validate_json(hit["payload"])
+    # Two requests can share a ranking but have different cursor parameters.
+    # A miss must leave the freshness window open until the new ranking is complete.
+    if out.has_more and not out.next_cursor:
+        return None
+    if out.next_cursor:
+        out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
+        if out._pool is None:
+            return None
 
     trace_run_id = new_trace_run_id()
-    out: CodeSearchOutput = memo.replay(
-        hit,
-        CodeSearchOutput,
-        as_of=await across.after(),
-        trace_run_id=trace_run_id,
-    )
-    out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
+    memo.replay(hit, out, as_of=await across.after(), trace_run_id=trace_run_id)
+    if not out.next_cursor:
+        out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
     # The coverage is this call's, not the stored search's
     out.note = await embedding_coverage_note(across.repo, org, ns)
     # this call's own wall (the memo probe), not the stored computation's
@@ -676,6 +655,8 @@ def _memo_pool(
         try:
             fields = paging.decode(out.next_cursor, kind="s", params=ph)
         except paging.CursorError:
+            return None
+        if str(fields["r"]).partition(".")[2] != paging.search_scope_digest(scope):
             return None
         return ServedPool(
             org=across.org,
