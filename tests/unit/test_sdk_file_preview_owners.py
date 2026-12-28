@@ -1356,7 +1356,10 @@ def test_a_field_test_must_control_the_requested_result(
 
 
 @pytest.mark.parametrize("field", ["shipping_region", "billing_region", "region", "region_count"])
-def test_a_qualifier_can_come_from_a_matching_method_and_value(field: str) -> None:
+@pytest.mark.parametrize(
+    "report", ["a broken envelope", "a broken envelope with a shipping region"]
+)
+def test_a_qualifier_can_come_from_a_matching_method_and_value(field: str, report: str) -> None:
     sources = {
         **_OBSERVED,
         _ONE: f"""class Ticket:
@@ -1369,6 +1372,49 @@ def test_a_qualifier_can_come_from_a_matching_method_and_value(field: str) -> No
     rows, preview = _evidence(sources)
     local = _catalog(rows).with_sources(sources, expected_commit=_PIN)
     assert local
-    query = "I sent Mailbox a broken envelope. Where does Ticket choose the shipping region?"
+    query = f"I sent Mailbox {report}. Where does Ticket choose the shipping region?"
     paths = local._check_preview(query, "org", "code-a", preview)
     assert paths == ((_ONE,) if field == "shipping_region" else ())
+
+
+@pytest.mark.parametrize("defer", [False, True])
+@pytest.mark.parametrize(
+    ("action", "field", "wanted"),
+    [
+        ("assign", "shipping_region", (_ONE,)),
+        ("assign", "shippingRegion", (_ONE,)),
+        ("assign", "billing_region", ()),
+        ("assign", "region", ()),
+        ("call", "enable_envelope_error", (_TWO, _ONE)),
+        ("call", "enable_payment_error", ()),
+        ("call", "enable_error", ()),
+    ],
+)
+async def test_repeated_qualifier_must_match_the_operation(
+    action: str, field: str, wanted: tuple[str, ...], defer: bool
+) -> None:
+    source = _OBSERVED[_ONE]
+    if action == "assign":
+        source = source.replace("self.region =", f"self.{field} =")
+        query = (
+            _REPORT.replace("region", "shipping region")
+            + "Where does Ticket choose the shipping region?"
+        )
+    else:
+        source = source.replace("self.debug", "self.envelope.debug").replace(
+            "enable_envelope_error", field
+        )
+        query = _MIXED + _TWO_ACTIONS.replace("special error", "envelope error")
+    sources = {**_OBSERVED, _ONE: source}
+    rows, preview = _evidence(sources)
+    catalog = _catalog(rows)
+    local = (
+        catalog.defer_sources(Mock(return_value=sources), expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(sources, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
+    assert result.shortlist == wanted

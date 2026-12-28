@@ -337,9 +337,13 @@ def _noun(name: bytes, words: Callable[[str], _Words], *, operation: bool = Fals
     parts = IDENTIFIER_PART.findall(text)
     if not parts or len(parts) > (3 if operation else 2) or not text.endswith(parts[-1]):
         return frozenset()
-    if _QUALIFIERS.isdisjoint(map(str.lower, parts[:-1])):
-        return words(parts[-1])
-    return frozenset()
+    if not _QUALIFIERS.isdisjoint(map(str.lower, parts[:-1])):
+        return frozenset()
+    field = words(parts[-1])
+    if len(parts) != (3 if operation else 2):
+        return field
+    # Keep the qualified spelling in order alongside its final noun.
+    return field | frozenset(first + last for first in words(parts[-2]) for last in field)
 
 
 def _leaf(node: Node | None, words: Callable[[str], _Words], *, operation: bool = False) -> _Words:
@@ -525,17 +529,12 @@ def _check_action(
             details,
         ):
             return None
-        obj = frozenset(terms(details))
-        # A report may qualify the outcome. Its noun must occur in code.
-        noun = frozenset(terms(details.split()[-1]))
-        if not noun:
+        # Even a repeated qualifier belongs to the object. Its presence
+        # in the report or the guard cannot qualify another operation.
+        parts = tuple(terms(details))
+        if len(parts) != len(details.split()):
             return None
-        if not obj - noun <= context:
-            if predicate or tuple(terms(method.name)) != tuple(terms(verb + " " + details)):
-                return None
-            # A qualifier supplied by the method must also occur in
-            # the actual operand on both sides of the branch.
-            noun = frozenset({b"".join(terms(details))})
+        noun = frozenset({b"".join(parts)})
         # A decision about what to use can be an assignment. Other
         # explicit actions need a call that names the operation.
         if predicate in ("", "use"):
@@ -584,18 +583,6 @@ def reported_field(
     return frozenset()
 
 
-def _value_keys(node: Node, words: Callable[[str], _Words]) -> _Words:
-    field = _leaf(node, words)
-    if not field:
-        return frozenset()
-    name = node.child_by_field_name("attribute") if node.type == "attribute" else node
-    parts = IDENTIFIER_PART.findall((name.text or b"").decode()) if name else []
-    if len(parts) != 2:
-        return field
-    # Keep the qualified spelling in order alongside its final noun.
-    return field | frozenset(first + last for first in words(parts[0]) for last in field)
-
-
 def tested_fields(guard: Node, words: Callable[[str], _Words]) -> _Words:
     """A branch must test and return the field. A separate log statement
     or a value passed to a predicate cannot establish this decision.
@@ -616,7 +603,7 @@ def tested_fields(guard: Node, words: Callable[[str], _Words]) -> _Words:
         if len(operands) != 1:
             return frozenset()
         value = operands[0]
-    field = _value_keys(value, words)
+    field = _leaf(value, words)
     if not field:
         return frozenset()
     found: set[bytes] = set()
@@ -631,7 +618,7 @@ def tested_fields(guard: Node, words: Callable[[str], _Words]) -> _Words:
         }:
             pending.extend(node.named_children)
         elif node.type in {"attribute", "identifier"}:
-            found.update(field.intersection(_value_keys(node, words)))
+            found.update(field.intersection(_leaf(node, words)))
     return frozenset(found)
 
 
