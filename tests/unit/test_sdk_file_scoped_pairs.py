@@ -950,3 +950,11 @@ def test_a_separate_target_cannot_collapse_to_one_module(phrase: str) -> None:
     assert not deferred.shortlist(query, expected_commit=_COMMIT)
     reader.assert_not_called()
     assert not eager.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "action", ["check the receipt from the manifest", "check the manifest receipt"]
+)
+def test_a_shared_word_in_the_question_cannot_also_link_the_report(action: str) -> None:
+    query = _SHARED.replace("check the receipt", action)
+    assert not _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)

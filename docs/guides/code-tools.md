@@ -487,7 +487,8 @@ Read the methods to verify what they do.
 When a report precedes both questions, a local lookup can suggest
 one file that declares both classes. Each class needs a direct method
 with a condition. Both method bodies must use the same word from the
-report. Each needs a distinct object from its question. For example,
+report. That word must be absent from both questions and class names.
+Each method needs a distinct object from its question. For example,
 “check damaged receipts” needs an identifier containing “receipt”.
 This check accepts one verb and a simple object with at most one
 modifier. The modifier must appear in the report or the source file.
