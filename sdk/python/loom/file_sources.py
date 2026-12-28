@@ -87,6 +87,7 @@ from loom.file_predicates import can_check_predicate, predicate_paths, predicate
 from loom.file_preview_owners import (
     Members,
     Observations,
+    comparing_runs,
     method_roles,
     observed_methods,
     requested_members,
@@ -1563,7 +1564,7 @@ def _pair_request(
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
 ) -> _Pair | Behavior | Members | Observations | None:
-    if org != catalog.org or namespace != catalog.namespace:
+    if org != catalog.org or namespace != catalog.namespace or comparing_runs(query):
         return None
     files = _checked_files(namespace, preview)
     if not files or preview["as_of"]["commit"] != catalog.commit:

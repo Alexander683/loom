@@ -854,8 +854,16 @@ async def test_an_observation_keeps_a_match_that_tests_the_requested_value(defer
     assert local
     agent = Mock(org="org")
     agent.transport.post = AsyncMock(return_value=preview)
+    control = "I tested main versus stable and saw Mailbox lose the region of a broken envelope. "
+    question = "Where does Ticket choose the default region?"
     result = await CodeClient(agent).file_selection(
-        "I sent Mailbox a broken envelope. Where does Ticket choose the default region?",
+        control + question,
+        namespace="code-a",
+        sources=local,
+    )
+    assert not result.shortlist
+    result = await CodeClient(agent).file_selection(
+        "I sent Mailbox a broken envelope. " + question,
         namespace="code-a",
         sources=local,
     )
@@ -1003,6 +1011,9 @@ def test_an_operation_cannot_name_a_different_outcome(old: str, new: str, query:
         "switched to an older build",
         "tested main vs stable",
         "tried main versus stable",
+        "tested main alongside stable",
+        "tested main side by side with stable",
+        "tested main relative to stable",
         "tested both tags",
         "switched worktrees",
         "tried two versions",
@@ -1011,16 +1022,13 @@ def test_an_operation_cannot_name_a_different_outcome(old: str, new: str, query:
         "compared two commits",
     ],
 )
-@pytest.mark.parametrize("observation", ["and I gave", "and saw"])
+@pytest.mark.parametrize("observation", [_REPORT, "saw Mailbox lose the region of a short tuple. "])
 async def test_a_checkout_change_skips_the_read(activity: str, observation: str) -> None:
     rows, preview = _evidence(_OBSERVED)
     reader = Mock(side_effect=AssertionError)
     local = _catalog(rows).defer_sources(reader, expected_commit=_PIN)
     assert local
-    report = f"I {activity} {observation} Mailbox lose the region of a short tuple. "
-    if observation == "and I gave":
-        report = f"I {activity} and " + _REPORT
-    question = report + _DECISION
+    question = f"I {activity} and " + observation + _DECISION
     assert not await local._check_preview(question, "org", "code-a", preview)
     reader.assert_not_called()
 

@@ -205,13 +205,25 @@ def requested_members(
 _REQUEST = re.compile(
     r"\b(?:checked out|check out|snapshots?|builds?|releases?|worktrees?|commits?|branch(?:es)?|"
     r"revisions?|versions?|checkouts?|forks?|refs?|tags?|heads?|repositories|repos?|"
-    r"vs|versus|compared|comparing|comparison|across|sources?|targets?|implementations?|must|"
+    r"compared|comparing|comparison|across|sources?|targets?|implementations?|must|"
     r"should|needs?|needed|wanted|"
     r"require[ds]?|requested|please|include[ds]?|shown|listed|both|instead|via|"
     r"tagged|besides|else|namespaces?|first|nor|rather|also|not|never|avoid|"
     r"plus|including|or|another|asked|expected|except)\b",
     re.I,
 )
+
+
+_COMPARISON = re.compile(
+    r"\b(?:vs|versus|alongside|relative to|side[ -]by[ -]side|compared (?:to|with)|"
+    r"in (?:parallel|contrast) with|as opposed to|next to|together with)\b",
+    re.I,
+)
+
+
+def comparing_runs(query: str) -> bool:
+    """One checkout cannot establish which of two runs exposed an issue."""
+    return query.startswith(("I ", "We ")) and bool(_COMPARISON.search(query.partition(".")[0]))
 
 
 def _observation(text: str) -> bool:
