@@ -73,7 +73,7 @@ def test_is_searchable_type_handles_empty_string() -> None:
 
 def test_callers_in_sync(monkeypatch: pytest.MonkeyPatch) -> None:
     """A type added to the shared exclusions leaves both embedding and default search."""
-    from server.memory.app import handlers
+    from server.memory.app import handlers, write
     from server.memory.domain import memory_types
     from server.memory.domain.search_sql import _build_where
     from server.memory.domain.search_types import SearchQuery
@@ -82,6 +82,8 @@ def test_callers_in_sync(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(memory_types, "NON_SEARCHABLE_TYPES", excluded)
     assert handlers.is_searchable_type is is_searchable_type
     assert not handlers.is_searchable_type("example")
+    assert not write.is_embedded("example")
+    assert write.is_embedded("semantic")
 
     query = SearchQuery(
         org="o",
