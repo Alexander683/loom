@@ -292,6 +292,8 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
         text, count = re.subn(rf"\b{re.escape(name)}\b", "Identifier", text)
         if count > 1:
             return False
+    if re.search(r"(?<![A-Za-z])-|-(?![A-Za-z])", text):
+        return False
     if text.startswith("Identifier "):
         text = "The " + text
     text = re.sub(r"^((?:The|Our|My) Identifier) test ", r"\1 ", text)
@@ -331,13 +333,25 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
         )
         and simple_report(text)
         and (
-            class_report(text)
-            or bool(
-                re.match(
-                    r"(?:(?:Our|The|My|An?) Identifier "
+            bool(
+                re.fullmatch(
+                    r"(?:Our|The|My|An?) Identifier "
                     r"(?:calls|uses|reuses|wraps|runs|creates|loads|invokes) "
-                    r"|(?:I|We) (?:noticed|saw|observed) )",
-                    text,
+                    r"(?:(?:our|my|the|an?|one) )?Identifier(?: during (?:(?:an?|the) )?[a-z-]+)?",
+                    clauses[0],
+                )
+            )
+            or (
+                text.count("Identifier") == 1
+                and (
+                    class_report(text)
+                    or bool(
+                        re.fullmatch(
+                            r"(?:I|We) (?:noticed|saw|observed) (?:an?|the) (?:[a-z-]+ ){1,4}"
+                            r"in the [a-z]+ contents of (?:an?|the) Identifier",
+                            clauses[0],
+                        )
+                    )
                 )
             )
         )

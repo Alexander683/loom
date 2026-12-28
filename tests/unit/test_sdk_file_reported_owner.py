@@ -286,6 +286,11 @@ def test_comments_and_defaults_do_not_establish_the_checked_key(key: str) -> Non
     "lead",
     [
         "OrderPage wraps TaxService but my question covers OrderPage as well.",
+        "OrderPage wraps TaxService - examine each class.",
+        "OrderPage wraps TaxService- discuss the wrapper as well.",
+        "OrderPage wraps TaxService -- examine each class.",
+        "OrderPage wraps TaxService please examine each class.",
+        "OrderPage uses TaxService -cover the wrapper as well.",
         "OrderPage wraps TaxService and my question covers the two classes.",
         "OrderPage wraps TaxService but my question covers the wrapper as well.",
         "OrderPage wraps TaxService, the question covers the pair.",
