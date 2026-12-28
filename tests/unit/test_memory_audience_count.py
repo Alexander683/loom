@@ -708,7 +708,8 @@ async def _answered(
         if q.reports_vector_leg:
             skipped = cut_skip if q.namespace in cut.names else None
             plan = vector_index_read.LegPlan(q.namespace, "codes_first", skipped)
-            memory_vector_leg.record(memory_vector_leg.MemoryLegPlan(plan, "codes_first"))
+            leg = memory_vector_leg.MemoryLegPlan(plan, "codes_first", scope=q.scope)
+            memory_vector_leg.record(leg)
         return list(FOUND[q.namespace])
 
     async def search(input: MemorySearchInput) -> MemorySearchOutput:
