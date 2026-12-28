@@ -698,7 +698,11 @@ class ResultIndex:
                 helper, source, self._bindings(source), self._scope(source).redirected
             )
         table = self._versions[helper]
-        if not table or table.name in self._references(tree):
+        if (
+            not table
+            or table.name in self._references(tree)
+            or table.name in self._references(source)
+        ):
             return None
         if any(
             name in (helper.name, table.constructor, table.name)

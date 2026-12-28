@@ -68,7 +68,7 @@ def request(query: str, pair: LocationPair) -> Request | None:
     versions = _VERSIONS.search(pair.report)
     if not versions:
         return None
-    cleaned = pair.report.replace(versions[0], "two forms", 1)
+    cleaned = re.sub(" +", " ", pair.report.replace(versions[0], "two forms", 1))
     if (
         not simple_report(cleaned)
         or restricted_location(cleaned)
@@ -310,7 +310,7 @@ def table(
 
 
 def referenced_members(tree: ast.Module) -> frozenset[str]:
-    # Reading the table through a caller-side alias can change later yields.
+    # An imported alias in either module can mutate the table before use.
     members = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
