@@ -156,6 +156,20 @@ def test_match_requires_an_unshadowed_builtin_and_current_unique_declaration() -
     assert not _check(_REPORT, rival=True, reads=0)
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "if (true) { var collectHandlers = x => x; }",
+        "function other(x) { return x }\nvar collectHandlers = other;",
+        "for (var collectHandlers = other; false;) {}",
+    ],
+)
+def test_a_script_initializer_can_replace_a_hoisted_function(statement: str) -> None:
+    source = _SOURCE.removeprefix("export ")
+    assert not _check(_REPORT, source, prefix=statement + "\n")
+    assert _check(_REPORT, source, prefix="var snapshot = collectHandlers;\n") == (_PATH,)
+
+
 def test_a_direct_request_can_name_the_rejected_type() -> None:
     assert _check("Where does collectHandlers exclude non-function entries from its handlers?") == (
         _PATH,
@@ -279,6 +293,27 @@ def test_an_included_object_may_be_referred_to_by_pronoun() -> None:
 def test_unused_filtered_keys_do_not_establish_a_handoff(tail: str) -> None:
     source = _SOURCE.replace("return active", "const filtered = Object.keys(active)\n  " + tail)
     assert not _check(_INCLUDED, source)
+
+
+@pytest.mark.parametrize("binding", ["filtered", "active", "failure"])
+def test_a_returned_function_has_its_own_arguments(binding: str) -> None:
+    script = _SOURCE.removeprefix("export ").replace(": Record<string, unknown>", "")
+    source = script.replace(
+        "return active",
+        """const filtered = Object.keys(active)
+  let failure
+  try { validate(active) } catch (err) { failure = err }
+  return function visit() {
+    if (failure) { throw failure }
+    for (let i = 0; i < filtered.length; i++) {
+      const part = filtered[i]
+      const handle = active[part]
+      handle()
+    }
+  }""",
+    )
+    assert _check(_REPORT, source) == (_PATH,)
+    assert not _check(_REPORT, source.replace(binding, "arguments"))
 
 
 def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:

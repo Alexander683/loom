@@ -153,6 +153,10 @@ def _uses(roots: list[Node]) -> Iterator[tuple[Node, _Write]]:
         ):
             target = node.child_by_field_name("left")
             writing = "binding"
+        elif node.type == "variable_declarator" and node.child_by_field_name("value"):
+            # A script's var initializer can overwrite a hoisted function.
+            target = node.child_by_field_name("name")
+            writing = "binding"
         elif node.type == "update_expression" or (
             node.type == "unary_expression" and _child(node, "operator") == "delete"
         ):
@@ -344,10 +348,12 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
     if len(tail) == 2 and _text(returned[0]) == filtered:
         return True
     captured = _caught(tail[1:-1])
+    outer = {result, filtered, *captured}
     if (
         len(captured) > 1
         or returned[0].type != "function_expression"
-        or _shadowed(returned[0], {result, filtered, *captured})
+        or "arguments" in outer
+        or _shadowed(returned[0], outer)
         or not _falls_through(tail[1:-1], set())
     ):
         return False
