@@ -58,11 +58,14 @@ Each batch that writes copy rows, and each write of centroids or of the rows tha
 them, first stamps its start on the build row (`vi.FILL_STARTED_AT`) and reads the state
 again, and stops at a reset of the target newer than its build's: an erasure resets a
 shadow's target and waits out every start inside the fill limit before it deletes the
-shadow's copy rows and the scope's centroids. Nothing runs while a process below
-`vector_copy.MEMORY_SHADOW_MIGRATION` is live, which writes a shadow's memories with no
-copy row, or with every index turned off for the deployment. Outcomes are named
-`shadow_ivf.<outcome>`; the deletes run on the journal path `vector_index.ivf_build`,
-which records none.
+shadow's copy rows and the scope's centroids. A stamp writes neither the fill's cursor
+nor a check's recall reference, keys of the shadow's memories (`_MEMORY_KEYS`): a turn
+writes them back only once it read that the reset is still its build's, so a turn an
+erasure outlived does not write them into the row the erasure deleted. Nothing runs
+while a process below `vector_copy.MEMORY_SHADOW_MIGRATION` is live, which writes a
+shadow's memories with no copy row, or with every index turned off for the deployment.
+Outcomes are named `shadow_ivf.<outcome>`; the deletes run on the journal path
+`vector_index.ivf_build`, which records none.
 
 A search routes a reader's label sets in a shadow by the generation its target's
 `generation` row names (`routed`): within each clustered set the reader holds, the set's
@@ -126,6 +129,10 @@ _NUMBERED: Final = "numbered"
 # The key of a build row's detail that keeps a recall check's sampled keys and their
 # exact neighbours, so a check the pass's budget cuts goes on in the next pass.
 RECALL_REFERENCE: Final = "recall_reference"
+# The keys of a build row's detail that hold keys of the shadow's memories. A stamp
+# writes the row before it reads the reset that stops the turn, and an erasure may have
+# deleted the row since the pass read it, so a stamp writes neither.
+_MEMORY_KEYS: Final = (_CURSOR, RECALL_REFERENCE)
 _STATE_READS: Final = 8  # not a setting: targets' state reads a pass keeps in flight
 
 
@@ -193,7 +200,10 @@ class _Turn:
 
     async def stamp_start(self, value: str = vi.CLUSTERING) -> bool:
         """Stamp a start on the build row, left as `value`, where an erasure waits it
-        out, then whether the state asks for more of this build now (`still_asked`)."""
+        out, then whether the state asks for more of this build now (`still_asked`).
+        The detail drops the keys of the shadow's memories first (`_MEMORY_KEYS`)."""
+        for key in _MEMORY_KEYS:
+            self.detail.pop(key, None)
         await self.write(value, vi.FILL_STARTED_AT)
         return await self.still_asked()
 
@@ -395,26 +405,25 @@ def _plan(t: _Turn, rows: Mapping[int, int], *, first: int) -> list[domain.SetRu
 async def _fill(t: _Turn) -> str | None:
     """Fill the shadow's copy and delete its dead rows; then train, or serve it as one
     cluster when no label set is large enough to cluster. None once the build went on.
-    A fill the pass's budget cut keeps its cursor only under the build's reset."""
+    A fill the pass's budget cut keeps its cursor only under the build's reset: the
+    cursor, a key of the shadow's memories, is out of the detail until then."""
     d = t.detail
     try:
         cursor, ended = await vector_ivf_build.back_fill(
-            t, str(d.get(_CURSOR) or ""), value=vi.CLUSTERING
+            t, str(d.pop(_CURSOR, None) or ""), value=vi.CLUSTERING
         )
     except Stopped:
         return "waiting"
-    d[_CURSOR] = cursor
     if ended:
         await vector_ivf_build.delete_dead(t, every=True)
     if not ended or t.env.spent():
         # The walk stamps a start only where it copies rows, so an erasure may have
-        # deleted the build row since: a fill a reset outlived writes back nothing, whose
-        # cursor is a key of the shadow's memories.
+        # deleted the build row since: a fill a reset outlived writes back nothing.
         if not await t.still_asked():
             return "waiting"
+        d[_CURSOR] = cursor
         return await t.write(vi.CLUSTERING)
     _sizes, rows = await t.set_sizes()
-    d.pop(_CURSOR, None)
     d["rows"] = sum(rows.values())
     if not _plan(t, rows, first=1):
         return await _one_cluster(t)
@@ -432,7 +441,7 @@ async def _one_cluster(t: _Turn) -> str:
     served = t.serving
     if served:
         await t.unserve()
-    for key in ("phase", _CURSOR, domain.SETS):
+    for key in ("phase", domain.SETS):
         d.pop(key, None)
     d["reason"] = ONE_CLUSTER
     d[_PRUNE] = max(int(d.get(_NUMBERED) or 0), int(d.get("generation") or 0), served) + 1
@@ -767,9 +776,8 @@ async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
     """Name the generation in the `generation` row, with its sets' runs, the probes and
     multiplier its check settled on and each set's fresh tier, and write the build
     `ready`; `waiting` when a reset since the check began asks for no more of it. The
-    recall reference goes before the stamp writes the row (`_drop_reference`)."""
+    stamp drops the recall reference."""
     d = t.detail
-    _drop_reference(t)
     if not await t.stamp_start(vi.VERIFYING):
         return "waiting"
     g = int(d["generation"])
@@ -802,9 +810,8 @@ async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
 async def _fail(t: _Turn, reason: str) -> str:
     """Write the build failed for `reason`, counted under the copy: the shadow, which
     serves no generation while it builds, is scanned until the build begins again. The
-    recall reference goes before the stamp writes the row (`_drop_reference`)."""
+    stamp drops the recall reference."""
     d = t.detail
-    _drop_reference(t)
     if not await t.stamp_start(vi.VERIFYING):
         return "waiting"
     d[_PRUNE] = int(d["generation"]) + 1
@@ -816,20 +823,11 @@ async def _fail(t: _Turn, reason: str) -> str:
     return written
 
 
-def _drop_reference(t: _Turn) -> None:
-    """Drop the recall reference, which holds keys of the shadow's memories, before a
-    turn that ends a check stamps the build row: the check stamps no start and the turn
-    read the state at the start of the pass, so an erasure may have deleted the row
-    since, and a stamp writes the row before it reads the reset that stops the turn."""
-    t.detail.pop(RECALL_REFERENCE, None)
-
-
 async def _purge(t: _Turn) -> str:
     """A purge request since the build began: name no generation and delete the scope's
     centroids, which may hold the mean of a vector the request removed, then begin the
-    build again, whose fill deletes every dead row, the purged versions' among them. A
-    check's recall reference goes before the stamp writes the row (`_drop_reference`)."""
-    _drop_reference(t)
+    build again, whose fill deletes every dead row, the purged versions' among them. The
+    stamp drops a fill's cursor or a check's recall reference."""
     if not await t.stamp_start(t.state.build):
         return "waiting"
     if t.serving:

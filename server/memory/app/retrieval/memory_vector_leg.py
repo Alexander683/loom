@@ -349,9 +349,9 @@ async def _shadow_read(q: SearchQuery) -> ShadowRead | str | None:
     shadow whole: the graph and the copies hold no row of a shadow beside them, and a
     copy row carries no label column, so a whole read's candidates would be the nearest
     rows of every label set, of which the reader may read few; the scan serves.
-    `failed` while this process skips the shadow's reads (`_shadow_keys`). Its clusters
-    are loaded only once the namespace's graph or clusters serve the request
-    (`plan_leg`)."""
+    `failed` while this process skips the shadow's reads (`_shadow_keys`). Its counts,
+    clusters and candidates are read beside the namespace's plan, and stopped when that
+    plan turns to the scan (`plan_leg`)."""
     label = label_of(q)
     names = label_scope.read_names(label)
     if names == [q.namespace]:
@@ -425,10 +425,9 @@ async def _shadow_keys(
 
 
 def _beside(q: SearchQuery, plan: MemoryLegPlan, shadow: ShadowKeys | str) -> MemoryLegPlan:
-    """`plan` with the keys of the shadow's read (`_shadow_keys`) after its own; the
-    plan's own when it proposes none, and the scan when the shadow's read turned to it."""
-    if plan.fact_keys is None:
-        return plan
+    """`plan`, which proposes keys, with the keys of the shadow's read (`_shadow_keys`)
+    after its own; the scan when the shadow's read turned to it."""
+    assert plan.fact_keys is not None  # `plan_leg` joins only a plan with keys
     if isinstance(shadow, str):
         return _scanned(q, plan.scan, shadow)
     keys, full = shadow
@@ -528,7 +527,7 @@ async def plan_leg(
     """How the fact statement whose WHERE is `where`, with its `params`, ranks the
     request's scope, its readable shadows read beside it (`_beside`). An unreadable
     state serves the scan. The shadow's count and candidate read run beside the
-    namespace's plan, so they add no round trip, and are dropped when that plan scans."""
+    namespace's plan, so they add no round trip, and stop when that plan scans."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
     scan = await _scan(ch)
     serves, reason = _graph_state(state)
@@ -541,10 +540,15 @@ async def plan_leg(
         return _scanned(q, scan, shadow)
     if shadow is None:
         return await _indexed(q, state, where, params, scan, ch)
-    plan = asyncio.ensure_future(_indexed(q, state, where, params, scan, ch))
+    # The shadow's read starts once the plan first waits on a statement, so a plan that
+    # scans on what the process holds sends none of it, and one that scans later stops it.
     keys = asyncio.ensure_future(_shadow_keys(q, shadow, where, params, ch))
-    await gather_or_cancel(plan, keys)
-    return _beside(q, plan.result(), keys.result())
+    try:
+        plan = await _indexed(q, state, where, params, scan, ch)
+        return plan if plan.fact_keys is None else _beside(q, plan, await keys)
+    finally:
+        keys.cancel()
+        await asyncio.gather(keys, return_exceptions=True)
 
 
 async def _indexed(

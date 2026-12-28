@@ -7,7 +7,8 @@ more than the distance, a widened status or type, a readable shadow whose derive
 is scanned, an unbuilt, unvouched or failing graph, a statement whose rows pass half the
 candidate ceiling or rows past the rescoring bound; a readable shadow's clusters read
 outside the label sets the reader holds there or whole, read only once the namespace's
-graph read ended, or kept beside a plan that scans, or a failed read of them served;
+graph read ended, sent beside a plan that scans on what the process holds, kept or read
+on beside a plan that scans, or a failed read of them served;
 filters or label removals that keep a small share of the scope's index rows read through
 the graph, removals named as filters, a count that found no row or failed read as a
 share, one past its time limit that turns the graph off rather than serve it with the
@@ -452,15 +453,20 @@ async def test_a_failed_read_of_a_shadow_is_scanned_and_its_shadows_skipped_a_wh
 
 class _ShadowCH(_CH):
     """Counts the namespace's heads as `_CH` does, and the shadow's as `shadow`: the heads
-    the reader may read there, then those the user filter keeps too."""
+    the reader may read there, then those the user filter keeps too; with `after`, the
+    shadow's counts answer once it is set."""
 
-    def __init__(self, shadow: tuple[int, int], **kw: Any) -> None:
+    def __init__(
+        self, shadow: tuple[int, int], *, after: asyncio.Event | None = None, **kw: Any
+    ) -> None:
         super().__init__(**kw)
-        self.shadow = shadow
+        self.shadow, self.after = shadow, after
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         if KEPT in sql and (params or {}).get("ns") == SHADOW:
             self.calls.append((sql, dict(params), dict(kw.get("settings") or {})))
+            if self.after is not None:
+                await asyncio.wait_for(self.after.wait(), 1)
             readable, kept = self.shadow
             return [{"n": kept if "{user_id:String}" in sql else readable}]
         return await super().query_all(sql, params, **kw)
@@ -471,16 +477,55 @@ async def test_a_readable_shadow_leaves_the_namespace_s_share_its_own(
 ) -> None:
     """The namespace's counts read its own heads alone, as its graph holds its own rows:
     a filter that keeps a small share of them is scanned, however many of the shadow's
-    heads it keeps, and the keys of the shadow's read sent beside them are dropped."""
+    heads it keeps. The shadow's counts go out beside them, answered once the plan is
+    made here, and the plan that scans stops the shadow's read before it reads the copy."""
     monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
-    ch = _ShadowCH(shadow=(100, 100), kept=5, n=100)
+    planned = asyncio.Event()
+    indexed = leg._indexed
+
+    async def indexed_then(*a: Any) -> leg.MemoryLegPlan:
+        try:
+            return await indexed(*a)
+        finally:
+            planned.set()
+
+    monkeypatch.setattr(leg, "_indexed", indexed_then)
+    ch = _ShadowCH(shadow=(100, 100), after=planned, kept=5, n=100)
 
     plan = await _plan(_q(user_id="u1", label=SHADOW_READER), ch)
 
     assert (plan.leg.method, plan.leg.skipped) == ("codes_first", vi.SKIP_FILTERED)
     assert plan.fact_keys is None
     assert sorted(c[1]["ns"] for c in ch.counts(KEPT)) == sorted([NS, SHADOW, SHADOW])
-    assert world["reads"] == [] and len(shadow["reads"]) == 1
+    assert world["reads"] == [] and shadow["reads"] == []
+
+
+@pytest.mark.parametrize(
+    ("verified", "over", "skipped"),
+    [
+        (None, {}, vi.SKIP_UNVERIFIED),
+        (_Verified(why=vi.SKIP_UNVERIFIED), {}, vi.SKIP_UNVERIFIED),
+        (_Verified(), {"top_k": 126}, vi.SKIP_PAGE_SIZE),
+    ],
+    ids=["unread", "refused", "page-size"],
+)
+async def test_a_namespace_scanned_on_what_the_process_holds_sends_nothing_to_its_shadow(
+    world: dict[str, Any],
+    shadow: dict[str, Any],
+    verified: Any,
+    over: dict[str, Any],
+    skipped: str,
+) -> None:
+    """A namespace's plan that turns to the scan on the state this process holds stops
+    the shadow's read before it sends a statement: no count of the shadow's heads and no
+    read of its copy."""
+    world["verified"] = verified
+    ch = _ShadowCH(shadow=(100, 50), kept=100, n=100)
+
+    plan = await _plan(_q(user_id="u1", label=SHADOW_READER, **over), ch)
+
+    assert (plan.leg.skipped, plan.fact_keys) == (skipped, None)
+    assert ch.counts() == [] and shadow["reads"] == []
 
 
 @pytest.mark.parametrize(

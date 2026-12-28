@@ -28,8 +28,9 @@ scope's centroids, or an open window or an earlier request that drops them; a pr
 before no read routes by what it deletes; a failed build begun again before its retry
 period, or a ready one that names no generation left as it is; an hourly look that
 misses a set grown, a fresh tier outgrown or a generation lost; a failure not counted;
-and a check's end or a purge that writes its recall reference back, or a cut check or
-fill whose reset moved that writes the row at all.
+and a stamp that writes a fill's cursor or a check's recall reference, at a batch the
+fill copies, a check's end or a purge, or a cut check or fill whose reset moved that
+writes the row at all.
 """
 
 from __future__ import annotations
@@ -1119,18 +1120,31 @@ async def test_a_failed_check_counts_the_failure_and_writes_no_kept_reference(
 
 
 @pytest.mark.parametrize("asked", [True, False])
-async def test_a_purge_during_a_check_writes_no_kept_reference(
-    monkeypatch: pytest.MonkeyPatch, asked: bool
+@pytest.mark.parametrize(
+    ("phase", "build_value", "key", "kept"),
+    [
+        (vi.PHASE_FILL, vi.CLUSTERING, app._CURSOR, "bot/u-1/-/deploy_window"),
+        (vi.PHASE_VERIFY, vi.VERIFYING, app.RECALL_REFERENCE, _KEPT),
+    ],
+    ids=["fill", "check"],
+)
+async def test_a_purge_during_a_fill_or_a_check_writes_no_key_of_a_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+    build_value: str,
+    key: str,
+    kept: Any,
+    asked: bool,
 ) -> None:
-    """A purge of a build whose check the pass's budget cut drops the recall reference
-    before its stamp writes the row: the turn read the state at the start of the pass, so
-    an erasure may have deleted the row since, and the build it begins again needs none."""
+    """A purge of a build whose fill or check the pass's budget cut writes neither the
+    fill's cursor nor the check's recall reference, keys of the shadow's memories, in its
+    stamp: the turn read the state at the start of the pass, so an erasure may have
+    deleted the row since, and the build it begins again needs neither."""
     world = _Build(monkeypatch)
     world.asked = asked
-    detail = {"reset": RESET, "phase": vi.PHASE_VERIFY, "generation": 6}
     t = _turn(
-        {**detail, app.RECALL_REFERENCE: _KEPT},
-        build_value=vi.VERIFYING,
+        {"reset": RESET, "phase": phase, "generation": 6, key: kept},
+        build_value=build_value,
         slots=_slots(),
         reset=RESET,
         started_at_age_ms=100,
@@ -1140,8 +1154,8 @@ async def test_a_purge_during_a_check_writes_no_kept_reference(
     assert await world.turn(t) == ("begun" if asked else "waiting")
 
     ((value, written, stamp),) = world.writes
-    assert (value, stamp) == (vi.VERIFYING, (vi.FILL_STARTED_AT,))
-    assert app.RECALL_REFERENCE not in written
+    assert (value, stamp) == (build_value, (vi.FILL_STARTED_AT,))
+    assert key not in written
     assert world.begun == int(asked)
 
 
@@ -1189,19 +1203,25 @@ async def test_a_check_the_budget_cut_keeps_its_reference_only_under_the_build_s
 
 
 @pytest.mark.parametrize("asked", [True, False])
+@pytest.mark.parametrize("copied", [False, True], ids=["copied-none", "copied"])
 @pytest.mark.parametrize("ended", [False, True], ids=["walk-cut", "deletes-cut"])
 async def test_a_fill_the_budget_cut_keeps_its_cursor_only_under_the_build_s_reset(
-    monkeypatch: pytest.MonkeyPatch, ended: bool, asked: bool
+    monkeypatch: pytest.MonkeyPatch, ended: bool, copied: bool, asked: bool
 ) -> None:
     """A fill cut by the pass's budget, in its walk or in the deletes of dead rows after
-    it, keeps its cursor in the build row for the next pass. The walk stamps a start only
-    where it copies rows, so one that a reset outlived writes nothing back: the cursor is
-    a key of the shadow's memories, and an erasure may have deleted the row."""
+    it, goes on from the cursor the last pass kept and keeps its own in the build row for
+    the next pass. The cursor is a key of the shadow's memories, and an erasure may have
+    deleted the row since the pass read it: the stamp of a batch the walk copies writes
+    no cursor, and a fill that a reset outlived writes nothing more."""
     world = _Build(monkeypatch)
     world.asked = asked
     deletes: list[bool] = []
+    walked: list[str] = []
 
     async def back_fill(t: Any, after: str, *, value: str) -> tuple[str, bool]:
+        walked.append(after)
+        if copied and not await t.stamp_start(value):
+            raise vector_ivf_build.Stopped
         return "bot/u-1/-/deploy_window", ended
 
     async def delete_dead(t: Any, *, every: bool) -> int:
@@ -1212,12 +1232,18 @@ async def test_a_fill_the_budget_cut_keeps_its_cursor_only_under_the_build_s_res
     monkeypatch.setattr(vector_ivf_build, "back_fill", back_fill)
     monkeypatch.setattr(vector_ivf_build, "delete_dead", delete_dead)
 
-    got = await app._fill(_turn({"reset": RESET}, reset=RESET))
+    got = await app._fill(
+        _turn({"reset": RESET, app._CURSOR: "bot/u-1/-/build_notes"}, reset=RESET)
+    )
 
-    assert deletes == ([True] if ended else [])
+    assert walked == ["bot/u-1/-/build_notes"]
+    assert deletes == ([True] if ended and (asked or not copied) else [])
+    stamps = [written for _v, written, stamp in world.writes if stamp]
+    assert len(stamps) == int(copied) and all(app._CURSOR not in w for w in stamps)
+    kept = [(value, written) for value, written, stamp in world.writes if not stamp]
     if asked:
-        ((value, written, stamp),) = world.writes
-        assert got == value == vi.CLUSTERING and stamp == ()
+        ((value, written),) = kept
+        assert got == value == vi.CLUSTERING
         assert written[app._CURSOR] == "bot/u-1/-/deploy_window"
     else:
-        assert (got, world.writes) == ("waiting", [])
+        assert (got, kept) == ("waiting", [])
