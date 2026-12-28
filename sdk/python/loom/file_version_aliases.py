@@ -63,7 +63,7 @@ class Request(NamedTuple):
 
 
 def request(query: str, pair: LocationPair) -> Request | None:
-    if "alias" not in query or _EXCLUSION.search(query):
+    if "alias" not in query.lower() or _EXCLUSION.search(query):
         return None
     versions = _VERSIONS.search(pair.report)
     if not versions:

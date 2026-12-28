@@ -47,6 +47,8 @@ _QUERY = _REPORT + _ALIAS + ", and " + _COLLECT.lower() + "?"
     "query,reverse",
     [
         (_QUERY, False),
+        (_QUERY.replace("legacy alias", "legacy Alias"), False),
+        (_QUERY.replace("legacy alias", "LEGACY ALIAS"), False),
         (_QUERY.replace("blue9 alongside blue_4_7", "blue5 and blue_3_0"), False),
         (_REPORT + _COLLECT + " and " + _ALIAS.lower() + "?", True),
         (
@@ -149,6 +151,7 @@ def test_inconsistent_or_shadowed_evidence_stays_open(file: str, old: str, new: 
     "old,new",
     [
         ("blue9", "blue5"),
+        ("blue9", "Blue9"),
         ("blue_4_7", "blue_4_7 and blue5 alongside blue_3_0"),
         ("blue9", "pre-blue9"),
         ("blue_4_7", "blue_4_7-beta"),
