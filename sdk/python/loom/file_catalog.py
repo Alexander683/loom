@@ -16,7 +16,6 @@ from loom.file_headers import response_header
 from loom.file_intent import (
     _COMMAND,
     _PAIR_HEAD,
-    _PREFACE,
     Sentence,
     inline_names,
     sentences,
@@ -59,7 +58,7 @@ _REQUEST = re.compile(rf"\b(?:{_QUESTION_START.pattern}|{_COMMAND.pattern})", re
 # cannot start another request for a file.
 _TARGET_BREAK = re.compile(r",? +and +|[;,] +", re.I)
 _TARGET_START = re.compile(
-    rf"(?:in )?(?!how to )(?:{_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )", re.I
+    rf"(?<!\S)(?!how to )(?:{_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )", re.I
 )
 _DEFINITION_INTENT = re.compile(
     rf"\b{_DEFINITION_REQUEST.format(name=r'.+?')}"
@@ -355,12 +354,14 @@ def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
     targets = []
     for part in sentences(query):
         for clause in _TARGET_BREAK.split(part.text):
-            action = _PREFACE.sub("", clause, count=1)
-            names = _ordered_anchors(clause)
-            if _TARGET_START.match(action):
-                targets.append(names)
-            elif names:
+            if not (names := _ordered_anchors(clause)):
+                continue
+            # A lead-in can precede a location request. A name in that
+            # lead-in describes the report and is not a requested file.
+            start = _TARGET_START.search(clause)
+            if not start or _ordered_anchors(clause[: start.start()]):
                 return False
+            targets.append(names)
     return targets == [(name,) for name in anchors]
 
 

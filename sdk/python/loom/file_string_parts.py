@@ -66,7 +66,7 @@ _BOUNDARY = re.compile(
     rf"separating|(?:that )?separates) (?:the )?({_LABEL}) (?:and|from) (?:the )?([a-z]+)"
 )
 _SPLIT = re.compile(
-    r"\b(?:boundary between|separat\w*|splits?|splitting|partitions?|partitioned|partitioning|"
+    r"\b(?:boundary between|separat\w*|r?split(?:s|ting)?|r?partition(?:s|ed|ing)?|"
     r"divides?|divided|dividing|delimit\w*)\b"
 )
 _SEPARATORS = {
@@ -131,7 +131,7 @@ def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> 
     prose = query.lower()
     # Modifiers can rule out a source match even if a filename matches.
     order = re.search(
-        rf"\b(?:{_FORMATTER}|where does str\(\)) .*?\b(?:orders?|sorts?)\b",
+        rf"\b(?:{_FORMATTER}|where does str\(\)) .*?\b(?:re)?(?:order|sort)(?:s|ed|ing)?\b",
         prose,
     ) or ("str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)))
     # A description alone can rule out a filename guess. A named lookup

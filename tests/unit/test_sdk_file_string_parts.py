@@ -495,6 +495,8 @@ def test_a_reported_operand_is_not_an_independent_location() -> None:
     [
         "Which line decides which dot separates the PackageName from the ReleaseTag?",
         "Which line splits PackageName and ReleaseTag on a dot?",
+        "Which line uses rpartition on a dot between PackageName and ReleaseTag?",
+        "Where does the parser rsplit PackageName and ReleaseTag on a dot?",
         "Where does the parser split PackageName from ReleaseTag at a dot?",
         "Which step partitions PackageName and ReleaseTag at the last dot?",
         "What divides PackageName from ReleaseTag at a dot?",
@@ -546,6 +548,16 @@ def test_archive_fields_can_share_method_names() -> None:
             "where",
             "submit_order",
             "Where does InvoiceBuilder.where() select a formatter and where does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter for the invoice? And where does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter? And which method in OrderService submits the order?",
         ),
         (
             "select_formatter",
@@ -697,6 +709,9 @@ def _check_locations(sources: dict[str, str], query: str) -> None:
         "always sorts",
         "does not reverse the order of",
         "groups and sorts",
+        "uses sorted() on",
+        "reorders",
+        "changes the ordering of",
         "formats and does not sort",
     ],
 )
