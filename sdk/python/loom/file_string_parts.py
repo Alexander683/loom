@@ -30,14 +30,16 @@ _ORDER_HINT = re.compile(
     r"\b(?:(?:re)?sort(?:s|ed|ing)?|reorder(?:s|ed|ing)?|ordered|ordering|"
     r"rearrang(?:es?|ed|ing|ement)|round[ -]?trip(?:s|ped|ping)?|"
     rf"(?:{_DECIDE}|changes?|preserves?|reverses?|alters?) (?:the |their |its )?order|"
-    r"order (?:of|by|set|chosen|controlled|determined))\b"
+    r"order (?:by|set|chosen|controlled|determined))\b"
 )
-# A compound noun can contain "order" ("for customer order numbers").
-# A modal, auxiliary or negation can instead introduce the verb.
+# Limit the noun to the formatter's immediate complement. A later
+# "in the same order" still describes the result. Unlike a plural
+# noun, the verb in "for the class orders labels" has a direct object.
 _ORDER_NOUN = re.compile(
-    r"\b(?:for|of|an?|the) +(?:orders?\b|"
-    r"(?:(?!(?:can|could|do|does|did|may|might|must|shall|should|will|would|not|never|to|and)\b)"
-    r"\w+ +)+(?:order\b|orders[?.;, ]*$))"
+    r" +(?:for|of) +(?:orders?\b|"
+    r"(?:(?!(?:can|could|do|does|did|may|might|must|shall|should|will|would|not|never|to|and|"
+    r"that|which|in|by|with)\b)\w+ +){1,4}"
+    r"(?:order\b|orders(?=[?.;, ]*$| +(?:in|by|of|from|with|on|at|for|to|under|that|which)\b)))"
 )
 _ORDER = re.compile(
     rf"(?:{_FORMAT_STEP}|where does (?-i:str)\(\) )"
@@ -198,12 +200,12 @@ def _reports_order(query: str, prose: str, *, named: bool) -> bool:
     def claim(text: str) -> bool:
         if not (formatter := _FORMAT_HINT.search(text)):
             return False
-        if _ORDER_HINT.search(text):
+        if _ORDER_HINT.search(text) or re.search(r"\border of\b", text[: formatter.start()]):
             return True
         # The word "order" alone is enough to rule out a filename guess.
         tail = text[formatter.end() :]
-        if named:
-            tail = _ORDER_NOUN.sub(" ", tail)
+        if named and (noun := _ORDER_NOUN.match(tail)):
+            tail = tail[noun.end() :]
         return bool(re.search(r"\borders?\b", tail))
 
     if "str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)):
