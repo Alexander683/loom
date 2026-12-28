@@ -23,8 +23,8 @@ are read beside them the same way, one fact leg a namespace over those rows alon
 read a shadow settles it (`coverage_tally.labels_counted`); one that did not leaves the
 tally marked. Those reads run in a task of their own, joined apart from the reads of the
 cut namespaces, so either count stands when the other is not sent, fails or runs past the
-wait. They start once the namespaces' label scopes are loaded, inside that task, and only
-when the pool has a free slot for each of their statements.
+wait. The namespaces' label scopes load inside that task, under the count's step, and its
+reads start only then, when the pool has a free slot for each of their statements.
 
 An audience also costs the search the rows of each user (`user_id` other than `-`) of
 every namespace it reads, cut or not: a read for an audience serves the rows of no user.
@@ -81,7 +81,7 @@ _FAILED_OPEN = "part of the read failed open"
 
 
 class _FailedOpen(Exception):
-    """Part of a read of the cut namespaces failed open: the notes it made."""
+    """Part of a read of what the audience withheld failed open: the notes it made."""
 
 
 class _Reads(NamedTuple):
@@ -194,27 +194,35 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
         include_superseded=input.include_superseded,
         include_proposed=input.include_proposed,
     )
-    user_rows, *found = await _gathered(
-        embeddings.holds_user_rows(input.org, namespaces, statuses),
-        *(_read(nested, ns) for ns in cut),
-    )
+    with query_step_tag("audience_count"), stops_when_cut():
+        user_rows, *found = await _gathered(
+            embeddings.holds_user_rows(input.org, namespaces, statuses),
+            *(_read(nested, ns) for ns in cut),
+        )
     return _Reads(user_rows, found)
 
 
 async def _labelled(nested: SearchContext, namespaces: list[str]) -> list[tuple[str, list[Any]]]:
     """The main vector search of the rows of each of `namespaces` the audience withheld for
-    their label (`_withheld_scopes`), at once (`_gathered`)."""
-    return await _gathered(
-        *(_read(nested, ns, label) for ns, label in await _withheld_scopes(nested, namespaces))
-    )
+    their label (`_withheld_scopes`), at once (`_gathered`), once their label scopes are
+    loaded: none, which marks the tally, when the pool then has no free slot for each
+    statement they send. The scope loads run in the count's step and block too."""
+    with query_step_tag("audience_count"), stops_when_cut():
+        labelled = await _withheld_scopes(nested, namespaces)
+        statements = _statements(nested.search_plan.planes, nested.input.search_mode)
+        if labelled and not pool_has_room(statements * len(labelled)):
+            _uncounted("no free ClickHouse pool slots")
+            return []
+        return await _gathered(*(_read(nested, ns, label) for ns, label in labelled))
 
 
 async def _gathered(*parts: Awaitable[Any]) -> list[Any]:
     """`parts` read at once. Their notes are their own: one means part of them failed
-    open, so what they hold cannot be counted, and they fail as a whole. Their statements
-    stop when the task is cancelled (`stops_when_cut`). They run under the request's query
-    tag with a step of their own, so the request's work counts them (`query_step_tag`)."""
-    with query_step_tag("audience_count"), degradations.scoped(), stops_when_cut():
+    open, so what they hold cannot be counted, and they fail as a whole. Each caller reads
+    them in a block whose statements stop when the task is cancelled (`stops_when_cut`),
+    under the request's query tag with a step of their own, so the request's work counts
+    them (`query_step_tag`)."""
+    with degradations.scoped():
         found = await gather_or_cancel(*parts)
         noted = degradations.current()
     if noted:
@@ -226,20 +234,14 @@ async def _withheld_scopes(
     nested: SearchContext, namespaces: list[str]
 ) -> list[tuple[str, LabelScope]]:
     """Each of `namespaces` whose label scope holds sets the audience withheld, with the
-    scope of their rows alone (`label_scope.withheld_scope`): none when the pool has no
-    slot for each statement their reads send at once, which marks the tally."""
+    scope of their rows alone (`label_scope.withheld_scope`)."""
     org = nested.input.org
     scopes = await gather_or_cancel(*(label_scope.scope(org, [ns]) for ns in namespaces))
-    found = [
+    return [
         (ns, label_scope.withheld_scope(scope))
         for ns, scope in zip(namespaces, scopes, strict=True)
         if scope.withhold
     ]
-    statements = _statements(nested.search_plan.planes, nested.input.search_mode)
-    if found and not pool_has_room(statements * len(found)):
-        _uncounted("no free ClickHouse pool slots")
-        return []
-    return found
 
 
 async def _read(
@@ -271,10 +273,11 @@ def _statements(planes: list[str], mode: str) -> int:
 
 
 def _uncounted(reason: object) -> None:
-    """Note that the namespaces the audience cut went uncounted, and mark the tally. The
-    answer's `degraded` names it; the log keeps the reason at debug level, since a full
-    pool skips the count on every narrowed search."""
-    log.debug("memory.search: the namespaces the audience cut were not counted: %r", reason)
+    """Note that what the audience withheld went uncounted, the namespaces it cut or the
+    rows it withheld for their label, and mark the tally. The answer's `degraded` names
+    it; the log keeps the reason at debug level, since a full pool skips the count on every
+    narrowed search."""
+    log.debug("memory.search: what the audience withheld was not counted: %r", reason)
     coverage_tally.audience_count_failed(
         "memory.search", _FAILED_OPEN if isinstance(reason, _FailedOpen) else reason
     )
