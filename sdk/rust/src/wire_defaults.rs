@@ -685,6 +685,9 @@ fn default_label_view_disclosure_target() -> Option<String> {
 fn default_label_view_can_share() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_label_view_can_request_publication() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_get_output_label() -> Option<LabelView> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -2397,6 +2400,9 @@ fn default_memory_search_output_searched() -> String {
 }
 fn default_memory_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_search_output_code_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -4190,6 +4196,9 @@ fn default_decision_row_record_id() -> String {
 }
 fn default_decision_row_lineage_folded() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_row_rederiving() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_linked_run_decisions() -> Option<Vec<DecisionRow>> {
     serde_json::from_str("null").expect("schema default")
@@ -7572,6 +7581,9 @@ fn default_cost_summary_row_source_name() -> Option<String> {
 fn default_cost_summary_row_idp_group() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_cost_summary_row_removal() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_cost_summary_row_cache_hits() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -9766,6 +9778,15 @@ fn default_disclosure_row_sources() -> Vec<DisclosedSource> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_governance_labelled_list_output_disclosures() -> Vec<DisclosureRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_publication_request_row_items() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_publication_request_row_keeps() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_governance_labelled_list_output_requests() -> Vec<PublicationRequestRow> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_governance_labelled_list_output_next_cursor() -> Option<String> {
@@ -12657,6 +12678,12 @@ fn default_tier_check_view_override() -> Option<TierOverrideView> {
 fn default_knowledge_source_add_output_tier_check() -> Option<TierCheckView> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_add_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_add_output_mining_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -13155,6 +13182,9 @@ fn default_knowledge_source_sync_comments_cut() -> Integer {
 fn default_knowledge_source_sync_comments_unread() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_sync_parts_left_out() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_sync_skipped_blocks() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -13432,7 +13462,7 @@ fn default_knowledge_source_sync_identities() -> Option<KnowledgeSourceIdentitie
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"unfurl\":null,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"mining_queued\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"parts_left_out\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"unfurl\":null,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"mining_queued\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -13491,6 +13521,66 @@ fn default_knowledge_source_inspect_output_uri_prefix() -> String {
 }
 fn default_knowledge_source_inspect_output_mine_decisions() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_mining_view_mine_decisions() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_mining_view_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_view_default_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_value_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_view_select() -> Vec<KnowledgeSourceMiningSelected> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_mining_view_exclude() -> Vec<KnowledgeSourceMiningExcluded> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_mining_view_daily_budget_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_daily_budget_default() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_mining_view_spent_today_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_queued() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_pending() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_discovering() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_mining_view_quiet_period_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_quiet_period_default() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_mining_notice_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_notice_channels() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_mining_notice_notice_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_view_pending_notice() -> Option<KnowledgeSourceMiningNotice> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_mining_view_not_mined() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_mining() -> Option<KnowledgeSourceMiningView> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -14377,7 +14467,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"unfurl\":null,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"mining_queued\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"parts_left_out\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"unfurl\":null,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"mining_queued\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -14403,6 +14493,9 @@ fn default_knowledge_source_entry_uri_prefix() -> String {
 }
 fn default_knowledge_source_entry_mine_decisions() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_mining() -> Option<KnowledgeSourceMiningView> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -15514,6 +15607,12 @@ fn default_knowledge_source_worker_assign_output_switch() -> KnowledgeSourceWork
 }
 fn default_knowledge_source_worker_assign_output_contract() -> Option<ContractView> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_output_mining_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_source_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -17533,6 +17632,9 @@ fn default_memory_bulk_get_output_missing() -> Vec<String> {
 fn default_memory_bulk_get_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_bulk_get_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_chain_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -18255,6 +18357,9 @@ fn default_memory_export_evidence_output_held_high() -> Integer {
 fn default_memory_export_evidence_output_own() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_export_evidence_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_extraction_retry_mine_output_requeued() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -18719,6 +18824,9 @@ fn default_memory_get_by_id_output_quote() -> Option<QuoteOut> {
 fn default_memory_get_by_id_output_source_gone() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_get_by_id_output_rederiving() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_get_by_id_output_reviews() -> Option<Vec<ReviewEntry>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -19036,6 +19144,9 @@ fn default_decision_version_out_memory_versions() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_decision_version_out_source_gone() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_version_out_rederiving() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_history_output_decision_versions() -> Vec<DecisionVersionOut> {
@@ -19410,6 +19521,9 @@ fn default_instructions_sync_output_unwritable_namespaces() -> Vec<String> {
 }
 fn default_memory_keys_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_keys_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_lineage_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -19969,6 +20083,27 @@ fn default_memory_provenance_output_copied_from_memory_id() -> String {
 fn default_memory_provenance_output_copied_from_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_publish_request_output_found() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_memory_publish_request_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_publish_request_output_requested() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_publish_request_output_holders() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_publication_request_view_closed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_publication_request_view_holders() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_publish_request_output_request() -> Option<PublicationRequestView> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_recall_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -20260,6 +20395,9 @@ fn default_memory_set_aside_output_audience() -> Option<String> {
 }
 fn default_memory_set_aside_output_notes_settled() -> Vec<SettledNote> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_set_from_messages_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_set_from_messages_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

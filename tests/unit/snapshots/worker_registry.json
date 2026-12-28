@@ -1551,6 +1551,27 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 350.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": {
+    "id": "server.memory.workers.decision_rederive:max_pass_seconds"
+   },
+   "max_pass_seconds": null,
+   "name": "decision_rederive",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.decision_rederive:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 420.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -3262,6 +3283,27 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 350.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": {
+    "id": "server.memory.workers.decision_rederive:max_pass_seconds"
+   },
+   "max_pass_seconds": null,
+   "name": "decision_rederive",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.decision_rederive:run_pass"
    },
    "sharded": false
   },
@@ -5514,6 +5556,27 @@
    "sharded": false
   },
   {
+   "behind_interval_seconds": 600,
+   "deadline_seconds()": 3600.0,
+   "due_scope": null,
+   "first_pass_due": {
+    "id": "server.knowledge.workers.content_recount:first_pass_due"
+   },
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": true,
+   "idle_interval_seconds": null,
+   "interval_seconds": 86400,
+   "max_pass_live": null,
+   "max_pass_seconds": 3600.0,
+   "name": "content_recount",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.content_recount:run_pass"
+   },
+   "sharded": false
+  },
+  {
    "behind_interval_seconds": 30,
    "deadline_seconds()": 600.0,
    "due_scope": null,
@@ -5567,6 +5630,27 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 350.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": {
+    "id": "server.memory.workers.decision_rederive:max_pass_seconds"
+   },
+   "max_pass_seconds": null,
+   "name": "decision_rederive",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.decision_rederive:run_pass"
    },
    "sharded": false
   },
@@ -7397,6 +7481,27 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 350.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": {
+    "id": "server.memory.workers.decision_rederive:max_pass_seconds"
+   },
+   "max_pass_seconds": null,
+   "name": "decision_rederive",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.decision_rederive:run_pass"
    },
    "sharded": false
   },
