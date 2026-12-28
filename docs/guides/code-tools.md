@@ -524,6 +524,17 @@ detector that checks a byte prefix and returns an explicit UTF-16 or
 UTF-32 codec. The caller must pass that result to the same buffer’s
 decode method. Check the runtime bytes before assuming which branch ran.
 
+For a Python validation question, name the check and what the caller
+does with its result. With `include_links=True`, the catalog lists the helper
+first in both examples.
+
+- “Which check decides whether the value is a sequence and where does the
+  reader use that result to report a batch type error?” The catalog follows
+  the sequence check to the branch that records the error.
+- “Which helper checks whether an attribute is callable and where does the
+  column save that checked callback for decoding?” The helper must reject a
+  non-callable attribute and return the value the column saves and invokes.
+
 For Go output formats, name the format and the field. For example,
 “In XML output, where are custom fields nested under a separate key
 and where are clashes with the built-in zone renamed?” can point to

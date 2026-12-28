@@ -21,6 +21,7 @@ from loom import (
     file_action_details,
     file_aggregate_errors,
     file_cached_filters,
+    file_checked_arguments,
     file_class_choices,
     file_class_operands,
     file_field_writes,
@@ -844,6 +845,8 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (checked := file_checked_arguments.paths(catalog, query)) is not None:
+        return bool(checked)
     if file_java_conditions.needs_condition(catalog, query):
         return bool(file_java_conditions.request(query, cold=True) and _locations(query, paths[:1]))
     if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
@@ -1211,6 +1214,7 @@ def source_catalog(
         _class_operands=file_class_operands.sites(catalog, python_files, trees, hooks),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
+        _checked_arguments=file_checked_arguments.sites(catalog, python_files, trees),
         _path_builders=MappingProxyType(file_path_builders.sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
@@ -1746,6 +1750,7 @@ class SourceCatalog:
     _class_operands: frozenset[tuple[str, bytes]] = field(repr=False)
     _lookups: Mapping[Lookup, str] = field(repr=False)
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
+    _checked_arguments: tuple[file_checked_arguments.Site, ...] = field(repr=False)
     _path_builders: Mapping[Link, bytes] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
@@ -2197,6 +2202,10 @@ class SourceCatalog:
         """A recognized condition, writer flag or string request requires source evidence."""
         if cached := file_cached_filters.request(query, _terms):
             return _locations(query, cached.paths(self._cached_filters))
+        if (
+            checked := file_checked_arguments.paths(self.catalog, query, self._checked_arguments)
+        ) is not None:
+            return checked
         if file_java_conditions.needs_condition(self.catalog, query):
             condition = file_java_conditions.request(query)
             return (
