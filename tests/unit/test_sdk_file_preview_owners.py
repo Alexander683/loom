@@ -1567,6 +1567,10 @@ async def test_a_shared_file_still_requires_the_live_pair(change: str) -> None:
     "query, other",
     [
         ("Callers must be included. " + _ASK, _TWO),
+        (_ASK.replace("the receipt", "the receipt along with the calling method"), _TWO),
+        (_ASK.replace("the receipt", "the receipt as well as the calling code"), _TWO),
+        (_ASK.replace("the balance", "the balance in the Old Code"), "Old Code/west.py"),
+        (_ASK.replace("the balance", "the balance in the west"), _TWO),
         ("Call sites must be included. " + _ASK, _TWO),
         ("Include any code that calls Ticket. " + _ASK, _TWO),
         ("I want every invocation. " + _ASK, _TWO),

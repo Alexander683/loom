@@ -474,11 +474,14 @@ class SharedFile(NamedTuple):
         return bool(left & right)
 
 
-_MORE_ACTIONS = re.compile(
+_ALSO = re.compile(
     r"\b(?:along|together|paired|combined|coupled|joined) with\b"
     r"|\b(?:followed|besides|additionally|separately)\b"
-    r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to)\b"
-    r"|\b(?:method|function|handlers?|routines?|callbacks?|branches)\b"
+    r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to)\b",
+    re.I,
+)
+_MORE_ACTIONS = re.compile(
+    _ALSO.pattern + r"|\b(?:method|function|handlers?|routines?|callbacks?|branches)\b"
     r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
     re.I,
 )
@@ -591,9 +594,8 @@ def confirmed_paths(
         # A decision about whether to act still belongs to its named
         # class. Other targets can require the second file.
         or any(hit[0].lower() != "whether" for hit in OTHER_CLASS_TARGET.finditer(query))
-        or re.search(
-            r"\b(?:calls?|call[- ]?sites?|invok\w*|invocations?|usages?|includ\w*)\b", query, re.I
-        )
+        or _ALSO.search(query)
+        or re.search(r"\b(?:call\w*|invok\w*|invocations?|usages?|includ\w*)\b", query, re.I)
         or _SCOPE.search(re.sub(r"\bin (?:an?|the) ", " ", query, flags=re.I))
         or _SEPARATE.search(query)
         or _OTHER_OWNER.search(query)
@@ -607,6 +609,15 @@ def confirmed_paths(
         or first.path != second.path
         or not directories_agree(catalog, query, first.path)
     ):
+        return paths
+
+    # Preserve a named competitor even when its directory or filename
+    # contains spaces. Drop only words shared by the two paths.
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+    competing = words(" ".join(paths)) - words(first.path)
+    if not competing.isdisjoint(words(query)):
         return paths
     # Each direct method has already passed both source range checks.
     # A matching word in a second preview file does not make it an owner.
