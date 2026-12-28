@@ -8,7 +8,7 @@ from collections.abc import Callable
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
-from loom.file_callbacks import _binding, _compact, _expr, _shadowed, _steps
+from loom.file_callbacks import _binding, _compact, _shadowed, _steps
 from loom.file_intent import sentences
 from loom.file_options import _child, _items, _text
 from loom.file_overloads import _guard
@@ -54,7 +54,7 @@ def filter_request(catalog: FileCatalog, query: str) -> tuple[str, bytes] | None
     if (
         len(query) > 256
         or not query.isascii()
-        or not re.search(r"\b(?:entry|entries|values?)\b", query)
+        or not re.search(r"\b(?:entry|entries|values?|included|put)\b", query)
         or re.search(r"\b(?:not|no|never|only|other|without|or|different|except)\b", query, re.I)
         or _OTHER_INTENT.search(query)
     ):
@@ -94,8 +94,8 @@ def filter_request(catalog: FileCatalog, query: str) -> tuple[str, bytes] | None
     return row.path, _key(name, collection)
 
 
-def _warning(step: Node, access: str) -> bool:
-    """Allow a diagnostic for undefined values. It cannot run for an object."""
+def _warning(step: Node, access: str, block: Node) -> bool:
+    """A local helper could capture the destination and copy an undefined entry."""
     if (
         step.type != "if_statement"
         or step.child_by_field_name("alternative")
@@ -117,7 +117,8 @@ def _warning(step: Node, access: str) -> bool:
     args = _items(call.child_by_field_name("arguments"))
     if (
         call.type != "call_expression"
-        or not _child(call, "function").isidentifier()
+        or not (callee := _child(call, "function")).isidentifier()
+        or _shadowed(block, {callee})
         or len(args) != 1
     ):
         return False
@@ -140,13 +141,63 @@ def filter_owners(root: Node) -> frozenset[str]:
             item = item.child_by_field_name("declaration") or item
         if item.type == "function_declaration":
             owners[_child(item, "name")] += 1
-        if item.type == "expression_statement" and re.search(
-            r"\bObject(?:\s*\.\s*keys|\s*\[[^\]]+\])?\s*=", _text(item)
+    # An initializer or an enclosing block can replace the enumerator just
+    # as a top-level assignment can. Check the bounded module once.
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        target = None
+        if node.type in ("assignment_expression", "augmented_assignment_expression"):
+            target = node.child_by_field_name("left")
+        elif node.type == "update_expression" or (
+            node.type == "unary_expression" and _child(node, "operator") == "delete"
         ):
-            return frozenset()
+            target = node.child_by_field_name("argument")
+        if target:
+            text = _text(target)
+            if "Object" in text and re.search(r"\bObject\b", text):
+                return frozenset()
+            if text in owners:
+                del owners[text]
+        pending.extend(node.named_children)
     if _shadowed(root, {"Object"}):
         return frozenset()
     return frozenset(name for name, count in owners.items() if count == 1)
+
+
+def _indexed(node: Node | None, collection: str, index: str) -> bool:
+    return bool(
+        node
+        and node.type == "subscript_expression"
+        and not node.child_by_field_name("optional_chain")
+        and _child(node, "object") == collection
+        and _child(node, "index") == index
+    )
+
+
+def _copy(guard: Node, source: str, result: str, key: str) -> bool:
+    steps = _steps(guard, "consequence")
+    if len(steps) != 1 or steps[0].type != "expression_statement":
+        return False
+    exprs = _items(steps[0])
+    return (
+        len(exprs) == 1
+        and exprs[0].type == "assignment_expression"
+        and _indexed(exprs[0].child_by_field_name("left"), result, key)
+        and _indexed(exprs[0].child_by_field_name("right"), source, key)
+    )
+
+
+def _enumerates(step: Node, obj: str) -> bool:
+    name, value = _binding(step)
+    if not name.isidentifier() or value != f"Object.keys({obj})":
+        return False
+    call = step.named_children[0].child_by_field_name("value")
+    return bool(
+        call
+        and call.type == "call_expression"
+        and [_text(n) for n in _items(call.child_by_field_name("arguments"))] == [obj]
+    )
 
 
 def filter_key(fn: Node, name: str, owners: Callable[[Node], frozenset[str]]) -> bytes | None:
@@ -166,9 +217,9 @@ def filter_key(fn: Node, name: str, owners: Callable[[Node], frozenset[str]]) ->
     steps = _steps(fn)
     if len(steps) < 4 or steps[2].type != "for_statement":
         return None
-    keys, listing = _binding(steps[0])
+    keys, _ = _binding(steps[0])
     result, initial = _binding(steps[1])
-    if listing != f"Object.keys({source})" or initial != "{}":
+    if not _enumerates(steps[0], source) or initial != "{}":
         return None
     loop = steps[2]
     start = loop.child_by_field_name("initializer")
@@ -176,43 +227,40 @@ def filter_key(fn: Node, name: str, owners: Callable[[Node], frozenset[str]]) ->
     if not start or len(body) not in (2, 3):
         return None
     i, zero = _binding(start)
-    key, access = _binding(body[0])
+    key, _ = _binding(body[0])
     names = {name, source, keys, result, i, key, "Object"}
     if len(names) != 7 or any(not x.isidentifier() or len(x) > 128 for x in names):
         return None
     if (
         zero != "0"
         or _child(start, "kind") != "let"
-        or _compact(loop.child_by_field_name("condition")) != f"{i}<{keys}.length"
+        or not re.fullmatch(rf"{i}\s*<\s*{keys}\s*\.\s*length", _child(loop, "condition"))
         or _compact(loop.child_by_field_name("increment")) != f"{i}++"
-        or access != f"{keys}[{i}]"
+        or not _indexed(body[0].named_children[0].child_by_field_name("value"), keys, i)
     ):
         return None
     entry = f"{source}[{key}]"
-    if len(body) == 3 and not _warning(body[1], entry):
+    block = fn.child_by_field_name("body")
+    if not block or (len(body) == 3 and not _warning(body[1], entry, block)):
         return None
     guard = body[-1]
-    if _guard(guard) != f"(typeof {entry}==='function')" or [
-        _expr(s) for s in _steps(guard, "consequence")
-    ] != [f"{result}[{key}]={entry}"]:
+    if _guard(guard) != f"(typeof {entry}==='function')" or not _copy(guard, source, result, key):
         return None
     # The output must be returned or enumerated without an intervening change.
     next_step = steps[3]
     if not (
         (next_step.type == "return_statement" and [_text(s) for s in _items(next_step)] == [result])
-        or _binding(next_step)[1] == f"Object.keys({result})"
+        or _enumerates(next_step, result)
     ):
         return None
     parent = fn.parent
     if parent and parent.type == "export_statement":
         parent = parent.parent
-    block = fn.child_by_field_name("body")
     if (
         not parent
         or parent.type != "program"
         or parent.has_error
         or parent.descendant_count > 65536
-        or not block
         or name not in owners(parent)
         or _shadowed(block, {"Object"})
         or any(s.type == "function_declaration" and _child(s, "name") in names for s in steps)

@@ -201,3 +201,49 @@ def test_two_filters_in_a_file_share_the_module_check(monkeypatch: pytest.Monkey
             _REPORT.replace("collectHandlers", str(row["name"])), expected_commit=catalog.commit
         ) == (_PATH,)
     marker.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "{ Object.keys = () => []; }",
+        "const ignored = Object.keys = () => []",
+        "if (test) Object['keys'] = () => []",
+        "delete Object.keys",
+        "collectHandlers = other",
+    ],
+)
+def test_a_module_write_can_replace_the_function_or_the_enumerator(statement: str) -> None:
+    assert not _check(_REPORT, prefix=statement + "\n")
+
+
+def test_an_instantiation_is_not_an_entry_copy() -> None:
+    name = "collectNewhandlers"
+    source = _SOURCE.replace("handlers", "newhandlers").replace("collectHandlers", name)
+    query = _REPORT.replace("collectHandlers", name).replace("handlers?", "newhandlers?")
+    assert _check(query, source, name=name) == (_PATH,)
+    assert not _check(
+        query,
+        source.replace("= newhandlers[key]", "= new handlers[key]"),
+        name=name,
+        prefix="declare const handlers: Record<string, new () => object>\n",
+    )
+
+
+def test_a_local_diagnostic_can_capture_and_populate_the_result() -> None:
+    source = _SOURCE.replace(
+        "    if (typeof",
+        """    if (env.mode !== 'release') {
+        if (typeof handlers[key] === 'undefined') { copy(key) }
+    }
+    if (typeof""",
+    ).replace(
+        "return active", "return active\n  function copy(k: string) { active[k] = handlers[k] }"
+    )
+    assert not _check(_REPORT, source, prefix="const env = {mode: 'dev'}\n")
+
+
+def test_an_included_object_may_be_referred_to_by_pronoun() -> None:
+    query = _INCLUDED.split(". ")[0] + ". " + _REPORT.split(". ")[1]
+    assert _check(query) == (_PATH,)
+    assert _check(query.replace("included", "put")) == (_PATH,)
