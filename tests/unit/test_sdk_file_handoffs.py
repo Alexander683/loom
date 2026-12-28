@@ -959,6 +959,7 @@ def test_a_literal_alone_cannot_verify_a_call(
     [
         _SETTING.replace("I set", "I never set"),
         _SETTING.replace("I set", "I failed to set"),
+        _SETTING.replace("I set", "After I set the setting, I failed to set"),
         _SETTING.replace("I set", "I tried to set"),
         _SETTING.replace("I set", "I cannot set"),
         _SETTING.replace("I set", "I didn't set"),
@@ -995,6 +996,10 @@ def test_a_setting_question_must_name_the_checked_option(query: str) -> None:
         _DEFAULT_VALUE.replace("text/html", "x-text/html"),
         _DEFAULT_VALUE.replace("style", "style-header"),
         _DEFAULT_VALUE.replace("uses", "cannot use"),
+        _DEFAULT_VALUE.replace(
+            "the receipt uses ITEM-24",
+            "the e-receipt uses ITEM-24 and the receipt remains blank",
+        ),
         _DEFAULT_VALUE.replace("uses", "fails to use"),
         _DEFAULT_VALUE.replace("uses", "ignores"),
         _DEFAULT_VALUE.replace("style", "section"),

@@ -88,15 +88,10 @@ def request(query: str) -> Request | None:
             for w in report.replace(",", " ").split()
             if _LITERAL.fullmatch(w) and any(c.isdigit() for c in w)
         ]
-        if (
-            not media
-            or len(values) != 1
-            or assign[1] not in report.lower().split()
-            or len(_MEDIA.findall(report)) != 1
-        ):
+        if not media or len(values) != 1 or len(_MEDIA.findall(report)) != 1:
             return None
         if not re.search(
-            rf"\b{assign[1]} (?:already )?(?:uses|shows|says|reports|has|contains) "
+            rf"(?<!\S){assign[1]} (?:already )?(?:uses|shows|says|reports|has|contains) "
             rf"{re.escape(values[0])}(?= |,|$)",
             report,
         ):
@@ -109,18 +104,17 @@ def request(query: str) -> Request | None:
         setting = _SETTING.search(report)
         if not setting or len(_SETTING.findall(report)) != 1:
             return None
-        # Keep imperative clauses visible to the report check. Permit a
-        # subject expressed by a gerund after a leading time clause.
-        report = report.replace(setting[0], "the setting", 1)
-        if not re.match(
-            r"^(?:(?:After|When) )?(?:I|[Ww]e) (?:set|export) the setting(?:, |$)", report
-        ):
-            return None
-        report = re.sub(
-            r"^(?:After|When) (?:I|we) (?:set|export) the setting, ",
-            "",
-            report,
+        prefix = re.fullmatch(
+            r"(?:(After|When) )?(?:I|[Ww]e) (?:set|export) ", report[: setting.start()]
         )
+        tail = report[setting.end() :]
+        if not prefix or (tail and not tail.startswith(", ")):
+            return None
+        # Keep the report visible to the imperative check after a time clause.
+        if prefix[1] and tail:
+            report = tail[2:]
+        else:
+            report = prefix[0] + "the setting" + tail
         if re.match(r"^[a-z]{3,}ing (?:a|an|the) ", report):
             report = "The " + report
 
