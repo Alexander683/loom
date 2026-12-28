@@ -15,8 +15,6 @@ from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
 from loom.file_intent import (
     _COMMAND,
-    _PAIR_HEAD,
-    _PREFACE,
     Sentence,
     inline_names,
     sentences,
@@ -41,7 +39,6 @@ from loom.file_selection import (
 )
 from loom.file_slices import split_matcher
 from loom.file_sources import (
-    _YES_NO,
     DeferredSources,
     SourceCatalog,
     can_use_sources,
@@ -56,18 +53,6 @@ _FILES = 500
 _ROWS = 8192
 _SHA = re.compile("(?!0{40})[0-9a-f]{40}")
 _REQUEST = re.compile(rf"\b(?:{_QUESTION_START.pattern}|{_COMMAND.pattern})", re.I)
-# An embedded question about a separator or a member named "where"
-# cannot start another request for a file.
-_TARGET_BREAK = re.compile(r"(?:^|,? +)and +|[;,] +", re.I)
-_SCOPED_REQUEST = re.compile(
-    rf"(?P<join>^|{_TARGET_BREAK.pattern})(?:in|inside|within|on|for) +"
-    rf"(?P<owner>\w+(?:(?:\.|::)\w+)*(?:\(\))?), +"
-    rf"(?P<request>{_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )",
-    re.I,
-)
-_TARGET_START = re.compile(
-    rf"(?:in )?(?!how to )(?:{_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )", re.I
-)
 _DEFINITION_INTENT = re.compile(
     rf"\b{_DEFINITION_REQUEST.format(name=r'.+?')}"
     r"|\b(?:which|what)\b.*?\b(?:defines|declares|implements)\b"
@@ -321,10 +306,7 @@ class FileCatalog:
             if (
                 contextual_names(query, anchors)
                 or diagnostic_names(query)
-                or (
-                    string_request(self, query, named=True) is not None
-                    and not _separate_targets(query, anchors)
-                )
+                or string_request(self, query, named=True) is not None
             ):
                 return ()
             named = self._linked(anchors)
@@ -353,29 +335,6 @@ class FileCatalog:
         return (
             () if names_annotation(query, answer) or split_matcher(query, answer, self) else answer
         )
-
-
-def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
-    """Each independent request must supply its own declaration."""
-    if not 2 <= len(anchors) <= 3:
-        return False
-    targets: list[tuple[str, ...]] = []
-    for part in sentences(query):
-        before = len(targets)
-        # Count "In Owner, where ..." as one target, keeping the owner
-        # with its question word when separating comma-joined requests.
-        text = _SCOPED_REQUEST.sub(r"\g<join>\g<request>\g<owner> ", part.text)
-        for clause in _TARGET_BREAK.split(text):
-            action = _PREFACE.sub("", clause, count=1)
-            names = _ordered_anchors(clause)
-            if _TARGET_START.match(action):
-                # Keep an empty target so an unaddressed question vetoes the pair.
-                targets.append(names)
-            elif names or _REQUEST.match(action) or _YES_NO.match(action):
-                return False
-        if part.asked and len(targets) == before:
-            return False
-    return targets == [(name,) for name in anchors]
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:

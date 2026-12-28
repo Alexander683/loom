@@ -114,6 +114,22 @@ def test_actions_in_both_named_classes(deferred: bool, query: str) -> None:
         read.assert_called_once_with(_COMMIT, catalog.source_paths)
 
 
+def test_a_business_order_in_one_class_and_a_formatter_in_another_do_not_imply_sorting() -> None:
+    first = _FIRST.replace("transfer", "order")
+    second = _SECOND.replace("balance", "formatter")
+    query = "Where does Courier dispatch the order payload and where does Ledger store the invoice formatter?"
+    files = _files(first, second)
+    catalog = _catalog(_listing(first, second))
+    reader = Mock(return_value=files)
+    for local in (
+        catalog.with_sources(files, expected_commit=_COMMIT),
+        catalog.defer_sources(reader, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert local.shortlist(query, expected_commit=_COMMIT) == tuple(files)
+    reader.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
 def test_a_qualified_subject_can_refer_to_a_different_class() -> None:
     first = _FIRST.replace("Courier:", "Courier(Worker):")
     local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)

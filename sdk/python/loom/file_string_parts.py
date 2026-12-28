@@ -23,7 +23,15 @@ _FORMAT_STEP = rf"{_FIND}{_FORMATTER} (?:that )?"
 _DECIDE = r"(?:determine|control|set|decide|choose)s?"
 _VIA_STR = r"(?:through|via|with) (?-i:str)\(\)"
 _FORMAT_HINT = re.compile(rf"\b(?:{_FORMATTER}\b|where does str\(\))")
-_ORDER_HINT = re.compile(r"\b(?:re)?(?:order|sort)(?:s|ed|ing)?\b")
+# The nouns "order" and "formatter" can belong to different requests.
+# Require a sorting operation, a claim about sequence or a round trip.
+_ORDER_HINT = re.compile(
+    r"\b(?:(?:re)?sort(?:s|ed|ing)?|reorder(?:s|ed|ing)?|ordered|ordering|"
+    r"rearrang(?:es?|ed|ing|ement)|round[ -]?trip(?:s|ped|ping)?|"
+    rf"(?:{_DECIDE}|changes?|preserves?|reverses?|alters?) (?:the |their |its )?order|"
+    r"order (?:of|by|set|chosen|controlled|determined)|"
+    rf"(?:{_FORMATTER}|where does str\(\)) (?:that )?orders?)\b"
+)
 _ORDER = re.compile(
     rf"(?:{_FORMAT_STEP}|where does (?-i:str)\(\) )"
     rf"(?:{_DECIDE} (?:the )?order (?:of|for)|sorts?|orders?) "
@@ -68,8 +76,11 @@ _BOUNDARY = re.compile(
     rf"separating|(?:that )?separates) (?:the )?({_LABEL}) (?:and|from) (?:the )?([a-z]+)"
 )
 _SPLIT = re.compile(
-    r"\b(?:boundary between|separat\w*|r?split(?:s|ting)?|r?partition(?:s|ed|ing)?|"
+    r"\b(?:boundary|separat(?:es|ed|ing|ors?|ion)|r?split(?:s|ting)?|r?partition(?:s|ed|ing)?|"
     r"divides?|divided|dividing|delimit\w*)\b"
+    # The adjective in "separate shipments" does not request a split.
+    r"|\bseparate (?=(?:\w+ +){1,6}(?:from|into|at|on|with|using|"
+    r"and (?!where |which |how |what ))\b)"
 )
 _SEPARATORS = {
     "hyphen": "-",
@@ -131,8 +142,7 @@ def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> 
     if len(query) > 256:
         return None
     prose = query.lower()
-    # Keep evidence in the report and the question together. Only the
-    # catalog can establish that each request names an independent target.
+    # Keep evidence in the report and the question together.
     order = (_FORMAT_HINT.search(prose) and _ORDER_HINT.search(prose)) or (
         "str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query))
     )

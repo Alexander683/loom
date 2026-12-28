@@ -486,6 +486,7 @@ def test_embedded_questions_and_missing_targets_cannot_establish_two_locations()
         "Where does ParcelItem load its data? Where is label_names stored? Which formatter sets the order?",
         "Where does ParcelItem load its data? Where is label_names stored? Why does the formatter change the order?",
         "Where does ParcelItem load its data? Where is label_names stored? Does the formatter set the order?",
+        "Where does ParcelItem load its data? Where is label_names stored and when does the formatter set the order?",
         "Where does ParcelItem load its data? Where is label_names stored and does the formatter set the order?",
         "Where does ParcelItem load its data? Where is label_names stored, is the order set by the formatter?",
         "Where does ParcelItem load its data and can the formatter set the order? Where is label_names stored?",
@@ -509,6 +510,9 @@ def test_embedded_questions_and_missing_targets_cannot_establish_two_locations()
     "question",
     [
         "After I round-trip a ParcelItem through repr(), its label_names are in a different order. Which formatter changes them?",
+        "After I round-trip a ParcelItem through repr(), its label_names have moved around. Which formatter rearranges them?",
+        "After I round-trip a ParcelItem through str(), its label_names have not moved around. Which formatter rearranges them?",
+        "After I round-trip a ParcelItem through repr(), its label_names have moved around. Which formatter shuffles them?",
         "The formatter in ParcelItem changes label_names. Which line sorts them?",
     ],
 )
@@ -589,6 +593,16 @@ def test_archive_fields_can_share_method_names() -> None:
             "where",
             "submit_order",
             "Where does InvoiceBuilder.where() select a formatter and where does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter, and then where does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select the formatter? In the OrderService class, where is the order submitted?",
         ),
         (
             "select_formatter",
@@ -787,6 +801,10 @@ def _check_locations(sources: dict[str, str], query: str) -> None:
         "groups and sorts",
         "uses sorted() on",
         "reorders",
+        "rearranges",
+        "is rearranging",
+        "has rearranged",
+        "can rearrange",
         "changes the ordering of",
         "formats and does not sort",
     ],
