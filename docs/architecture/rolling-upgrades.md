@@ -24943,7 +24943,86 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_restore_existing_target.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1003. **Each vector graph table's part budget is exported by table, and a Replicated
+1003. **The report phase of an accepted correction resolves a report on a procedure only
+      over a row a procedure write goes over** (no migration; no field and no reason
+      code added). For a report its `procedure` item fixes,
+      `knowledge.corrections.apply` reads the procedure and compares the digest of the
+      graph the row serves with the digest the item published. Both builds read a row
+      whose `graph` no read serves (rule 939's graph its model refuses, rule 977's graph
+      past the bound) by the digest of an empty graph, and an item can publish an empty
+      graph: a row written with such a `graph` after that item's revision was accepted
+      serves the item's digest. Where the digests are equal, N goes on only over a row
+      that holds its fields and its bookkeeping records in the shape Loom writes, the
+      row `procedure.revise` does not refuse as `procedure_unreadable` (rules 939, 955
+      and 977): it stores the line `open` with `under_test` while that row holds a
+      revision under test and resolves the report otherwise. Over any other row N stores
+      the report's line `open` with `not_served_revision`, the reason both builds store
+      for an added row that is no longer the head its outcome names, calls no
+      `knowledge.reports.update` and writes no audit row for one. The plan stays
+      `partly_applied`, and a repeat of the accept resolves the report once the row is
+      written again in Loom's shape, serves the item's graph and holds no revision under
+      test. N-1 does not ask the row's shape: over such a row it stores `under_test`
+      while the row holds a revision under test, a wait no verdict ends since
+      `procedure.evolve` refuses the row, and resolves the report on the version of the
+      row it read otherwise. While both serve, an accept that reaches N-1 resolves a
+      report N left open or stores `under_test` over N's `not_served_revision`, and an
+      accept that reaches N stores `not_served_revision` over N-1's `under_test`; both
+      builds keep a line stored `resolved` or `dismissed` as it is, so N opens no report
+      N-1 resolved. Over a row in Loom's shape, and for a line `open` with
+      `revision_replaced`, the two builds store the same line. Beyond the report line
+      each build writes, what differs is what N-1's resolve stores where N stores none:
+      the report record resolved on that revision, its `knowledge.reports.update` audit
+      row, and the correction's `plan_state`, `applied` where N keeps `partly_applied`.
+      N-1 reads an `open` line N stored as it reads any open line and settles it by its
+      own rule at the next accept, so a rollback needs no step.
+      `tests/unit/test_correction_plan.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1004. **A page of a cut search restates each coverage leg its first answer did not
+      search whole** (no migration; no field added). A `search.query`,
+      `knowledge.search` or `conversation.search` answer that N cuts to its reply budget
+      parks, beside the hits it left out, each coverage leg that keeps it from
+      `complete`, whichever section those hits are of: the leg's `state`, `reason`,
+      `namespaces` and `namespaces_more`, under the key `legs` of the parked list, for a
+      list ordered by relevance and one ordered by date alike. The list a `search.query`
+      ordered by date stores to name its next documents when no cut parks one holds the
+      key too: the legs of the answer or page that stores it, but for a first answer's
+      `links_expand` leg, which is added after the list is stored. Every page N serves
+      of a list that holds the key lists each parked leg with the page's own hit count,
+      0 for a leg the page serves no hit of, and with those of its `namespaces` the
+      caller reads when the page is served; a section whose read fails on the page is
+      listed as that read ended instead. On a page of a list ordered by date, the
+      documents leg of the page's own search past the list's hits and its own
+      `links_expand` leg stand in place of the parked ones when they are not `searched`,
+      and take the parked `state`, `reason` and names when they are, where N-1 lists
+      them `searched`; the `facet_counts` leg of the page's own count stands in place of
+      the parked one, as N-1 answers it. A page that lists a parked leg answers
+      `complete: false`: every page of the list does, except a page ordered by date
+      whose own count is whole when `facet_counts` is the one leg parked. MCP
+      `loom_search` prints the names on the lines the first answer prints them on,
+      except that a memory leg holding both the names a limit left unread and those the
+      vector search ended before has them all on a page's `Not read` line; a page's
+      count line prints no zero for a section read partly of which the page serves no
+      hit and its reply budget cut none. N-1 ignores the key: it serves a page of a list
+      N parked with each section it reads of the list `searched`, none of the parked
+      legs and, with nothing withheld, the page `complete`, as it serves a page of its
+      own list, and N serves a page of a list N-1 parked, which holds no such key, the
+      same way. So during a rollout the pages of one list can read either way by the
+      replica that serves each, with the same hits, and a page ordered by date that
+      follows one N-1 served restates no leg; the first answer, which both builds answer
+      alike, names what the search left unread. A list lives for `search_page_ttl_s`, so
+      N serves the pages of a list N-1 parked for that long after the last replica of
+      N-1 stops. Under an audience the summary of a page N serves names no leg read
+      partly for the audience and gives no count of what it withheld for the audience,
+      as a search's does not; N-1 names the documents leg and that count in the summary
+      of a page ordered by date that searched on. N reads of a parked leg those four
+      fields alone and ignores any other, and reads a `state` it does not know as
+      `partial`, so a state a later build parks does not fail a page. Nothing else is
+      stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
+      `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1005. **Each vector graph table's part budget is exported by table, and a Replicated
       table's part limit is its engine's** (no migration; no wire field added or removed;
       no stored row changes shape). N exports `loom.vector_index.part_budget` once per
       graph table, labelled `table`, at that table's own part budget; N-1 exports one
