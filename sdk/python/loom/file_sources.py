@@ -1569,7 +1569,12 @@ class _Reported(NamedTuple):
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
 ) -> _Pair | Behavior | Members | _Reported | None:
-    if org != catalog.org or namespace != catalog.namespace or comparing_runs(query):
+    if (
+        len(query) > 256
+        or org != catalog.org
+        or namespace != catalog.namespace
+        or comparing_runs(query)
+    ):
         return None
     files = _checked_files(namespace, preview)
     if not files or preview["as_of"]["commit"] != catalog.commit:

@@ -854,6 +854,19 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
         ("tested main and stable side by side", False),
         ("tried main and stable side-by-side", False),
         ("tested main against stable", False),
+        (
+            "tested the main form alongside the payment form and saw Mailbox lose the region of a broken envelope",
+            True,
+        ),
+        ("tested a commit against its parent", False),
+        (
+            "tested a stable gateway against the main form and saw Mailbox lose the region of a broken envelope",
+            True,
+        ),
+        (
+            "tested a main menu relative to a stable toolbar and saw Mailbox lose the region of a broken envelope",
+            True,
+        ),
         ("tested v2 against v1", False),
         ("tested abc1234 against 9ab32dc", False),
         ("tested the current branch against the release branch", False),
@@ -1185,6 +1198,10 @@ def test_a_joint_input_cannot_move_a_match_to_another_class(same_file: bool) -> 
         "I tried envelopes together with receipts.",
         "I tested checkout with a shipping tag.",
         "I tested the checkout against a payment gateway.",
+        "I tested the main form alongside the payment form.",
+        "I tested the payment form against the stable gateway.",
+        "I tried the main screen side by side with the old form.",
+        "I switched to a different payment gateway.",
         "I tested Mailbox against a broken envelope.",
         "I tested two forms side by side.",
         "I tested a receipt in parallel with a second input.",
@@ -1430,3 +1447,12 @@ async def test_repeated_qualifier_must_match_the_operation(
     agent.transport.post = AsyncMock(return_value=preview)
     result = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
     assert result.shortlist == wanted
+
+
+async def test_long_queries_skip_the_checkout_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows, preview = _evidence()
+    local = _catalog(rows).defer_sources(Mock(side_effect=AssertionError), expected_commit=_PIN)
+    assert local
+    monkeypatch.setattr("loom.file_sources.comparing_runs", Mock(side_effect=AssertionError))
+    query = "I tested " + "a revision with " * 20 + _ASK
+    assert not await local._check_preview(query, "org", "code-a", preview)

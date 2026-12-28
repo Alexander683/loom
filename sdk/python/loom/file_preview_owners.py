@@ -225,6 +225,9 @@ _COMPARISON = re.compile(
 )
 
 
+_RUN_NAME = re.compile(
+    r"(?:main|master|trunk|stable|head|develop|v\d+(?:[.-]\w+)*|[0-9a-f]{7,40})", re.I
+)
 _SAW = r"(?:got|saw|noticed|observed|received)"
 
 
@@ -233,7 +236,7 @@ def comparing_runs(query: str) -> bool:
     if not query.startswith(("I ", "We ")):
         return False
     report = query.partition(".")[0].partition(" ")[2]
-    if report.startswith(("checked out ", "switched to ")):
+    if report.startswith("checked out "):
         return True
     verb, _, rest = report.partition(" ")
     if verb not in {"tried", "tested", "ran", "compared", "switched", "used"}:
@@ -241,6 +244,8 @@ def comparing_runs(query: str) -> bool:
     # Keep the activity separate from what the user saw. A tag or
     # checkout can also describe a product feature or an input.
     activity = re.split(rf" (?:and|but|then) (?:I |we )?{_SAW} ", rest)[0]
+    if verb == "switched" and _RUN_NAME.fullmatch(activity.removeprefix("to ")):
+        return True
     # A revision noun can modify product language like "checkout
     # flow". Match a revision as the head of the noun phrase.
     qualifier = (
@@ -274,18 +279,18 @@ def comparing_runs(query: str) -> bool:
         checked += 1
     if checked > 1:
         return True
-    # Testing a form against a gateway or two inputs side by side
-    # says nothing about checkouts. Require a revision clue as well.
-    comparison = _COMPARISON.search(activity) or (
-        verb == "compared" and re.search(r"\b(?:with|to|and)\b", activity)
-    )
-    return bool(
-        comparison
-        and re.search(
-            r"\b(?:main|master|trunk|stable|head|develop|v\d+(?:[.-]\w+)*|[0-9a-f]{7,40})\b",
-            activity,
-            re.I,
-        )
+    # A branch name must be an operand of the comparison. In "the
+    # main form against the other form", main modifies an input.
+    operands = _COMPARISON.split(activity)
+    if verb == "compared":
+        operands = [part for side in operands for part in re.split(r" (?:with|to|and) ", side)]
+    if len(operands) < 2:
+        return False
+    return any(
+        _RUN_NAME.fullmatch(part.strip())
+        or re.fullmatch(r"(?:(?:a|the|this|that) )?(?:commit|revision|worktree)", part.strip())
+        for side in operands
+        for part in side.split(" and ")
     )
 
 
