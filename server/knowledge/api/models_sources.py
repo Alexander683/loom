@@ -2481,6 +2481,16 @@ class KnowledgeSourceAccessRule(BaseModel):
     # from a build that does not state them.
     acknowledged_at: datetime | None = None
     reader_count: int | None = None
+    # Of a `collection_wide` source that takes an acknowledgement: `ok` while it holds one
+    # no grant has widened since, `ack_due` while it lacks one or a grant widened it past
+    # its count, `declaration_due` while a source assigned to a worker has not declared its
+    # upstream's rights; None for a source that takes none, and from a build that does
+    # not state it.
+    acknowledgement: Literal["ok", "ack_due", "declaration_due"] | None = None
+    # On inspect, of a source with an `acknowledgement` and `acknowledged_at`: whether a
+    # `public` grant on its collection or one above opens it past the reader count it
+    # names. False otherwise and on a list.
+    public_grant: bool = False
 
 
 class KnowledgeSourceWorker(BaseModel):

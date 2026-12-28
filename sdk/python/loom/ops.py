@@ -29639,6 +29639,8 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     recheck_after_s: NotRequired[Optional[int]]
     acknowledged_at: NotRequired[Optional[str]]
     reader_count: NotRequired[Optional[int]]
+    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due"]]]
+    public_grant: NotRequired[bool]
 
 
 class ProfileAnswer(TypedDict, total=False):

@@ -23,6 +23,7 @@ from server.knowledge.domain.sources import (
     MIRROR_ACCESS,
     NAMESPACE_ACCESS,
     KnowledgeSource,
+    has_private_containers,
     is_assigned,
     private_access,
     served,
@@ -78,7 +79,7 @@ def needs_ack(src: KnowledgeSource, caps: Mapping[str, str], *, mail: bool = Fal
         return src.upstream_rights.get("value") == PER_ITEM_RIGHTS or mail
     if not served(src) or caps.get("document_permissions", _WHOLE_NAMESPACE) == _WHOLE_NAMESPACE:
         return False
-    if src.kind in ("slack", "linear"):
+    if has_private_containers(src.kind):
         return private_access(src.kind, src.kind_options) == NAMESPACE_ACCESS
     return True
 
@@ -128,12 +129,12 @@ def summary(exposure: Exposure) -> dict[str, Any]:
 
 
 def ack_record(
-    person: str, at: str, reader_count: int, preview_sha256: str, exposure: Exposure
+    at: str, reader_count: int, preview_sha256: str, exposure: Exposure
 ) -> dict[str, Any]:
-    """The acknowledgement a source stores: who gave it, when, the readers it counted, the
-    hash it confirmed and the exposure summary."""
+    """The acknowledgement a source stores: when it was given, the readers it counted, the
+    hash it confirmed and the exposure summary. It names no person: the governance journal's
+    record of the write names who gave it, so no source option needs a person erasure."""
     return {
-        "person": person,
         "at": at,
         "reader_count": reader_count,
         "preview_sha256": preview_sha256,

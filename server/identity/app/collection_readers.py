@@ -52,15 +52,42 @@ async def below(org: str, namespace: str) -> list[str]:
 async def readers(org: str, namespace: str, *, adding: Sequence[str] = ()) -> Readers:
     """The readers of `namespace` through the live grants on its lineage, read past every
     write a replica acknowledged, with the subjects `adding` granted there too."""
+    return (await readers_in(org, [namespace], adding=adding))[namespace]
+
+
+async def readers_in(
+    org: str, namespaces: Sequence[str], *, adding: Sequence[str] = ()
+) -> dict[str, Readers]:
+    """`readers` of each of `namespaces`, with `adding` granted on each: one read of the
+    grants on every lineage, the org's people read once when a lineage grants `everyone`,
+    and the members of every group named once."""
+    lines = {ns: await lineage(org, ns) for ns in namespaces}
+    places = sorted({place for line in lines.values() for place in line})
+    on: dict[str, set[str]] = {}
+    for place, subject, _ in await grants_repo.lineage_grants(org, places):
+        on.setdefault(place, set()).add(subject.strip().lower())
+    added = {s.strip().lower() for s in adding}
+    subjects = {ns: added.union(*(on.get(p, ()) for p in line)) for ns, line in lines.items()}
+    named: set[str] = set().union(*subjects.values())
+    everyone = set(await grants_repo.org_people(org)) if named & _ORG_WIDE else set()
+    groups = {s for s in named if s.startswith(GROUP)}
+    members = {g.lower(): m for g, m in (await sharing.group_members(org, groups)).items()}
+    answer = {}
+    for ns, held in subjects.items():
+        people = {s for s in held if is_person_subject(s)}
+        if held & _ORG_WIDE:
+            people |= everyone
+        for group in held & members.keys():
+            people.update(m.lower() for m in members[group] if is_person_subject(m))
+        answer[ns] = Readers(frozenset(people), PUBLIC in held)
+    return answer
+
+
+async def opened_publicly(org: str, namespace: str) -> bool:
+    """Whether a live `public` grant on `namespace`'s lineage opens it past any count of
+    its readers."""
     granted = await grants_repo.lineage_grants(org, await lineage(org, namespace))
-    subjects = {s.strip().lower() for _, s, _ in granted} | {s.strip().lower() for s in adding}
-    people = {s for s in subjects if is_person_subject(s)}
-    if subjects & _ORG_WIDE:
-        people.update(await grants_repo.org_people(org))
-    groups = {s for s in subjects if s.startswith(GROUP)}
-    for members in (await sharing.group_members(org, groups)).values():
-        people.update(m.lower() for m in members if is_person_subject(m))
-    return Readers(frozenset(people), PUBLIC in subjects)
+    return any(subject.strip().lower() == PUBLIC for _, subject, _ in granted)
 
 
-__all__ = ["Readers", "below", "lineage", "readers"]
+__all__ = ["Readers", "below", "lineage", "opened_publicly", "readers", "readers_in"]

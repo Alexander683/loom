@@ -451,6 +451,7 @@ GRANT_SITES = {
     "server/identity/store/grants.py::live_rows_of": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::member_count": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::newest_row": "ch_only: the head under Postgres",
+    "server/identity/store/grants.py::org_people": "pg: the head, an org's people with a live grant",
     "server/identity/store/grants.py::pending_to_decide": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::people_page": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::ranked_live_grants": "ch_only: the head under Postgres",
@@ -667,6 +668,7 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
         "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user",
     ),
     "server/auth/sharing.py::_load_groups": (
+        "server/auth/sharing.py::group_members",
         "server/auth/sharing.py::groups_of",
         "server/auth/sharing.py::groups_with_members",
         "server/auth/sharing.py::listed_in",

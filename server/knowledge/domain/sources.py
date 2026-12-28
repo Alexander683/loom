@@ -1696,6 +1696,12 @@ def recording_mirrored(src: KnowledgeSource) -> bool:
 _PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
 
 
+def has_private_containers(kind: str) -> bool:
+    """Whether a source of `kind` reads what its upstream shows the whole workspace and
+    names its private containers in an option of its own (`private_access`)."""
+    return kind in _PRIVATE_OPTION
+
+
 def private_access(kind: str, options: Mapping[str, Any]) -> str:
     """Who reads the copies of a Slack source's private channels or a tracker source's
     private teams, from its `private_channels` or `private_teams` option (`members` or
@@ -2882,6 +2888,7 @@ __all__ = [
     "group_evidence_value",
     "group_of",
     "has_home",
+    "has_private_containers",
     "home",
     "id_list_config",
     "identity_options",

@@ -390,6 +390,14 @@ export interface AccessRule {
    *  Null or absent for any other source and from an older server. */
   acknowledged_at?: string | null;
   reader_count?: number | null;
+  /** A collection-wide source that takes an acknowledgement: `ok` while it holds a current
+   *  one, `ack_due` while it lacks one or a grant widened it since, `declaration_due` while
+   *  a worker source has not declared its upstream's rights. Null or absent for a source
+   *  that takes none, and from an older server. */
+  acknowledgement?: "ok" | "ack_due" | "declaration_due" | null;
+  /** On inspect, of a source that takes an acknowledgement: a `public` grant opens its
+   *  collection past any reader count. */
+  public_grant?: boolean;
 }
 
 /** One team of a tracker source of team or workspace items, as its sync turns left it. */
@@ -2125,12 +2133,15 @@ const POLICY_SHORT = new Map<string, string>([
 
 /** Who reads a source's copies, in a list column's few words; "—" where the server states
  *  no rule, or one this dashboard does not know. A collection-wide source a person
- *  acknowledged names the readers it counted and when. */
+ *  acknowledged names the readers it counted and when, or, while a public grant opens its
+ *  collection, that grant in place of the count. */
 export function readerPolicyShort(rule: AccessRule | null | undefined): string {
   const short = POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
-  const n = rule?.reader_count;
-  if (rule?.reader_policy !== "collection_wide" || typeof n !== "number" || !rule.acknowledged_at) return short;
-  return `${short} · ${fmtInt(n)} ${n === 1 ? "reader" : "readers"} · acknowledged ${listTimeTitle(rule.acknowledged_at)}`;
+  if (rule?.reader_policy !== "collection_wide") return short;
+  const n = rule.reader_count;
+  const at = typeof n === "number" ? rule.acknowledged_at : null;
+  const readers = rule.public_grant ? "public grant" : at ? `${fmtInt(n ?? 0)} ${n === 1 ? "reader" : "readers"}` : "";
+  return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""].filter(Boolean).join(" · ");
 }
 
 /** The source card's Renew confirm: what the source exposes and who reads it now. */

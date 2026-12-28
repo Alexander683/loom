@@ -795,3 +795,43 @@ async def test_a_restore_refusal_carries_the_hash_of_a_high_row(wire, monkeypatc
     (entry,) = refused.value.extra["held"]
     assert entry["content_sha256"] == sha256_value(_HELD_TEXT)
     assert sha256_value(_HELD_TEXT) in refused.value.message
+
+
+@pytest.mark.asyncio
+async def test_a_restore_stamps_what_its_grants_widen_before_and_after_them(
+    wire, monkeypatch
+) -> None:
+    """Fails when a restore whose snapshot grants a new person writes the grant with no
+    stamp of a source read by every reader of the target before it (a crash after the
+    write would leave the source widened unstamped) or after it (a grant landing in
+    between would go unseen)."""
+    from server.identity.api.models import _SnapshotGrantRow
+    from server.knowledge.app import collection_wide_ack
+
+    install, grants = wire
+    _in_use(monkeypatch)
+    grants[(ORG, NS, "kim@x")] = Role.ADMIN
+    ch = install(None, "kim@x", Role.VIEWER)
+    stamps: list[tuple[list[str], int]] = []
+
+    async def stamp_widened(org: str, namespace: str, subjects: Any) -> list[Any]:
+        stamps.append((list(subjects), len(ch.rows_for("loom.namespace_grants"))))
+        return []
+
+    monkeypatch.setattr(collection_wide_ack, "stamp_widened", stamp_widened)
+    restore = _restore_input()
+    payload = restore.payload.model_copy(
+        update={
+            "grants": [_SnapshotGrantRow(subject="dee@x", role="viewer", granted_by="ops")],
+            "grant_count": 1,
+        }
+    )
+    out = await namespace_snapshot.handle_namespace_restore(
+        restore.model_copy(update={"payload": payload})
+    )
+    assert out.restored
+    granted = [r["subject"] for r in ch.rows_for("loom.namespace_grants")]
+    assert "dee@x" in granted
+    assert [s for s, _ in stamps] == [["kim@x", "dee@x"], ["kim@x", "dee@x"]]
+    # The first before any grant row, the second after every one.
+    assert [n for _, n in stamps] == [0, len(granted)]

@@ -1725,6 +1725,10 @@ describe("readerPolicyShort and pathWord", () => {
       `Collection-wide · 1 reader · acknowledged ${listTimeTitle(at)}`,
     );
     expect(readerPolicyShort(rule("collection_wide", { reader_count: 12 }))).toBe("Collection-wide");
+    expect(
+      readerPolicyShort(rule("collection_wide", { reader_count: 12, acknowledged_at: at, public_grant: true })),
+    ).toBe(`Collection-wide · public grant · acknowledged ${listTimeTitle(at)}`);
+    expect(readerPolicyShort(rule("collection_wide", { public_grant: true }))).toBe("Collection-wide · public grant");
   });
 
   it("words every offer as the column words its policy", () => {

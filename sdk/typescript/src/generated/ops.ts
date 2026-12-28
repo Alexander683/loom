@@ -14370,6 +14370,8 @@ export interface KnowledgeSourceAccessRule {
   recheck_after_s?: number | null;
   acknowledged_at?: string | null;
   reader_count?: number | null;
+  acknowledgement?: "ok" | "ack_due" | "declaration_due" | null;
+  public_grant?: boolean;
 }
 
 export interface ProfileAnswer {

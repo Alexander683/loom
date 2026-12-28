@@ -71,7 +71,6 @@ import pydantic
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import current_caller
-from server.auth.single_user import acting_subject
 from server.core import ch, governance_journal, instances, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -805,15 +804,15 @@ async def handle_knowledge_source_worker_assign(
 def _carries_mail(stored: CardRow | None, changes: Mapping[str, Any]) -> bool:
     """Whether the source's card names mail once the assignment's mail fields are written."""
     after = changes["mail"] if "mail" in changes else (stored["mail"] if stored is not None else "")
-    return bool(domain.json_object(after) if isinstance(after, str) else after)
+    return collection_wide_ack.names_mail(after)
 
 
 def _declared(row: KnowledgeSource, rights: str | None) -> KnowledgeSource:
-    """`row` with the upstream rights declaration `rights` sent, by the caller now; as held
-    when none was sent or it says the same."""
+    """`row` with the upstream rights declaration `rights` sent, now; as held when none was
+    sent or it says the same."""
     if rights is None or row.upstream_rights.get("value") == rights:
         return row
-    declared = {"value": rights, "by": acting_subject(), "at": utc_now().isoformat()}
+    declared = {"value": rights, "at": utc_now().isoformat()}
     return exposure.with_ack(row, rights=declared)
 
 
@@ -832,20 +831,28 @@ async def _acknowledged(
     plan: _Plan, input: WorkerAssignFields, *, mail: bool
 ) -> tuple[_Plan, collection_wide_ack.Registered]:
     """`plan` with the acknowledgement rule applied (`collection_wide_ack.register`) where
-    the assignment makes the source, widens who reads it or sends a declaration or an
-    acknowledgement: the row carries the held source's acknowledgement fields, the
+    the assignment makes the source, widens who reads it, changes its declaration or sends
+    an acknowledgement: the row carries the held source's acknowledgement fields, the
     declaration sent, and the acknowledgement or the due stamp the rule decides. A
-    changed field makes the plan write the row."""
-    row = _declared(_carried(plan), input.upstream_rights)
+    declaration the source holds already asks nothing, so a re-send keeps its state, and
+    a source that no longer needs an acknowledgement (its declaration, its mail or its
+    access changed) drops the one it holds. A changed field makes the plan write the row."""
+    carried = _carried(plan)
+    row = _declared(carried, input.upstream_rights)
+    needs = exposure.needs_ack(row, {}, mail=mail)
+    asked = row is not carried or input.collection_wide_ack is not None
+    if row.collection_wide_ack and not needs:
+        row = exposure.with_ack(row, ack={}, due="")
     widened = plan.switch is not None and plan.switch.way == "widen"
-    asked = input.upstream_rights is not None or input.collection_wide_ack is not None
-    if not (plan.created or widened or asked):
-        return dataclasses.replace(plan, row=row), collection_wide_ack.Registered(row, [])
-    registered = await collection_wide_ack.register(
-        row,
-        sent=input.collection_wide_ack,
-        needs=exposure.needs_ack(row, {}, mail=mail),
-        declaration_missing=exposure.needs_declaration(row),
+    registered = (
+        await collection_wide_ack.register(
+            row,
+            sent=input.collection_wide_ack,
+            needs=needs,
+            declaration_missing=exposure.needs_declaration(row),
+        )
+        if plan.created or widened or asked
+        else collection_wide_ack.Registered(row, [])
     )
     held = plan.held
     moved = held is None or _ack_fields(registered.src) != _ack_fields(held)

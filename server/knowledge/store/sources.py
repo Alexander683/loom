@@ -197,6 +197,12 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
+# What a grant's check reads of an acknowledged source (`acknowledged_in`): its address,
+# kind, mode, worker and options, which hold the acknowledgement; no secret, config or item.
+_ACKNOWLEDGED_COLUMNS = (
+    "org, namespace, name, source_id, kind, source_kind, access, credential_mode, "
+    "worker_subject, options_json, active"
+)
 # What a list of sources names each by (`index_sources_of`, `active_with_access`): its
 # address, kind and access, whether it is a worker's, and when it was registered. No
 # secret, config, item or option is read.
@@ -691,6 +697,27 @@ async def active_sources_in(
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
+        "ORDER BY namespace, name",
+        params={"org": org, "names": namespaces},
+    )
+    return [_source(r) for r in rows]
+
+
+async def acknowledged_in(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The active sources of `namespaces` read collection-wide whose options hold a
+    collection-wide acknowledgement, by namespace and name, with only
+    `_ACKNOWLEDGED_COLUMNS`: their secrets, config and items are left empty. A grant's
+    check reads them to count readers; a write reads the source again under its lease."""
+    if not namespaces:
+        return []
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.acknowledged_in(org, namespaces)]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_ACKNOWLEDGED_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
+        f"AND access = '{NAMESPACE_ACCESS}' AND JSONHas(options_json, '{COLLECTION_WIDE_ACK}') "
         "ORDER BY namespace, name",
         params={"org": org, "names": namespaces},
     )

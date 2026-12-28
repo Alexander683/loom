@@ -388,12 +388,13 @@ async def store_grant(
     # another alphabet than the rule's.
     await refuse_new_name(input.org, input.namespace)
     # Before the write and after it, outside every claim: a source read by every reader
-    # that the grant widens past its acknowledgement is stamped due. After a renewal the
-    # first lists nothing; the second catches a grant that landed in between.
+    # that the grant widens past its acknowledgement is stamped due, the subject counted as
+    # the handle its row is written under. After a renewal the first lists nothing; the
+    # second, over the subject as written, catches a grant that landed in between.
     await _stamp_widened(input.org, input.namespace, input.subject)
     async with _group_held(input.org, input.subject):
         granted = await _create_grant(input, may_replace, issuer)
-    await _stamp_widened(input.org, input.namespace, input.subject, granted.subject)
+    await _stamp_widened(input.org, input.namespace, granted.subject)
     if "@" in granted.subject:
         await identity_index.invited(granted.subject, input.org)
     return granted

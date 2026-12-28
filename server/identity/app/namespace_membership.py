@@ -467,10 +467,7 @@ async def _widens_acknowledged(input: NamespaceJoinInput, subject: str) -> bool:
 
     if not await collection_wide_ack.keeping():
         return False
-    stale = await collection_wide_ack.stale_for_grant(
-        input.org, input.namespace, [subject], input.role
-    )
-    return bool(stale)
+    return bool(await collection_wide_ack.stale_for_grant(input.org, input.namespace, [subject]))
 
 
 async def _standing(

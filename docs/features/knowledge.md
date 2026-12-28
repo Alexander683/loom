@@ -3930,8 +3930,9 @@ reads offers the add takes as `access`, each with `needs_ack`: `namespace` (the 
 list, and `observed` ("Observed") where the kind offers it. An offer whose write waits on
 a migration (`mirrored`, `observed`) is left out until every live process runs it. When
 an offer needs the acknowledgement, or with no offers the source itself does, the answer
-also carries `exposure` (the roots the source exposes, at most 20 named with their item
-counts, the count of the rest, and whether the read was complete), `reader_count` (the
+also carries `exposure` (the roots the source exposes, at most 200 named with their item
+counts, the count of the rest, and whether the read was complete; the acknowledgement
+stores a summary of the first 20), `reader_count` (the
 people the collection's live grants admit, groups expanded and a grant to `everyone`
 counted as every person granted in the org) and `ack_hash`. The hash binds both and no
 path, so one Check serves a later pick of any offer. A connected or crawl add answers no
@@ -3951,12 +3952,21 @@ hash or declaration is stored due too, and refused for nobody.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12
-readers · acknowledged" with the date. The source card's Access section shows the same
-row and, to an admin, **Renew**: a dry run of `knowledge.source.update` answers the
+readers · acknowledged" with the date. `access_rule.acknowledgement` says whether a
+collection-wide source takes an acknowledgement and where it stands: `ok`, `ack_due`
+(none held, or a grant widened it since) or `declaration_due` (a worker source without
+`upstream_rights`); it is absent for a source that takes none. Inspect also says, in
+`public_grant`, whether a `public` grant on the collection or one above opens the source,
+and the card then names that grant in place of the count. The source card's Access
+section shows the row for a source that takes an acknowledgement and, to an admin,
+**Renew**: a dry run of `knowledge.source.update` answers the
 source's `exposure`, `reader_count` and `ack_hash` now, and an update that sends
 `collection_wide_ack` stores the acknowledgement at that count. Only a person over HTTP
 acknowledges (403 `person_only` otherwise). An update takes no `access`, so it never
-widens a source.
+widens a source. `upstream_rights` sent to a source not assigned to a worker is refused
+422 `upstream_rights`, a dry run's too. A declaration of `none` that leaves the source
+needing no acknowledgement drops the one it held, and so does an assignment that removes
+its mail or narrows it to `mirrored`.
 
 A grant that would raise a source's readers past the count its acknowledgement names
 renews it in the same call. `grants.create`, `grants.invite` and `grants.approve` take
@@ -3966,10 +3976,16 @@ sent with that hash, by a person, renews each source and grants, and answers `re
 Without it, or from an agent, a service account or a bot, the call is refused 409
 `acknowledgement_stale` naming the sources, and with a hash that no longer matches 409
 `preview_changed`. A grant that adds no person (an agent, a service account, `public`)
-renews nothing, and neither does a grant on a collection a `public` grant opens. A join
+renews nothing, and neither does a grant on a collection a `public` grant opens. An
+address an account verified counts as that account's person, so a grant to the address of
+someone who reads already renews nothing. A join
 that would widen such a source becomes a request for an admin to approve. Writes that
 grant outside these calls (adopting a namespace, a snapshot restore, a repository's
-maintainers, an instance import) stamp each widened source's acknowledgement as due.
+maintainers, an instance import, an accepted invitation) stamp each widened source's
+acknowledgement as due. A grant to an agent (`grants.share_agent`) adds no reader and
+stamps nothing. A dry run's audit row records `dry_run`, and an invitation's dry run
+names no invitation. An acknowledgement and a declaration store no person: the governance
+journal's record of the write names who made it.
 
 In the CLI, `loom knowledge source add --dry-run` and `assign --dry-run` print the offers
 and the hash, and `--collection-wide-ack <hash>` sends it. `assign --upstream-rights`

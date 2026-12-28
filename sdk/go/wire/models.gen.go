@@ -14311,6 +14311,8 @@ type KnowledgeSourceAccessRule struct {
 	RecheckAfterS       Optional[int64]  `json:"recheck_after_s,omitempty"`
 	AcknowledgedAt      Optional[string] `json:"acknowledged_at,omitempty"`
 	ReaderCount         Optional[int64]  `json:"reader_count,omitempty"`
+	Acknowledgement     Optional[string] `json:"acknowledgement,omitempty"`
+	PublicGrant         *bool            `json:"public_grant,omitempty"`
 }
 
 // KnowledgeSourceAddInput is the request to knowledge.source.add.

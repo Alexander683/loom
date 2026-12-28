@@ -7,10 +7,12 @@ import { humanizeError } from "../../lib/errorWords";
 import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/knowledgeSources";
 
 /**
- * A collection-wide source's acknowledgement, in the Library column's words, and its
- * administrator's Renew: a dry run of `knowledge.source.update` answers what the source
- * exposes and its readers now, and the confirm sends its hash as `collection_wide_ack`,
- * which stores the acknowledgement at today's count. Any other source shows no row.
+ * The acknowledgement of a collection-wide source that takes one (the rule's
+ * `acknowledgement`), in the Library column's words, and its administrator's Renew: a dry
+ * run of `knowledge.source.update` answers what the source exposes and its readers now,
+ * and the confirm sends its hash as `collection_wide_ack`, which stores the
+ * acknowledgement at today's count. A worker source that has not declared its upstream's
+ * rights says so, and declares them with its assignment. Any other source shows no row.
  */
 export function Acknowledgement({
   org,
@@ -30,7 +32,8 @@ export function Acknowledgement({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  if (rule?.reader_policy !== "collection_wide" || (!rule.acknowledged_at && !admin)) return null;
+  const state = rule?.reader_policy === "collection_wide" ? rule.acknowledgement : null;
+  if (!rule || !state || (!rule.acknowledged_at && !admin)) return null;
   const renew = async () => {
     setBusy(true);
     setError(null);
@@ -54,8 +57,8 @@ export function Acknowledgement({
   };
   return (
     <MetaRow label="Acknowledgement">
-      <span>{rule.acknowledged_at ? readerPolicyShort(rule) : "Not acknowledged"}</span>
-      {admin && (
+      <span>{acknowledgementWords(rule, state)}</span>
+      {admin && state !== "declaration_due" && (
         <BusyButton type="secondary" htmlType="button" busy={busy} onClick={() => void renew()}>
           Renew
         </BusyButton>
@@ -63,4 +66,12 @@ export function Acknowledgement({
       {error !== null && <Alert role="alert" state="danger" text={humanizeError(error)} />}
     </MetaRow>
   );
+}
+
+/** The row's words: the Library column's for a held acknowledgement, saying when a grant
+ *  since makes it due. */
+function acknowledgementWords(rule: AccessRule, state: NonNullable<AccessRule["acknowledgement"]>): string {
+  if (state === "declaration_due") return "Upstream rights not declared";
+  if (!rule.acknowledged_at) return "Not acknowledged";
+  return state === "ack_due" ? `${readerPolicyShort(rule)} · renewal due` : readerPolicyShort(rule);
 }

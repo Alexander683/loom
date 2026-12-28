@@ -4619,31 +4619,45 @@ collections above it, each group expanded through its members, a grant to `every
 read as every person granted in the org, `public` flagged apart) and `ack_hash`, a hash
 of the exposure's digest (`Exposure.hash_parts`) and the count (`exposure.ack_hash`),
 never of the access path. The add's own write verifies the hash sent with `widening.require_preview`
-(409 `preview_changed`) and stores `collection_wide_ack`: the person, the time, the
-count, the hash and an exposure summary of at most 20 roots, never an item's title. The
+(409 `preview_changed`) and stores `collection_wide_ack`: the time, the count, the hash
+and an exposure summary of at most 20 roots (the dry run names up to 200), never an item's
+title. It names no person, nor does a declaration (`upstream_rights`: its value and time):
+the governance journal's record of the write names its actor, so no source option holds a
+person for an erasure to rewrite. The
 three keys live in the source's options (`options_json`, and for a worker row its history
 options), written through the governed source write, and the governance journal records
 them (`collection_wide_ack` as a limit on its count, `upstream_rights` by value,
 `ack_due_at` by presence).
 
-Only a person's act over HTTP acknowledges (`document_review.is_person` of the acting
-actor, `invocation.call_transport`). Any other caller's add or assignment is stored with
+Only a person's act over HTTP acknowledges (`document_rules.person_over_http`, the
+predicate of `require_person`, whose act `collection_wide_ack` an update's acknowledgement
+takes). Any other caller's add or assignment is stored with
 `ack_due_at`, and so is a person's without a valid hash before the fleet runs
 `exposure.COLLECTION_WIDE_ACK_MIGRATION`, so an agent can register a source without
 standing in for the person who accepts its readers.
 
 The count stays true as grants change. Every grant write calls `renew_for_grant` or
-`stamp_widened` outside the grant's claim: `stale_for_grant` reads each acknowledged
-source at or under the namespace (`store.active_sources_in`, sequentially) and the
-readers the grant would leave. `grants.create`, `grants.invite` and `grants.approve`
+`stamp_widened` outside the grant's claim: `stale_for_grant` reads the acknowledged
+sources at or under the namespace that still take an acknowledgement (`takes_ack`; one
+statement, `store.acknowledged_in`, sequentially, of their address and options only) and
+the readers the grant would leave, every namespace's in one read of the lineage grants
+(`collection_readers.readers_in`). It counts each subject as the handle its grant is
+written under (`aliases.canonical_subject`), so a grant to a verified address of a person
+who reads adds no one. A renewal or a stamp skips a source removed or replaced since.
+`grants.create`, `grants.invite` and `grants.approve`
 refuse 409 `acknowledgement_stale` until a person's call carries the hash of their dry
 run (`grant_hash`, over the op, the place, the subject, the role and each source's
 counts), then store each source's acknowledgement at its new count under the namespace's
 sources lease, reading it again there. A join that would widen one becomes a request. The
 other writes that insert grant rows (adopting a namespace, a snapshot restore, the
-repository maintainers' sync, an instance import, an accepted invitation, an agent
-share) stamp the widened sources due before their write and again after it, so a grant
-landing between the two reads is still seen. `tests/unit/test_grant_writes_ack.py` walks
+repository maintainers' sync, an instance import, an accepted invitation) stamp the
+widened sources due before their write and again after it, so a grant landing between
+the two reads is still seen. An agent share grants an `agent:` subject, which adds no
+reader, so it stamps nothing.
+
+`access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
+row, whether a collection-wide source takes an acknowledgement and whether it is due;
+inspect adds `public_grant` from the lineage grants (`collection_readers.opened_publicly`). `tests/unit/test_grant_writes_ack.py` walks
 the server's code for every grant insert and fails on one that is not listed with the
 class it takes.
 

@@ -67,7 +67,7 @@ def _source(org: str, readers: int) -> Any:
         items=(AssignedItem(id="page-1"),),
     )
     shown = exposure.stored_exposure(exposure.item_roots([{"id": "page-1"}]), counted=0)
-    ack = exposure.ack_record("ada@example.com", "2026-12-01T09:30:00Z", readers, "c" * 64, shown)
+    ack = exposure.ack_record("2026-12-01T09:30:00Z", readers, "c" * 64, shown)
     return exposure.with_ack(row, ack=ack, rights={"value": exposure.PER_ITEM_RIGHTS})
 
 

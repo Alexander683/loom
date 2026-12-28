@@ -647,16 +647,19 @@ async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
 
 def invite_audit_subject(input: GrantsInviteInput, response: dict[str, Any]) -> dict[str, Any]:
     """What an invitation's audit row records: who got the role, or the invitation by the
-    hash it is stored under, never the address it was made for."""
-    out = {
+    hash it is stored under, never the address it was made for. A dry run's row says it
+    is one: it granted and invited nothing, so it names no invitation."""
+    out: dict[str, Any] = {
         "org": input.org,
         "namespace": input.namespace,
         "role": response["role"],
         "outcome": response["outcome"],
     }
+    if input.dry_run:
+        out["dry_run"] = True
     if response["outcome"] == "granted":
         out["subject"] = response["subject"]
-    else:
+    elif not input.dry_run:
         out["invite_id"] = response["invite_id"]
     return out
 

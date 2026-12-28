@@ -1007,6 +1007,9 @@ def test_every_source_answer_states_its_access_rule(
             # only a source a person acknowledged states when, and the readers counted
             "acknowledged_at": None,
             "reader_count": None,
+            # a shared drive read collection-wide takes one it lacks: stored due
+            "acknowledgement": "ack_due",
+            "public_grant": False,  # read only for an acknowledged source
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -6314,3 +6317,15 @@ def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progr
         figures = progress.model_dump(exclude={"engine", "scope"})
         assert set(figures.values()) <= {None, ""}, figures
     assert read == ([] if narrowed else ["mirror-of-the-namespace"] * 2)
+
+
+def test_upstream_rights_on_a_native_source_are_refused_by_the_dry_run_too(
+    fake: _Store, fleet: Any
+) -> None:
+    """Fails when an update's dry run answers a declaration of upstream rights that its
+    confirm refuses: a native kind's rights come from its capability record."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    before = dict(fake.rows)
+    for body in (_update(dry_run=True, upstream_rights="none"), _update(upstream_rights="none")):
+        code, reason, _ = _refused(app.handle_knowledge_source_update(body))
+        assert (code, reason) == ("BAD_CONFIG", "upstream_rights") and fake.rows == before

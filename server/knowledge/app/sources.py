@@ -98,7 +98,7 @@ from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
 from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
-from server.identity.app import namespace_classification
+from server.identity.app import collection_readers, namespace_classification
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import widening
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
@@ -1295,7 +1295,11 @@ def _access_rule(
     names exact resources and no mode adds one, so its answer is false for every reader.
     A mirrored assignment also answers the bound every read applies to a copy's list, and
     whether its own is above the deployment's cap, which applies instead. A source that
-    takes a recheck age (`domain.takes_recheck`) answers it, and any other None."""
+    takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
+    collection-wide source answers its acknowledgement state (`collection_wide_ack.
+    card_state`)."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -1330,7 +1334,24 @@ def _access_rule(
         recheck_after_s=src.recheck_after_s if domain.takes_recheck(src) else None,
         acknowledged_at=parse_iso_aware(rule.acknowledged_at),
         reader_count=rule.reader_count,
+        acknowledgement=(
+            collection_wide_ack.card_state(src)
+            if rule.reader_policy == domain.POLICY_COLLECTION_WIDE
+            else None
+        ),
     )
+
+
+async def _publicly_read(
+    rule: KnowledgeSourceAccessRule, src: KnowledgeSource
+) -> KnowledgeSourceAccessRule:
+    """`rule`, of a source a person acknowledged, saying whether a `public` grant on its
+    collection's lineage opens it past the reader count it names: the source card names
+    that grant in place of the count."""
+    if rule.acknowledgement is None or rule.acknowledged_at is None:
+        return rule
+    rule.public_grant = await collection_readers.opened_publicly(src.org, src.namespace)
+    return rule
 
 
 def _assignment(
@@ -2734,10 +2755,9 @@ async def handle_knowledge_source_inspect(
                 details=details,
                 excluded=excluded,
             ),
-            access_rule=_access_rule(
+            access_rule=await _publicly_read(
+                _access_rule(src, items_shown=details or bool(assigned), assignment=assignment),
                 src,
-                items_shown=details or bool(assigned),
-                assignment=assignment,
             ),
             mine_decisions=domain.mines(src),
             discover_org_wide=src.discover_org_wide,
@@ -3569,7 +3589,10 @@ async def _who_reads(
     offers = await collection_wide_ack.add_paths(src) if offered else None
     if offers is not None:
         out.paths = collection_wide_ack.wire_paths(offers)
-    if any(o.needs_ack for o in offers) if offers is not None else collection_wide_ack.needs(src):
+        needs = any(o.needs_ack for o in offers)
+    else:
+        needs = collection_wide_ack.needs(src)
+    if needs:
         answer = await collection_wide_ack.preview(src, credential=credential, adding=True)
         out.exposure = collection_wide_ack.wire_exposure(answer.exposure)
         out.reader_count, out.ack_hash = answer.readers.count, answer.ack_hash
@@ -4733,6 +4756,8 @@ async def _set_acknowledgement(
         return None
     domain.changed_alone(input, _ACK_CALL, reason="collection_wide_ack_alone")
     await require_source_admin(input.org, input.namespace)
+    # Before the dry run too, so a preview never answers a declaration its confirm refuses.
+    collection_wide_ack.require_rights_target(src, input.upstream_rights)
     if input.dry_run:
         if input.collection_wide_ack is not None:
             raise BadConfigError(

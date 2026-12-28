@@ -28,18 +28,14 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from server.auth import machines
+from server.auth.aliases import canonical_subject
 from server.auth.bot_flags import is_person_subject
-from server.auth.single_user import acting_subject
 from server.core import instances
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import utc_now
-from server.core.errors import (
-    AuthInsufficientError,
-    BadConfigError,
-    PreconditionFailedError,
-    ValidationError,
-)
+from server.core.errors import BadConfigError, PreconditionFailedError, ValidationError
 from server.core.hashing import sha256_text
+from server.core.listed_names import quoted_name
 from server.core.principals import EVERYONE, GROUP
 from server.core.read_envelope import Applied
 from server.identity.api.models_grants import RENEWALS_MAX, AckRenewal, GrantRenewalPreview
@@ -50,15 +46,13 @@ from server.knowledge.api.models_exposure import (
     KnowledgeSourceExposureRoot,
     KnowledgeSourcePathOffer,
 )
-from server.knowledge.app import mirror_readiness, source_gates
-from server.knowledge.domain import document_review, exposure, kinds
+from server.knowledge.app import document_rules, mirror_readiness, source_gates
+from server.knowledge.domain import exposure, kinds
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.exposure import COLLECTION_WIDE_ACK_MIGRATION
 from server.knowledge.domain.kinds import Exposure, PathOffer
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
-from server.memory.app import provenance
-from server.observability import invocation
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +71,10 @@ ASSIGN_PATH_GATES: Final[Mapping[str, int]] = MappingProxyType(
 
 # The subjects whose grant counts every person of the org.
 _ORG_WIDE: Final = frozenset({EVERYONE, "*"})
+# The kinds whose shared source reads what it exposes through its own credential
+# (`notion_paths`): a read that does I/O, so the app layer holds it rather than the pure
+# kind registry. Every other source states its items as its roots.
+_OWN_EXPOSURE: Final = frozenset({"notion"})
 
 _RENEW_PATH = (
     "Renew it on the source card in the dashboard (Library, Sources, the source's Access "
@@ -146,12 +144,10 @@ class GrantRenewal:
 
 
 def person_act() -> bool:
-    """Whether the call is a person's act over HTTP: an agent, a bot, a service token, a
-    delegated call and an MCP call are not."""
-    return (
-        document_review.is_person(provenance.acting_actor())
-        and invocation.call_transport() == "http"
-    )
+    """Whether the call is a person's act over HTTP, as `document_rules.require_person`
+    admits one: an agent, a bot, a service token, a delegated call and an MCP call are
+    not."""
+    return document_rules.person_over_http()
 
 
 async def keeping() -> bool:
@@ -282,7 +278,7 @@ async def exposure_of(src: KnowledgeSource, *, credential: str = "", adding: boo
     preview of the search for a source being added, its sync state for a stored one
     (`notion_paths`). Any other is its items as roots, with the copies a stored
     assignment holds counted (`exposure.stored_exposure`)."""
-    if src.kind == "notion" and src.credential_mode == "shared" and credential:
+    if _reads_own_exposure(src) and credential:
         from server.knowledge.app import notion_paths  # it reads the source registry
 
         if adding:
@@ -293,6 +289,10 @@ async def exposure_of(src: KnowledgeSource, *, credential: str = "", adding: boo
         with sequential_reads():
             counted = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
     return exposure.stored_exposure(exposure.item_roots(src.items), counted=counted)
+
+
+def _reads_own_exposure(src: KnowledgeSource) -> bool:
+    return src.kind in _OWN_EXPOSURE and src.credential_mode == "shared"
 
 
 async def preview(src: KnowledgeSource, *, credential: str = "", adding: bool) -> Preview:
@@ -361,7 +361,7 @@ async def register(
         return Registered(exposure.with_ack(src, due=_now()), [applied])
     now = await preview(src, credential=credential, adding=True)
     widening.require_preview(sent, now.ack_hash, needs="")
-    record = exposure.ack_record(acting_subject(), _now(), now.readers.count, sent, now.exposure)
+    record = exposure.ack_record(_now(), now.readers.count, sent, now.exposure)
     return Registered(exposure.with_ack(src, ack=record, due=""), [], acknowledged=True)
 
 
@@ -382,34 +382,36 @@ async def recheck(src: KnowledgeSource) -> None:
 
 async def update_answer(src: KnowledgeSource, *, rights: str | None) -> dict[str, Any] | None:
     """An update's dry run sent alone: the acknowledgement `src` would take now, with the
-    declaration `rights` when sent; None when it needs none and holds none."""
+    declaration `rights` when sent; None when it needs none."""
     row = _declared(src, rights) if rights is not None else src
-    if not (needs(row) or row.collection_wide_ack):
+    if not await _needs_now(row):
         return None
     return (await preview(row, credential=_credential(row), adding=False)).answer()
+
+
+def require_rights_target(src: KnowledgeSource, rights: str | None) -> None:
+    """422 unless `rights`, when sent, declares a source assigned to a worker: a native
+    kind's rights come from its capability record."""
+    if rights is not None and not domain.is_assigned(src):
+        raise BadConfigError(
+            "upstream_rights applies to a source assigned to a worker", reason="upstream_rights"
+        )
 
 
 async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | None) -> None:
     """Store the declaration `rights` and the acknowledgement `sent` of `src`, as it stands,
     at the reader count its collection has now: a namespace administrator's act over HTTP,
-    under the namespace's sources lease, then read again (`recheck`)."""
+    under the namespace's sources lease, then read again (`recheck`). A declaration that
+    leaves the source needing none clears its acknowledgement and due stamp."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
-    if not person_act():
-        raise AuthInsufficientError(
-            "collection_wide_ack and upstream_rights are a person's act over HTTP: " + _RENEW_PATH,
-            reason="person_only",
-            refused_action="collection_wide_ack",
-        )
-    if rights is not None and not domain.is_assigned(src):
-        raise BadConfigError(
-            "upstream_rights applies to a source assigned to a worker", reason="upstream_rights"
-        )
+    document_rules.require_person("collection_wide_ack")
     async with source_ops.sources_lease(src.org, src.namespace):
         fresh = await source_ops.fresh_under_lease(src, "knowledge.source.update")
         row = _declared(fresh, rights) if rights is not None else fresh
+        need = await _needs_now(row)
         if sent is not None:
-            if not (needs(row) or row.collection_wide_ack):
+            if not need:
                 raise BadConfigError(
                     f"source {src.name!r} is not read collection-wide with content its "
                     "upstream could restrict, so it takes no acknowledgement",
@@ -417,12 +419,10 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
                 )
             now = await preview(row, credential=_credential(row), adding=False)
             widening.require_preview(sent, now.ack_hash, needs="")
-            record = exposure.ack_record(
-                acting_subject(), _now(), now.readers.count, sent, now.exposure
-            )
+            record = exposure.ack_record(_now(), now.readers.count, sent, now.exposure)
             row = exposure.with_ack(row, ack=record, due="")
-        elif not needs(row):
-            row = exposure.with_ack(row, due="")
+        elif not need:
+            row = exposure.with_ack(row, ack={}, due="")
         if _ack_fields(row) != _ack_fields(fresh):
             await _write(row)
     await recheck(row)
@@ -432,19 +432,62 @@ def _declared(src: KnowledgeSource, rights: str) -> KnowledgeSource:
     held = src.upstream_rights
     if held.get("value") == rights:
         return src
-    declared = {"value": rights, "by": acting_subject(), "at": _now()}
+    declared = {"value": rights, "at": _now()}
     return exposure.with_ack(src, rights=declared)
 
 
-def needs(src: KnowledgeSource) -> bool:
-    """Whether `src` as it stands needs the acknowledgement (`exposure.needs_ack`)."""
-    return exposure.needs_ack(src, caps_of(src.kind))
+def needs(src: KnowledgeSource, *, mail: bool = False) -> bool:
+    """Whether `src` as it stands needs the acknowledgement (`exposure.needs_ack`); a
+    source assigned to a worker with `mail` when its card names mail."""
+    return exposure.needs_ack(src, caps_of(src.kind), mail=mail)
+
+
+def names_mail(mail: Any) -> bool:
+    """Whether a source card's `mail` column, as stored or as an assignment writes it,
+    names mail."""
+    return bool(domain.json_object(mail) if isinstance(mail, str) else mail)
+
+
+async def _needs_now(src: KnowledgeSource) -> bool:
+    """`needs` of `src`, a source assigned to a worker counted with the mail its stored
+    card names."""
+    if not domain.is_assigned(src):
+        return needs(src)
+    from server.knowledge.app import catalog_admin  # it imports the sources module
+
+    card = await catalog_admin.stored_card(src)
+    return needs(src, mail=card is not None and names_mail(card["mail"]))
+
+
+def takes_ack(src: KnowledgeSource) -> bool:
+    """Whether `src`, as its stored row says, takes the acknowledgement: read
+    collection-wide, a native source while its kind and options need one (`needs`), a
+    source assigned to a worker while it declares per-item rights or holds one. Its mail
+    is on its card, which a list does not read, and an assignment or a declaration that
+    ends its need clears what it holds."""
+    if src.access != domain.NAMESPACE_ACCESS:
+        return False
+    if domain.is_assigned(src):
+        return needs(src) or bool(src.collection_wide_ack)
+    return needs(src)
+
+
+def card_state(src: KnowledgeSource) -> exposure.State | None:
+    """The acknowledgement state `access_rule` answers for `src`: `declaration_due` while
+    a source assigned to a worker lacks its declaration; `ok` while it holds the
+    acknowledgement it takes and no grant stamped it due since; `ack_due` while it takes one
+    it lacks or a grant stamped; None for a source that takes none."""
+    if exposure.needs_declaration(src):
+        return "declaration_due"
+    if not takes_ack(src):
+        return None
+    return "ok" if src.collection_wide_ack.get("at") and not src.ack_due_at else "ack_due"
 
 
 def _credential(src: KnowledgeSource) -> str:
     from server.knowledge.app import sources as source_ops  # it imports this module
 
-    return source_ops.credential_of(src) if src.kind == "notion" else ""
+    return source_ops.credential_of(src) if _reads_own_exposure(src) else ""
 
 
 def _ack_fields(src: KnowledgeSource) -> tuple[Any, ...]:
@@ -469,34 +512,38 @@ def _countable(subject: str) -> bool:
     return is_person_subject(s) or s.startswith(GROUP) or s in _ORG_WIDE
 
 
-async def stale_for_grant(
-    org: str, namespace: str, subjects: Sequence[str], role: str = "viewer"
-) -> list[Stale]:
+async def stale_for_grant(org: str, namespace: str, subjects: Sequence[str]) -> list[Stale]:
     """Each acknowledged source at or under `namespace` whose readers with `subjects`
-    granted there exceed the count it stores, by namespace and name. None for subjects
-    that add no person, and none on a collection a `public` grant opens: its confirm was
-    the org admin's acknowledgement of public reach. Every role reads, so `role` decides
-    nothing."""
-    del role
-    adding = [s for s in subjects if _countable(s)]
+    granted there exceed the count it stores, by namespace and name. A subject is counted
+    as the handle its grant is written under (`aliases.canonical_subject`), so a person who
+    reads already adds no one. None for subjects that add no person, and none on a
+    collection a `public` grant opens: its confirm was the org admin's acknowledgement of
+    public reach. Every role reads, so a grant's role decides nothing."""
+    adding = await _people_added(org, subjects)
     if not adding:
         return []
     places = await collection_readers.below(org, namespace)
     with sequential_reads():
-        held = await store.active_sources_in(org, places)
-    acked = [
-        s for s in held if s.collection_wide_ack.get("at") and s.access == domain.NAMESPACE_ACCESS
-    ]
+        held = await store.acknowledged_in(org, places)
+    acked = [s for s in held if s.collection_wide_ack.get("at") and takes_ack(s)]
+    if not acked:
+        return []
+    after = await collection_readers.readers_in(
+        org, sorted({s.namespace for s in acked}), adding=adding
+    )
     stale = []
-    for ns in sorted({s.namespace for s in acked}):
-        after = await collection_readers.readers(org, ns, adding=adding)
-        if after.public:
-            continue
-        for src in (s for s in acked if s.namespace == ns):
-            stored = _count(src.collection_wide_ack.get("reader_count"))
-            if after.count > stored:
-                stale.append(Stale(src, stored, after.count))
+    for src in acked:
+        readers = after[src.namespace]
+        stored = _count(src.collection_wide_ack.get("reader_count"))
+        if not readers.public and readers.count > stored:
+            stale.append(Stale(src, stored, readers.count))
     return stale
+
+
+async def _people_added(org: str, subjects: Sequence[str]) -> list[str]:
+    """The subjects of `subjects` whose grant can add a person who reads, each as the
+    subject its grant is written under."""
+    return sorted({await canonical_subject(org, s.strip()) for s in subjects if _countable(s)})
 
 
 def renewal_hash(stale: Stale) -> str:
@@ -504,6 +551,11 @@ def renewal_hash(stale: Stale) -> str:
     count it is renewed at."""
     kept = str(stale.src.collection_wide_ack.get("preview_sha256") or "")
     return sha256_text(f"{kept}\nreaders:{stale.reader_count_after}")
+
+
+def _source_path(stale: Stale) -> str:
+    """`<namespace>/<name>` of the source `stale` names, as a refusal's `sources` lists it."""
+    return f"{stale.src.namespace}/{stale.src.name}"
 
 
 def _renewals(stale: Sequence[Stale]) -> list[AckRenewal]:
@@ -558,7 +610,7 @@ async def renew_for_grant(
     process keeps acknowledgements, nothing is read and nothing refused."""
     if not await keeping():
         return GrantRenewal(renewal=GrantRenewalPreview() if dry_run else None)
-    stale = await stale_for_grant(org, namespace, [subject], role)
+    stale = await stale_for_grant(org, namespace, [subject])
     expected = grant_hash(op, org, namespace, subject, role, stale) if stale else ""
     if dry_run:
         return GrantRenewal(
@@ -571,44 +623,64 @@ async def renew_for_grant(
     if not stale:
         return GrantRenewal()
     if not preview_sha256 or not person_act():
-        named = ", ".join(f"{s.src.namespace}/{s.src.name}" for s in stale[:10])
+        named = ", ".join(quoted_name(_source_path(s)) for s in stale[:10])
         more = f" and {len(stale) - 10} more" if len(stale) > 10 else ""
         raise PreconditionFailedError(
             f"this grant adds readers to sources read by every reader of their collection "
             f"({named}{more}), whose acknowledgement names fewer; a person renews them with "
             "the grant. " + _GRANT_PATH.format(op=op),
             reason="acknowledgement_stale",
-            sources=[f"{s.src.namespace}/{s.src.name}" for s in stale[:RENEWALS_MAX]],
+            sources=[_source_path(s) for s in stale[:RENEWALS_MAX]],
         )
     widening.require_preview(preview_sha256, expected, needs="")
-    await _renew(stale)
-    return GrantRenewal(renewed=_renewals(stale), renewed_truncated=len(stale) > RENEWALS_MAX)
+    renewed = await _renew(stale)
+    return GrantRenewal(renewed=_renewals(renewed), renewed_truncated=len(renewed) > RENEWALS_MAX)
 
 
-async def _renew(stale: Sequence[Stale]) -> None:
-    """Store each of `stale`'s acknowledgement at its new count, as the person who
-    confirmed the grant, under each namespace's sources lease."""
+async def _renew(stale: Sequence[Stale]) -> list[Stale]:
+    """Store each of `stale`'s acknowledgement at its new count, under each namespace's
+    sources lease, and answer those renewed: a source removed or replaced since holds
+    nothing to renew. The journal's record of the write names the person who confirmed
+    the grant."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
-    person, at = acting_subject(), _now()
-    written = []
-    for ns in sorted({s.src.namespace for s in stale}):
-        org = next(s.src.org for s in stale if s.src.namespace == ns)
+    at = _now()
+    renewed, written = [], []
+    for ns, org, listed in _by_namespace(stale):
         async with source_ops.sources_lease(org, ns):
-            for s in (s for s in stale if s.src.namespace == ns):
-                fresh = await source_ops.fresh_under_lease(s.src, "the grant")
+            for s in listed:
+                fresh = await _held_now(s.src)
+                if fresh is None:
+                    continue
                 record = {
                     **fresh.collection_wide_ack,
-                    "person": person,
                     "at": at,
                     "reader_count": s.reader_count_after,
                     "preview_sha256": renewal_hash(s),
                 }
                 row = exposure.with_ack(fresh, ack=record, due="")
                 await _write(row)
+                renewed.append(s)
                 written.append(row)
     for row in written:
         await recheck(row)
+    return renewed
+
+
+def _by_namespace(stale: Sequence[Stale]) -> list[tuple[str, str, list[Stale]]]:
+    """`stale` by namespace, each with its org, in namespace order."""
+    grouped: dict[str, list[Stale]] = {}
+    for s in stale:
+        grouped.setdefault(s.src.namespace, []).append(s)
+    return [(ns, listed[0].src.org, listed) for ns, listed in sorted(grouped.items())]
+
+
+async def _held_now(src: KnowledgeSource) -> KnowledgeSource | None:
+    """`src` read again under the sources lease its caller holds; None when it was removed,
+    or removed and added again, since it was read."""
+    with sequential_reads():
+        fresh = await store.get_source(src.org, src.namespace, src.name)
+    return fresh if fresh is not None and fresh.source_id == src.source_id else None
 
 
 async def stamp_widened(org: str, namespace: str, subjects: Sequence[str]) -> list[AckDue]:
@@ -636,14 +708,17 @@ async def stamp_by_namespace(org: str, rows: Iterable[Mapping[str, Any]]) -> lis
 
 
 async def _stamp(stale: Sequence[Stale]) -> list[AckDue]:
+    """Stamp each of `stale` due under its namespace's sources lease, and answer them: a
+    source removed or replaced since holds nothing to stamp."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     due = []
-    for ns in sorted({s.src.namespace for s in stale}):
-        org = next(s.src.org for s in stale if s.src.namespace == ns)
+    for ns, org, listed in _by_namespace(stale):
         async with source_ops.sources_lease(org, ns):
-            for s in (s for s in stale if s.src.namespace == ns):
-                fresh = await source_ops.fresh_under_lease(s.src, "the grant")
+            for s in listed:
+                fresh = await _held_now(s.src)
+                if fresh is None:
+                    continue
                 if not fresh.ack_due_at:
                     await _write(exposure.with_ack(fresh, due=_now()))
                 due.append(AckDue(ns, s.src.name, s.reader_count, s.reader_count_after))
@@ -664,9 +739,11 @@ __all__ = [
     "add_paths",
     "assign_paths",
     "caps_of",
+    "card_state",
     "exposure_of",
     "grant_hash",
     "keeping",
+    "names_mail",
     "needs",
     "person_act",
     "preview",
@@ -675,10 +752,12 @@ __all__ = [
     "register",
     "renew_for_grant",
     "renewal_hash",
+    "require_rights_target",
     "stale_for_grant",
     "stamp_by_namespace",
     "stamp_widened",
     "stored_summary",
+    "takes_ack",
     "update_answer",
     "wire_exposure",
     "wire_paths",
