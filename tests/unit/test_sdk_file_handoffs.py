@@ -784,3 +784,227 @@ def test_a_chained_receiver_can_contain_a_call_or_another_scope() -> None:
             assert calls == {"locate", "deliver"}
         else:
             assert not terms and not calls
+
+
+_SETTING = (
+    "I set ORDER_TRACE=1. Where is the environment setting read, "
+    "and how does the caller use the result when the audit flag is omitted?"
+)
+_DEFAULT_VALUE = (
+    "The client receives text/html without a style, yet the receipt uses ITEM-24. "
+    "Which helper chooses the default, and which code assigns it to the new receipt?"
+)
+_CONFIG = {
+    _FILES[0]: """from .packing import read_trace
+
+def deliver(audit):
+    trace = read_trace()
+    if audit is None:
+        audit = trace
+    send_mail(audit)
+""",
+    _FILES[1]: """import os
+
+def read_trace():
+    value = os.environ.get("ORDER_TRACE")
+    return bool(value and value.lower() not in {"0", "no"})
+""",
+}
+_FORMAT = {
+    _FILES[0]: """from .packing import choose_style
+
+def make_receipt():
+    receipt = Receipt()
+    receipt.style = choose_style(receipt.headers)
+    return receipt
+""",
+    _FILES[1]: """def choose_style(headers):
+    media, attrs = parse(headers)
+    if "style" in attrs:
+        return attrs["style"]
+    if "text" in media:
+        return "ITEM-24"
+    return "LABEL-1"
+""",
+}
+
+
+@pytest.mark.parametrize(
+    ("sources", "query"),
+    [
+        (_CONFIG, _SETTING),
+        (
+            _CONFIG,
+            _SETTING.replace("caller", "mail").replace(
+                "the audit flag is omitted", "I omit the audit option"
+            ),
+        ),
+        (_FORMAT, _DEFAULT_VALUE),
+        (
+            _FORMAT,
+            _DEFAULT_VALUE.replace(
+                "Which helper chooses the default", "Where is that default chosen"
+            ),
+        ),
+    ],
+)
+def test_link_a_default_to_its_assignment(sources: dict[str, str], query: str) -> None:
+    _check(sources, query, _FILES[::-1])
+    _check(sources, query, (), links=())
+
+
+@pytest.mark.parametrize(
+    ("sources", "query", "file", "old", "new"),
+    [
+        (_FORMAT, _DEFAULT_VALUE, 0, "receipt.headers", "receipt.payload"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "return invoice"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "receipt.style = None\n    return receipt"),
+        (_FORMAT, _DEFAULT_VALUE, 1, "parse(headers)", "parse(other)"),
+        (_FORMAT, _DEFAULT_VALUE, 1, "media, attrs", "attrs, media"),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"text" in media', '"text" in other'),
+        (_FORMAT, _DEFAULT_VALUE, 1, 'attrs["style"]', 'attrs["style"].replace("a", "b")'),
+        (_FORMAT, _DEFAULT_VALUE, 1, "media, attrs", "return None\n    media, attrs"),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"text" in media', r'"\ud800" in media'),
+        (_CONFIG, _SETTING, 0, "send_mail(audit)", "send_mail(trace)"),
+        (_CONFIG, _SETTING, 0, "send_mail(audit)", "return trace\n    send_mail(audit)"),
+        (_CONFIG, _SETTING, 1, "value.lower()", "override.lower()"),
+        (_CONFIG, _SETTING, 1, "value.lower()", "value.lower() or override"),
+        (_CONFIG, _SETTING, 1, 'value and value.lower() not in {"0", "no"}', "value and flag"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "receipt.headers", "invoice.headers"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "receipt.style", "receipt.size"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "receipt = Receipt()", "receipt = previous()"),
+        (_FORMAT, _DEFAULT_VALUE, 0, ".packing import", ".other import"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "def make_receipt():", "def make_receipt(choose_style):"),
+        (
+            _FORMAT,
+            _DEFAULT_VALUE,
+            0,
+            "def make_receipt():",
+            "choose_style = another\ndef make_receipt():",
+        ),
+        (_FORMAT, _DEFAULT_VALUE, 1, 'attrs["style"]', 'attrs["label"]'),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"style" in attrs', '"title" in attrs'),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"text" in media', '"image" in media'),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"ITEM-24"', '"LABEL-3"  # ITEM-24'),
+        (_FORMAT, _DEFAULT_VALUE, 1, 'return "ITEM-24"', 'log("ITEM-24")'),
+        (_FORMAT, _DEFAULT_VALUE, 1, 'return "ITEM-24"', 'return "ITEM-25"'),
+        (_CONFIG, _SETTING, 0, "audit = trace", "audit = enabled"),
+        (_CONFIG, _SETTING, 0, "audit is None", "audit is not None"),
+        (_CONFIG, _SETTING, 0, "trace = read_trace()", "trace = other()\n    print(read_trace())"),
+        (_CONFIG, _SETTING, 0, "trace = read_trace()", "trace = read_trace()\n    trace = False"),
+        (_CONFIG, _SETTING, 0, "def deliver(audit):", "def deliver(audit, read_trace):"),
+        (
+            _CONFIG,
+            _SETTING,
+            0,
+            "from .packing import read_trace",
+            "from .packing import read_trace as fetch",
+        ),
+        (_CONFIG, _SETTING, 1, "import os", "import mock as os"),
+        (_CONFIG, _SETTING, 1, "import os", "import os\nos = mock"),
+        (_CONFIG, _SETTING, 1, "import os", "import os\nbool = mock"),
+        (_CONFIG, _SETTING, 1, "ORDER_TRACE", "ORDER_DUMP"),
+        (_CONFIG, _SETTING, 1, "value and", "setting and"),
+        (_CONFIG, _SETTING, 1, "return bool", "return override"),
+    ],
+)
+def test_a_literal_alone_cannot_verify_a_call(
+    sources: dict[str, str], query: str, file: int, old: str, new: str
+) -> None:
+    path = _FILES[file]
+    assert old in sources[path]
+    _check({**sources, path: sources[path].replace(old, new)}, query, ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _SETTING.replace("I set", "I never set"),
+        _SETTING.replace("I set", "I didn't set"),
+        _SETTING.replace("I set", "After I set").replace("=1.", "=1, show the handler."),
+        _SETTING.replace("I set", "After I set").replace(
+            "=1.", "=1, opening a file in another directory fails."
+        ),
+        _SETTING.replace("audit", "debug"),
+        _SETTING.replace("ORDER_TRACE", "order_trace"),
+        _SETTING.replace("ORDER_TRACE", "INVOICE_TRACE"),
+        _SETTING.replace("caller", "sender"),
+        _SETTING.replace("read,", "read in another file,"),
+        _SETTING.replace("flag is omitted", "flag is present"),
+        _SETTING.replace("I set", "Find the logs and I set"),
+        _SETTING.replace("I set", "I set a flag in another package and I set"),
+        _SETTING.replace("?", " and where are the tests?"),
+        _SETTING.replace("=1", "=1 and PRINT_DEBUG=1"),
+        _SETTING.replace("I set", "I did not set"),
+    ],
+)
+def test_a_setting_question_must_name_the_checked_option(query: str) -> None:
+    _check(_CONFIG, query, ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _DEFAULT_VALUE.replace("the receipt uses", "the receipt never uses"),
+        _DEFAULT_VALUE.replace("the receipt uses", "the receipt doesn't use"),
+        _DEFAULT_VALUE.replace("the receipt uses", "the receipt excludes"),
+        _DEFAULT_VALUE.replace("ITEM-24", "ITEM-25"),
+        _DEFAULT_VALUE.replace("style", "section"),
+        _DEFAULT_VALUE.replace("text/html", "image/gif"),
+        _DEFAULT_VALUE.replace("new receipt", "new invoice"),
+        _DEFAULT_VALUE.replace("assigns", "rejects"),
+        _DEFAULT_VALUE.replace("uses ITEM-24", "uses ITEM-24 or TYPE-2"),
+        _DEFAULT_VALUE.replace("?", " and where is the decoder?"),
+        _DEFAULT_VALUE.replace("The client", "The client in another package"),
+    ],
+)
+def test_an_explicit_default_needs_a_matching_report_and_subject(query: str) -> None:
+    _check(_FORMAT, query, ())
+
+
+def test_two_consumers_cannot_resolve_a_setting_question() -> None:
+    sources = {**_CONFIG, "lib/other.py": _CONFIG[_FILES[0]].replace("deliver", "archive")}
+    _check(sources, _SETTING, (), links=((0, 0, 1, 0), (2, 0, 1, 0)))
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "return value",
+        "return bool(value)",
+        'return bool(value and value.lower() in ("yes", "true"))',
+    ],
+)
+def test_a_setting_can_supply_a_default_before_the_caller_passes_the_option(read: str) -> None:
+    query = (
+        _SETTING.replace("I set", "After I set")
+        .replace("=1.", "=1, saving a file sends mail.")
+        .replace("caller", "mail")
+    )
+    sources = {
+        _FILES[0]: _CONFIG[_FILES[0]].replace("send_mail(audit)", "send_mail(active=audit)"),
+        _FILES[1]: _CONFIG[_FILES[1]].split("return bool")[0] + read + "\n",
+    }
+    _check(sources, query, _FILES[::-1])
+    sources[_FILES[0]] = sources[_FILES[0]].replace(
+        "send_mail(active=audit)", "send_mail(False)\n    save(audit)"
+    )
+    _check(sources, query, ())
+
+
+def test_the_parsed_value_can_come_from_a_guarded_header() -> None:
+    read = (
+        _FORMAT[_FILES[1]]
+        .replace(
+            "    media, attrs = parse(headers)",
+            '    raw = headers.get("format")\n    if not raw:\n        return None\n    media, attrs = parse(raw)',
+        )
+        .replace('attrs["style"]', 'attrs["style"].strip()')
+    )
+    _check({**_FORMAT, _FILES[1]: read}, _DEFAULT_VALUE, _FILES[::-1])
+    for wrong in (
+        read.replace("headers.get", "others.get"),
+        read.replace("if not raw:", "if raw:"),
+        read.replace("parse(raw)", "parse(another)"),
+    ):
+        _check({**_FORMAT, _FILES[1]: wrong}, _DEFAULT_VALUE, ())

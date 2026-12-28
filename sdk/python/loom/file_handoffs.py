@@ -7,7 +7,13 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_conflicts, file_flow_roles, file_keyed_records, file_result_uses
+from loom import (
+    file_call_defaults,
+    file_conflicts,
+    file_flow_roles,
+    file_keyed_records,
+    file_result_uses,
+)
 from loom.file_intent import paired_locations
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
 from loom.file_tail import TailIndex, tail_request
@@ -101,6 +107,8 @@ def _covers(name: str, initials: frozenset[str]) -> bool:
 
 
 def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
+    if catalog._links and file_call_defaults.request(query):
+        return True
     if catalog._links and file_conflicts.matches(catalog, query):
         return True
     if catalog._links and (choice := tail_request(query)):
@@ -208,19 +216,24 @@ def _inspect(
     return frozenset(terms(" ".join(code))), calls
 
 
+class Calls(NamedTuple):
+    handoffs: tuple[Handoff, ...] = ()
+    defaults: tuple[tuple[file_call_defaults.Default, tuple[str, str]], ...] = ()
+
+
 def handoffs(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
-) -> tuple[Handoff, ...]:
+) -> Calls:
     """Bound total parse work and overlapping spans separately, without retaining syntax trees."""
     if not sources or not catalog._links:
-        return ()
+        return Calls()
     links = [e for e in catalog._links if e.kind == "calls"]
     endpoints = {
         (d.path, d.start, d.end, d.name): d for link in links for d in (link.caller, link.target)
     }
     paths = {k[0] for k in endpoints}
     if not paths <= sources.keys() or sum(len(sources[p]) for p in paths) > 1024 * 1024:
-        return ()
+        return Calls()
     spans = {}
     tails = TailIndex(catalog)
     conflicts = file_conflicts.ConflictIndex(catalog)
@@ -230,7 +243,7 @@ def handoffs(
         try:
             tree = trees.get(path) or ast.parse(sources[path])
         except (ValueError, SyntaxError, OverflowError, RecursionError):
-            return ()
+            return Calls()
         conflicts.scope(path, tree)
         lines = sources[path].split("\n")
         declarations: list[tuple[ast.stmt, ast.ClassDef | None]] = [(n, None) for n in tree.body]
@@ -247,7 +260,7 @@ def handoffs(
             snippet = "\n".join(lines[body.lineno - 1 : body.end_lineno])
             budget -= len(snippet)
             if budget < 0:
-                return ()
+                return Calls()
             code, calls = _inspect(body, terms)
             if isinstance(node, ast.FunctionDef):
                 returns.record(endpoints[key], node, tree, owner)
@@ -265,8 +278,11 @@ def handoffs(
                 calls,
             )
     result = []
+    defaults = []
     for link in links:
         a, b = link.caller, link.target
+        if default := returns.default(link):
+            defaults.append((default, (b.path, a.path)))
         src = (a.path, a.start, a.end, a.name)
         dest = (b.path, b.start, b.end, b.name)
         origin = spans.get(src)
@@ -277,7 +293,7 @@ def handoffs(
                     origin[0], target[0], tails.field(a, b), conflicts.keys(a, b), returns.use(link)
                 )
             )
-    return tuple(result)
+    return Calls(tuple(result), tuple(defaults))
 
 
 def _supports(a: _Span, b: _Span, req: _Request) -> bool:
@@ -309,7 +325,11 @@ def _supports(a: _Span, b: _Span, req: _Request) -> bool:
     return False
 
 
-def pair_paths(query: str, links: tuple[Handoff, ...], terms: _Terms) -> tuple[str, ...]:
+def pair_paths(query: str, evidence: Calls, terms: _Terms) -> tuple[str, ...]:
+    links = evidence.handoffs
+    if evidence.defaults and (wanted := file_call_defaults.request(query)):
+        defaults = {paths for fact, paths in evidence.defaults if wanted.matches(fact)}
+        return _locations(wanted.locations, defaults.pop()) if len(defaults) == 1 else ()
     if links and (example := file_conflicts.request(query)):
         key = file_conflicts.expected(example)
         order = {(e.caller.path, e.target.path) for e in links if key in e.conflicts}

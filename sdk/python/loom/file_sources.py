@@ -60,7 +60,7 @@ from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallbacks
 from loom.file_filters import filter_request
-from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
+from loom.file_handoffs import Calls, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
 from loom.file_intent import (
@@ -1769,7 +1769,7 @@ class SourceCatalog:
     _sequence_orders: tuple[file_sequence_order.Site, ...] = field(repr=False)
     _subjects: tuple[file_subjects.Site, ...] = field(repr=False)
     _aggregates: tuple[file_aggregate_errors.Site, ...] = field(repr=False)
-    _handoffs: tuple[Handoff, ...] = field(repr=False)
+    _handoffs: Calls = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
     _conditions: Mapping[bytes, str | None] = field(repr=False)

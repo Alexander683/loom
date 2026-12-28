@@ -403,6 +403,14 @@ property that passes the jobs to `Bundle`, then the file that defines
 job and that the exception handler adds failures to the same list
 passed to the exception raised after the loop.
 
+A literal in a report can identify a default and its use. For example,
+“I set ORDER_TRACE=1. Where is the environment setting read, and how
+does the caller use the result when the audit flag is omitted?” With
+call links and Python sources, the SDK checks the setting name, the
+imported call and the assignment under a missing option. It can also
+match a default for a media type to an assignment on a new object.
+Check the suggested files to confirm the runtime behavior.
+
 A question can also describe the two branches of a check. For example,
 “Where does the Courier worker keep a list of receipts intact when
 collecting exceptions and where does Ledger decide whether to wrap
