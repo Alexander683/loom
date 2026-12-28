@@ -215,7 +215,8 @@ async def test_a_user_without_read_on_remote_is_named_before_any_cluster_read() 
 
 
 async def test_a_refused_cluster_read_names_the_grant_it_needs() -> None:
-    """`SHOW GRANTS` prints `WRITE ON REMOTE` as `REMOTE ON *.*`: only the read tells."""
+    """A cluster read ClickHouse denies is refused with the user, the whole message and the
+    grants it needs; any other failure passes on."""
     relayed = "Received from ch-1.example.internal:9000. DB::Exception: " * 3
     lacks = "attach: Not enough privileges. It needs the grant SELECT ON system.clusters"
     denied = _DatabaseError(f"Code: 497. DB::Exception: {relayed}{lacks}")
