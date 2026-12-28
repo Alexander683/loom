@@ -521,13 +521,16 @@ async def deactivate(org: str, namespace: str) -> bool:
 # -- the boot's copy and the mirror's rebuild ---------------------------------------------
 
 
-async def _clickhouse_columns(ch: Any) -> list[str]:
-    """The head's columns the ClickHouse table has, in their order: every one before the
-    rebuild, all but the token after it."""
-    rows = await ch.query_all(
-        "SELECT name FROM system.columns WHERE database = {db:String} AND table = 'code_repos'",
-        params={"db": ch_names.database()},
-    )
+COLUMNS_SQL = (
+    "SELECT name FROM system.columns WHERE database = {db:String} AND table = {table:String}"
+)
+
+
+async def clickhouse_columns(ch: Any, table: str = TABLE) -> list[str]:
+    """The head's columns that `table`, the ClickHouse table or a copy of its definition,
+    has, in their order: every one before the rebuild, all but the token after it."""
+    params = {"db": ch_names.database(), "table": table.removeprefix("loom.")}
+    rows = await ch.query_all(COLUMNS_SQL, params=params)
     present = {str(r["name"]) for r in rows}
     return [c for c in NAMES if c in present]
 
@@ -553,7 +556,7 @@ def copy_step(ch: Any, past_batches: Callable[[], Awaitable[frozenset[str]]]) ->
 
     async def page(after: Any) -> mode_steps.Page:
         if not columns:
-            columns.extend(await _clickhouse_columns(ch))
+            columns.extend(await clickhouse_columns(ch))
             deleting.update(await past_batches())
         org, namespace = after if after else ("", "")
         with pg_mirrors.source_read():

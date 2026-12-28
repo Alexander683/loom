@@ -30,6 +30,7 @@ from server.core import (
     instances,
     patch_parts,
     pg,
+    pg_code_repos,
     replicas,
 )
 from server.core import governance_journal_store as journal_store
@@ -93,6 +94,7 @@ class _CH:
         self.ttls: dict[str, str] = {}  # the TTL of each table in the backup, by name
         self.lacking: set[str] = set()  # tables the backup holds without block-number columns
         self.layout_reads: list[list[str]] = []  # the copies each read of their layout names
+        self.registry_columns: tuple[str, ...] = pg_code_repos.NAMES  # of the backup's registry
         self.ops: dict[str, tuple[str, str]] = {}
         self.tables: int | None = 0  # tables of the target database; None: no database
         self.views: list[str] = []
@@ -155,6 +157,9 @@ class _CH:
                 for name in params["tables"]
                 if re.sub(r"^_restore_[0-9a-f]{12}_", "", name) in self.lacking
             ]
+        if sql == pg_code_repos.COLUMNS_SQL:
+            assert re.fullmatch(r"_restore_[0-9a-f]{12}_code_repos", params["table"])
+            return [{"name": c} for c in self.registry_columns]
         if "FROM system.view_refreshes" in sql:
             return [{"view": v} for v in self.views]
         if "FROM system.settings" in sql:
@@ -1734,6 +1739,57 @@ def test_copies_of_tables_no_migration_sets_the_block_number_columns_on_are_not_
     assert ch.layout_reads == []
 
 
+@pytest.mark.parametrize(
+    ("columns", "exchanged"),
+    [(pg_code_repos.MIRRORED, True), (pg_code_repos.NAMES, False)],
+    ids=["a-mirror", "from-before-the-first-boot"],
+)
+def test_a_registry_kept_without_its_token_restores_under_its_backup_definition(
+    offline: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    columns: tuple[str, ...],
+    exchanged: bool,
+) -> None:
+    """Fails when a backup taken under the Postgres authority does not restore: its first
+    boot rebuilt loom.code_repos without the fetch token, the restore's migrate creates the
+    table with it, and ClickHouse refuses the difference. A backup from before that boot
+    holds the token, and its table stays as the migrate made it."""
+    ch = offline.ch
+
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, "loom.code_repos": "ReplacingMergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch.registry_columns = columns
+    path = _path(bg.group_of("loom.code_repos"), 5)
+    assert backup.restore_groups([(bg.group_of("loom.code_repos"), path)], apply=True) == 0
+    sent = _shown(ch.sent)
+    copy = "loom._restore_<id>_code_repos"
+    exchange = f"EXCHANGE TABLES loom.code_repos AND {copy}"
+    assert (exchange in sent) is exchanged
+    (last,) = [i for i, s in enumerate(sent) if s.startswith("RESTORE") and copy not in s]
+    assert sent.index(f"DROP TABLE IF EXISTS {copy} SYNC") < last
+    assert not exchanged or sent.index(exchange) < last
+
+
+def test_a_registry_without_its_token_is_not_taken_without_the_postgres_authority(
+    offline: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a ClickHouse-only restore takes the mirror of a Postgres head it does not
+    have: RESTORE refuses the table and names the difference."""
+
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, "loom.code_repos": "ReplacingMergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    offline.ch.registry_columns = pg_code_repos.MIRRORED
+    group = bg.group_of("loom.code_repos")
+    assert backup.restore_groups([(group, _path(group, 5))], apply=True) == 0
+    assert pg_code_repos.COLUMNS_SQL not in offline.ch.reads
+    assert not [s for s in _shown(offline.ch.sent) if s.startswith("EXCHANGE TABLES")]
+
+
 def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1753,9 +1809,10 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "turn them on"
     )
     # The tables a running deployment reshapes: those the retention settings give a TTL,
-    # and those a migration sets the block-number columns on.
+    # those a migration sets the block-number columns on, and the repository registry.
     reshaped = {t.table for t in retention_overrides.TARGETS} | {
-        f"loom.{t}" for t in block_columns.declared_tables()
+        *(f"loom.{t}" for t in block_columns.declared_tables()),
+        pg_code_repos.TABLE,
     }
     restores = [
         [
@@ -1764,7 +1821,8 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
             + f" FROM Disk('backups', '{path}/') SETTINGS id = "
             f"'loom-restore-{group}-<id>-structure', structure_only = 1 ASYNC, {coded}",
             "would exchange each table a migration sets the block-number columns on for its "
-            "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
+            "copy where the copy lacks them, and under the Postgres authority loom.code_repos "
+            "where its copy lacks the fetch token (EXCHANGE TABLES <table> AND <copy>), give each "
             "other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL <ttl>), then "
             "send DROP TABLE IF EXISTS <copy> SYNC for each copy",
             f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "

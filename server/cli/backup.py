@@ -940,7 +940,9 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             )
             print(
                 "would exchange each table a migration sets the block-number columns on for "
-                "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
+                "its copy where the copy lacks them, and under the Postgres authority "
+                "loom.code_repos where its copy lacks the fetch token "
+                "(EXCHANGE TABLES <table> AND <copy>), give "
                 "each other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
                 "<ttl>), then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
             )
@@ -1256,8 +1258,11 @@ async def _take_backup_definitions(
     none did. Their definitions alone are restored into copies. A table the source kept
     without the block-number columns, which the restore's migrate created with them, is
     exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
-    the source did (`retention_state.restamp_patches`). Every other table takes its
-    copy's TTL. The copies are dropped."""
+    the source did (`retention_state.restamp_patches`). So is the repository registry of a
+    source under the Postgres authority, whose first boot rebuilt it without the fetch
+    token (`pg_code_repos.rebuild_mirror`). Every other table takes its copy's TTL. The
+    copies are dropped."""
+    from server.core import pg_code_repos
     from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides
 
@@ -1274,6 +1279,9 @@ async def _take_backup_definitions(
         if names := [copies[t].removeprefix("loom.") for t in reshaped.layouts]:
             params = {"db": database(), "tables": names}
             lacking = {f"loom.{r['name']}" for r in await ch.query_all(LACKING_SQL, params=params)}
+        if registry := copies.get(pg_code_repos.TABLE):
+            if pg_code_repos.TOKEN not in await pg_code_repos.clickhouse_columns(ch, registry):
+                lacking.add(registry)
         for table, copy in copies.items():
             if copy in lacking:
                 await ch.execute(f"EXCHANGE TABLES {table} AND {copy}")
@@ -1292,8 +1300,10 @@ class _Reshaped(NamedTuple):
     """The tables of a group whose definition a running deployment may change apart from
     the migrations (`tables`): those a migration sets the block-number columns on
     (`layouts`), which a table that held rows keeps its layout without
-    (`server/core/schema/block_columns.py`), and those whose TTL the retention settings
-    set."""
+    (`server/core/schema/block_columns.py`), those whose TTL the retention settings set,
+    and under the Postgres authority the repository registry, which that authority's first
+    boot rebuilds without its fetch token. Without that authority a registry that lacks the
+    token is refused as any other difference: the head that holds the rows is not there."""
 
     tables: list[str]
     layouts: list[str]
@@ -1309,12 +1319,15 @@ def _layout_tables() -> frozenset[str]:
 
 
 def _reshaped(tables: list[str]) -> _Reshaped:
+    from server.core import pg, pg_code_repos
     from server.storage.retention_overrides import TARGETS
 
     layouts = _layout_tables()
-    ttls = {t.table for t in TARGETS}
+    others = {t.table for t in TARGETS}
+    if pg.enabled():
+        others.add(pg_code_repos.TABLE)
     return _Reshaped(
-        tables=[t for t in tables if t in layouts or t in ttls],
+        tables=[t for t in tables if t in layouts or t in others],
         layouts=[t for t in tables if t in layouts],
     )
 
