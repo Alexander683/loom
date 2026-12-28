@@ -883,8 +883,10 @@ class HostedRunner(Runner):
 
     async def wait_f4_done(self) -> None:
         end = time.monotonic() + 3000
-        while pending := [e for e in self.wl.ledger.erasures if e.state == "in_progress"]:
+        while pending := [e for e in self.wl.ledger.erasures if e.open()]:
             if time.monotonic() > end:
+                if all(e.state == "failed" for e in pending):
+                    return  # the oracle reports each as an I2 violation
                 raise GateError(f"F4 not done: {len(pending)} erasures open")
             await asyncio.sleep(15)
 
@@ -918,17 +920,7 @@ class HostedRunner(Runner):
             "orgs": list(wl.orgs),
             "rung": True,
             "watched": sorted(covered),
-            "erasures": [
-                {
-                    "id": e.id,
-                    "scope_type": e.scope_type,
-                    "org": e.org,
-                    "value": e.value,
-                    "contended": e.contended,
-                    "meetings": list(e.meetings),
-                }
-                for e in wl.ledger.erasures
-            ],
+            "erasures": [e.scope() for e in wl.ledger.erasures],
             "ch_ports": list(self.d.ch_ports),
             "keys": oracle.unfound(judged, readback),
         }

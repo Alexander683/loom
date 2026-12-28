@@ -626,7 +626,7 @@ class Runner:
         d = self._replicated()
         end = time.monotonic() + 3000
         while True:
-            pending = [e for e in self.wl.ledger.erasures if e.state == "in_progress"]
+            pending = [e for e in self.wl.ledger.erasures if e.open()]
             step = await self.blocking(d.org_deletion_step, org)
             owed = await self.blocking(d.retirements_owed)
             [(passes,)] = await self.blocking(
@@ -636,6 +636,8 @@ class Runner:
                 " AND status IN ('ok', 'idle')"
                 f" AND pass_finished > toDateTime({int(self.reclaim_from)})",
             )
+            if time.monotonic() > end and all(e.state == "failed" for e in pending):
+                pending = []  # the oracle reports each as an I2 violation
             if not pending and step == org_deletions.DONE and owed == 0 and passes:
                 break
             if step in (org_deletions.STUCK, org_deletions.CANCELLED):
@@ -701,16 +703,7 @@ class Runner:
             "orgs": list(schedule.ORGS),
             "deleted": sorted(self.deleted),
             "watched": sorted(covered),
-            "erasures": [
-                {
-                    "id": e.id,
-                    "scope_type": e.scope_type,
-                    "org": e.org,
-                    "value": e.value,
-                    "contended": e.contended,
-                }
-                for e in wl.ledger.erasures
-            ],
+            "erasures": [e.scope() for e in wl.ledger.erasures],
             "ch_ports": list(self.d.ch_ports),
         }
         snap = child.load(await self.blocking(self.d.child, "snapshot", payload))
