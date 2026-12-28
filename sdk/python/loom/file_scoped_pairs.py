@@ -438,9 +438,9 @@ class SharedFile(NamedTuple):
 
 _MORE_ACTIONS = re.compile(
     r"\b(?:along|together|paired|combined|coupled|joined) with\b"
-    r"|\b(?:followed|besides|plus|including|additionally|separately)\b"
+    r"|\b(?:followed|besides|additionally|separately)\b"
     r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to|with (?:a |the )?second)\b"
-    r"|\b(?:methods?|functions?|handlers?|routines?|helpers?|callbacks?|classes|locations?|branches)\b"
+    r"|\b(?:method|function|handlers?|routines?|callbacks?|locations?|branches)\b"
     r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
     re.I,
 )
@@ -451,7 +451,13 @@ _REPORT_REQUEST = re.compile(
 )
 _QUALIFIER = re.compile(
     r"\b(?:in|from|against|with|by|via|using|despite|although|so that|at|to|"
-    r"under|within|through|during|around|into|over|between|per|like|about|whose|where|which|that)\b",
+    r"under|within|through|around|into|over|between|per|like|about|whose|where|which|that)\b",
+    re.I,
+)
+
+_TRAILING = re.compile(
+    r"[a-z]+ly|clockwise|otherwise|backwards?|forwards?|today|tomorrow|yesterday|twice|often|sometimes|always|"
+    r"soon|later|earlier|everywhere|elsewhere|together|apart|here|there",
     re.I,
 )
 
@@ -463,8 +469,13 @@ def _object(action: str, terms: _Terms) -> bytes | None:
     head = _TEMPORAL.split(head, maxsplit=1)[0]
     head = _QUALIFIER.split(head, maxsplit=1)[0].strip()
     predicate, _, noun = head.rpartition(" ")
+    # A compound may span several terms. A final adverb describes the
+    # operation and cannot prove which object the question asked for.
+    if not re.fullmatch("[a-z]+", noun) or _TRAILING.fullmatch(noun):
+        return None
     word = next(terms(noun), None)
-    if not word or not (others := set(terms(predicate))) or word in others:
+    others = set(terms(predicate))
+    if not word or not others or word in others:
         return None
     return word
 

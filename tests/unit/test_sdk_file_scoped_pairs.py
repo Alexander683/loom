@@ -848,3 +848,32 @@ def test_a_trailing_step_is_a_separate_request(tail: str) -> None:
     assert local
     assert not local.shortlist(query, expected_commit=_COMMIT)
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("action", "identifier"),
+    [
+        ("check the invoice daily", "daily_total"),
+        ("check the invoice locally", "locally_cached"),
+        ("check the invoice twice", "twice"),
+        ("check the delivery-receipt", "delivery"),
+        ("check the delivery-receipt", "receipt"),
+    ],
+)
+def test_an_ambiguous_ending_cannot_supply_the_object(action: str, identifier: str) -> None:
+    files = _files(_STORES.replace("data.receipt", "data." + identifier))
+    query = _SHARED.replace("check the receipt", action)
+    reader = Mock(side_effect=AssertionError)
+    catalog = _catalog(_listing(files))
+    deferred = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    assert deferred and eager
+    assert not deferred.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()
+    assert not eager.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_equal_scores_on_another_module_leave_the_decision_open() -> None:
+    other = _STORES.replace("Ticket", "ticket").replace("Account", "account")
+    local = _local(first=_STORES, second=other)
+    assert not local.shortlist(_SHARED, expected_commit=_COMMIT)
