@@ -31,6 +31,9 @@ _PAIR = _ASK.replace("Ticket", "TicketLog").replace("Account", "AccountData")
     "question",
     [
         _SINGLE,
+        "TicketLog shows a stale balance. " + _ACTION,
+        "The TicketLog and AccountData disagree. " + _ACTION,
+        "TicketLog and AccountData disagree. " + _ACTION,
         _REPORT.replace("TicketLog", "`TicketLog`") + _ACTION,
         "The TicketLog shows a stale balance. " + _ACTION,
         _REPORT + "Which method in AccountData loads the balance?",
@@ -216,3 +219,22 @@ async def test_a_single_row_can_only_support_its_own_class(path: str) -> None:
     )
     assert not await local._check_preview(_PAIR, "org", "code-a", preview)
     read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "The TicketLog source must be included.",
+        "The TicketLog source should be shown first.",
+        "The TicketLog source is required.",
+        "The TicketLog definition is needed too.",
+    ],
+)
+def test_a_passive_request_still_asks_for_a_location(request_text: str) -> None:
+    rows, preview = _evidence(_DATA)
+    query = request_text + " " + _ACTION
+    catalog = _catalog(rows)
+    assert catalog.shortlist(query, expected_commit=_PIN) == (_ONE, _TWO)
+    assert set(shortlist(query, "code-a", preview)) == {_ONE, _TWO}
+    local = catalog.with_sources(_DATA, expected_commit=_PIN)
+    assert local and not local._check_preview(query, "org", "code-a", preview)

@@ -616,12 +616,22 @@ _OTHER_OWNER = re.compile(
 
 
 def class_report(text: str) -> bool:
-    """Keep a first-person request for a class, regardless of the verb."""
-    if re.search(r"\b(?:i|we)\b", text, re.I):
+    """A first-person or passive request can name an additional location."""
+    if re.search(
+        r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
+        r"necessary|needed|needs|wanted|desired|expected|mandatory)\b",
+        text,
+        re.I,
+    ):
         return False
     # Keep digit and underscore checks on the prose, outside identifiers.
     anchors = _ordered_anchors(text)
     masked = re.sub(r"\b\w+\b", lambda m: "Identifier" if m[0] in anchors else m[0], text)
+    # A bare class name or two names that share one predicate form
+    # a subject. A separate following command still has to be rejected.
+    if masked.startswith("Identifier "):
+        masked = "The " + masked
+    masked = masked.replace("Identifier and Identifier ", "Identifier ")
     return simple_report(masked)
 
 
