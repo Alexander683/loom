@@ -1191,7 +1191,7 @@ async def hidden_heads(org: str, namespace: str, record_ids: Sequence[str]) -> s
         *args,
     )
     found = {UUID(str(r["rid"])) for r in rows}
-    return {v for v in record_ids if _uuid(v) in found}
+    return {v for v in record_ids if as_uuid(v) in found}
 
 
 async def heads_of_pairs(
@@ -1253,7 +1253,7 @@ async def namespaces_holding(
     return [str(r["namespace"]) for r in rows]
 
 
-def _uuid(value: str) -> UUID | None:
+def as_uuid(value: str) -> UUID | None:
     """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
     try:
         return UUID(str(value))
@@ -1262,7 +1262,7 @@ def _uuid(value: str) -> UUID | None:
 
 
 def _uuids(values: Iterable[str]) -> list[UUID]:
-    return sorted({u for u in map(_uuid, values) if u is not None})
+    return sorted({u for u in map(as_uuid, values) if u is not None})
 
 
 # ---------------------------------------------------------------- retirement
