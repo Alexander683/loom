@@ -346,12 +346,18 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
 
 
 def _competing_declaration(
-    query: str, stem: str, names: set[str] | frozenset[str], others: Iterable[tuple[str, ...]]
+    query: str,
+    stem: str,
+    names: set[str] | frozenset[str],
+    others: Iterable[tuple[str, ...]],
+    *,
+    simple: Iterable[str] = (),
 ) -> bool:
     """A filename can name the subject while a different declaration names the action."""
+    parts = sentences(query)
     requests = [
         part.action
-        for part in sentences(query)
+        for part in parts
         if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
     ]
     if len(requests) != 1 or _DEFINITION_QUESTION.fullmatch(requests[0]):
@@ -362,10 +368,25 @@ def _competing_declaration(
     words = set(re.findall("[a-z]{4,}", action.lower())) - _COMMON_WORDS
     details = {_root(w) for w in words if not (len(stem) >= 4 and w.startswith(stem))}
     details.discard(_root(stem))
-    return (
-        len(details) >= 2
-        and details.isdisjoint(names)
-        and any(len(details.intersection(name)) >= 2 for name in others)
+    if len(details) < 2 or not details.isdisjoint(names):
+        return False
+    # When the filename comes only from the report, even a short name
+    # such as reject can identify a competing operation in another file.
+    report_only = (
+        len(parts) == 2
+        and parts[1].action == requests[0]
+        and _mentions_stem(parts[0].text, stem)
+        and not _mentions_stem(action, stem)
+        and not re.search(
+            r"\b(?:it|its|they|their|them|this|those|these|there|such)\b", action, re.I
+        )
+    )
+    if report_only and any(_root(word) in details for word in simple):
+        return True
+    return any(
+        len(details.intersection(name)) >= 2
+        or (report_only and len(name) == 1 and name[0] in details)
+        for name in others
     )
 
 
@@ -686,7 +707,7 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         if first["symbol"].count("::") > 1 and (declaration := _function_names(first)):
             names.update(_parts(declaration[0]))
         rivals = (
-            _spelling(pair[1])
+            _spelling(pair[1], all_words=True)
             for row in rows
             if row["path"] in files and row["path"] != path and (pair := _function_names(row))
         )

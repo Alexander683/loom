@@ -283,6 +283,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             winner.stem,
             winner.names,
             (name for m in modules if m is not winner for name in m.compounds),
+            simple=(word for m in modules if m is not winner for word in m.simple),
         ):
             return ()
         return (winner.path,)
