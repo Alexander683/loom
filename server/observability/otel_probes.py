@@ -1107,8 +1107,10 @@ def _probe_vector_parts() -> dict[str, list[tuple[float, dict[str, str]]]]:
     found = {str(t): float(n) for t, n in rows.result_rows}
     limits = client.query(vector_budget.MAX_PARTS_OF, parameters=tables)
     budgets = {
-        str(t): vector_budget.budget_of(vector_budget.limit_of(str(e), str(o), int(p), int(r)))
-        for t, e, o, p, r in limits.result_rows
+        str(table): vector_budget.budget_of(
+            vector_budget.limit_of(str(engine), str(own), int(plain), int(replicated))
+        )
+        for table, engine, own, plain, replicated in limits.result_rows
     }
     return {
         "vector_parts": [(found.get(t, 0.0), {"table": t}) for t in _GRAPH_TABLES],

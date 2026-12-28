@@ -24806,12 +24806,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      the server's default from `system.replicated_merge_tree_settings`, where N-1 reads
      `system.merge_tree_settings`: on a deployment whose `<replicated_merge_tree>`
      section lowers the limit, N-1 can place a first build in a table N counts as at its
-     budget, and N keeps that index there as it keeps any placed one. Where every
-     offered table's part budget is under the setting, N's held-build sentence and its
-     refusal of `hnsw` name half the tables' `max_parts_in_total`; N-1's name the
-     setting. Neither build writes anything the other reads, and a rollback needs no
-     step. `tests/unit/test_vector_budget.py`, `tests/unit/test_vector_index_gauges.py`
-     and `tests/unit/test_vector_search_option.py` check N's side, and
+     budget, and N keeps that index there as it keeps any placed one. N reads that
+     table on every layout, with the `SELECT` grant `loom ch-setup` gives on it; on a
+     server that requires grants on system tables, a Loom user given an earlier build's
+     setup SQL lacks it, so N warns at boot and in `loom doctor`, reads no table's part
+     limit, places no first documents build, refuses a set of `hnsw` that would place
+     one, allocates no `ivf` band and reports neither part gauge, until an admin grants it
+     ([upgrades](../operations/upgrades.md#the-part-limit-grant)); N-1 never reads it.
+     Where every offered table's part budget is under the setting, N's held-build
+     sentence and its refusal of `hnsw` name half the tables' `max_parts_in_total`;
+     N-1's name the setting. Neither build writes anything the other reads, and a
+     rollback needs no step. `tests/unit/test_vector_budget.py`,
+     `tests/unit/test_vector_index_gauges.py`, `tests/unit/test_vector_search_option.py`
+     and `tests/unit/test_ch_preflight.py` check N's side, and
      `deploy/helm/loom/rules/tests/vector-index.test.yaml` the rule; the mixed-version
      gate does not check this rule.
 

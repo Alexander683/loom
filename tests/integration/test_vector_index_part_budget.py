@@ -199,12 +199,14 @@ async def test_a_tables_part_budget_is_at_most_half_the_part_limit_it_is_held_to
     settings override, and half of it binds the setting above it."""
     budget.reset_levels()
     try:
+        limits: dict[str, int] = {}
         for table in DOCUMENT_INDEX.tables:
             name = table.removeprefix("loom.")
             row = await get_client().query_one(_SERVER_MAX_PARTS, {"table": name})
-            limit = int((row or {}).get("n") or 0)
-            assert await budget.max_parts(name) == limit, table
+            limits[table] = int((row or {}).get("n") or 0)
+            assert await budget.max_parts(name) == limits[table], table
         monkeypatch.setattr(settings, "vector_index_part_budget", 10_000)
+        limit = limits[LAST]
         expected = min(10_000, limit // 2) if limit else 10_000
         assert await budget.table_budget(DOCUMENT_INDEX, LAST) == expected
     finally:
