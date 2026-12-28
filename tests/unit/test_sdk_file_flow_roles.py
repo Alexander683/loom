@@ -461,6 +461,8 @@ def test_a_missing_or_ambiguous_input_cannot_supply_one_field(report: str) -> No
     "setup",
     [
         "owner = self\n        owner.callbacks.clear()",
+        "owner = self or other\n        owner.callbacks.clear()",
+        "owner = self if ready else other\n        owner.callbacks.clear()",
         "owner, = (self,)\n        owner.callbacks.clear()",
         "owner = self\n        owner.callbacks = {}",
         "owner = self\n        other = owner\n        other.callbacks.clear()",
@@ -766,3 +768,30 @@ def test_an_integer_weight_can_precede_the_input() -> None:
     source = _UNITS[_SRC].replace("amount.crates * (2 * 6)", "(2 * 6) * amount.crates")
     _check({**_UNITS, _SRC: source}, _TOTAL, _ORDER, links=_LINK)
     _check({**_UNITS, _SRC: source.replace("2 * 6", "0 * 6")}, _TOTAL, (), links=_LINK)
+
+
+@pytest.mark.parametrize("owner", ["self", "order"])
+@pytest.mark.parametrize(
+    "update",
+    [
+        "setattr({owner}, '{field}', {{}})",
+        "getattr({owner}, '{field}').clear()",
+        "{owner}.__getattribute__('{field}').clear()",
+        "object.__setattr__({owner}, '{field}', {{}})",
+        "{owner}.__setattr__('{field}', {{}})",
+        "vars({owner})['{field}'] = {{}}",
+        "{owner}.__dict__['{field}'] = {{}}",
+    ],
+)
+def test_a_registry_must_come_from_the_original_field(owner: str, update: str) -> None:
+    for name, want in [("callbacks", ()), ("other", _ORDER)]:
+        write = update.format(owner=owner, field=name)
+        dest = (
+            _HOOK[_DEST]
+            .replace("self, callbacks, parcel", "self, order, parcel")
+            .replace(
+                "parcel = run_checks",
+                f"{write}\n        callbacks = {owner}.callbacks\n        parcel = run_checks",
+            )
+        )
+        _check({**_HOOK, _DEST: dest}, _REPLACE, want, links=_LINK)

@@ -443,10 +443,51 @@ def _stops(step: ast.stmt) -> bool:
     return not isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
 
 
-def _field_write(key: ast.expr) -> tuple[str, str]:
+def _instance_field(owner: str, key: ast.expr) -> tuple[str, str]:
     if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value != "__dict__":
-        return key.value, ""
-    return "", ""
+        return owner, key.value
+    return owner, ""
+
+
+def _instance_access(node: ast.AST, receivers: set[ast.AST]) -> tuple[str, str] | None:
+    """A field can be replaced or exposed through reflection and instance dictionaries."""
+    match node:
+        case ast.Call(
+            ast.Attribute(
+                ast.Name(name), "__setattr__" | "__delattr__" | "__getattribute__" as action
+            ) as setter,
+            [key, *tail],
+            _,
+        ) if len(tail) == (1 if action == "__setattr__" else 0):
+            receivers.add(setter)
+            return _instance_field(name, key)
+        case ast.Call(
+            ast.Name("setattr" | "delattr" | "getattr")
+            | ast.Attribute(_, "__setattr__" | "__delattr__" | "__getattribute__"),
+            [ast.Name(name) as owner, key, *_],
+            _,
+        ):
+            receivers.add(owner)
+            return _instance_field(name, key)
+        case ast.Subscript(
+            (
+                ast.Attribute(ast.Name(name), "__dict__")
+                | ast.Call(ast.Name("vars"), [ast.Name(name)], [])
+            ) as fields,
+            key,
+            ast.Store() | ast.Del(),
+        ):
+            receivers.add(fields)
+            return _instance_field(name, key)
+        case ast.Call(ast.Name("vars"), [ast.Name(name) as owner], []):
+            receivers.add(owner)
+            if node not in receivers:
+                return name, ""
+        case ast.Attribute(
+            ast.Name(name), "__dict__" | "__setattr__" | "__delattr__" | "__getattribute__"
+        ) if node not in receivers:
+            return name, ""
+    return None
 
 
 def _invalidated(
@@ -456,9 +497,9 @@ def _invalidated(
     receivers: set[ast.AST],
 ) -> tuple[str, str] | None:
     """Only trust a direct lookup on an input with no competing source."""
-    # Parents precede children in ast.walk. Account for the receiver of
-    # each supported access. An unaccounted use, even in an expression
-    # like 'headers or {}', can let an alias change the mapping.
+    # Parents mark safe receivers before ast.walk reaches a possible alias.
+    if (write := _instance_access(node, receivers)) and write[0] == "self":
+        return write[1], ""
     if isinstance(node, ast.Attribute) and _name(node.value) == "self":
         receivers.add(node.value)
     match node:
@@ -467,34 +508,6 @@ def _invalidated(
             # does not bind a second name to it in the constructor.
             receivers.update(arg for arg in args if _name(arg) == "self")
         case ast.Name("self") if node not in receivers:
-            return "", ""
-        case ast.Call(
-            ast.Name("setattr" | "delattr") | ast.Attribute(_, "__setattr__" | "__delattr__"),
-            [ast.Name("self") as owner, key, *_],
-            _,
-        ):
-            receivers.add(owner)
-            return _field_write(key)
-        case ast.Call(
-            ast.Attribute(ast.Name("self"), "__setattr__" | "__delattr__") as setter, [key, *_], _
-        ):
-            receivers.add(setter)
-            return _field_write(key)
-        case ast.Subscript(
-            (
-                ast.Attribute(ast.Name("self"), "__dict__")
-                | ast.Call(ast.Name("vars"), [ast.Name("self")], [])
-            ) as fields,
-            key,
-            ast.Store() | ast.Del(),
-        ):
-            receivers.add(fields)
-            return _field_write(key)
-        case ast.Call(ast.Name("vars"), [ast.Name("self") as owner], []) if node in receivers:
-            receivers.add(owner)
-        case ast.Attribute(ast.Name("self"), "__dict__" | "__setattr__" | "__delattr__") if (
-            node not in receivers
-        ):
             return "", ""
         case ast.Call(
             ast.Attribute(ast.Attribute(ast.Name("self"), attr) as obj, "get"), _, _
@@ -509,7 +522,7 @@ def _invalidated(
         ):
             receivers.add(obj)
             if attr == "__dict__":
-                return _field_write(key)
+                return _instance_field("self", key)[1], ""
             return attr, _literal(key).lower()
         case ast.Attribute(ast.Name("self"), attr, ast.Load()) if node not in receivers:
             return attr, ""
@@ -870,6 +883,7 @@ def _replace(
     if registry == value or value == "self":
         return None
     aliases: set[str] = set()
+    receivers: set[ast.AST] = set()
     seen: set[tuple[str, str]] = set()
     origin: tuple[str, str] | None = None
     for i, stmt in enumerate(steps[:-1]):
@@ -883,6 +897,7 @@ def _replace(
             origin = (_name(source.value), source.attr)
             if (
                 origin in seen
+                or (origin[0], "") in seen
                 or origin[0] in aliases
                 or origin[0] not in parameters
                 or writes.get(origin[0]) != 1
@@ -921,12 +936,20 @@ def _replace(
                 pending = [node.value]
                 while pending:
                     expr = pending.pop()
-                    if isinstance(expr, (ast.Tuple, ast.List)):
+                    if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
                         pending.extend(expr.elts)
+                    elif isinstance(expr, (ast.BoolOp, ast.Dict)):
+                        pending.extend(expr.values)
+                    elif isinstance(expr, ast.IfExp):
+                        pending.extend((expr.body, expr.orelse))
                     elif isinstance(expr, ast.Name):
                         if origin and expr.id == origin[0]:
                             return None
                         aliases.add(expr.id)
+            if changed := _instance_access(node, receivers):
+                if origin and (changed == origin or changed == (origin[0], "")):
+                    return None
+                seen.add(changed)
             if isinstance(node, ast.Attribute):
                 attribute = (_name(node.value), node.attr)
                 if origin == attribute:
