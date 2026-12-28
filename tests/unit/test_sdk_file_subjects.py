@@ -685,3 +685,171 @@ def test_a_method_bound_outside_the_class_cannot_support_the_second_action() -> 
     )
     assert local is not None
     assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+_COLLECT = """from .accounts import Ledger
+
+class Courier(Worker):
+    def dispatch(self, tasks):
+        receipts: list = []
+        for task in tasks:
+            try:
+                task()
+            except Ledger as issue:
+                if isinstance(issue.entries, list):
+                    receipts.append(issue.entries)
+                else:
+                    receipts.extend(issue.entries)
+        if receipts:
+            raise Ledger(receipts)
+"""
+_WRAP = """class Ledger(Exception):
+    def store(self):
+        if self.batch_number is None and isinstance(self.entries, list):
+            return self.entries
+        return {self.batch_number: self.entries}
+"""
+_BOTH = (
+    "Where does the Courier worker keep a list of receipts intact when collecting exceptions "
+    "and where does Ledger decide whether to wrap entries under a batch number?"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _BOTH,
+        "Where Courier preserves a list of receipts while combining failures, "
+        "and where Ledger decides whether to wrap entries under the batch number.",
+    ],
+)
+def test_collection_and_conditional_wrapping_use_the_guarded_operands(query: str) -> None:
+    files = _files(_COLLECT, _WRAP)
+    catalog = _catalog(_listing(_COLLECT, _WRAP))
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    read = Mock(return_value=files)
+    local = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit="b" * 40)
+    read.assert_not_called()
+    for _ in range(2):
+        assert local.shortlist(query, expected_commit=_COMMIT) == tuple(files)
+    read.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("worker", "agent"),
+        ("list", "dictionary"),
+        ("receipts", "entries"),
+        ("keep", "flatten"),
+        ("collecting", "suppressing"),
+        ("exceptions", "orders"),
+        ("wrap entries", "unwrap entries"),
+        ("wrap entries under a batch number", "wrap batch number under entries"),
+        ("batch number", "number"),
+        ("whether", "never"),
+    ],
+)
+def test_only_the_requested_operation_type_and_operands_count(old: str, new: str) -> None:
+    local = _catalog(_listing(_COLLECT, _WRAP)).with_sources(
+        _files(_COLLECT, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH.replace(old, new), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Worker", "Manager"),
+        (".accounts", ".billing"),
+        ("except Ledger", "except Exception"),
+        ("issue.entries, list", "issue.items, list"),
+        ("append", "extend"),
+        ("extend", "append"),
+        ("receipts.extend", "pending.extend"),
+        ("extend(issue.entries)", "extend(issue.other)"),
+        ("raise Ledger(receipts)", "raise Ledger(tasks)"),
+        ("raise Ledger(receipts)", "reserved: Ledger(receipts)\n            raise Ledger(tasks)"),
+        ("raise Ledger(receipts)", "receipts.clear()\n            raise Ledger(receipts)"),
+        ("raise Ledger(receipts)", "receipts = []\n            raise Ledger(receipts)"),
+        ("receipts: list = []", "list = custom\n        receipts = []"),
+        ("receipts: list = []", "receipts = bucket()"),
+        ("tasks):", "tasks, isinstance):"),
+        ("Courier(Worker)", "Courier[list](Worker)"),
+        ("dispatch(", "dispatch[isinstance]("),
+        ("return self.entries", "return self.batch_number"),
+        ("self.batch_number: self.entries", "self.entries: self.batch_number"),
+        ("self.batch_number: self.entries", "self.batch_number: self.entries, 1: 2"),
+        ("self.batch_number is None and isinstance(self.entries, list)", "self.active"),
+        ("self.batch_number is None and isinstance(self.entries, list)", "self.entries or True"),
+    ],
+)
+def test_similar_calls_and_returns_can_use_other_values(old: str, new: str) -> None:
+    first, second = _COLLECT.replace(old, new), _WRAP.replace(old, new)
+    catalog = _catalog(_listing(first, second))
+    local = catalog.with_sources(_files(first, second), expected_commit=_COMMIT)
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+def test_a_competing_owner_can_also_match_the_qualified_subject() -> None:
+    first = _COLLECT.replace("class Courier(", "class CourierWorker: pass\nclass Courier(")
+    files = _listing(first, _WRAP)
+    owner = files[0]["declarations"][0]
+    owner["start_line"] += 1
+    files[0]["declarations"].append(
+        {
+            **owner,
+            "name": "CourierWorker",
+            "qualified_name": "src.jobs::CourierWorker",
+            "start_line": 3,
+            "end_line": 3,
+        }
+    )
+    local = _catalog(files).with_sources(_files(first, _WRAP), expected_commit=_COMMIT)
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "return Ledger(receipts)",
+        "return Ledger(records=receipts)",
+        "raise Ledger(receipts)",
+    ],
+)
+@pytest.mark.parametrize(
+    "branches",
+    [
+        "if self.batch_number:\n            return {self.batch_number: self.entries}\n        return self.entries",
+        "if self.batch_number is None:\n            return self.entries\n        else:\n            return {self.batch_number: self.entries}",
+    ],
+)
+def test_the_constructor_and_return_order_can_vary(outcome: str, branches: str) -> None:
+    first = _COLLECT.split("        if receipts:")[0] + "        " + outcome + "\n"
+    second = _WRAP.split("        if self.batch_number")[0] + "        " + branches + "\n"
+    files = _files(first, second)
+    local = _catalog(_listing(first, second)).with_sources(files, expected_commit=_COMMIT)
+    assert local and local.shortlist(_BOTH, expected_commit=_COMMIT) == tuple(files)
+
+
+def test_collecting_ordinary_records_cannot_answer_a_question_about_exceptions() -> None:
+    first = """from .accounts import Ledger
+
+class Courier(Worker):
+    def dispatch(self, transfer):
+        receipts = []
+        if isinstance(transfer.items, dict):
+            receipts.append(transfer.items)
+        else:
+            receipts.extend(transfer.items)
+        return Ledger(receipts)
+"""
+    files = _files(first, _WRAP)
+    local = _catalog(_listing(first, _WRAP)).with_sources(files, expected_commit=_COMMIT)
+    question = _BOTH.replace("list", "dictionary")
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    assert local.shortlist(
+        question.replace(" when collecting exceptions", ""), expected_commit=_COMMIT
+    ) == tuple(files)
