@@ -16,9 +16,13 @@ from loom.file_overloads import _guard
 from loom.file_selection import _OTHER_INTENT
 
 if TYPE_CHECKING:
+    from typing import Literal
+
     from tree_sitter import Node
 
     from loom.file_catalog import FileCatalog
+
+    _Write = Literal["binding", "property"] | None
 
 _VALUE = r"(?:a (?:number|string|boolean|(?:plain|configuration|settings|data) object)|an object)"
 _OBJECT = r"(?:the|an) object (?:I|we) (?:passed to|supplied to|gave)"
@@ -135,16 +139,11 @@ def _warning(step: Node, access: str, block: Node) -> bool:
     )
 
 
-def _uses(roots: list[Node]) -> Iterator[tuple[Node, bool]]:
-    # Carry the write context into patterns and parentheses. A module
-    # initializer or loop can replace the function or the enumerator.
-    pending = [(root, False) for root in roots]
+def _uses(roots: list[Node]) -> Iterator[tuple[Node, _Write]]:
+    """Track rebinding separately from modifying a property on the same object."""
+    pending: list[tuple[Node, _Write]] = [(root, None) for root in roots]
     while pending:
         node, writing = pending.pop()
-        # Updating a property on the returned object reads the callee and
-        # arguments. Assignments inside the arguments have their own targets.
-        if node.type in ("call_expression", "new_expression"):
-            writing = False
         yield node, writing
         target = None
         if node.type in (
@@ -153,22 +152,29 @@ def _uses(roots: list[Node]) -> Iterator[tuple[Node, bool]]:
             "for_in_statement",
         ):
             target = node.child_by_field_name("left")
+            writing = "binding"
         elif node.type == "update_expression" or (
             node.type == "unary_expression" and _child(node, "operator") == "delete"
         ):
             target = node.child_by_field_name("argument")
-        if writing and node.type in (
+            writing = "binding"
+        elif writing and node.type in (
             "assignment_pattern",
             "object_assignment_pattern",
             "pair_pattern",
         ):
             target = node.child_by_field_name("value" if node.type == "pair_pattern" else "left")
-            writing = False
-        if writing and node.type in ("member_expression", "subscript_expression"):
-            # The property or computed index is read to choose the write target.
+        elif writing and node.type in ("member_expression", "subscript_expression"):
+            # Computing an index reads it. Only the object receives the write.
             target = node.child_by_field_name("object")
-            writing = False
-        pending.extend((child, writing or child == target) for child in node.named_children)
+            writing = "property"
+        elif node.type in ("call_expression", "new_expression"):
+            # Updating the returned object only reads the call arguments.
+            writing = None
+        pending.extend(
+            (child, writing if target is None or child == target else None)
+            for child in node.named_children
+        )
 
 
 def filter_owners(root: Node) -> frozenset[str]:
@@ -204,7 +210,7 @@ def filter_owners(root: Node) -> frozenset[str]:
                     or _child(parent, "property") != "keys"
                 ):
                     return frozenset()
-            if writing and node.type != "property_identifier":
+            if writing == "binding" and node.type != "property_identifier":
                 owners.pop(name, None)
     if _shadowed(root, {"Object"}):
         return frozenset()

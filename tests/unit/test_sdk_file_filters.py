@@ -212,6 +212,9 @@ def test_two_filters_in_a_file_share_the_module_check(monkeypatch: pytest.Monkey
         "if (test) Object['keys'] = () => []",
         "delete Object.keys",
         "collectHandlers = other",
+        "(collectHandlers = other).displayName = 'abc'",
+        "collectHandlers[collectHandlers = other] = 'abc'",
+        "Object.keys.extra = true",
         "[collectHandlers] = [other]",
         "({x: collectHandlers} = other)",
         "(collectHandlers) = other",
@@ -409,6 +412,21 @@ def test_writing_a_record_does_not_write_a_call_argument(statement: str) -> None
     assert _check(_REPORT, prefix=prefix + statement + "\n") == (_PATH,)
     nested = statement.replace("collectHandlers", "collectHandlers = replace")
     assert not _check(_REPORT, prefix=prefix + nested + "\n")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "collectHandlers.displayName = 'abc'",
+        "collectHandlers['version']++",
+        "delete (collectHandlers).displayName",
+        "(collectHandlers as any).meta.version = 3",
+        "({x: collectHandlers.description} = meta)",
+    ],
+)
+def test_attaching_metadata_does_not_rebind_the_function(statement: str) -> None:
+    assert _check(_REPORT, prefix=statement + ";\n") == (_PATH,)
+    assert not _check(_REPORT, prefix=statement + "; collectHandlers = other;\n")
 
 
 def test_returning_the_filtered_keys_does_not_require_a_binding() -> None:
