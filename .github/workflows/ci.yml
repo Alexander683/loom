@@ -1288,7 +1288,8 @@ jobs:
         run: python -m server.cli migrate
       # the TypeScript rename fixture's tests run under Node's type stripping (22.18 or
       # later) in whichever part holds them, and the isolation part runs the TypeScript
-      # memory recalls of the per-item recall cases
+      # memory recalls of the per-item recall cases and drives the TypeScript stores' kept
+      # save from the framework stores' cases
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1767,16 +1768,18 @@ jobs:
             tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks
       # The framework stores' reads of their own rows, a save kept for its person's and a
       # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
-      # private target, outside the server's environment. The import check comes first:
-      # without an extra its cases would skip, not fail. The OpenAI Agents session's case
-      # skips here, on a server that does not serve memory.append_batch, and runs in the
-      # integration-postgres job's auth-on step.
+      # private target, outside the server's environment, and the TypeScript SDK's
+      # dependencies, which its stores' kept save runs on. The import and dependency checks
+      # come first: without an extra or the dependencies their cases would skip, not fail.
+      # The OpenAI Agents session's case skips here, on a server that does not serve
+      # memory.append_batch, and runs in the integration-postgres job's auth-on step.
       - name: Install the framework store extras in a private target
         id: store_extras
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
-        run: >-
-          uv pip install --python "$PWD/.venv/bin/python"
-          --target "$RUNNER_TEMP/loom-store-extras" './sdk/python[openai-agents,agno,haystack]'
+        run: |
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --target "$RUNNER_TEMP/loom-store-extras" './sdk/python[openai-agents,agno,haystack]'
+          npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
       - name: Framework stores' own scope reads (auth on)
         if: >-
           matrix.part == 'isolation' && !cancelled() && steps.store_extras.outcome == 'success'
@@ -1786,6 +1789,7 @@ jobs:
           PYTHONPATH: ${{ runner.temp }}/loom-store-extras
         run: |
           python -c 'import agents, agno, haystack'
+          test -d sdk/typescript/node_modules
           pytest -q tests/integration/test_framework_stores_per_item.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
