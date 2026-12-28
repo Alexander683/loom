@@ -59,6 +59,12 @@ _REQUEST = re.compile(rf"\b(?:{_QUESTION_START.pattern}|{_COMMAND.pattern})", re
 # An embedded question about a separator or a member named "where"
 # cannot start another request for a file.
 _TARGET_BREAK = re.compile(r"(?:^|,? +)and +|[;,] +", re.I)
+_SCOPED_REQUEST = re.compile(
+    rf"(?P<join>^|{_TARGET_BREAK.pattern})(?:in|inside|within|on|for) +"
+    rf"(?P<owner>\w+(?:(?:\.|::)\w+)*(?:\(\))?), +"
+    rf"(?P<request>{_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )",
+    re.I,
+)
 _TARGET_START = re.compile(
     rf"(?:in )?(?!how to )(?:{_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )", re.I
 )
@@ -356,7 +362,10 @@ def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
     targets: list[tuple[str, ...]] = []
     for part in sentences(query):
         before = len(targets)
-        for clause in _TARGET_BREAK.split(part.text):
+        # Count "In Owner, where ..." as one target, keeping the owner
+        # with its question word when separating comma-joined requests.
+        text = _SCOPED_REQUEST.sub(r"\g<join>\g<request>\g<owner> ", part.text)
+        for clause in _TARGET_BREAK.split(text):
             action = _PREFACE.sub("", clause, count=1)
             names = _ordered_anchors(clause)
             if _TARGET_START.match(action):

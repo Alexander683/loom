@@ -505,6 +505,22 @@ def test_embedded_questions_and_missing_targets_cannot_establish_two_locations()
     )
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "After I round-trip a ParcelItem through repr(), its label_names are in a different order. Which formatter changes them?",
+        "The formatter in ParcelItem changes label_names. Which line sorts them?",
+    ],
+)
+def test_a_report_and_its_question_share_the_formatting_claim(question: str) -> None:
+    _check(
+        "class ParcelItem: pass\n",
+        question,
+        rival="class Release:\n    def label_names(self): pass\n",
+        reads=0,
+    )
+
+
 def test_a_reported_operand_is_not_an_independent_location() -> None:
     _check(
         "class Package:\n    def package_name(self): pass\n",
@@ -573,6 +589,26 @@ def test_archive_fields_can_share_method_names() -> None:
             "where",
             "submit_order",
             "Where does InvoiceBuilder.where() select a formatter and where does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter for invoices, where does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter on demand, which method in OrderService submits the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter for order numbers? In OrderService, where is the order submitted?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "In InvoiceBuilder, which method selects a formatter for order numbers and in OrderService, which method submits the order?",
         ),
         (
             "select_formatter",
