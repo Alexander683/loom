@@ -19,6 +19,7 @@ from scripts.gates.testsupport.fault_gate import workload
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
 from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens, Workload
+from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
 from tests.unit.clock_fake import ManualClock, idle_time
 
 
@@ -109,8 +110,8 @@ async def test_a_quiet_erasure_stops_a_write_when_it_holds_what_the_write_stores
 async def test_a_failed_erasure_is_followed_until_recovery_ends_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The recovery worker resumes a saga that failed at a step, so only an abandoned one is
-    at its end."""
+    """The recovery worker resumes a saga that failed at a step, so only one it abandoned or
+    never takes is at its end."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
     answers: list[dict[str, Any]] = []
 
@@ -126,6 +127,7 @@ async def test_a_failed_erasure_is_followed_until_recovery_ends_it(
     for last, state in (
         ({"status": "completed", "census": {"loom.memory": 0}}, "completed"),
         ({"status": "failed", "failure_reason": "max_attempts (5) exceeded"}, "failed"),
+        ({"status": "failed", "failure_reason": REPLAY_PENDING_REASON}, "failed"),
     ):
         answers[:] = [failed, {"status": "in_progress"}, last]
         e = Erasure(1, "user_id", "fg-a", "u", 0.0, ref="e-1")

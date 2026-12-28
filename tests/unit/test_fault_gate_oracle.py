@@ -934,7 +934,7 @@ async def test_a_quiet_users_census_counts_as_the_sagas_verify_does(
     async def contact_keys(org: str, scope_type: str, value: object) -> list[str]:
         return ["person-key"]
 
-    async def residue(*scope: str, **kw: Any) -> dict[str, int]:
+    async def residue(*scope: Any, **kw: Any) -> dict[str, int]:
         given.append((scope, kw["spellings"], kw["contact_keys"], mutations.recorded().timestamp()))
         return {"loom.memory": 2, "loom.events": 0}
 
@@ -947,9 +947,19 @@ async def test_a_quiet_users_census_counts_as_the_sagas_verify_does(
     monkeypatch.setattr(saga_steps, "census_contact_keys", contact_keys)
     monkeypatch.setattr(census, "residue_census", residue)
     monkeypatch.setattr(_stores, "stores", no_stores)
-    quiet = {"id": 4, "org": A, "scope_type": "user_id", "value": "q-f1a-u", "t_send": 1e9}
-    scan = child.Scan({"orgs": [A], "watched": [], "erasures": [quiet]})
+    quiet = [
+        Erasure(4, "user_id", A, "q-f1a-u", 1e9),
+        Erasure(5, "namespace_list", A, '["ns-3", "ns-4"]', 1e9),
+    ]
+    scan = child.Scan({"orgs": [A], "watched": [], "erasures": [e.scope() for e in quiet]})
     await child._residue(scan)
-    scope = (A, "user_id", "q-f1a-u")
-    assert given == [(scope, ["q-f1a-u", "q-f1a-u@example.com"], ["person-key"], 1e9)]
-    assert scan.snap.residue == {"4": {"loom.memory": 2}}
+    users, lists = given
+    assert users == (
+        (A, "user_id", "q-f1a-u"),
+        ["q-f1a-u", "q-f1a-u@example.com"],
+        ["person-key"],
+        1e9,
+    )
+    # The census counts a list as the namespaces it names, not as a user called that.
+    assert lists[0] == (A, "namespace", ["ns-3", "ns-4"])
+    assert scan.snap.residue == {"4": {"loom.memory": 2}, "5": {"loom.memory": 2}}

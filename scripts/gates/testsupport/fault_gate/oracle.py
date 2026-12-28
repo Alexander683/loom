@@ -34,7 +34,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
+from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
 
 SENTINEL = re.compile(r"fg:(fg-[a-z]+):(\d+)")
@@ -203,11 +203,25 @@ class Erasure:
     census: dict[str, int] = field(default_factory=dict)
 
     def open(self) -> bool:
-        """Whether the saga may still complete: under way, or failed at a step and not yet
-        abandoned, which the erasure_recovery worker resumes."""
+        """Whether the saga may still complete: under way, or failed at a step, which the
+        erasure_recovery worker resumes unless it abandoned the saga or `loom reconcile` owns
+        its replay."""
         return self.state == "in_progress" or (
-            self.state == "failed" and not self.failure_reason.startswith(ABANDONED_REASON_PREFIX)
+            self.state == "failed"
+            and not self.failure_reason.startswith((ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON))
         )
+
+    def scope(self) -> dict[str, Any]:
+        """What the snapshot child reads of it."""
+        return {
+            "id": self.id,
+            "scope_type": self.scope_type,
+            "org": self.org,
+            "value": self.value,
+            "contended": self.contended,
+            "t_send": self.t_send,
+            "meetings": list(self.meetings),
+        }
 
     def namespaces(self) -> tuple[str, ...]:
         if self.scope_type == "namespace":
@@ -310,7 +324,9 @@ class Snapshot:
     # Per replica: key -> (version, embedding_dim).
     ch_embeddings: list[dict[Ident, tuple[int, int]]] = field(default_factory=list)
     # Key -> the version of the entity extractor's rewrite of its head -> the version of the
-    # same text it rewrote.
+    # same text it rewrote. Only a rewrite that stores a mark, for a text with no entities or
+    # an answer that did not parse: the local deployments' fake provider finds none, so a
+    # model that does would read as an unexplained version.
     extracted: dict[Ident, dict[int, int]] = field(default_factory=dict)
     pg_docs: dict[tuple[str, str, str], int] = field(default_factory=dict)
     ch_docs: list[dict[tuple[str, str, str], int]] = field(default_factory=list)

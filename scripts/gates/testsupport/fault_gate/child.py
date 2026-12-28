@@ -804,7 +804,11 @@ async def _residue(scan: Scan) -> None:
         for e in scan.scopes:
             if e.get("contended") or e["scope_type"] == "speaker":
                 continue
-            scope = (e["org"], e["scope_type"], e["value"])
+            # The census takes a namespace list as a namespace scope of several names; given its
+            # own type it would count a user of that name.
+            scope: tuple[str, str, Any] = (e["org"], e["scope_type"], e["value"])
+            if e["scope_type"] == "namespace_list":
+                scope = (e["org"], "namespace", json.loads(e["value"]))
             with recorded_scope(datetime.fromtimestamp(e["t_send"], UTC)):
                 counts = await census.residue_census(
                     *scope,
