@@ -332,3 +332,56 @@ def test_a_plain_question_follows_the_same_enabled_choice(
     src = _FILES[_SOURCE].replace("records = blocks()", code)
     for q in (_QUERY, "Where does the packer pass records through when the format is unset?"):
         _check({**_FILES, _SOURCE: src}, q, (_HELPER,) if selected else (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "expr, guard, allow",
+    [
+        ("pack_frames", "active", False),
+        ("pack_frames", "not active", True),
+        ("not pack_frames", "active", True),
+        ("self.format", "active is None", False),
+        ("self.format", "active is not None", True),
+        ("self.format is None", "active", False),
+        ("pack_frames", "active and self.required", False),
+        ("True", "active", False),
+        ("active", "active", False),
+    ],
+)
+def test_validation_follows_the_same_assignment_as_the_record_input(
+    expr: str, guard: str, allow: bool
+) -> None:
+    body = f"enabled = {expr}\n        active = enabled\n        if {guard}: raise ValueError\n        records = blocks()"
+    src = _FILES[_SOURCE].replace("records = blocks()", body)
+    _check({**_FILES, _SOURCE: src}, _QUERY, (_HELPER,) if allow else (), links=_LINK)
+
+
+@pytest.mark.parametrize("condition,possible", [("active", True), ("not active", False)])
+@pytest.mark.parametrize("nested", [False, True])
+def test_download_must_follow_a_captured_choice(
+    condition: str, possible: bool, nested: bool
+) -> None:
+    src = (
+        _FILES[_SOURCE]
+        .replace("Archive", "Response")
+        .replace("def blocks():", "active = pack_frames\n        def blocks():")
+        .replace("self.reader", "self.reader.read()")
+    )
+    if nested:
+        src = src.replace(
+            "yield from self.reader.read()",
+            f"if {condition}:\n                yield from self.reader.read()",
+        )
+    else:
+        src = src.replace(
+            "records = blocks()", f"records = blocks() if {condition} else self.cache"
+        )
+    _check(
+        {**_FILES, _SOURCE: src},
+        _QUERY.replace("archive", "download"),
+        (_HELPER,) if possible else (),
+        links=_LINK,
+    )
+    if nested:
+        src = src.replace("def blocks():", "def blocks():\n            active = False")
+        _check({**_FILES, _SOURCE: src}, _QUERY.replace("archive", "download"), (), links=_LINK)

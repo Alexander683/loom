@@ -254,9 +254,11 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
                     supplied = True
                     match source:
                         case ast.Call(ast.Name(producer), [], []) if producer in producers:
-                            download |= _reads_stream(producers[producer], flag, missing)
+                            download |= _reads_stream(producers[producer], flag, missing, assigned)
             elif writes[name] == 1:
                 assigned[name] = stmt.value
+            else:
+                return None
         elif isinstance(stmt, ast.If):
             # Each validation guard must allow the enabled, unset case through.
             check = stmt
@@ -264,7 +266,7 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
                 if (
                     len(check.body) != 1
                     or not isinstance(check.body[0], ast.Raise)
-                    or False not in _arms(check.test, flag, missing)
+                    or False not in _arms(check.test, flag, missing, assigned)
                 ):
                     return None
                 if not check.orelse:
@@ -283,21 +285,38 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
     return (data, flag, download) if supplied else None
 
 
-def _arms(test: ast.expr, flag: str, missing: str) -> tuple[bool, ...]:
+def _alias(node: ast.expr, assigned: Mapping[str, ast.expr]) -> ast.expr:
+    # Bound chains in untrusted source, including cycles. An unresolved
+    # local cannot justify either arm of a conditional.
+    for _ in range(8):
+        if not isinstance(node, ast.Name) or node.id not in assigned:
+            break
+        node = assigned[node.id]
+    return node
+
+
+def _arms(
+    test: ast.expr, flag: str, missing: str, assigned: Mapping[str, ast.expr]
+) -> tuple[bool, ...]:
     """Which sides of a choice can supply the input when the caller flag is set?"""
+    test = _alias(test, assigned)
+    positive = True
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        positive = False
+        test = _alias(test.operand, assigned)
     match test:
         case ast.Name(name) if name == flag:
-            return (True,)
-        case ast.UnaryOp(ast.Not(), ast.Name(name)) if name == flag:
-            return (False,)
-        case ast.Compare(ast.Attribute(ast.Name("self"), field), [op], [ast.Constant(None)]) if (
-            field == missing and isinstance(op, (ast.Is, ast.IsNot))
-        ):
-            return (isinstance(op, ast.Is),)
+            return (positive,)
+        case ast.Attribute(ast.Name("self"), field) if field == missing:
+            return (not positive,)
+        case ast.Compare(left, [op], [ast.Constant(None)]) if isinstance(op, (ast.Is, ast.IsNot)):
+            match _alias(left, assigned):
+                case ast.Attribute(ast.Name("self"), field) if field == missing:
+                    return (positive == isinstance(op, ast.Is),)
         case ast.Constant(value):
-            return (bool(value),)
+            return (positive == bool(value),)
     if any(
-        (isinstance(n, ast.Name) and n.id == flag)
+        (isinstance(n, ast.Name) and (n.id == flag or n.id in assigned))
         or (
             isinstance(n, ast.Attribute)
             and n.attr == missing
@@ -310,7 +329,9 @@ def _arms(test: ast.expr, flag: str, missing: str) -> tuple[bool, ...]:
     return (True, False)
 
 
-def _reads_stream(fn: ast.FunctionDef, flag: str, missing: str) -> bool:
+def _reads_stream(
+    fn: ast.FunctionDef, flag: str, missing: str, assigned: Mapping[str, ast.expr]
+) -> bool:
     """Only count a yield from the producer on a path consistent with the call."""
     bound = _bindings(fn, namespace_only=True)
     if bound[flag] or bound["self"] or fn.args.args or fn.args.posonlyargs or fn.args.kwonlyargs:
@@ -328,8 +349,12 @@ def _reads_stream(fn: ast.FunctionDef, flag: str, missing: str) -> bool:
                 ):
                     return True
                 case ast.If():
+                    # A producer local can shadow a captured condition.
+                    if any(isinstance(n, ast.Name) and bound[n.id] for n in ast.walk(stmt.test)):
+                        break
                     pending.extend(
-                        stmt.body if arm else stmt.orelse for arm in _arms(stmt.test, flag, missing)
+                        stmt.body if arm else stmt.orelse
+                        for arm in _arms(stmt.test, flag, missing, assigned)
                     )
                     break
                 case ast.Try():
@@ -353,7 +378,7 @@ def _inputs(
         seen.add(expr)
         match expr:
             case ast.IfExp(test, yes, no):
-                pending.extend(yes if arm else no for arm in _arms(test, flag, missing))
+                pending.extend(yes if arm else no for arm in _arms(test, flag, missing, assigned))
             case ast.Name(name) if name in assigned:
                 pending.append(assigned[name])
             case ast.Name(name) if name == flag:
