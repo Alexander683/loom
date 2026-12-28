@@ -595,11 +595,11 @@ def test_the_runs_orgs_wait_out_a_placement_rate(
     org stops the run, with what it said."""
     wl = Workload(7, {"A": "http://a"}, tmp_path, orgs=("fg-a", "fg-b"))
     sent: list[tuple[str, str]] = []
-    refusals = [Answer(503), Answer(200), Answer(429)]
+    refusals = [Answer(503, {}), Answer(200, {}), Answer(429, {})]
 
     async def call(url: str, op: str, body: dict[str, Any], *, org: str, **_: Any) -> Answer:
         sent.append((op, str(body.get("name") or org)))
-        return refusals.pop(0) if refusals else Answer(200)
+        return refusals.pop(0) if refusals else Answer(200, {})
 
     async def now(_: float) -> None:
         return None
@@ -614,6 +614,6 @@ def test_the_runs_orgs_wait_out_a_placement_rate(
         ("org.create", "fg-a"),
         ("org.create", "fg-b"),
     ]
-    refusals = [Answer(404, code="ORG_NOT_FOUND", error="no such org")]
+    refusals = [Answer(404, {}, code="ORG_NOT_FOUND", error="no such org")]
     with pytest.raises(GateError, match="first request of fg-admin.*ORG_NOT_FOUND"):
         asyncio.run(hosted.create_orgs(wl, "http://a", "fg-admin"))
