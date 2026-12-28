@@ -222,7 +222,8 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
     args = _params(fn)
     writes = _bindings(fn, namespace_only=True)
     if (
-        args[:1] != ("self",)
+        len(setup) > 64
+        or args[:1] != ("self",)
         or flag not in args[1:]
         or len({data, flag, helper, "self"}) != 4
         or writes[helper]
@@ -274,13 +275,13 @@ def _caller(fn: ast.FunctionDef, helper: str, missing: str) -> tuple[str, str, b
     if data not in assigned:
         return None
     supplied = False
-    for source in _inputs(assigned[data], assigned, flag, missing, choices):
+    for source, branch in _inputs(assigned[data], assigned, flag, missing, choices):
         if isinstance(source, ast.Name) and source.id not in args[1:]:
             continue
         supplied = True
         match source:
             case ast.Call(ast.Name(producer), [], []) if producer in producers:
-                if _reads_stream(producers[producer], flag, missing, choices):
+                if _reads_stream(producers[producer], flag, missing, branch):
                     return data, flag, True
     return (data, flag, False) if supplied else None
 
@@ -294,25 +295,37 @@ def _allows(check: ast.If, flag: str, missing: str, choices: dict[str, ast.expr]
             or False not in _arms(check.test, flag, missing, choices)
         ):
             return False
-        # Keep the surviving truth value of a local, without treating a
-        # second attribute lookup as a read of that same local.
-        test: ast.expr | None = check.test
-        value = False
-        while test:
-            match test:
-                case ast.UnaryOp(ast.Not(), operand):
-                    test = operand
-                    value = not value
-                case ast.Name(name) if name != flag:
-                    test = choices.get(name)
-                    choices[name] = ast.Constant(value)
-                case _:
-                    break
+        _assume(check.test, False, flag, choices)
         if not check.orelse:
             return True
         if len(check.orelse) != 1 or not isinstance(check.orelse[0], ast.If):
             return False
         check = check.orelse[0]
+
+
+def _assume(node: ast.expr, value: bool, flag: str, choices: dict[str, ast.expr]) -> None:
+    # A local keeps its value across the call. A later attribute
+    # lookup on the same object can produce a different value.
+    test: ast.expr | None = node
+    while test:
+        match test:
+            case ast.UnaryOp(ast.Not(), operand):
+                test = operand
+                value = not value
+            case ast.Name(name) if name != flag:
+                test = choices.get(name)
+                choices[name] = ast.Constant(value)
+            case _:
+                break
+
+
+def _branches(
+    test: ast.expr, flag: str, missing: str, choices: dict[str, ast.expr]
+) -> Iterator[tuple[bool, dict[str, ast.expr]]]:
+    for arm in _arms(test, flag, missing, choices):
+        branch = choices.copy()
+        _assume(test, arm, flag, branch)
+        yield arm, branch
 
 
 def _alias(node: ast.expr, assigned: Mapping[str, ast.expr]) -> ast.expr:
@@ -364,15 +377,16 @@ def _arms(
 
 
 def _reads_stream(
-    fn: ast.FunctionDef, flag: str, missing: str, assigned: Mapping[str, ast.expr]
+    fn: ast.FunctionDef, flag: str, missing: str, assigned: dict[str, ast.expr]
 ) -> bool:
     """Only count a yield from the producer on a path consistent with the call."""
     bound = _bindings(fn, namespace_only=True)
     if bound[flag] or bound["self"] or fn.args.args or fn.args.posonlyargs or fn.args.kwonlyargs:
         return False
-    pending = [fn.body]
+    pending = [(fn.body, assigned)]
     while pending:
-        for stmt in pending.pop():
+        statements, choices = pending.pop()
+        for stmt in statements:
             match stmt:
                 case ast.Expr(
                     ast.YieldFrom(
@@ -387,12 +401,12 @@ def _reads_stream(
                     if any(isinstance(n, ast.Name) and bound[n.id] for n in ast.walk(stmt.test)):
                         break
                     pending.extend(
-                        stmt.body if arm else stmt.orelse
-                        for arm in _arms(stmt.test, flag, missing, assigned)
+                        (stmt.body if arm else stmt.orelse, branch)
+                        for arm, branch in _branches(stmt.test, flag, missing, choices)
                     )
                     break
                 case ast.Try():
-                    pending.append(stmt.body)
+                    pending.append((stmt.body, choices))
                     break
                 case ast.Return() | ast.Raise():
                     break
@@ -404,27 +418,30 @@ def _inputs(
     assigned: Mapping[str, ast.expr],
     flag: str,
     missing: str,
-    choices: Mapping[str, ast.expr],
-) -> Iterator[ast.expr]:
-    """Trace enabled input arms once for both the plain and download questions."""
-    pending = [value]
-    seen: set[ast.expr] = set()
-    while pending:
-        expr = pending.pop()
-        if expr in seen:
-            continue
-        seen.add(expr)
+    choices: dict[str, ast.expr],
+) -> Iterator[tuple[ast.expr, dict[str, ast.expr]]]:
+    """Keep the selected arm's conditions when tracing a captured stream."""
+    pending = [(value, choices)]
+    # Aliases can bring several paths to the same expression with
+    # different conditions. Bound the total work even for a branching DAG.
+    for _ in range(128):
+        if not pending:
+            return
+        expr, current = pending.pop()
         match expr:
             case ast.IfExp(test, yes, no):
-                pending.extend(yes if arm else no for arm in _arms(test, flag, missing, choices))
+                pending.extend(
+                    (yes if arm else no, branch)
+                    for arm, branch in _branches(test, flag, missing, current)
+                )
             case ast.Name(name) if name in assigned:
-                pending.append(assigned[name])
+                pending.append((assigned[name], current))
             case ast.Name(name) if name == flag:
                 continue
             case ast.Attribute(ast.Name("self"), field) if field == missing:
                 continue
             case ast.Name() | ast.Attribute() | ast.Call():
-                yield expr
+                yield expr, current
 
 
 def _context(cls: str, fn: ast.FunctionDef, helper: str, download: bool, terms: _Terms) -> _Words:

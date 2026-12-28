@@ -469,3 +469,47 @@ def test_a_guard_and_its_negated_alias_restrict_the_same_input(
         )
     src = src.replace("records = blocks()", init + data)
     _check({**_FILES, _SOURCE: src}, query, (_HELPER,) if selected else (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "condition,selected",
+    [
+        ("active", True),
+        ("not active", False),
+        ("disabled", False),
+        ("not disabled", True),
+    ],
+)
+@pytest.mark.parametrize("where", ["caller", "closure", "producer", "shared"])
+def test_each_input_carries_its_own_conditions(condition: str, selected: bool, where: str) -> None:
+    src = _FILES[_SOURCE]
+    question = _QUERY
+    setup = ["active = self.ready is not None", "disabled = not active"]
+    if where == "caller":
+        setup.extend(
+            ["feed = blocks() if active else None", f"records = feed if {condition} else None"]
+        )
+    else:
+        question = question.replace("archive", "download")
+        read = f"if {condition}:\n                yield from self.reader.read()\n            else:\n                yield from self.cache"
+        if where == "closure":
+            setup.append("records = blocks() if active else self.cache")
+        elif where == "producer":
+            setup.append("records = blocks()")
+            read = "if active:\n                " + read.replace("\n", "\n    ")
+        else:
+            # The same producer can be reached through either arm.
+            setup.extend(["feed = blocks()", "records = feed if active else feed"])
+            selected = True
+        src = src.replace("Archive", "Response").replace("yield from self.reader", read)
+    src = src.replace("records = blocks()", "\n        ".join(setup))
+    _check({**_FILES, _SOURCE: src}, question, (_HELPER,) if selected else (), links=_LINK)
+
+
+def test_a_branching_input_has_a_fixed_work_limit() -> None:
+    lines = ["feed0 = None"] + [
+        f"feed{i + 1} = feed{i} if self.ready else feed{i}" for i in range(50)
+    ]
+    lines.append("records = feed50")
+    src = _FILES[_SOURCE].replace("records = blocks()", "\n        ".join(lines))
+    _check({**_FILES, _SOURCE: src}, _QUERY, (), links=_LINK)
