@@ -705,7 +705,7 @@ class ResultIndex:
         ):
             return None
         if any(
-            name in (helper.name, table.constructor, table.name)
+            name in (helper.name, table.constructor)
             for scope in (tree, source)
             for _, name in self._replacements(scope)
         ):
