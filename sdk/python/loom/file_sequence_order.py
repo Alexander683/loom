@@ -18,7 +18,7 @@ from loom.file_subjects import (
     _type_parameters,
     constructors,
 )
-from loom.file_validators import _attr, _name
+from loom.file_validators import _attr, _bindings, _name
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
@@ -33,12 +33,26 @@ class Site(NamedTuple):
 def _eligible(
     catalog: FileCatalog, terms: _Terms
 ) -> list[tuple[_Construction, list[_Declaration]]]:
-    # A shared element name narrows the constructor search before the source budget.
+    # A shared name can narrow the owners, but a sibling method with another
+    # name can build the same pipeline. Check all plausible calls on each owner.
+    owners = {
+        site.owner.qualified
+        for site, _ in _candidates(
+            catalog,
+            lambda link: not set(terms(link.caller.name)).isdisjoint(terms(link.target.name)),
+        )
+    }
+    if not owners:
+        return []
     return [
         (site, rows)
         for site, rows in _candidates(
             catalog,
-            lambda link: not set(terms(link.caller.name)).isdisjoint(terms(link.target.name)),
+            # The definition, list assignment, loop and result need separate lines.
+            lambda link: (
+                link.caller.end - link.caller.start >= 3
+                and link.caller.qualified.rpartition("::")[0] in owners
+            ),
         )
         if len(rows) >= 2 and any(row.name == "__init__" for row in rows)
     ]
@@ -76,7 +90,8 @@ def _consumer(check: Constructor, terms: _Terms) -> tuple[str, frozenset[bytes]]
                     ast.For(ast.Name(item), source, [ast.Assign([ast.Name(out)], call)], []),
                     ast.Return(ast.Name(result)),
                 ] if (
-                    _attr(source) == field
+                    fn.name != field
+                    and _attr(source) == field
                     and _params(fn) == ("self", result)
                     and out == result
                     and item not in ("self", result)
@@ -200,6 +215,8 @@ def _inputs(check: Constructor, arg: str, terms: _Terms) -> frozenset[tuple[byte
                         [],
                     )
                 ] if attr == result:
+                    if result in _bindings(check.cls):
+                        return frozenset()
                     steps = body
     match steps:
         case [first, *before, ast.For() as loop, last]:

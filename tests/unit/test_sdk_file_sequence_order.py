@@ -179,6 +179,7 @@ def test_cache_is_returned_and_the_input_description_matches_the_lookup() -> Non
         _BUILD.replace("return FilterGroup", "def unused():\n            return FilterGroup"),
         _BUILD.replace("return FilterGroup", "if flag:\n            return FilterGroup"),
         _CACHED.replace("not hasattr", "hasattr"),
+        _CACHED.replace("class Canvas:", "class Canvas:\n    cache = None"),
         _CACHED.replace("len(filters) > 1", "len(options) > 1"),
         _CACHED.replace("len(filters) > 1", "len(filters) < 1"),
         _CACHED.replace("len(filters) == 1", "len(filters) >= 1"),
@@ -202,6 +203,7 @@ def test_the_selected_items_must_reach_the_returned_instance(first: str) -> None
         _RUN.replace("reversed(entries)", "entries"),
         _RUN.replace("reversed(entries)", "reversed(other)"),
         _RUN.replace("self.steps =", "discarded ="),
+        _RUN.replace("self.steps", "self.filter"),
         _RUN.replace("in self.steps", "in self.other"),
         _RUN.replace("in self.steps", "in reversed(self.steps)"),
         _RUN.replace("layer = item", "item"),
@@ -276,6 +278,20 @@ def test_two_supported_calls_are_ambiguous_even_in_one_file() -> None:
     listing = _listing(sources)
     listing[0]["links"].append([2, 1, 0, "calls"])
     _assert_abstains(sources, listing)
+
+
+def test_a_competing_builder_can_have_an_unrelated_name() -> None:
+    other = _BUILD[_BUILD.index("    def") :].replace("make_filter", "build_pipeline")
+    sources = _files(
+        "from .extra import FilterChain\n" + _BUILD + other.replace("FilterGroup", "FilterChain")
+    )
+    sources["src/extra.py"] = _RUN.replace("FilterGroup", "FilterChain")
+    listing = _listing(sources)
+    listing[0]["links"].append([2, 2, 0, "calls"])
+    local = _catalog(listing).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_REPORT, expected_commit=_COMMIT)
+    assert local.shortlist(_NAMED, expected_commit=_COMMIT) == tuple(_files())
 
 
 def test_a_direct_return_can_depend_on_the_item_count() -> None:
