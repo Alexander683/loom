@@ -6281,17 +6281,17 @@ async def _scope_run_reads(
     """A namespace's reads (or their item entries), or those whose `subjects` hold one of a
     user's spellings, recorded up to the second the erasure was, as ClickHouse's census
     counts them (`predicates.RUN_READ_NS_UP_TO`): a reader who goes on asking records more
-    behind the step."""
+    behind the step. An erased namespace serves no item, so each of its item entries
+    counts."""
     if scope_type == "namespace":
         pred, value = "namespace = ANY($2::text[])", arg
     else:
         pred, value = "subjects && $2::text[]", _person_spellings(str(arg), spellings)
-    n = await conn.fetchval(
-        f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND first_read_at < $3",
-        org,
-        value,
-        recorded() + timedelta(seconds=1),
-    )
+    args: list[Any] = [org, value]
+    if scope_type != "namespace" or table != _RUN_READ_ITEMS:
+        pred += " AND first_read_at < $3"
+        args.append(recorded() + timedelta(seconds=1))
+    n = await conn.fetchval(f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", *args)
     return int(n or 0)
 
 
