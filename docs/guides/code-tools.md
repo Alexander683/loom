@@ -233,6 +233,12 @@ Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it
 in the ledger” can refer to a decoder outside the ledger module.
+When several files compete, a report about invoices can match
+the invoice module even if the question asks where the service
+rejects duplicate orders. If another file declares a function named
+`reject` and the invoice declarations do not mention the operation,
+the SDK can leave the choice to the caller. A pronoun such as “its”
+can refer back to the report.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
