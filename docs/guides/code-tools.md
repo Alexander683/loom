@@ -480,6 +480,14 @@ the parameter returned by the helper. The constructor must pass that
 result directly to the matching keyword. The encoder name and arguments
 identify its role. Check the encoder to verify what it writes.
 
+For Python forms, try “Where are booleans and nulls converted to strings,
+and how does the form encoder repeat the key for each item?” The catalog
+checks the helper’s return values and follows each item into the list
+passed to `urlencode`. For multipart uploads, ask “How is the filename
+inferred from the file object, and where does it become the multipart
+part’s filename?” The catalog follows the basename into the field’s
+`filename` argument.
+
 For a length calculation, describe both the saved position and the sum.
 For example, “I attach a binary stream as an image. Which helper measures
 its total length and restores the position, and where is that length
