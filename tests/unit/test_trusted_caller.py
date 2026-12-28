@@ -791,6 +791,21 @@ def test_the_acted_for_check_reads_the_held_spellings_not_every_tied_one(
         asyncio.run(acting)
 
 
+class _PairedCH:
+    """A grant read's answers: the subject, then its account's pair from `pairs`, holding
+    team-x as a writer."""
+
+    def __init__(self, pairs: dict[str, list[str]]) -> None:
+        self.pairs = pairs
+
+    async def query_all(self, sql: str, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def query_one(self, sql: str, params: dict[str, Any], **k: Any) -> dict[str, Any]:
+        held = [params["sub"], *self.pairs[params["sub"]]]
+        return {"held": held, "capping": [], "grants": [("team-x", 2, [])]}
+
+
 @pytest.mark.claim_cap
 @pytest.mark.parametrize("key", ["acme/user:u-1@acme.example", "sa:ci@corp.example-0a1b2c"])
 def test_a_stored_address_that_spells_a_subject_key_is_not_held(
@@ -804,16 +819,7 @@ def test_a_stored_address_that_spells_a_subject_key_is_not_held(
     from server.core import grant_cache
 
     pairs = {"person": ["person", key], "lee": ["lee", "lee@corp.com"]}
-
-    class _CH:
-        async def query_all(self, sql: str, *a: Any, **k: Any) -> list[dict[str, Any]]:
-            return []
-
-        async def query_one(self, sql: str, params: dict[str, Any], **k: Any) -> dict[str, Any]:
-            held = [params["sub"], *pairs[params["sub"]]]  # the subject, then its pair
-            return {"held": held, "capping": [], "grants": [("team-x", 2, [])]}
-
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _PairedCH(pairs))
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({key, "lee@corp.com"}))
     grant_cache.clear()
     read = asyncio.run(grant_cache._read("team", "person"))
@@ -823,11 +829,18 @@ def test_a_stored_address_that_spells_a_subject_key_is_not_held(
     asyncio.run(authz.check_acted_for(_acting("person", "team"), "team"))  # admitted
     with pytest.raises(authz.ActedForRefused):
         asyncio.run(authz.check_acted_for(_acting("lee", "team"), "team"))
-    # The subject itself stays first, whatever it spells. A service account's subject has
-    # one spelling, so no spellings are read for it.
-    pairs[key] = ["person", key]
-    held = asyncio.run(grant_cache._read("team", key)).held
-    assert held == ((key,) if key.startswith("sa:") else (key, "person"))
+
+
+@pytest.mark.claim_cap
+def test_a_subject_that_is_a_stored_address_stays_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An end user's key that an account stores as its address is that subject's own
+    spelling: its grant read holds it first, then the account's pair."""
+    from server.core import grant_cache
+
+    key = "acme/user:u-1@acme.example"
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _PairedCH({key: ["person", key]}))
+    grant_cache.clear()
+    assert asyncio.run(grant_cache._read("team", key)).held == (key, "person")
 
 
 @pytest.mark.parametrize(

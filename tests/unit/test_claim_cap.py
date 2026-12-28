@@ -35,7 +35,7 @@ class _CH:
     """The subject's grant rows (namespace -> (role, status, revoked)) under any spelling,
     and `loom.revoked_tokens`. The spellings read holds the subject and `held`, then
     `capping`: the spellings that tie to it at rank 0. With `answers_spellings` off it
-    answers no row to the spellings read, as a failed read does."""
+    answers no row to the spellings read, which the statement itself never does."""
 
     def __init__(self) -> None:
         self.grants: dict[str, tuple[str, str, bool]] = {}
@@ -246,8 +246,8 @@ def test_spellings_past_one_form_field_are_bound_in_parts(
 def test_an_empty_spellings_answer_refuses_the_grant_read(
     ch: _CH, sent: list[tuple[str, dict[str, Any]]]
 ) -> None:
-    """The spellings statement always answers one row; none is a read that failed, so the
-    subject's own rows are never read without the spellings that cap them."""
+    """The spellings statement always answers one row. Should it answer none, the read
+    refuses rather than fold the subject's rows without the spellings that cap them."""
     ch.answers_spellings = False
     with pytest.raises(BackendUnavailableError):
         asyncio.run(grant_cache.grant_map(ORG, "alice"))

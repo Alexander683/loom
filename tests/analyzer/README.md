@@ -52,7 +52,7 @@ test_corpus.py       the tests CI runs
    applied to `settings` for the drive; every axis value reaches the drive
    in the combination dict) and an optional `rows(sql, params)` function that
    scripts the stub's answers so a builder proceeds to its second statement
-   (the grant read's spellings statement always gets the subject alone).
+   (the grant read's spellings statement is always answered with the subject alone).
    The axis product is capped at 64 per case — split the case, not the cap.
 2. Every statement the drive issues is recorded with the builder's own
    parameters. Its **shape** is the statement digest (string and numeric

@@ -1044,13 +1044,14 @@ and on its next use. On the 48,000-collection tenant (5,000 users, 200 groups of
 | the tree | the org's tree                                                       | 48,000    | 8 ms  |
 
 Under ClickHouse-only a grant map read scans the org's grants: `loom.namespace_grants` is
-ordered by namespace, not by subject, and a skip index on the subject prunes nothing at
-this granule size. A person's read also reads the org's registry rows, twice when the
-person has a verified alias, and the alias rows: the rows past the grants. Under the
-Postgres authority it reads the subject's rows alone, on the head's `(lower(subject), org)`
-index. There a group change re-reads, per principal that asks, the groups listing that
-principal, on the member rows' `(org, member)` index, in place of the org's groups, and the
-tree comes from its head.
+ordered by namespace, not by subject, and a skip index on the subject prunes nothing at this
+granule size. A person's read also reads the org's registry rows, twice when the person has
+a verified alias, and the alias rows, so its rows read exceed the org's grant rows. A grant
+row's p50 is the read's server time, under the decision settings a request's read sends.
+Under the Postgres authority it reads the subject's rows alone, on the head's
+`(lower(subject), org)` index. There a group change re-reads, per principal that asks, the
+groups listing that principal, on the member rows' `(org, member)` index, in place of the
+org's groups, and the tree comes from its head.
 
 ## Erasure
 

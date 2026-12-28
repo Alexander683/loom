@@ -195,20 +195,28 @@ async def test_the_grant_map_holds_the_aliases_admitted_and_their_rows(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "second", "ranks"),
+    ("subject", "part", "spelling", "ranks"),
     [
-        # ann's revoked row under her alias still caps team-c from the second part.
-        ("ann", "a.smith@old.example", {"team-a": 2, "team-c": 0, "team-h": 2}),
-        ("cy", "cy3@old.example", {"team-cy3": 2}),
+        # ann's revoked row under her alias still caps team-c from the third part.
+        ("ann", "held_2", "a.smith@old.example", {"team-a": 2, "team-c": 0, "team-h": 2}),
+        ("cy", "held_2", "cy3@old.example", {"team-cy3": 2}),
+        # eve's email no provider vouched for ties her row at rank 0 from the second part.
+        ("eve", "capping_1", "eve@corp.example", {"team-ev": 0}),
     ],
 )
 async def test_spellings_bound_in_parts_read_the_same_map(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch, subject: str, second: str, ranks: dict[str, int]
+    ch: _CH,
+    monkeypatch: pytest.MonkeyPatch,
+    subject: str,
+    part: str,
+    spelling: str,
+    ranks: dict[str, int],
 ) -> None:
     """Spellings past one form field are bound in parts (`ch_params.one_of`), and the parts
     read the map one parameter reads."""
+    ch.setup.append(_grant("team-ev", "eve@corp.example"))
     whole = await grant_cache._read(ORG, subject)
-    monkeypatch.setattr(ch_params, "FIELD_BYTES", 40)
+    monkeypatch.setattr(ch_params, "FIELD_BYTES", 24)
     sent: list[dict[str, Any]] = []
     read = ch.query_all
 
@@ -218,7 +226,7 @@ async def test_spellings_bound_in_parts_read_the_same_map(
 
     monkeypatch.setattr(ch, "query_all", _recording)
     split = await grant_cache._read(ORG, subject)
-    assert sent[-1]["held_1"] == [second]
+    assert sent[-1][part] == [spelling]
     assert split.ranks == ranks
     assert split == whole
 

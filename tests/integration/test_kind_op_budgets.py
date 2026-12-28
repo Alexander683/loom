@@ -80,7 +80,8 @@ SEEDED = WARM_UP + MEASURED  # one key a timed call
 # vector-row mirror, as in a writing recompute (20); the audit row (1).
 STATEMENTS = {("requirement.record", ""): 50, ("memory.set_aside", ""): 26}
 # Registries a process reads again once its copy is older than a period, by whichever
-# request comes first after it: no statement of the op.
+# request comes first after it: no statement of the op. Matched on the text query_log
+# keeps, which for a statement with parameters is the server's formatting, on one line.
 REFRESH_READS = (
     "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
     "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason FROM loom.blacklist",

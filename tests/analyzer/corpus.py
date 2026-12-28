@@ -154,7 +154,7 @@ class _Row(dict[str, Any]):
 class RecordingCH:
     """Async stub for `server.core.ch.CHClient`: records every statement, returns
     what `rows(sql, params)` says (default: nothing). The grant read's spellings statement
-    selects no table, so it always answers one row: here the subject alone, whatever
+    has no FROM of its own, so it always answers one row: here the subject alone, whatever
     `rows` says."""
 
     def __init__(self, rows: Callable[[str, dict[str, Any]], list[dict[str, Any]]] | None = None):

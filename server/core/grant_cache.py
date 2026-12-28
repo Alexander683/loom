@@ -869,9 +869,9 @@ async def _read(org: str, subject: str) -> GrantMap:
             assert tied is not None  # a SELECT with no FROM answers one row
             held = [str(s) for s in tied["held"]]
             capping = [str(s) for s in tied["capping"]]
-        sql, params = _ranks_statement(held, capping)
+        sql, bound = _ranks_statement(held, capping)
         row = await client.query_one(
-            sql, params={"org": org, "sub": subject, "public": PUBLIC, **params}
+            sql, params={"org": org, "sub": subject, "public": PUBLIC, **bound}
         )
     row = row or {}
     grants = row.get("grants") or []
