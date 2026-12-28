@@ -503,7 +503,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # The decision mining worker's own rows (`TABLE`, loom.decision_mining): those of
     # removed documents deleted by namespace and address, and a source's rows written again
-    # whole, queued when ripe or pending again once its options change, by org and source.
+    # whole, queued for a spent or paused budget or pending again once its options change,
+    # by org and source.
     "server/knowledge/store/decision_mining.py": {
         ("forget", "DELETE FROM", "{TABLE}"): 1,
         ("queue_ripe", "INSERT INTO", "{TABLE}"): 1,
