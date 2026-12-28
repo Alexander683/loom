@@ -419,6 +419,8 @@ async def test_a_compound_object_needs_evidence_beyond_a_prefix(dispatch_page, s
         "other.saveOrderAddr(order.address)",
         "other. saveOrderAddr(order.address)",
         "saveOrderAddr(order.address.postcode)",
+        "saveOrderAddr(order.address.X)",
+        "saveOrderAddr(order.address.Address)",
         "saveOrderAddr(order.billing) // address\n",
     ],
 )
@@ -433,13 +435,15 @@ async def test_an_example_cannot_substitute_for_an_actual_call(dispatch_page, st
     assert [u.path for u in result.units] == [u.path for u in units[:3]]
 
 
-@pytest.mark.parametrize("kind", ["method", "parameter", "local"])
+@pytest.mark.parametrize("kind", ["method", "parameter", "local", "package"])
 async def test_the_call_must_reach_a_package_function(dispatch_page, kind):
     units, run = dispatch_page
     units[3].symbol = "jobs::saveOrderAddr"
     units[0].body = "func Dispatch(order Order) { saveOrderAddr(order.address) }"
     units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
-    if kind == "method":
+    if kind == "package":
+        units[3].symbol = "main::saveOrderAddr"
+    elif kind == "method":
         units[3].symbol = "jobs::Store::saveOrderAddr"
         units[3].body = "func (s Store) saveOrderAddr(addr Address) { s.write(addr) }"
     elif kind == "parameter":
@@ -484,6 +488,9 @@ async def test_the_qualifier_belongs_to_the_argument(dispatch_page, argument, ch
         ("// Save the active order address.", True),
         ("// Check the active order address.", False),
         ("// Do not save the active order address.", False),
+        ("// Save the archived address before setting the active flag.", False),
+        ("// This skips the save of the active order address.", False),
+        ("// Process the dispatch with a save of the active order's address.", True),
         ("// Save the archived order address.", False),
         ("// Save the active order address.\n    check(old)", False),
     ],

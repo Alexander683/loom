@@ -288,7 +288,8 @@ async def _confirms_object(
         return False
     if tokens[1:] == [pair.modifier, pair.operand] and not pair.detail:
         return True
-    if not head.path.endswith(".go"):
+    package, sep, _ = head.symbol.partition("::")
+    if not (head.path.endswith(".go") and package and sep and other.symbol == f"{package}::{name}"):
         return False
     if not head.body or not other.body:
         verified = await checked_chunks(repo, org, ns, pair.model, {0: head, 1: other})
@@ -309,18 +310,29 @@ async def _confirms_object(
     call = re.search(rf"(?<![\w.]){re.escape(name)}\s*\(\s*([\w.]+)\s*\)", caller)
     if not call or caller[: call.start()].rstrip().endswith("."):
         return False
-    # Match the object passed to this call. Other expressions in the caller
-    # can mention a different address, configuration or account.
-    argument = code_tokens(call[1])[-2:]
-    if argument != [pair.modifier, pair.operand]:
-        if argument != tokens[1:]:
+    # Token sets drop repeats and single-letter selectors. Keep the exact
+    # terminal field and its owner so order.address.X cannot match address.
+    base, _, field = call[1].lower().rpartition(".")
+
+    def argument(owner: str, noun: str) -> bool:
+        return field == owner + noun or (field == noun and base.rsplit(".", 1)[-1] == owner)
+
+    if not argument(pair.modifier, pair.operand):
+        if not argument(tokens[1], tokens[2]):
             return False
         line = caller[: call.start()].count("\n")
-        lines = body.strip().split("\n")
-        if not line or not (note := lines[line - 1].strip()).startswith("//"):
+        if not line:
             return False
-        if _TRACE_EXCLUSION.search(note) or not {pair.action, pair.modifier, pair.operand} <= set(
-            code_tokens(note)
+        note = body.strip().split("\n")[line - 1].strip()
+        # A note about a different object can contain every requested word.
+        subject = re.escape(bare_name(head.symbol))
+        owner = re.escape(tokens[1])
+        if _TRACE_EXCLUSION.search(note) or not re.fullmatch(
+            rf"//\s*(?:[a-z]+ (?:an? |the )?{subject} with (?:an? |the )?)?"
+            rf"{pair.action}(?: of)? (?:an? |the |its )?{pair.modifier} "
+            rf"(?:{owner}(?:'s)? )?{pair.operand}\.?",
+            note,
+            re.I,
         ):
             return False
     target = set(code_tokens(helper))
