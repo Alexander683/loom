@@ -884,8 +884,15 @@ _cache_sql_scans()
 
 # The driver releases whose own resend of a batch is read and run by a test through the
 # real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
-# a resend could go unseen, so no refused batch counts and its write keeps its fences.
+# a resend could go unseen, so no refused batch counts and its write keeps its fences, and a
+# held job counts each insert as one that may have been sent twice (`_sent_once`).
 _RESEND_COVERED_DRIVERS = ("1.14.0",)
+
+
+def _sent_once(resent: int) -> bool:
+    """Whether the driver is known to have sent a guarded batch once, having sent it again
+    `resent` times that this process could count."""
+    return not resent and _DRIVER_RELEASE in _RESEND_COVERED_DRIVERS
 
 
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
@@ -893,7 +900,7 @@ def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     which the driver had sent again `resent` times: counted as having written nothing
     only when ClickHouse refused it before the statement ran and the driver had not sent
     the batch again. After a resend, the answer says nothing of the sends before it."""
-    if resent or _DRIVER_RELEASE not in _RESEND_COVERED_DRIVERS:
+    if not _sent_once(resent):
         return
     if refused_before_it_ran(answer, insert_into=qualify(table)):
         _count_nothing_written()
@@ -1046,7 +1053,8 @@ _POOL_WAITING = _Waiting()
 _SHARE_WAITING = _Waiting()
 # Reads whose body the client pulls at its own pace (`raw_stream`) wait on this
 # gate instead, so slow downloads cannot take the pool's slots. The connector
-# has room for them beside the pool.
+# has room for them beside the pool. The slots keep the tenant reserve, as the
+# pool does, under the tenant key the stream is opened under.
 STREAM_SLOTS = 4
 # Heartbeat statements (`server/core/instances.py`) wait on this gate instead of
 # the request pool, so a busy request pool cannot starve liveness writes and reads.
@@ -1539,12 +1547,19 @@ DEADLINE_MESSAGE = "rmt carry deadline"
 _FENCE_MAX_S = 60
 
 
+def unscoped_write_limit_s() -> float:
+    """The longest any process's write runs on the server: the configured write timeout,
+    or `_FENCE_MAX_S` when it sets none. A bound on another process's write reads this,
+    which no statement bound of the caller's scope shortens."""
+    limit = float(settings.ch_timeout_write_s)
+    return _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+
+
 def write_limit_s() -> float:
     """The longest a leased write runs on the server, and a carried one sent with no
-    longer limit of its own: the configured write timeout, or `_FENCE_MAX_S` when it sets
-    none. A positive scoped statement bound can only shorten this receiver limit."""
-    limit = float(settings.ch_timeout_write_s)
-    bound = _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    longer limit of its own: `unscoped_write_limit_s`. A positive scoped statement bound
+    can only shorten this receiver limit."""
+    bound = unscoped_write_limit_s()
     scoped = statement_timeout_var.get()
     return min(bound, _setting_seconds(scoped)) if scoped > 0 else bound
 
@@ -1742,7 +1757,9 @@ async def _make_driver(
         log.warning(
             "clickhouse-connect %s is not a release whose resend of a batch is counted "
             "(%s): a memory write on the ClickHouse authority that ClickHouse refuses keeps "
-            "its fences until they expire",
+            "its fences until they expire, and on the Postgres authority a purge, an "
+            "erasure, a redaction or a demote waits out the sends of the shared rows and "
+            "records just written",
             _DRIVER_RELEASE or "of an unknown release",
             ", ".join(_RESEND_COVERED_DRIVERS),
         )
@@ -1817,7 +1834,7 @@ class CHClient:
     _retired: dict[int, AsyncClient]
     _slots: TenantPool | None
     _share_slots: TenantPool | None
-    _stream_slots: asyncio.Semaphore
+    _stream_slots: TenantPool
     _heartbeat_slots: asyncio.Semaphore
     _proof_slots: asyncio.Semaphore
     # What `server.knowledge.store.mirror_latch` shares between requests: for each kind of
@@ -1854,7 +1871,7 @@ class CHClient:
             share = max(1, limit // 2)
             d["_slots"] = TenantPool(lambda: limit) if limit > 0 else None
             d["_share_slots"] = TenantPool(lambda: share) if limit > 0 else None
-        d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
+        d.setdefault("_stream_slots", TenantPool(lambda: STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
         d.setdefault("proof_waiting", {})
@@ -2429,6 +2446,17 @@ class CHClient:
         await self._guard_schema("raw_bytes", sql, "read")
         return bytes(await self._with_retry("raw_bytes", _q, cls="read"))
 
+    async def _acquire_stream_slot(self, key: str) -> None:
+        """One of the `STREAM_SLOTS` for `key`, waited for up to `ch_pool_wait_ms` (0: until
+        one is free), or 503 OVERLOADED. A method of its own: inside `raw_stream` the name
+        `settings` is the statement's."""
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if not await self._stream_slots.enter(wait_ms / 1000.0 if wait_ms > 0 else None, key):
+            raise OverloadedError(
+                "every streaming read of this process is busy; retry shortly",
+                retry_after_s=_POOL_RETRY_AFTER_S,
+            )
+
     @asynccontextmanager
     async def raw_stream(
         self,
@@ -2440,7 +2468,10 @@ class CHClient:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
         of the `STREAM_SLOTS` until the block exits, not a pool slot, since the client sets
-        how long that takes. `settings` are this statement's own ClickHouse settings."""
+        how long that takes. The slot counts against the tenant key the stream is opened
+        under (`current_key`): a request's org where its tenant slot or its route set one,
+        else `-`. A stream counts on no scan slot, because it stays open while the rows it
+        yields are checked. `settings` are this statement's own ClickHouse settings."""
 
         if session := _coordination_session.get():
             session.closed = True
@@ -2467,7 +2498,8 @@ class CHClient:
 
         self._ensure_state()
         await self._guard_schema("raw_stream", sql, "read")
-        await acquire_slot(self._stream_slots, "streaming read")
+        key = current_key()
+        await self._acquire_stream_slot(key)
         try:
             stream = await self._retry_ladder("raw_stream", _open, cls="read")
             async with stream:
@@ -2480,7 +2512,7 @@ class CHClient:
                 for gen in held:
                     await self._retire_if_done(gen)
             finally:
-                self._stream_slots.release()
+                self._stream_slots.give(key)
 
     async def execute(
         self,
@@ -2726,11 +2758,13 @@ class CHClient:
         stored: frozenset[str] | None,
         settings: dict[str, Any],
         deadline: float,
+        handed: list[_GuardedBatch],
     ) -> Any:
         """A carried or leased batch, sent as `_fenced_statement` in place of the
         driver's plain INSERT (the first block carries the statement). chDB has no
         request body for `input()` to read, so on Lite the chDB client stages the rows
-        and selects them under the same guard (`AsyncChdbClient.fenced_insert`)."""
+        and selects them under the same guard (`AsyncChdbClient.fenced_insert`). The batch
+        handed to the driver is added to `handed`: it counts the driver's resends of it."""
         try:
             ctx = await self.client.create_insert_context(
                 table, columns, column_type_names=type_names, settings=settings
@@ -2763,6 +2797,7 @@ class CHClient:
         ctx.next_block = fenced  # type: ignore[method-assign]
         ctx.data = data
         ctx.__class__ = _GuardedBatch  # once the data is set: from here a reset is a resend
+        handed.append(cast(_GuardedBatch, ctx))
         try:
             return await self.client.data_insert(ctx)
         except Exception as e:
@@ -2873,15 +2908,22 @@ class CHClient:
                 rmt_carry.note_send(
                     str(fenced["query_id"]), deadline, float(fenced["max_execution_time"])
                 )
+                handed: list[_GuardedBatch] = []
                 try:
                     res = await self._fenced_insert(
-                        table, data, columns, type_names, stored, fenced, deadline
+                        table, data, columns, type_names, stored, fenced, deadline, handed
                     )
-                    rmt_carry.note_ended(str(fenced["query_id"]))
+                    rmt_carry.note_ended(
+                        str(fenced["query_id"]),
+                        resent=not all(_sent_once(b.resent) for b in handed),
+                    )
                 except Exception as e:
                     if error_code(e) not in (None, *_NOT_ENDED_CODES):
                         # The server's own error for this query: it is over.
-                        rmt_carry.note_ended(str(fenced["query_id"]))
+                        rmt_carry.note_ended(
+                            str(fenced["query_id"]),
+                            resent=not all(_sent_once(b.resent) for b in handed),
+                        )
 
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
