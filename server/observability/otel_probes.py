@@ -16,12 +16,17 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch_errors import error_code
+from server.core.ch_names import database
 from server.core.datetimes import parse_iso_aware
+from server.core.decision_origins import STRATUM_ORIGINS
 from server.core.event_source import ALL_EVENTS
 from server.core.leg_work import SEARCH_LEGS
 from server.core.naming import mirror_name_sql, not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
+from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
+from server.core.vectors.index import budget as index_budget
 from server.core.vectors.index import warm
+from server.core.vectors.index.classes import VECTOR_CLASSES, graph_tables
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -940,17 +945,18 @@ def _probe_permission_recheck() -> dict[str, list[tuple[float, dict[str, str]]]]
     }
 
 
-# Ops' reads of the document vector index in the last ten minutes, and their vector index
-# cache misses, per replica (`warm.OPS_READ`: the build's reads stay out, as they do of
-# the build's own count of misses). `system.query_log` is per server, so the read goes
-# through every replica of LOOM_CH_CLUSTER, a name its pattern keeps to [A-Za-z0-9_.-].
+# Ops' reads of the document vector index (any of its graph tables) in the last ten
+# minutes, and their vector index cache misses, per replica (`warm.OPS_READ`: the build's
+# reads stay out, as they do of the build's own count of misses). `system.query_log` is
+# per server, so the read goes through every replica of LOOM_CH_CLUSTER, a name its
+# pattern keeps to [A-Za-z0-9_.-].
 _INDEX_CACHE_SQL = (
     f"SELECT hostName() AS replica, count() AS reads, sum({warm.CACHE_MISSES}) AS misses "
     "FROM {source} "
     "WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE) "
     "AND event_time > now() - INTERVAL 10 MINUTE "
     f"AND {warm.OPS_READ} "
-    "AND has(tables, concat({{loom_db:String}}, '.chunk_vectors')) "
+    "AND hasAny(tables, {{graphs:Array(String)}}) "
     "GROUP BY replica SETTINGS skip_unavailable_shards = 1"
 )
 
@@ -973,7 +979,8 @@ def _query_log_rows(sql: str, parameters: dict[str, Any] | None = None) -> list[
 
 def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The document index reads and their cache misses, by replica."""
-    rows = _query_log_rows(_INDEX_CACHE_SQL)
+    graphs = [_qualified(t.removeprefix("loom.")) for t in graph_tables("documents")]
+    rows = _query_log_rows(_INDEX_CACHE_SQL, {"graphs": graphs})
     return {
         "document_index_reads": [(float(n), {"replica": str(r)}) for r, n, _ in rows],
         "document_index_cache_misses": [(float(m or 0), {"replica": str(r)}) for r, _, m in rows],
@@ -1067,6 +1074,86 @@ def _probe_search_legs() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
+# The graph tables of every vector class, named without their database.
+_GRAPH_TABLES: tuple[str, ...] = tuple(
+    t.removeprefix("loom.") for cls in VECTOR_CLASSES for t in graph_tables(cls)
+)
+
+
+def _qualified(table: str) -> str:
+    """`table` in Loom's configured database, as `system.query_log.tables` names it."""
+    return f"{database()}.{table}"
+
+
+# The active parts of each graph table, as the build pass counts each against
+# vector_index_part_budget when it places a new graph (`index_budget.table_parts`), in one
+# statement for every table. The probe's client is bound to another database than
+# Loom's, so Loom's is a parameter here and in the migrations ledger's engine, whose
+# `currentDatabase()` would name the wrong ledger.
+_VECTOR_PARTS_SQL = """
+SELECT table, count() AS parts
+FROM system.parts
+WHERE database = {loom_db:String} AND active AND table IN {tables:Array(String)}
+GROUP BY table
+"""
+_LEDGER_ENGINE_SQL = LEDGER_ENGINE_SQL.replace("currentDatabase()", "{loom_db:String}")
+
+
+def _probe_vector_parts() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The active parts of every graph table of every vector class, a table with none at
+    0, the part budget, and on a managed service (`index_budget.managed_engine`) the
+    parts of every table it holds (`index_budget.SERVICE_PARTS`)."""
+    client = _probe_client()
+    rows = client.query(_VECTOR_PARTS_SQL, parameters={"tables": list(_GRAPH_TABLES)})
+    found = {str(t): float(n) for t, n in rows.result_rows}
+    ledger = client.query(_LEDGER_ENGINE_SQL).result_rows
+    managed = bool(ledger) and index_budget.managed_engine(str(ledger[0][0]))
+    service = client.query(index_budget.SERVICE_PARTS).result_rows if managed else []
+    return {
+        "vector_parts": [(found.get(t, 0.0), {"table": t}) for t in _GRAPH_TABLES],
+        "vector_part_budget": [(float(settings.vector_index_part_budget), {})],
+        "vector_service_parts": [(float(service[0][0] or 0), {})] if service else [],
+    }
+
+
+# The open decision stratum tasks whose latest report has a figure below the decision
+# quality gate, each with its org, namespace and the origins below: the runbook of
+# LoomDecisionQualityBelowGate starts with this query. A task past its `expires_at` is left
+# out at once: `FINAL` keeps its rows until a TTL merge removes them.
+DECISION_STRATA_BELOW = """
+SELECT org, namespace, task_id, JSONExtract(body, 'below', 'Array(String)') AS below
+FROM loom.decision_strata FINAL
+WHERE row_kind = 'report'
+  AND (org, namespace, task_id) IN (
+      SELECT org, namespace, task_id FROM loom.decision_strata FINAL
+      WHERE row_kind = 'task' AND state = 'open' AND expires_at > now())"""
+# Per origin, the namespaces among them that have it below the gate: a count, never a name.
+# A task's rows share one partition.
+_DECISION_STRATA_SQL = f"""
+SELECT origin, uniqExact(org, namespace) AS namespaces
+FROM ({DECISION_STRATA_BELOW})
+ARRAY JOIN below AS origin
+WHERE origin IN {{origins:Array(String)}}
+GROUP BY origin
+SETTINGS do_not_merge_across_partitions_select_final = 1"""
+
+
+def _probe_decision_strata() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Per origin, the namespaces whose open decision stratum task's latest report has
+    that origin below the gate, 0 for each origin none has; cached five minutes."""
+    rows = (
+        _probe_client()
+        .query(_DECISION_STRATA_SQL, parameters={"origins": list(STRATUM_ORIGINS)})
+        .result_rows
+    )
+    counts = {str(origin): float(n) for origin, n in rows}
+    return {
+        "decision_strata_below_gate": [
+            (counts.get(origin, 0.0), {"origin": origin}) for origin in STRATUM_ORIGINS
+        ]
+    }
+
+
 def _state_gauge_probes() -> dict[str, Any]:
     """The probe callables `register_state_gauges` wires, named once."""
     # The fast probe (per-replica counters, 30 s) runs in every process; the whole-table
@@ -1085,6 +1172,7 @@ def _state_gauge_probes() -> dict[str, Any]:
         "restore_drill_probe": _census_only(_probe_restore_drill),
         "replicas_probe": _census_only(_probe_replicas),
         "search_leg_probe": _census_only(_probe_search_legs),
+        "vector_parts_probe": _census_only(_probe_vector_parts),
         # Under the Postgres authority the source sync worker's reading, exported where that
         # worker runs.
         "slack_follow_probe": (
@@ -1096,6 +1184,7 @@ def _state_gauge_probes() -> dict[str, Any]:
         "recording_stall_probe": None if pg.enabled() else _census_only(_probe_recording_stall),
         # The audit log is in ClickHouse under either authority.
         "permission_recheck_probe": _census_only(_probe_permission_recheck),
+        "decision_strata_probe": _census_only(_probe_decision_strata),
     }
 
 

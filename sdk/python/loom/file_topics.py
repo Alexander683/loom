@@ -8,7 +8,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from loom.file_selection import _parts, _root, _spelling
+from loom.file_intent import sentences
+from loom.file_selection import (
+    _QUESTION_START,
+    _competing_declaration,
+    _incidental_file,
+    _needs_context,
+    _parts,
+    _root,
+    _spelling,
+)
 
 
 def _terms(words: Iterable[str]) -> tuple[str, ...]:
@@ -18,6 +27,8 @@ def _terms(words: Iterable[str]) -> tuple[str, ...]:
 @dataclass(frozen=True, slots=True)
 class Topic:
     path: str
+    size_bytes: int | None
+    loc: int
     stem: str
     directories: frozenset[str]
     names: frozenset[str]
@@ -53,7 +64,9 @@ def _compact(name: str) -> str:
     return re.sub("[^a-z]", "", name.lower())
 
 
-def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
+def topic(
+    path: str, declarations: Iterable[tuple[str, str, str]], *, size_bytes: int | None, loc: int
+) -> Topic:
     file = PurePosixPath(path)
     directories = frozenset(t for part in file.parent.parts for t in _parts(part))
     functions: dict[str, set[str]] = defaultdict(set)
@@ -98,6 +111,8 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
     )
     return Topic(
         path,
+        size_bytes,
+        loc,
         file.stem.strip("_").lower(),
         directories,
         frozenset(names),
@@ -139,8 +154,32 @@ def _declared(
     return len(overlaps) >= 2 and len(set().union(*overlaps)) >= 3
 
 
-def _sibling(modules: tuple[Topic, ...], words: set[str]) -> tuple[str, ...]:
-    """A method and a more specific version on the same type, such as send and _do_send."""
+# Only count "to" when it introduces a noun phrase. In "which method is
+# used to register" it introduces the requested operation.
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:and|or|then|plus|from|into|with|between|versus|vs"
+    r"|to\s+(?:an?|the|this|that|these|those|my|our|your|its|their))\b",
+    re.I,
+)
+
+
+def _sibling(modules: tuple[Topic, ...], words: set[str], query: str) -> tuple[str, ...]:
+    """A method and its variant support just one subject."""
+    # A report can describe several events before a single request. A
+    # conjunction in the request itself needs evidence for both sides.
+    parts = sentences(query)
+    if not parts:
+        return ()
+    for i, part in enumerate(parts):
+        if (
+            i < len(parts) - 1
+            and not part.asked
+            and not _QUESTION_START.match(part.action)
+            and _QUESTION_START.match(parts[-1].action)
+        ):
+            continue
+        if _OTHER_SUBJECT.search(part.action):
+            return ()
     matches = [m for m in modules if m.simple & words]
     if len(matches) != 1:
         return ()
@@ -189,13 +228,17 @@ def _rival(
 
 def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     """Check competing filenames and directories before suggesting a declaration."""
+    # A module can name the subject without implementing the condition on it.
+    # Leave those questions to source passages or the live index.
+    if _needs_context(query):
+        return ()
     words = re.findall(r"[a-zA-Z]{3,}", query.lower())
     roots = {_root(word) for word in words}
     adjacent = list(zip(words, words[1:], strict=False))
     pairs = {a + _root(b) for a, b in adjacent}
     directories: set[str] = set()
     competing: set[str] = set()
-    winner = ""
+    winner = None
     pair = re.fullmatch(r"[a-zA-Z]{3,} [a-zA-Z]{3,}", query)
     for module in modules:
         stem = module.stem
@@ -210,8 +253,10 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             competing.add(module.path)
         if key in roots or (len(stem) >= 4 and any(w.startswith(stem) for w in words)):
             competing.add(module.path)
-            if key in module.names or (pair and _supports(words, module)):
-                winner = module.path
+            if (
+                key in module.names or (pair and _supports(words, module))
+            ) and not _incidental_file(query, stem, module.names):
+                winner = module
     terms = set(_terms(roots))
     phrases = [
         (_root(a), _root(b))
@@ -225,15 +270,22 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         return tuple(named) if len(named) == 1 and competing | alternatives <= named else ()
     competing.update(directories)
     if winner:
-        if competing != {winner}:
+        if competing != {winner.path}:
             return ()
         if pair:
             subject = {(_root(words[0]), _root(words[1]))}
-            if _variants(modules, terms).keys() - {winner} or any(
-                m.path != winner and _rival(m, subject, terms, phrases) for m in modules
+            if _variants(modules, terms).keys() - {winner.path} or any(
+                m is not winner and _rival(m, subject, terms, phrases) for m in modules
             ):
                 return ()
-        return (winner,)
+        elif len(modules) > 1 and _competing_declaration(
+            query,
+            winner.stem,
+            winner.names,
+            (name for m in modules if m is not winner for name in m.compounds),
+        ):
+            return ()
+        return (winner.path,)
     exact = set(words)
     # A pair of operations named on one type is more specific than a
     # compound containing only two words of the question.
@@ -255,5 +307,5 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         return (path,)
     hits = methods or {m.path for m in modules if _declared(m, terms, phrases, competing)}
     if not (hits or competing) and len(terms) >= 2:
-        return _sibling(modules, {w.removesuffix("s") for w in words})
+        return _sibling(modules, {w.removesuffix("s") for w in words}, query)
     return tuple(hits) if len(hits) == 1 and competing <= hits else ()
