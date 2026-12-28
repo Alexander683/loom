@@ -598,7 +598,9 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         resolved="module constant",
         reason="ranks only the copy rows of the reader's access sets in its mirrors "
         "(`(namespace, set_id) IN {set_ranges}`), in rounds that widen up to the candidate "
-        "ceiling",
+        "ceiling, and only while the sets cover at most `vector_access_set_fallback_share` "
+        "of each mirror's granules (`SetRanges.fallback`): past it the search reads the "
+        "whole mirror exact",
     ),
 )
 
@@ -622,6 +624,15 @@ SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
         reason="knowledge_scan's statement, and the audience count's, over every namespace "
         "but a derived shadow, ranked from the copy rows under the same scope: the values "
         "knowledge_copy probes, under the same codec and multiplier",
+    ),
+    Unprobed(
+        name="knowledge_label_count",
+        file="server/knowledge/app/search.py",
+        function="_label_nearest",
+        table="loom.chunks",
+        reason="knowledge_scan's statement over the readable shadows a request's audience "
+        "withheld for their label; it ranks their chunks to count them under "
+        "`withheld.label` and serves none",
     ),
 )
 

@@ -34,6 +34,7 @@ from server.insights.app.provider_credentials import seal_configuration
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
+from server.knowledge.store import vector_copy as knowledge_copy
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
@@ -1557,8 +1558,14 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         if site.function != "nearest_sql":
             assert shapes[site.function] in _function_source(site.file, site.function), site.name
-    copy_reads = importlib.import_module("server.knowledge.store.vector_copy")
-    assert copy_reads._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
+    # A mirror's set read ranks only the reader's sets, and is sent only while they cover
+    # less than the fallback share of each mirror.
+    assert "WHERE {' AND '.join(terms)}" in _function_source(
+        "server/knowledge/store/vector_copy.py", "set_candidates"
+    )
+    assert knowledge_copy._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
+    ranged = _function_source("server/knowledge/app/source_search.py", "_ranged")
+    assert "if any(r.fallback for r in ranges.values())" in ranged
     # The tie group statement ranks what each of its callers' cut binds.
     groups = {
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
@@ -1575,16 +1582,19 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     # builds on, at the scan's LIMIT, without the term that leaves withheld copies out.
     # Both hand that scope their `shadows_only`, so the count's pass over the readable
     # shadows alone reads the rows the scan's pass over them reads.
-    cut, copied = vcr.SAME_STATEMENT_READS
+    cut, copied, label = vcr.SAME_STATEMENT_READS
     scan = _function_source(cut.file, "nearest_rows")
     counted = _function_source(cut.file, cut.function)
+    labelled = _function_source(label.file, label.function)
     for part in (
         "cosineDistance(embedding, {{q:Array(Float32)}}) AS distance",
         "FROM loom.chunks",
         "ORDER BY distance ASC",
         "LIMIT {{top_k:UInt32}}",
     ):
-        assert part in scan and part in counted, part
+        assert part in scan and part in counted and part in labelled, part
+    # The label count reads the shadows the audience withheld, under the scan's scope.
+    assert "_common_where(_with_cut(q), withheld=True)" in labelled
     # The count reads at full precision where the scan of those namespaces does.
     assert 'limit=int(q.top_k), quantized=False if exact else None, table="loom.chunks"' in counted
     for caller, callee in (
