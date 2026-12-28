@@ -17,7 +17,7 @@ from loom.file_scoped_pairs import (
     indexed_method,
     restricted_location,
 )
-from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations
+from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations, class_request
 from loom.file_validators import _attr, _bindings, _digest, _name
 
 if TYPE_CHECKING:
@@ -101,12 +101,18 @@ def _observation(report: str, init: _Action, selection: _Action) -> bool:
     if init.key == _key("prefix", "*."):
         report = _WILDCARD.sub("pattern", report, count=1)
     report = re.sub(r" and (?:only )?((?:affects|matches) [a-z]+)$", r" and it \1", report)
+    # A report can describe a mapping or a file type. Outside those
+    # phrases keep the usual checks for a separate or passive request.
+    context = re.sub(r"\b(?:points|maps) to None\b", "resolves", report)
+    context = re.sub(r"\bsource (archive|distribution)\b", r"\1", context)
+    context = re.sub(rf"\b{selection.guard}s? (?:being|were|are) listed$", "options", context)
     return bool(
         simple_report(report)
+        and not class_request(context)
         and not restricted_location(report)
         and not _OTHER_INTENT.search(report)
         and not re.search(
-            r"\b(?:must|should|needs?|requested|required|want|include|answers?|"
+            r"\b(?:need|want|includes?|answers?|"
             r"callers?|callees?|helpers?|both|too|extra|third|not|never|or|but|also)\b",
             report,
             re.I,
@@ -161,7 +167,7 @@ def _prefix(branch: ast.If, inputs: set[str], writes: Counter[tuple[str, str]]) 
     """Require the branch to remove exactly the tested characters from the same input."""
     match branch.test:
         case ast.Call(ast.Attribute(source, "startswith"), [ast.Constant(str() as chars)], []) if (
-            len(chars) == 2 and all(c in _CHARACTERS.values() for c in chars) and branch.body
+            len(chars) == 2 and all(c in _CHARACTERS.values() for c in chars)
         ):
             pass
         case _:

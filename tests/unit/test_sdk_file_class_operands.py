@@ -150,6 +150,10 @@ def test_the_prefix_and_matching_mapping_entry_must_govern_the_result(
 @pytest.mark.parametrize(
     "query",
     [
+        "I require the function that logs mirror failures. " + _pair(_CASE_ASK, _FALLBACK_ASK),
+        "The function that parses mirrors is needed. " + _pair(_CASE_ASK, _FALLBACK_ASK),
+        "Our requirements include the mirror validator. " + _pair(_CASE_ASK, _FALLBACK_ASK),
+        "The mirror selection helper is mandatory. " + _pair(_CASE_ASK, _FALLBACK_ASK),
         "Open the helper. " + _pair(_CASE_ASK, _FALLBACK_ASK),
         "Our request needs three files. " + _pair(_CASE_ASK, _FALLBACK_ASK),
         "The mirrors in another module are unavailable. " + _pair(_CASE_ASK, _FALLBACK_ASK),
