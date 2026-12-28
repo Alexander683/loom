@@ -729,13 +729,12 @@ def check_attributes(
     family, `<family>.<member>`), `attribute_type`, `attribute_missing`, or, for a
     relation that declares a family, `attributes_max` past `attributes_max` attributes,
     its members counted: a family bounds no count of its own."""
-    declared = {a.name: a for a in rel.attributes if not a.family}
     families = [a for a in rel.attributes if a.family]
     if families and attributes_max is not None and len(attrs) > attributes_max:
         return Refusal("attributes_max", "attributes", str(len(attrs)))
     out: dict[str, str] = {}
     for name, value in attrs.items():
-        attribute = declared.get(name) or _family_of(families, name)
+        attribute = attribute_of(rel, name)
         if attribute is None:
             return Refusal("attribute_unknown", f"attributes.{name}", name)
         text = _canonical(attribute, value)
@@ -746,6 +745,13 @@ def check_attributes(
         if attribute.required and attribute.name not in out:
             return Refusal("attribute_missing", f"attributes.{attribute.name}", attribute.name)
     return out
+
+
+def attribute_of(rel: RelationDef, name: str) -> AttributeDef | None:
+    """The attribute a link of `rel` carries as `name`: one `rel` declares, else the
+    declared family `name` is a member of (`<family>.<member>`); None for neither."""
+    plain = next((a for a in rel.attributes if a.name == name and not a.family), None)
+    return plain or _family_of([a for a in rel.attributes if a.family], name)
 
 
 def _family_of(families: Sequence[AttributeDef], name: str) -> AttributeDef | None:

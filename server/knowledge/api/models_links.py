@@ -122,8 +122,8 @@ class LinkedTo(ClosedModel):
     # strong (default): strong links only; all adds leads.
     authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
     # Only links whose attributes, as a links read serves them, hold each value named
-    # exactly, or one value of a list; needs `relations`, whose attributes they are. At
-    # most knowledge_relation_attributes_max names. Unset = any link.
+    # exactly, or one value of a list; needs `relations`, one of which declares each name.
+    # At most knowledge_relation_attributes_max names. Unset = any link.
     attributes: dict[AttributeName, AttributeMatch] | None = Field(
         default=None,
         min_length=1,
@@ -137,7 +137,10 @@ class LinkedTo(ClosedModel):
     @model_validator(mode="after")
     def _attributes_of_relations(self) -> LinkedTo:
         if self.attributes is not None and self.relations is None:
-            raise ValueError("attributes are a relation's: send relations with them")
+            raise ValueError(
+                "linked_to.attributes needs relations: name the relations whose attributes "
+                "these are"
+            )
         return self
 
 

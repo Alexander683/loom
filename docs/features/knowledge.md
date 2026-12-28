@@ -6601,13 +6601,13 @@ and removes only its own links: two sources of a namespace that select one board
 their own items, and neither's listing, deselection or removal removes the other's.
 
 A read of a board item serves its link with the board as a node of kind `board` and state
-`unresolved`, since no item is stored at the board's address. A search's `linked_to` takes
-the board's address, `member_of` and its `attributes`, so it keeps the board's items in
-one column or with one field's value
-([link filters](#link-filters)): `{"status": "Blockers"}`, or
-`{"field.<id>": "3"}` for a field by its id as `knowledge.source.inspect` names it. The link carries its item's
-labels ([derived rows](../architecture/labels.md#derived-rows)): a relabelled item's link
-is written again at the board's next listing, and an item that is a shadow or carries a
+`unresolved`, since no item is stored at the board's address. A search's `linked_to`
+takes the board's address, `member_of` and its `attributes`, so it keeps the board's
+items in one column or with one field's value ([link filters](#link-filters)):
+`{"status": "Blockers"}`, or `{"field.<id>": "3"}` for a field by its id as
+`knowledge.source.inspect` names it. The link carries its item's labels
+([derived rows](../architecture/labels.md#derived-rows)): a relabelled item's link is
+written again at the board's next listing, and an item that is a shadow or carries a
 label or removals gets no link until every process runs the build that copies them. A
 board selected since the last turn is listed only once the turn has stored its state, so
 its deselection always finds the links to remove. A board pass that fails keeps what the
@@ -7576,10 +7576,15 @@ loom call knowledge.search query="rollback" \
   links `linked_to` reads, never those `not_linked` counts.
 - `linked_to.attributes` keeps only the links whose attributes, as a links read serves
   them on each edge, hold every value it names: a text matches the attribute's text
-  exactly, and a list of up to 100 texts matches any one. It needs `relations`, since an
-  attribute belongs to a relation, and names at most
-  `knowledge_relation_attributes_max` (16) attributes; more answers `limit_exceeded`
-  with `field` `linked_to.attributes`, before any link is read.
+  exactly, and a list of up to 100 texts matches any one. It needs `relations`, and each
+  name must be an attribute one of them declares, such as `status` or a `field.<id>` of
+  `member_of`; another answers 422 `attribute_unknown`, and more than
+  `knowledge_relation_attributes_max` (16) names answer `limit_exceeded`, each with
+  `field` `linked_to.attributes`, before any link is read. A value of a
+  [field class](../architecture/sharing.md#field-classes) your access does not include
+  reads `masked` on the edge, and matches only as `masked`, so a filter never confirms
+  a value you are not shown; when the classes cannot be read the search answers 503
+  `field_classes_unavailable`.
 - `not_linked` leaves out each document that holds a link of `relations` in
   `direction`, both required, `direction` read from the document's side. The first
   example keeps the closed issues no change fixes: a fix is a `fixes` link to the issue.
@@ -7610,7 +7615,9 @@ what it names:
   (2,500) links of its item or board, counted before `attributes` are matched; one with
   more answers 422 `VALIDATION_FAILED`, `reason` `limit_exceeded`, with `field`
   `linked_to`, the `setting` and its `limit`. Name relations or a direction, or ask a
-  platform admin to raise the setting.
+  platform admin to raise the setting. A board's items link to it by `member_of`, all
+  toward the board, so neither narrows them: for a board with more items the refusal
+  names the board and the setting alone, which a platform admin may raise to 20,000.
 - **Documents holding a link.** `not_linked` reads its candidates, the documents of the
   namespaces searched and the mirrored copies of the sources registered there that a
   search shows you, that pass the search's sources, kinds, tags, `uri_prefix` and dates,
