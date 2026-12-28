@@ -436,6 +436,16 @@ use that scale to resize the image?” The client checks the import and
 call link, the value returned by the helper and the next call on the
 same input. A matching pair lists the helper first.
 
+For a question about a computed value, name the inputs and what the
+caller does with the result. For example, “A shipment contains several
+crates of parts. Where are the crates, boxes and items combined into an
+integer total, and where does the counter scale it to the configured
+capacity?” The catalog checks the fields in the sum and follows the
+result into the division. It can also check a helper that strips quotes
+from a named input before a constructor passes it to an encoder, or a
+callback that replaces a value before the caller reads its collection.
+These checks use Python source and a cataloged call between files.
+
 For a byte order question, include the encoding and endianness.
 A report with no encoding set and no byte order mark can match a
 detector that checks a byte prefix and returns an explicit UTF-16 or

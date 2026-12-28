@@ -1,0 +1,243 @@
+"""Follow a returned value between the two roles in a question."""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.unit.test_sdk_file_handoffs import _check
+
+_SRC = "src/parcels/convert.py"
+_DEST = "src/parcels/publish.py"
+_ORDER = (_SRC, _DEST)
+_LINK = ((1, 1, 0, 0),)
+_QUOTES = (
+    "A manifest contains a quoted label in the shipping header. "
+    "Where are the quotes removed and where does the parcel constructor pass that value "
+    "as an argument to the encoder?"
+)
+_TEXT = {
+    _SRC: """
+def read_shipping_label(header):
+    for item in header.split(";"):
+        if item.startswith("label="):
+            return item[6:].strip('"')
+    return None
+""",
+    _DEST: """
+from .convert import read_shipping_label
+
+class Parcel:
+    def __init__(self, header):
+        self.content = encode_row(label=read_shipping_label(header))
+""",
+}
+_TOTAL = (
+    "A shipment contains several crates of parts. "
+    "Where are the crates, boxes and items combined into an integer total, "
+    "and where does the counter scale it to the configured capacity?"
+)
+_UNITS = {
+    _SRC: """
+def total_items(amount) -> int:
+    return (amount.crates * (2 * 6) + amount.boxes) * 100 + amount.items
+""",
+    _DEST: """
+from parcels import convert
+
+class Invoice(Counter[Order]):
+    def convert_price(self, amount):
+        if amount is None:
+            return None
+        items: int = convert.total_items(amount)
+        size: int = self.sizes[self.capacity]
+        return items / size
+""",
+}
+_REPLACE = (
+    "A shipment callback returns a replacement with new stops. "
+    "Where does a callback's return value replace the shipment, and "
+    "where does the dispatcher iterate those stops to collect fares?"
+)
+_HOOK = {
+    _SRC: """
+def run_checks(key, callbacks, value):
+    handlers = callbacks.get(key)
+    if handlers:
+        for handler in handlers:
+            replacement = handler(value)
+            if replacement is not None:
+                value = replacement
+    return value
+""",
+    _DEST: """
+from .convert import run_checks
+
+class Dispatcher:
+    def send(self, callbacks, parcel):
+        parcel = run_checks("shipment", callbacks, parcel)
+        if parcel.stops:
+            for stop in parcel.stops:
+                read_fares(self.fares, stop)
+""",
+}
+
+
+@pytest.mark.parametrize(
+    ("question", "files"),
+    [
+        (_QUOTES, _TEXT),
+        (_QUOTES.replace("quotes removed", "quotes stripped"), _TEXT),
+        (_TOTAL, _UNITS),
+        (
+            _TOTAL,
+            {
+                **_UNITS,
+                _DEST: _UNITS[_DEST]
+                .replace("from parcels import convert", "from .convert import total_items")
+                .replace("convert.total_items", "total_items"),
+            },
+        ),
+        (_REPLACE, _HOOK),
+    ],
+)
+def test_both_ends_of_a_value_flow_must_be_present(question: str, files: dict[str, str]) -> None:
+    _check(files, question, _ORDER, links=_LINK)
+    _check(files, question, (), links=())
+
+
+@pytest.mark.parametrize(
+    ("question", "files", "path", "before", "after"),
+    [
+        (_QUOTES, _TEXT, _SRC, ".strip(", ".lstrip("),
+        (_QUOTES, _TEXT, _SRC, "item[6:]", "unrelated"),
+        (_QUOTES, _TEXT, _DEST, "label=", "address="),
+        (_QUOTES, _TEXT, _DEST, "encode_row", "decode_row"),
+        (_QUOTES, _TEXT, _DEST, ".convert import", "other.convert import"),
+        (_QUOTES, _TEXT, _DEST, "header):", "header, read_shipping_label):"),
+        (
+            _QUOTES,
+            _TEXT,
+            _DEST,
+            "label=read_shipping_label(header)",
+            "label=header, extra=read_shipping_label(header)",
+        ),
+        (_TOTAL, _UNITS, _SRC, "amount.items", "amount.weight"),
+        (_TOTAL, _UNITS, _SRC, "amount.boxes", "order.boxes"),
+        (_TOTAL, _UNITS, _SRC, "+ amount.boxes", "- amount.boxes"),
+        (_TOTAL, _UNITS, _SRC, "* 100", "* 0"),
+        (_TOTAL, _UNITS, _DEST, "parcels import", "outsiders import"),
+        (_TOTAL, _UNITS, _DEST, "capacity", "rate"),
+        (_TOTAL, _UNITS, _DEST, "items / size", "size / items"),
+        (_TOTAL, _UNITS, _DEST, "items / size", "amount / size"),
+        (_TOTAL, _UNITS, _DEST, "return items", "items = 1\n        return items"),
+        (_TOTAL, _UNITS, _DEST, "class Invoice", "convert = other\nclass Invoice"),
+        (_TOTAL, _UNITS, _DEST, "class Invoice", "convert.total_items = foreign\nclass Invoice"),
+        (_REPLACE, _HOOK, _SRC, "handler(value)", "handler(key)"),
+        (_REPLACE, _HOOK, _SRC, "value = replacement", "other = replacement"),
+        (_REPLACE, _HOOK, _SRC, "is not None", "is None"),
+        (_REPLACE, _HOOK, _SRC, "return value", "return callbacks"),
+        (_REPLACE, _HOOK, _DEST, '"shipment"', '"order"'),
+        (_REPLACE, _HOOK, _DEST, "parcel = run_checks", "record = run_checks"),
+        (_REPLACE, _HOOK, _DEST, "for stop in parcel", "for stop in previous"),
+        (_REPLACE, _HOOK, _DEST, "self.fares, stop", "self.fares, parcel"),
+        (_REPLACE, _HOOK, _DEST, "if parcel.stops:", "parcel = other\n        if parcel.stops:"),
+    ],
+)
+def test_the_value_must_reach_the_requested_operation(
+    question: str, files: dict[str, str], path: str, before: str, after: str
+) -> None:
+    assert before in files[path]
+    _check({**files, path: files[path].replace(before, after)}, question, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("question", "files"),
+    [
+        (_QUOTES.replace("quoted label", "quoted city"), _TEXT),
+        (_QUOTES.replace("parcel", "warehouse"), _TEXT),
+        (_QUOTES.replace("encoder", "decoder"), _TEXT),
+        (_TOTAL.replace("crates, boxes", "items, boxes"), _UNITS),
+        (_TOTAL.replace("capacity", "weight"), _UNITS),
+        (_TOTAL.replace("counter", "picker"), _UNITS),
+        (_REPLACE.replace("those stops", "those routes"), _HOOK),
+        (_REPLACE.replace("fares", "tips"), _HOOK),
+        (_REPLACE.replace("dispatcher", "warehouse"), _HOOK),
+    ],
+)
+def test_unsupported_operands_in_either_question_prevent_selection(
+    question: str, files: dict[str, str]
+) -> None:
+    _check(files, question, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("question", "files"), [(_QUOTES, _TEXT), (_TOTAL, _UNITS), (_REPLACE, _HOOK)]
+)
+def test_unverified_scope_and_ambiguous_calls_do_not_select_files(
+    question: str, files: dict[str, str]
+) -> None:
+    for detail in (
+        " in the other branch",
+        " above billing",
+        " under staging",
+        " in a different file",
+        " for version two",
+    ):
+        _check(files, question.replace(". Where", detail + ". Where"), (), links=_LINK)
+    collision = dict(files)
+    collision["src/parcels/rival.py"] = files[_DEST].replace("class ", "class Other")
+    _check(collision, question, (), links=_LINK + ((2, 1, 0, 0),))
+
+
+@pytest.mark.parametrize(
+    ("question", "files", "path", "before", "after"),
+    [
+        (_QUOTES, _TEXT, _DEST, "self.content =", "if False:\n            self.content ="),
+        (_QUOTES, _TEXT, _DEST, "self.content =", "return\n        self.content ="),
+        (_QUOTES, _TEXT, _DEST, "self.content =", "self.content = False and"),
+        (
+            _QUOTES,
+            _TEXT,
+            _DEST,
+            "self.content =",
+            "encode_row = decode_row\n        self.content =",
+        ),
+        (_QUOTES, _TEXT, _DEST, "(header))", "(wrong=header))"),
+        (_QUOTES, _TEXT, _DEST, "(header))", "(*parts))"),
+        (_QUOTES, _TEXT, _DEST, "(header))", "(None))"),
+        (_TOTAL, _UNITS, _DEST, "if amount is None:", "if True:"),
+        (_TOTAL, _UNITS, _DEST, "        items:", "        return 1\n        items:"),
+        (_TOTAL, _UNITS, _SRC, "def total_items(amount)", "def total_items(amount,*,currency)"),
+        (
+            _REPLACE,
+            _HOOK,
+            _SRC,
+            "if handlers:",
+            "if handlers:\n        return None\n    if handlers:",
+        ),
+        (_REPLACE, _HOOK, _SRC, "for handler in handlers", "for handler in others"),
+        (_REPLACE, _HOOK, _SRC, "key, callbacks", "key, callbacks, unused"),
+        (_REPLACE, _HOOK, _DEST, "parcel = run_checks", "return\n        parcel = run_checks"),
+        (_REPLACE, _HOOK, _DEST, "read_fares", "delete_fares"),
+        (_REPLACE, _HOOK, _DEST, "callbacks, parcel)\n", "callbacks, parcel, parcel)\n"),
+    ],
+)
+def test_the_call_must_be_reachable_and_bind_the_parameters(
+    question: str, files: dict[str, str], path: str, before: str, after: str
+) -> None:
+    assert before in files[path]
+    _check({**files, path: files[path].replace(before, after)}, question, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "A manifest contains a quoted label in legacy.",
+        "A manifest contains a quoted label in the vendor package.",
+        "A manifest contains a quoted label from another checkout.",
+        "I want a quoted label in the shipping header.",
+        "The quoted label in the shipping header is never passed.",
+    ],
+)
+def test_a_constraint_in_the_report_cannot_be_ignored(report: str) -> None:
+    _check(_TEXT, report + " Where" + _QUOTES.split(" Where")[1], (), links=_LINK)

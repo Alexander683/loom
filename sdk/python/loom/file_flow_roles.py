@@ -1,0 +1,579 @@
+"""Check operations on a helper's return and how an imported result is consumed."""
+
+from __future__ import annotations
+
+import ast
+import re
+from typing import TYPE_CHECKING, NamedTuple
+
+from loom.file_intent import LocationPair, simple_report
+from loom.file_lookups import _body
+from loom.file_selection import _EXCLUSION, _parts
+from loom.file_validators import _bindings, _digest, _name
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
+
+    from loom.file_links import Link
+
+_QUOTES = re.compile(r"[Ww]here are (?:the )?(?:surrounding )?quotes (?:removed|stripped)")
+_FORWARD = re.compile(
+    r"[Ww]here does (?:the )?([a-z]+) constructor (?:pass|forward) "
+    r"(?:that|this|the) (?:value|result) (?:as an argument )?to (?:the )?([a-z]+)"
+)
+_SUM = re.compile(
+    r"[Ww]here are (?:the )?([a-z]+(?:, [a-z]+){0,4},? and [a-z]+) "
+    r"(?:combined|summed|added) into an integer total"
+)
+_DIVIDE = re.compile(
+    r"[Ww]here does (?:the )?([a-z]+) (?:scale|convert) (?:it|that total|the result) "
+    r"to (?:the )?(?:configured |selected )?([a-z]+)"
+)
+_CALLBACK = re.compile(
+    r"[Ww]here does (?:a|the) (?:callback|hook)'s (?:return value|result) replace (?:the )?([a-z]+)"
+)
+_CONSUME = re.compile(
+    r"[Ww]here does (?:the )?([a-z]+) (?:iterate|loop over) "
+    r"(?:that|those|the|its) ([a-z]+) to (?:collect|extract|gather) ([a-z]+)"
+)
+_RESTRICTED = re.compile(
+    r"\b(?:no|not|never|only|without|unless|before|after|except|additional|"
+    r"against|above|over|at|near|beneath|below|underneath|within|inside|outside|under|"
+    r"other|first|last|different|separate|second|also|instead|alternate|elsewhere|"
+    r"paths?|files?|repos?|repositor(?:y|ies)|modules?|branches|branch|tag|version|commit|"
+    r"directories|directory|folders?|packages?|revisions?|fork|main|from|another|checkout|want|requested|needed|requires?)\b",
+    re.I,
+)
+_MEDIA = re.compile(r"\b(?:application|audio|image|multipart|text|video)/[a-z][a-z-]*\b")
+
+
+class Use(NamedTuple):
+    operation: str
+    inputs: frozenset[bytes]
+    owner: frozenset[bytes]
+    action: bytes
+    member: bytes = b""
+    media: frozenset[bytes] = frozenset()
+
+
+class Request(NamedTuple):
+    operation: str
+    inputs: frozenset[bytes]
+    owner: bytes
+    action: bytes
+    member: bytes = b""
+    media: bytes = b""
+
+    def candidate(self, link: Link) -> bool:
+        return (
+            link.kind == "calls"
+            and link.target.path.endswith(".py")
+            and link.caller.path != link.target.path
+            and link.target.kind == "function"
+            and (self.operation != "forward" or link.caller.name == "__init__")
+        )
+
+    def matches(self, use: Use) -> bool:
+        return (
+            self.operation == use.operation
+            and self.inputs == use.inputs
+            and self.owner in use.owner
+            and self.action == use.action
+            and self.member == use.member
+            and (not self.media or self.media in use.media)
+        )
+
+
+def request(query: str, pair: LocationPair) -> Request | None:
+    report = pair.report
+    if not report or _EXCLUSION.search(query) or _RESTRICTED.search(report):
+        return None
+    if _QUOTES.fullmatch(pair.first) and (target := _FORWARD.fullmatch(pair.second)):
+        # A media type can be part of the report. Require the helper to
+        # check it, leaving any other slash for the location parser.
+        media = _MEDIA.search(report)
+        if media:
+            report = report[: media.start()] + "format" + report[media.end() :]
+        quoted = re.search(r"\bquoted ([a-z]+)\b", report)
+        # An input header can qualify the value. Do not drop a location
+        # such as "in legacy" along with a report about the data.
+        if (
+            quoted
+            and simple_report(report)
+            and not re.search(
+                r"\bin\b(?! (?:the |a |an )?(?:[a-z]+ )?"
+                r"(?:header|field|value|format|body|record|content-type)$)",
+                report,
+                re.I,
+            )
+        ):
+            return Request(
+                "forward",
+                frozenset({_digest(quoted[1])}),
+                _digest(target[1]),
+                _digest(target[2]),
+                media=_digest(media[0]) if media else b"",
+            )
+        return None
+    if not simple_report(report) or re.search(r"\b(?:at|in|from|via)\b", report, re.I):
+        return None
+    if (total := _SUM.fullmatch(pair.first)) and (scale := _DIVIDE.fullmatch(pair.second)):
+        names = re.split(r",? and |, ", total[1])
+        if len(set(names)) == len(names) and not set(names).isdisjoint(report.lower().split()):
+            return Request(
+                "scale", frozenset(map(_digest, names)), _digest(scale[1]), _digest(scale[2])
+            )
+    if (replace := _CALLBACK.fullmatch(pair.first)) and (use := _CONSUME.fullmatch(pair.second)):
+        if {replace[1], use[2]} <= set(report.lower().split()):
+            return Request(
+                "replace",
+                frozenset({_digest(replace[1])}),
+                _digest(use[1]),
+                _digest(use[3]),
+                _digest(use[2]),
+            )
+    return None
+
+
+def module_import(tree: ast.Module, link: Link, sources: Mapping[str, str]) -> str:
+    """A module attribute must name the linked module, including the import root."""
+    path = link.target.path[:-3]
+    directory, _, module = path.rpartition("/")
+    caller = link.caller.path.rpartition("/")[0]
+    if not directory or module == "__init__":
+        return ""
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom) or not any(
+            a.name == module and not a.asname for a in node.names
+        ):
+            continue
+        if node.level:
+            if node.level != 1 or node.module or directory != caller:
+                return ""
+        else:
+            if not node.module:
+                return ""
+            package = node.module.replace(".", "/")
+            if directory not in {package, "src/" + package}:
+                return ""
+            root = package.partition("/")[0]
+            other = "src/" + root if directory == package else root
+            if other + ".py" in sources or any(p.startswith(other + "/") for p in sources):
+                return ""
+        return module
+    return ""
+
+
+def _positive(factor: ast.expr) -> bool:
+    return isinstance(factor, ast.Constant) and type(factor.value) is int and factor.value > 0
+
+
+def _integer_inputs(expr: ast.expr, param: str) -> frozenset[bytes]:
+    """Accept a sum of fields with positive integral weights, all on the same object."""
+    fields = set()
+    pending = [expr]
+    while pending:
+        value = pending.pop()
+        match value:
+            case ast.Attribute(ast.Name(name), attr) if name == param and attr not in fields:
+                fields.add(attr)
+            case ast.BinOp(left, ast.Add(), right):
+                pending.extend((left, right))
+            case ast.BinOp(left, ast.Mult(), right):
+                if _positive(left):
+                    pending.append(right)
+                elif _positive(right) or (
+                    isinstance(right, ast.BinOp)
+                    and isinstance(right.op, ast.Mult)
+                    and _positive(right.left)
+                    and _positive(right.right)
+                ):
+                    pending.append(left)
+                else:
+                    return frozenset()
+            case _:
+                return frozenset()
+    return frozenset(map(_digest, fields))
+
+
+def _assigned(node: ast.stmt) -> tuple[str, ast.expr | None]:
+    match node:
+        case ast.AnnAssign(ast.Name(key), _, expr) | ast.Assign([ast.Name(key)], expr):
+            return key, expr
+    return "", None
+
+
+def _scale(
+    fn: ast.FunctionDef, helper: ast.FunctionDef, call: ast.Call, owner: frozenset[bytes]
+) -> Use | None:
+    match _body(helper):
+        case [ast.Return(ast.BinOp() as value)] if _name(helper.returns) == "int":
+            pass
+        case _:
+            return None
+    if (
+        len(helper.args.args) != 1
+        or len(call.args) != 1
+        or call.keywords
+        or not _name(call.args[0])
+    ):
+        return None
+    inputs = _integer_inputs(value, helper.args.args[0].arg)
+    steps = _body(fn)
+    if len(inputs) < 2 or len(steps) < 3:
+        return None
+    if len(steps) > 3:
+        match steps[:-3]:
+            case [
+                ast.If(
+                    ast.Compare(ast.Name(arg), [ast.Is()], [ast.Constant(None)]),
+                    [ast.Return(ast.Constant(None))],
+                    [],
+                )
+            ] if arg == _name(call.args[0]):
+                pass
+            case _:
+                return None
+    total, first = _assigned(steps[-3])
+    divisor, second = _assigned(steps[-2])
+    if first != call or not total or not divisor or total == divisor:
+        return None
+    match second, steps[-1]:
+        case (
+            ast.Subscript(
+                ast.Attribute(ast.Name("self"), _), ast.Attribute(ast.Name("self"), setting)
+            ),
+            ast.Return(ast.BinOp(ast.Name(a), ast.Div(), ast.Name(b))),
+        ) if a == total and b == divisor:
+            return Use("scale", inputs, owner, _digest(setting))
+    return None
+
+
+def _literal(expr: ast.expr) -> str:
+    if isinstance(expr, ast.Constant):
+        if isinstance(expr.value, str):
+            return expr.value
+        if isinstance(expr.value, bytes) and expr.value.isascii():
+            return expr.value.decode("ascii")
+    return ""
+
+
+def _strips(helper: ast.FunctionDef, param: str) -> frozenset[bytes] | None:
+    """Follow a parameter or one part of a split to a returned strip operation."""
+    media = set()
+    found = False
+    pending = [(_body(helper), param)]
+    while pending:
+        steps, source = pending.pop()
+        for step in steps:
+            match step:
+                case ast.Return(ast.Call(ast.Attribute(receiver, "strip"), [chars], [])):
+                    if isinstance(receiver, ast.Subscript):
+                        receiver = receiver.value
+                    if (
+                        isinstance(receiver, ast.Call)
+                        and isinstance(receiver.func, ast.Attribute)
+                        and receiver.func.attr == "strip"
+                        and not receiver.args
+                        and not receiver.keywords
+                    ):
+                        receiver = receiver.func.value
+                    if _name(receiver) != source or _literal(chars) not in ('"', "'"):
+                        return None
+                    found = True
+                case ast.Return(ast.Constant(None)) | ast.Return(None):
+                    continue
+                case ast.For(
+                    ast.Name(item),
+                    ast.Call(ast.Attribute(ast.Name(name), "split"), [_], []),
+                    body,
+                    [],
+                ) if name == source and item != source:
+                    pending.append((body, item))
+                case ast.If(check, yes, no):
+                    if isinstance(check, ast.Constant):
+                        return None
+                    for test in ast.walk(check):
+                        match test:
+                            case ast.Call(
+                                ast.Attribute(ast.Name(name), "startswith"), [arg], []
+                            ) if name == param:
+                                media.add(_digest(_literal(arg)))
+                    pending.extend(((yes, source), (no, source)))
+                case _:
+                    return None
+            if isinstance(step, ast.Return) and step != steps[-1]:
+                return None
+    return frozenset(media) if found else None
+
+
+def _assigned_calls(body: list[ast.stmt], *, nested: bool = False) -> Iterator[ast.Call]:
+    """Visit direct assignment values inside at most one optional input check."""
+    for step in body:
+        match step:
+            case ast.Assign(_, ast.Call() as call) | ast.AnnAssign(_, _, ast.Call() as call):
+                yield call
+            case ast.If(ast.Compare(ast.Name(), [ast.Is()], [ast.Constant(None)]), yes, _) if (
+                not nested
+            ):
+                yield from _assigned_calls(yes, nested=True)
+            case ast.Return() | ast.Raise():
+                return
+
+
+def _forward(
+    fn: ast.FunctionDef, helper: ast.FunctionDef, call: ast.Call, owner: frozenset[bytes]
+) -> Use | None:
+    if (
+        fn.name != "__init__"
+        or len(helper.args.args) != 1
+        or len(call.args) + len(call.keywords) != 1
+    ):
+        return None
+    param = helper.args.args[0].arg
+    if call.keywords and call.keywords[0].arg != param:
+        return None
+    source = call.args[0] if call.args else call.keywords[0].value
+    if not isinstance(source, (ast.Name, ast.Attribute, ast.Call, ast.IfExp)):
+        return None
+    writes = _bindings(fn)
+    for node in _assigned_calls(_body(fn)):
+        if not isinstance(node.func, ast.Name) or writes[node.func.id]:
+            continue
+        for kw in node.keywords:
+            if not kw.arg or kw.value != call or kw.arg not in helper.name.split("_"):
+                continue
+            # A receiver such as encode_message implements the encoder role.
+            verb = node.func.id.partition("_")[0]
+            if len(verb) < 3:
+                return None
+            media = _strips(helper, param)
+            if media is not None:
+                return Use(
+                    "forward",
+                    frozenset({_digest(kw.arg)}),
+                    owner,
+                    _digest(verb.removesuffix("e") + "er"),
+                    media=media,
+                )
+    return None
+
+
+def _replacement(helper: ast.FunctionDef) -> int | None:
+    """Return the argument whose current value can be replaced by a callback."""
+    steps = _body(helper)
+    if len(steps) < 2 or not isinstance(steps[-1], ast.Return):
+        return None
+    result = _name(steps[-1].value)
+    names = [arg.arg for arg in helper.args.args]
+    if result not in names or _bindings(helper)[result] != 2:
+        return None
+    if len(names) != 3 or names.index(result) != 2:
+        return None
+    key, handlers, _ = names
+    setup = steps[:-2]
+    if len(setup) == 2:
+        match setup[0]:
+            case ast.Assign(
+                [ast.Name(dest)], ast.BoolOp(ast.Or(), [ast.Name(src), ast.Dict([], [])])
+            ) if dest == src == handlers:
+                setup = setup[1:]
+            case _:
+                return None
+    match setup:
+        case [
+            ast.Assign(
+                [ast.Name(collection)],
+                ast.Call(ast.Attribute(ast.Name(name), "get"), [ast.Name(field)], []),
+            )
+        ] if name == handlers and field == key:
+            pass
+        case _:
+            return None
+    group = steps[-2]
+    if isinstance(group, ast.If) and _name(group.test) == collection and not group.orelse:
+        match group.body[:-1]:
+            case []:
+                pass
+            case [
+                ast.If(
+                    ast.Call(ast.Name("hasattr"), [ast.Name(obj), ast.Constant("__call__")], []),
+                    [ast.Assign([ast.Name(dest)], ast.List([ast.Name(src)]))],
+                    [],
+                )
+            ] if dest == obj == src == collection:
+                pass
+            case _:
+                return None
+        group = group.body[-1]
+    match group:
+        case ast.For(
+            ast.Name(item),
+            ast.Name(source),
+            [
+                ast.Assign([ast.Name(out)], ast.Call(ast.Name(callback), [ast.Name(arg)], _)),
+                ast.If(
+                    ast.Compare(ast.Name(check), [ast.IsNot()], [ast.Constant(None)]),
+                    [ast.Assign([ast.Name(write)], ast.Name(update))],
+                    [],
+                ),
+            ],
+            [],
+        ) if (
+            arg == result == write
+            and out == check == update
+            and item == callback
+            and source == collection
+            and len({result, item, out, source}) == 4
+        ):
+            return names.index(result)
+    return None
+
+
+def _consumer(step: ast.stmt, value: str) -> tuple[str, str] | None:
+    checked = ""
+    if isinstance(step, ast.If):
+        match step:
+            case ast.If(ast.Attribute(ast.Name(name), property_name), [loop], []) if name == value:
+                checked = property_name
+                step = loop
+            case _:
+                return None
+    match step:
+        case ast.For(
+            ast.Name(item),
+            ast.Attribute(ast.Name(record), member),
+            [
+                ast.Expr(
+                    ast.Call(
+                        ast.Name(function), [ast.Attribute(ast.Name("self"), output), *args], []
+                    )
+                )
+            ],
+            [],
+        ) if record == value and (not checked or checked == member) and item != value:
+            op, *parts = function.split("_")
+            if (
+                op in {"read", "extract", "collect", "gather"}
+                and output in parts
+                and any(
+                    _name(arg) == item
+                    or isinstance(arg, ast.Attribute)
+                    and _name(arg.value) == item
+                    for arg in args
+                )
+            ):
+                return member, output
+    return None
+
+
+def _replace(
+    fn: ast.FunctionDef, helper: ast.FunctionDef, call: ast.Call, owner: frozenset[bytes]
+) -> Use | None:
+    if (
+        len(call.args) != 3
+        or not (key := _literal(call.args[0]))
+        or (
+            call.keywords
+            and (
+                not helper.args.kwarg or len(call.keywords) != 1 or call.keywords[0].arg is not None
+            )
+        )
+    ):
+        return None
+    index = _replacement(helper)
+    if not index or index >= len(call.args) or not (value := _name(call.args[index])):
+        return None
+    steps = _body(fn)
+    for i, stmt in enumerate(steps[:-1]):
+        if isinstance(stmt, (ast.Return, ast.Raise)):
+            return None
+        if _assigned(stmt) == (value, call) and (used := _consumer(steps[i + 1], value)):
+            return Use(
+                "replace", frozenset({_digest(key)}), owner, _digest(used[1]), _digest(used[0])
+            )
+    return None
+
+
+def candidate(fn: ast.FunctionDef, helper: ast.FunctionDef, link: Link) -> bool:
+    """Discard unrelated calls before walking the caller or searching imports."""
+    if link.caller.path == link.target.path or link.target.kind != "function":
+        return False
+    final = helper.body[-1]
+    return isinstance(final, ast.Return) and (
+        (fn.name == "__init__" and len(helper.args.args) == 1)
+        or (
+            len(helper.args.args) == 1
+            and _name(helper.returns) == "int"
+            and isinstance(final.value, ast.BinOp)
+        )
+        or (len(helper.args.args) == 3 and isinstance(final.value, ast.Name))
+    )
+
+
+def inspect_call(
+    fn: ast.FunctionDef, cls: ast.ClassDef | None, helper: ast.FunctionDef, module: str
+) -> Use | None:
+    """Keep a compact use record only for a single verified import call."""
+    if (
+        not cls
+        or cls.decorator_list
+        or cls.keywords
+        or fn.decorator_list
+        or helper.decorator_list
+        or helper.args.posonlyargs
+        or helper.args.vararg
+        or helper.args.kwonlyargs
+        or fn.args.posonlyargs
+        or not fn.args.args
+        or fn.args.args[0].arg != "self"
+    ):
+        return None
+    calls = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if (
+                module
+                and isinstance(func, ast.Attribute)
+                and _name(func.value) == module
+                and func.attr == helper.name
+            ):
+                calls.append(node)
+            elif not module and _name(func) == helper.name:
+                calls.append(node)
+    if len(calls) != 1:
+        return None
+    bindings = _bindings(fn)
+    if bindings[module or helper.name] or bindings["self"] != 1:
+        return None
+    for scope in (fn, helper):
+        if any(
+            isinstance(
+                part,
+                (
+                    ast.NamedExpr,
+                    ast.Global,
+                    ast.Nonlocal,
+                    ast.Lambda,
+                    ast.Yield,
+                    ast.YieldFrom,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                ),
+            )
+            or isinstance(part, ast.FunctionDef)
+            and part != scope
+            for part in ast.walk(scope)
+        ):
+            return None
+    names = _parts(cls.name)
+    for base in cls.bases:
+        names.update(_parts(_name(base.value if isinstance(base, ast.Subscript) else base)))
+    owner = frozenset(map(_digest, names))
+    call = calls[0]
+    return (
+        _forward(fn, helper, call, owner)
+        or _scale(fn, helper, call, owner)
+        or _replace(fn, helper, call, owner)
+    )
