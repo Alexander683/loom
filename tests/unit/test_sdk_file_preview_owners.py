@@ -834,7 +834,22 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
 
 
 @pytest.mark.parametrize("defer", [True, False])
-async def test_an_observation_keeps_a_match_that_tests_the_requested_value(defer: bool) -> None:
+@pytest.mark.parametrize(
+    ("report", "valid"),
+    [
+        ("sent Mailbox a broken envelope", True),
+        ("sent Mailbox a broken envelope alongside the receipt", True),
+        ("sent Mailbox a broken envelope together with the receipt", True),
+        ("tested main versus stable", False),
+        ("tested main alongside stable", False),
+        ("compared two commits", False),
+        ("tested both tags", False),
+        ("switched to main", False),
+    ],
+)
+async def test_an_observation_keeps_a_match_that_tests_the_requested_value(
+    defer: bool, report: str, valid: bool
+) -> None:
     sources = {
         **_OBSERVED,
         _ONE: """class Ticket:
@@ -846,28 +861,24 @@ async def test_an_observation_keeps_a_match_that_tests_the_requested_value(defer
     }
     rows, preview = _evidence(sources)
     catalog = _catalog(rows)
+    reader = Mock(return_value=sources)
     local = (
-        catalog.defer_sources(Mock(return_value=sources), expected_commit=_PIN)
+        catalog.defer_sources(reader, expected_commit=_PIN)
         if defer
         else catalog.with_sources(sources, expected_commit=_PIN)
     )
     assert local
     agent = Mock(org="org")
     agent.transport.post = AsyncMock(return_value=preview)
-    control = "I tested main versus stable and saw Mailbox lose the region of a broken envelope. "
-    question = "Where does Ticket choose the default region?"
+    if not valid:
+        report += " and saw Mailbox lose the region of a broken envelope"
     result = await CodeClient(agent).file_selection(
-        control + question,
+        f"I {report}. Where does Ticket choose the default region?",
         namespace="code-a",
         sources=local,
     )
-    assert not result.shortlist
-    result = await CodeClient(agent).file_selection(
-        "I sent Mailbox a broken envelope. " + question,
-        namespace="code-a",
-        sources=local,
-    )
-    assert result.shortlist == (_ONE,)
+    assert result.shortlist == ((_ONE,) if valid else ())
+    assert reader.call_count == int(defer and valid)
 
 
 @pytest.mark.parametrize(

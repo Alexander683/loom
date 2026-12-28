@@ -202,10 +202,13 @@ def requested_members(
     return Members(tuple(matches))
 
 
-_REQUEST = re.compile(
+_REVISION = re.compile(
     r"\b(?:checked out|check out|snapshots?|builds?|releases?|worktrees?|commits?|branch(?:es)?|"
-    r"revisions?|versions?|checkouts?|forks?|refs?|tags?|heads?|repositories|repos?|"
-    r"compared|comparing|comparison|across|sources?|targets?|implementations?|must|"
+    r"revisions?|versions?|checkouts?|forks?|refs?|tags?|heads?|repositories|repos?)\b",
+    re.I,
+)
+_REQUEST = re.compile(
+    r"\b(?:compared|comparing|comparison|across|sources?|targets?|implementations?|must|"
     r"should|needs?|needed|wanted|"
     r"require[ds]?|requested|please|include[ds]?|shown|listed|both|instead|via|"
     r"tagged|besides|else|namespaces?|first|nor|rather|also|not|never|avoid|"
@@ -223,7 +226,15 @@ _COMPARISON = re.compile(
 
 def comparing_runs(query: str) -> bool:
     """One checkout cannot establish which of two runs exposed an issue."""
-    return query.startswith(("I ", "We ")) and bool(_COMPARISON.search(query.partition(".")[0]))
+    if not query.startswith(("I ", "We ")):
+        return False
+    report = query.partition(".")[0].partition(" ")[2]
+    if report.startswith(("checked out ", "switched to ")):
+        return True
+    # Two inputs supplied together need not refer to different runs.
+    return report.startswith(
+        ("tried ", "tested ", "ran ", "compared ", "switched ", "used ")
+    ) and bool(_REVISION.search(report) or _COMPARISON.search(report))
 
 
 def _observation(text: str) -> bool:
@@ -248,7 +259,13 @@ def _observation(text: str) -> bool:
     report = re.sub(r" and (?=got |saw |noticed |observed |received )", " and I ", report)
     # A mode describes the run. Leave any other location constraint intact.
     scope = re.sub(r"\bin [a-z]+ mode$", "mode", report)
-    return simple_report(report) and not _REQUEST.search(report) and not restricted_location(scope)
+    return (
+        simple_report(report)
+        and not _REQUEST.search(report)
+        and not _REVISION.search(report)
+        and not _COMPARISON.search(report)
+        and not restricted_location(scope)
+    )
 
 
 _Words = frozenset[bytes]
