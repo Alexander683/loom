@@ -6,11 +6,11 @@ an org that takes no work; a row written again when it already says the count; a
 of the row lost to the count other than a walk's; the ready time stamped again on a
 row that was already ready; one namespace's failed write costing the others theirs; rows
 written one after another, or all at once; a count read every pass, or a failed read
-retried every pass or failing the worker's pass; a count begun, read or written on past
-the end of the pass's budget the upkeep takes, one cut short or with a failed write that
-waits a day for the rest, or one cut short that leaves a namespace with no `ready` row
-behind one whose total changed; a read begun in less time than the last one took, its
-copy rows read past the deadline, or one the deadline cut noted as a failure.
+retried every pass or failing the worker's pass; a count begun once the pass's budget
+is spent, or not begun while it is unspent; a read cut at its limit not noted as a
+failure, or its copy rows read past that limit; a count with a failed write, or one the
+pass's deadline cut, that waits a day for the rest or runs again at the next pass; a
+namespace with no `ready` row of the model written behind one whose total changed.
 """
 
 from __future__ import annotations
@@ -27,27 +27,25 @@ from server.core.naming import shadow_of
 from server.core.vectors.index import build
 from server.core.vectors.index import domain as vi
 from server.knowledge.app import vector_copy_state as copy_state
-from server.knowledge.app import vector_ivf_maintenance
+from server.workers import pass_context
 
 MODEL = "fake-ngram-4"
 
 
 class _World:
-    """The counts `copy_repo.copy_namespaces` reads and the time each read was given,
-    the copy rows `read_slots` reads, and the `ready` rows the pass writes."""
+    """The counts `copy_repo.copy_namespaces` reads, the copy rows `read_slots` reads,
+    the `ready` rows the pass writes and the failures it notes."""
 
     def __init__(self) -> None:
         self.counts: dict[tuple[str, str], int] = {("o", "docs"): 7, ("o", "notes"): 2}
         self.rows: list[dict[str, Any]] = []
         self.written: list[tuple[str, str, dict[str, Any], tuple[str, ...]]] = []
         self.reads = 0
-        self.seconds: list[float] = []
         self.fail_read: Exception | None = None
         self.fail_write: set[str] = set()
-        # The clock a read moves on to before it answers or fails, and by how long.
+        # The clock a read moves on to before it answers or fails.
         self.clock: list[float] | None = None
-        self.read_until: float | None = None
-        self.read_takes = 0.0
+        self.read_until = 0.0
         self.failures: list[str] = []
 
 
@@ -55,14 +53,11 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World()
 
-    async def copy_namespaces(
-        *, model: str, seconds: float, ch: Any = None
-    ) -> dict[tuple[str, str], int]:
+    async def copy_namespaces(*, model: str, ch: Any = None) -> dict[tuple[str, str], int]:
         assert model == MODEL
         w.reads += 1
-        w.seconds.append(seconds)
         if w.clock is not None:
-            w.clock[0] = w.read_until if w.read_until is not None else w.clock[0] + w.read_takes
+            w.clock[0] = w.read_until
         if w.fail_read:
             raise w.fail_read
         return dict(w.counts)
@@ -101,13 +96,6 @@ def _after(refused: list[str] | None = None, *, started: float | None = None) ->
     """A pass that began now, or at `started` (`time.monotonic()`)."""
     began = time.monotonic() if started is None else started
     return build.AfterPass(states=[], started=began, refused=refused, flights=None)  # type: ignore[arg-type]
-
-
-def _leaving(seconds: float) -> build.AfterPass:
-    """A pass that leaves `seconds` before its deadline now."""
-    return _after(
-        [], started=time.monotonic() + seconds - vector_ivf_maintenance.upkeep_deadline(0)
-    )
 
 
 def test_a_count_keeps_every_key_but_a_walks_and_is_none_when_the_row_says_it() -> None:
@@ -187,83 +175,43 @@ async def test_a_failed_write_is_tried_again_after_the_retry_wait(
     assert await copy_state.run_once(_after([])) == {} and world.reads == 2
 
 
-async def test_a_pass_whose_budget_is_spent_reads_no_count(world: _World) -> None:
-    """The `ivf` builds took the budget up to the end the upkeep keeps: the count waits
-    for the next pass, still due."""
-    assert await copy_state.run_once(_leaving(0)) == {"copy.read_deferred": 1}
-    assert world.reads == 0 and world.written == [] and world.failures == []
-    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
-
-
-async def test_a_pass_that_leaves_less_than_a_read_takes_defers_the_count_unread(
+async def test_the_count_begins_only_while_the_pass_budget_is_unspent(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Before this process read a count, a pass that leaves less than the floor begins no
-    read; after one, a pass that leaves less than that read took. The count stays due for
-    the next pass, and nothing is noted as a failure."""
-    now = [100.0]
+    """Like every turn of the pass: a pass whose budget is spent begins no count and
+    leaves it due, and one whose budget is unspent, however little is left, begins it
+    and reads for as long as the read takes."""
+    now = [1_000.0]
     monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
-    world.clock, world.read_takes = now, 30.0
-    assert await copy_state.run_once(_leaving(copy_state.READ_FLOOR_SECONDS - 1)) == {
-        "copy.read_deferred": 1
-    }
-    assert world.reads == 0 and world.failures == []
-    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
-    now[0] += copy_state.COUNT_SECONDS
-    assert await copy_state.run_once(_leaving(29)) == {"copy.read_deferred": 1}
+    spent = _after([], started=now[0] - build.PASS_BUDGET_SECONDS - 1)
+    assert await copy_state.run_once(spent) == {}
+    assert world.reads == 0 and world.written == [] and world.failures == []
+    last = _after([], started=now[0] - build.PASS_BUDGET_SECONDS)
+    world.clock, world.read_until = now, now[0] + copy_state.copy_repo.FILL_SECONDS - 1
+    assert await copy_state.run_once(last) == {"copy.counted": 2}
     assert world.reads == 1 and world.failures == []
-    world.read_takes = 0.0
-    assert await copy_state.run_once(_leaving(30)) == {"copy.counted": 2}
-    assert world.reads == 2
 
 
 @pytest.mark.parametrize(
     "cut",
     [
-        BackendTimeoutError("ClickHouse read statement exceeded 79 s", statement_class="read"),
-        RuntimeError("Code: 159. DB::Exception: Timeout exceeded: elapsed 79.1 seconds"),
-        TimeoutError(),
+        BackendTimeoutError("ClickHouse read statement exceeded 100 s", statement_class="read"),
+        RuntimeError("Code: 159. DB::Exception: Timeout exceeded: elapsed 100.1 seconds"),
     ],
-    ids=["client", "server", "copy-rows"],
+    ids=["client", "server"],
 )
-async def test_a_read_the_deadline_cuts_is_deferred_not_failed(
+async def test_a_read_cut_at_its_limit_is_noted_as_a_failure(
     world: _World, monkeypatch: pytest.MonkeyPatch, cut: Exception
 ) -> None:
-    """A read cut at the pass's deadline, by this process, by ClickHouse or by the bound
-    on the copy rows' read, is deferred: no failure is noted, and the next count is due
-    after the retry wait."""
-    now = [100.0]
+    """A read cut at its limit, by this process or by ClickHouse, ends past the pass's
+    budget and is a failure of the pass, as any other failed read is: no count that does
+    not finish is left unreported. The next count is due after the retry wait."""
+    now = [1_000.0]
     monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
     after = _after([])
-    world.clock, world.read_until = now, vector_ivf_maintenance.upkeep_deadline(after.started)
+    world.clock = now
+    world.read_until = after.started + build.PASS_BUDGET_SECONDS + copy_state.copy_repo.FILL_SECONDS
     world.fail_read = cut
-    assert await copy_state.run_once(after) == {"copy.read_deferred": 1}
-    assert world.failures == [] and world.written == []
-    world.fail_read, world.clock = None, None
-    now[0] += copy_state.COUNT_RETRY_SECONDS - 1
-    assert await copy_state.run_once(_after([])) == {} and world.reads == 1
-    now[0] += 1
-    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        RuntimeError("Code: 210. DB::NetException: Connection refused"),
-        BackendTimeoutError("ClickHouse read statement exceeded 30 s", statement_class="read"),
-    ],
-    ids=["refused", "cut-before-the-deadline"],
-)
-async def test_a_read_that_fails_before_the_deadline_is_a_failure(
-    world: _World, monkeypatch: pytest.MonkeyPatch, error: Exception
-) -> None:
-    """A read that fails, or a time limit other than the deadline cuts, is noted as the
-    pass's failure and counted as one, and the next count is due after the retry wait."""
-    now = [100.0]
-    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
-    after = _after([])
-    world.clock, world.read_until = now, vector_ivf_maintenance.upkeep_deadline(after.started) - 1
-    world.fail_read = error
     assert await copy_state.run_once(after) == {"copy.read_failed": 1}
     assert world.failures == ["copy count"] and world.written == []
     world.fail_read, world.clock = None, None
@@ -273,64 +221,50 @@ async def test_a_read_that_fails_before_the_deadline_is_a_failure(
     assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
 
 
-async def test_the_copy_rows_are_read_by_the_same_deadline(
+async def test_the_copy_rows_are_read_within_the_counts_limit(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The read of the copy rows, which a ClickHouse limit does not reach under the
-    Postgres authority, stops at the deadline as the count's read does: the count is
-    deferred, and no row is written from a read that ended past it."""
-    monkeypatch.setattr(copy_state, "READ_FLOOR_SECONDS", 0.1)
+    Postgres authority, ends with the count's read at a fill statement's time: a read
+    that never answers is cut there and noted as a failure, and no row is written. The
+    pass began long enough ago that its budget is nearly spent, which does not shorten
+    the read."""
+    monkeypatch.setattr(copy_state.copy_repo, "FILL_SECONDS", 0.05)
 
-    async def slow_slots(spec: Any, slots: list[str], **kw: Any) -> list[dict[str, Any]]:
-        await asyncio.sleep(2)
+    async def never(spec: Any, slots: list[str], **kw: Any) -> list[dict[str, Any]]:
+        await asyncio.Event().wait()
         return []
 
-    monkeypatch.setattr(copy_state.index_state, "read_slots", slow_slots)
-    assert await copy_state.run_once(_leaving(0.3)) == {"copy.read_deferred": 1}
-    assert world.reads == 1 and world.written == [] and world.failures == []
+    monkeypatch.setattr(copy_state.index_state, "read_slots", never)
+    after = _after([], started=time.monotonic() - build.PASS_BUDGET_SECONDS + 5)
+    assert await copy_state.run_once(after) == {"copy.read_failed": 1}
+    assert world.reads == 1 and world.written == [] and world.failures == ["copy count"]
 
 
-async def test_the_count_reads_for_no_longer_than_the_pass_leaves_it(
+async def test_a_count_the_pass_cuts_is_due_again_after_the_retry_wait(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The daily count's read stops where the upkeep's end of the pass begins; a
-    publication's read is given a fill statement's time."""
-    now = [100.0]
+    """The count runs past the budget to its end, so the pass's deadline or a stop may
+    cut its writes: the next count, after the retry wait rather than at the next pass or
+    a day later, writes the rows left, those written saying their count already."""
+    now = [1_000.0]
     monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
-    began = now[0] - 30
-    assert await copy_state.run_once(_after([], started=began)) == {"copy.counted": 2}
-    assert await copy_state.recount(MODEL) == {"copy.counted": 2}
-    left = vector_ivf_maintenance.upkeep_deadline(began) - now[0]
-    assert world.seconds == [left, copy_state.copy_repo.FILL_SECONDS] and 0 < left
-
-
-def _each_write_spends_a_budget(
-    world: _World, monkeypatch: pytest.MonkeyPatch, now: list[float]
-) -> None:
-    """Each `ready` row written is stored for the next read and moves the clock `now` on
-    by a whole pass's budget."""
+    monkeypatch.setattr(copy_state, "WRITES_AT_ONCE", 1)
     write_ready = copy_state.write_ready
 
-    async def spending(
+    async def cut_after_one(
         org: str, ns: str, detail: dict[str, Any], *, actor: str, stamp: tuple[str, ...] = ()
     ) -> None:
+        if world.written:
+            raise pass_context.PassStopped
         await write_ready(org, ns, detail, actor=actor, stamp=stamp)
         world.rows.append({"org": org, "namespace": ns, "value": vi.READY, "detail": detail})
-        now[0] += build.PASS_BUDGET_SECONDS
 
-    monkeypatch.setattr(copy_state, "write_ready", spending)
-
-
-async def test_a_count_the_budget_cuts_short_writes_the_rest_after_the_retry_wait(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No row is written past the budget, and the next count, due after the retry wait,
-    writes the rows left: those written say their count already."""
-    now = [100.0]
-    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
-    _each_write_spends_a_budget(world, monkeypatch, now)
-    assert await copy_state.run_once(_after([])) == {"copy.counted": 1, "copy.deferred": 1}
+    monkeypatch.setattr(copy_state, "write_ready", cut_after_one)
+    with pytest.raises(pass_context.PassStopped):
+        await copy_state.run_once(_after([]))
     assert [ns for _, ns, _, _ in world.written] == ["docs"]
+    monkeypatch.setattr(copy_state, "write_ready", write_ready)
     now[0] += copy_state.COUNT_RETRY_SECONDS - 1
     assert await copy_state.run_once(_after([])) == {} and world.reads == 1
     now[0] += 1
@@ -340,15 +274,13 @@ async def test_a_count_the_budget_cuts_short_writes_the_rest_after_the_retry_wai
     assert await copy_state.run_once(_after([])) == {} and world.reads == 2
 
 
-async def test_a_count_cut_short_writes_a_namespace_unready_for_the_model_first(
+async def test_a_namespace_with_no_ready_row_of_the_model_is_written_first(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`docs`, whose `ready` row of the model says another total, comes before `notes` by
     name, but `notes` has no `ready` row of the model, only another model's: it is
-    written first, and `docs` is left."""
-    now = [100.0]
-    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
-    _each_write_spends_a_budget(world, monkeypatch, now)
+    written first, so a count the pass cuts leaves the recount behind."""
+    monkeypatch.setattr(copy_state, "WRITES_AT_ONCE", 1)
     world.rows = [
         {
             "org": "o",
@@ -358,8 +290,8 @@ async def test_a_count_cut_short_writes_a_namespace_unready_for_the_model_first(
         },
         {"org": "o", "namespace": "notes", "value": vi.READY, "detail": {"model": "older"}},
     ]
-    assert await copy_state.run_once(_after([])) == {"copy.counted": 1, "copy.deferred": 1}
-    assert [ns for _, ns, _, _ in world.written] == ["notes"]
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
+    assert [ns for _, ns, _, _ in world.written] == ["notes", "docs"]
 
 
 async def test_an_unread_count_is_tried_again_after_its_retry_wait(
