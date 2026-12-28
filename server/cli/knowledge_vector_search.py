@@ -653,15 +653,16 @@ def _report_page(
 
 def _merged(pages: list[dict[str, Any]]) -> dict[str, Any]:
     """The pages `--all` read as one document: their entries in order, the last page's
-    pass and share, and every page's notes, so it holds both keys as one page's answer
-    does."""
+    pass and share, and every page's notes, each key only when a page holds it, as in one
+    page's answer, so a script tests for the key."""
     last = pages[-1]
     merged: dict[str, Any] = {
         "entries": [e for page in pages for e in page.get("entries") or []],
         "last_pass_at": last.get("last_pass_at"),
         "report_share": last.get("report_share"),
-        "degraded": sorted({str(d) for page in pages for d in page.get("degraded") or []}),
     }
+    if degraded := sorted({str(d) for page in pages for d in page.get("degraded") or []}):
+        merged["degraded"] = degraded
     if ignored := sorted({str(n) for page in pages for n in page.get("ignored_args") or []}):
         merged["ignored_args"] = ignored
         guesses = {k: v for page in pages for k, v in (page.get("did_you_mean") or {}).items()}

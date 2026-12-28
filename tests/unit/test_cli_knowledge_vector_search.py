@@ -1046,8 +1046,15 @@ def test_the_report_text_ends_with_each_pages_notes_and_the_json_form_prints_non
     page could not read, prints a note twice when every page carries it, prints another
     standard output for pages that carry them, when `--json`, whose standard output is
     the page itself, prints them as lines, or when the `--all --json` document drops a
-    page's notes."""
-    _report_server(monkeypatch, _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY]))
+    page's notes or holds a key of them that no page held."""
+    clean = _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY])
+    _report_server(monkeypatch, *clean)
+    args = _parse_report("--org", "acme", "--all", "--json")
+    assert args.func(args) == 0
+    assert not {"ignored_args", "did_you_mean", "degraded"} & set(
+        json.loads(capsys.readouterr().out)
+    )
+    _report_server(monkeypatch, *clean)
     args = _parse_report("--org", "acme", "--all")
     assert args.func(args) == 0
     plain = capsys.readouterr()
