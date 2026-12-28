@@ -25488,6 +25488,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       turn's groups measures them again and that one after N-1 counted observations under
       N's groups pools them, and the mixed-version gate does not check this rule.
 
+1025. **A bot's own read for an audience reads its working namespace through its label**
+      (no migration; no wire field added or removed; no stored form). Under an audience
+      that narrows a read sent with a bot's own token, or one of its agents', N's gate
+      admits the bot's working namespace by the bot's own check and leaves it to the label
+      step (`working.audience_spares`), and `sharing.readable` keeps a working collection
+      for the read the same way. N-1 withholds the namespace from such a read as an
+      audience cut, which is narrower: the same read is served the namespace's rows on N,
+      where the audience reads its default label, and answers it as missing, or leaves it
+      out of a fan-out, on N-1 until N-1 stops serving. Both builds apply the namespace's
+      default label and each row's label, so neither serves a row the audience does not
+      read. A rollback needs no step, since nothing is stored.
+      `tests/unit/test_working_namespace_rule.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
