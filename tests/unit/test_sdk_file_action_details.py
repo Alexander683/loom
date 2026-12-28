@@ -1,0 +1,112 @@
+"""Confirm two explicit class actions in separate Python files."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_scoped_pairs import _COMMIT, _PAIR, _catalog, _listing
+
+_FIRST = """class Invoice:
+    def inspect(self, line, price, charge_log):
+        if price > line.maximum:
+            charge_log.record(line, price)
+"""
+_SECOND = """class ChargeLog:
+    def record(self, line, price):
+        self.entries[line.index] = price
+"""
+_SOURCES = dict(zip(_PAIR, (_FIRST, _SECOND), strict=True))
+_ASK = (
+    "A price on one line shows up under that line number. "
+    "Which code in Invoice flags the maximum price, and where does ChargeLog "
+    "store the price under the index?"
+)
+_ITEMS = {
+    _PAIR[0]: """class CategoryLoader:
+    def expand(self, categories):
+        for group in categories:
+            for item in group.members:
+                yield Product(item)
+""",
+    _PAIR[1]: """class Product:
+    def prepare(self, units):
+        return normalize(units)
+""",
+}
+_BOTH = (
+    "Two categories give me duplicate members with different units. "
+    "Where does CategoryLoader expand the members without consolidation, "
+    "and where does Product normalize units for comparison?"
+)
+
+
+@pytest.mark.parametrize("files,query", [(_SOURCES, _ASK), (_ITEMS, _BOTH)])
+@pytest.mark.parametrize("deferred", [True, False])
+def test_named_actions_can_identify_two_files(
+    files: dict[str, str], query: str, deferred: bool
+) -> None:
+    c = _catalog(_listing(files))
+    read = Mock(return_value=files)
+    local = (
+        c.defer_sources(read, expected_commit=_COMMIT)
+        if deferred
+        else c.with_sources(files, expected_commit=_COMMIT)
+    )
+    assert local
+    assert not local.shortlist(query, expected_commit="b" * 40)
+    read.assert_not_called()
+    assert local.shortlist(query, expected_commit=_COMMIT) == _PAIR
+    if deferred:
+        read.assert_called_once_with(_COMMIT, c.source_paths)
+
+
+@pytest.mark.parametrize(
+    "files,query,path,before,after",
+    [
+        (_SOURCES, _ASK, 0, "maximum", "minimum"),
+        (_SOURCES, _ASK, 0, "charge_log", "other"),
+        (_SOURCES, _ASK, 1, "index", "size"),
+        (_SOURCES, _ASK, 1, "price", "tax"),
+        (_ITEMS, _BOTH, 0, "Product", "Other"),
+        (_ITEMS, _BOTH, 0, "members", "items"),
+        (_ITEMS, _BOTH, 1, "normalize", "print"),
+        (_ITEMS, _BOTH, 1, "units", "count"),
+    ],
+)
+def test_the_two_classes_need_local_evidence(
+    files: dict[str, str], query: str, path: int, before: str, after: str
+) -> None:
+    changed = {**files, _PAIR[path]: files[_PAIR[path]].replace(before, after)}
+    c = _catalog(_listing(changed))
+    local = c.with_sources(changed, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _ASK.replace("under the index", "under billing"),
+        _ASK.replace("under the index", "under the index directory"),
+        _ASK.replace("one line", "one line in staging"),
+        _ASK.replace("flags", "never flags"),
+        _ASK.replace("Invoice", "Invoice in another branch"),
+        _BOTH.replace("without consolidation", "without Product"),
+        _BOTH.replace("without consolidation", "without documentation"),
+        _BOTH.replace("without consolidation", "without the other implementation"),
+        _BOTH.replace("without consolidation", "without installation files"),
+        _BOTH.replace("without consolidation", "without conversion in staging"),
+        _BOTH.replace("for comparison", "for the other branch"),
+        _BOTH.replace("for comparison", "for comparison and print the label"),
+        _BOTH.replace("categories give me", "files give me"),
+        _BOTH.replace("Two categories give me", "Please find"),
+    ],
+)
+def test_an_excluded_target_or_scope_is_not_part_of_the_data(query: str) -> None:
+    files = _SOURCES if "Invoice" in query else _ITEMS
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(query, expected_commit=_COMMIT) != _PAIR

@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom import (
+    file_action_details,
     file_aggregate_errors,
     file_cached_filters,
     file_field_writes,
@@ -857,6 +858,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             (
                 file_scoped_pairs.request(catalog, query, _terms) is not None
                 or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
+                or file_action_details.request(catalog, query, _terms) is not None
                 or file_paired_inputs.request(catalog, query) is not None
                 or reported_owner(catalog, query) is not None
             )
@@ -2114,6 +2116,12 @@ class SourceCatalog:
             or file_paired_inputs.paths(self.catalog, query, self._branches.scoped)
         ):
             return pair
+        if (
+            self._branches.direct
+            and (actions := file_action_details.request(self.catalog, query, _terms))
+            and actions.supported(self._branches.direct)
+        ):
+            return actions.paths
         if self._branches.direct and (
             shared := file_scoped_pairs.reported_classes(self.catalog, query, _terms)
         ):

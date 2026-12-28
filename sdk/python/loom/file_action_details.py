@@ -1,0 +1,166 @@
+"""Check two explicitly named Python actions using a common report and a shared identifier."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING, NamedTuple
+
+from loom.file_intent import class_roles, paired_locations, simple_report
+from loom.file_scoped_pairs import (
+    _MORE_ACTIONS,
+    _SEPARATE,
+    OTHER_CLASS_TARGET,
+    directories_agree,
+    indexed_class,
+    indexed_method,
+    restricted_location,
+)
+from loom.file_selection import (
+    _EXCLUSION,
+    _OTHER_INTENT,
+    _OTHER_OWNER,
+    _locations,
+    _ordered_anchors,
+)
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog
+    from loom.file_scoped_pairs import Method
+
+
+_Terms = Callable[[str], Iterator[bytes]]
+_Words = frozenset[bytes]
+
+# A key or index is an operand of the write, not a directory.
+_POSITION = re.compile(r" under (?:the|its|that) (?:[a-z]+ )?(?:number|index|key)$")
+_QUALIFIER = re.compile(r" without ([a-z]{3,}ation)$")
+_ACTION = re.compile(
+    r"([a-z]+) (?:the |an? )?([a-z]+(?: [a-z]+)?)"
+    r"(?: under (?:the|its) (index|key)| for (?:comparison|equality))?$"
+)
+
+
+class Detail(NamedTuple):
+    owner: str
+    name: _Words
+    operands: _Words
+    verb: _Words
+
+
+class Pair(NamedTuple):
+    paths: tuple[str, str]
+    actions: tuple[Detail, Detail]
+    report: _Words
+
+    def supported(self, methods: tuple[Method, ...]) -> bool:
+        """One method must use both the observed input and words from its partner's name."""
+        covered = set()
+        together = False
+        for method in methods:
+            actual = method.declaration.qualified.rpartition("::")[0]
+            for i, detail in enumerate(self.actions):
+                if detail.owner != actual or not detail.operands <= method.body:
+                    continue
+                other = self.actions[1 - i]
+                reported = bool(method.body & self.report)
+                linked = other.name <= method.body and reported
+                # A lone noun also needs a verb or a link in this method.
+                if len(detail.operands) < 2 and not (linked or detail.verb & method.body):
+                    continue
+                together |= linked
+                covered.add(i)
+        return together and len(covered) == 2
+
+
+def _observation(text: str) -> bool:
+    # "in one row" describes input data. Location words elsewhere still constrain the request.
+    text = re.sub(r"\b(?:in|on) (?:one|each|a) (?:line|column|row|entry)\b", "of a record", text)
+    text = _POSITION.sub("", text)
+    if _SEPARATE.search(re.sub(r" with different ([a-z]+)$", r" with varied \1", text)):
+        return False
+    if re.match(r"^(?:Two|Several|Multiple) (?:[a-z]+ ){1,2}give me ", text):
+        text = re.sub(
+            r"^(?:Two|Several|Multiple) (?:[a-z]+ ){1,2}give me ", "The input contains ", text
+        )
+        text = re.sub(r" with different ([a-z]+)$", r" with varied \1", text)
+    return simple_report(text) and not restricted_location(text)
+
+
+def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
+    if (
+        " and " not in query
+        or "  " in query
+        or not (pair := paired_locations(query))
+        or not pair.report
+    ):
+        return None
+    roles = class_roles(query)
+    if not roles or not _observation(pair.report):
+        return None
+    names = {r.name for r in roles}
+    anchors = _ordered_anchors(query)
+    # Two conspicuous identifiers already have a declaration lookup.
+    if (
+        len(anchors) != 1
+        or not set(anchors) <= names
+        or any(
+            word in catalog._owners and word not in names
+            for word in re.findall(r"\b[A-Z]\w*\b", query)
+        )
+    ):
+        return None
+    if any(len(re.findall(rf"\b{name}\b", query)) != 1 for name in names):
+        return None
+    if (
+        _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _SEPARATE.search(pair.first + " " + pair.second)
+        or _EXCLUSION.search(pair.report)
+    ):
+        return None
+    details = []
+    paths = []
+    prose = query
+    for role in roles:
+        action = role.action
+        if skip := _QUALIFIER.search(action):
+            # This describes a missing operation, not an excluded class or file.
+            if (
+                skip[1] in {"implementation", "location", "declaration", "documentation"}
+                or skip[1] in catalog._owners
+            ):
+                return None
+            prose = prose.replace(skip[0], "", 1)
+            action = action[: skip.start()]
+        if (
+            OTHER_CLASS_TARGET.search(action)
+            or _MORE_ACTIONS.search(action)
+            or not (hit := _ACTION.fullmatch(action))
+        ):
+            return None
+        owner = indexed_class(catalog, role.name)
+        if not owner or not any(
+            indexed_method(owner, label, rows) for label, rows in catalog._owners.items()
+        ):
+            return None
+        name = frozenset(terms(role.name))
+        operands = frozenset(terms(hit[2] + " " + (hit[3] or "")))
+        if not name or not operands or operands & name:
+            return None
+        details.append(Detail(owner.qualified, name, operands, frozenset(terms(hit[1]))))
+        paths.append(owner.path)
+    a, b = details
+    if not a.operands - b.operands - b.name or not b.operands - a.operands - a.name:
+        return None
+    locations = paths[0], paths[1]
+    if (
+        paths[0] == paths[1]
+        or not _locations(prose, locations)
+        or not directories_agree(catalog, query, *locations)
+    ):
+        return None
+    report = frozenset(terms(pair.report)) - a.name - b.name
+    if not report or not report & (a.operands | b.operands):
+        return None
+    return Pair(locations, (a, b), report)

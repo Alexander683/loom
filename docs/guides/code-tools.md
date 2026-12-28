@@ -656,6 +656,15 @@ an object. The file must rank first locally without a tie. A class
 name in a comment cannot establish a match. Verify the suggested
 methods before relying on the match.
 
+A question can name a class with just one capital letter alongside
+a compound class name. In “Which code in Invoice flags the maximum
+price, and where does ChargeLog store the price under the index?”
+the index describes the data. If a report also mentions the price,
+the Python source catalog can check for both objects in their own
+methods. One method must also use words from the other class name
+and the report. Read the code before drawing conclusions about what
+the application does or omits.
+
 Two classes in different Python files can explain separate parts of a
 report. For example, “The receipt looks wrong. Where does Invoice add
 the receipt to the parcel label and where does Parcel display the
