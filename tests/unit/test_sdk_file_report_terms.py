@@ -30,6 +30,9 @@ def _files(language: str) -> dict[str, str]:
         (_ASK, "reject"),
         ("Which function rejects duplicate orders?", "reject"),
         ("Find the method that rejects duplicate orders.", "reject"),
+        ("Show me the method that rejects duplicate orders.", "reject"),
+        ("Point me to the function that rejects duplicate orders.", "reject"),
+        ("Could you show me  the function that rejects duplicate orders?", "reject"),
         (_ASK, "_reject"),
         ("Which function logs duplicate orders?", "log"),
         ("Where does the service log duplicate orders?", "log"),
@@ -65,6 +68,9 @@ async def test_a_competing_filename_must_support_the_question_itself(
         "Where does the service run nightly reconciliation?",
         "Where does it render billing output?",
         "Where does the service render its output?",
+        "Where does the service render that report?",
+        "Where does the service render those reports?",
+        "Which method renders this report?",
     ],
 )
 async def test_the_action_can_name_the_file_or_refer_to_the_report(

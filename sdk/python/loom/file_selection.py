@@ -357,11 +357,16 @@ _OPERATION = re.compile(
 
 def _reported_operation(action: str, stem: str, names: set[str] | frozenset[str]) -> str:
     """Compare an explicit verb, excluding the actor and the name of the file."""
+    action = re.sub(
+        r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
+    )
     match = _OPERATION.fullmatch(action)
     if (
         not match
         or _mentions_stem(action, stem)
-        or re.search(r"\b(?:it|its|they|their|them|this|those|these|there|such)\b", match[2], re.I)
+        or re.search(
+            r"\b(?:it|its|they|their|them|this|that|those|these|there|such)\b", match[2], re.I
+        )
     ):
         return ""
     verb = _root(match[1])
