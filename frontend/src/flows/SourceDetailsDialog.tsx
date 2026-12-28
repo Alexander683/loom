@@ -401,6 +401,11 @@ export function SourceDetailsDialog({
                     setNonce((n) => n + 1);
                     onChanged();
                   }}
+                  onRenewed={() => {
+                    // Read again: the rule names the renewed count and time.
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                 />
               )}
               {section === "content" && (

@@ -386,6 +386,10 @@ export interface AccessRule {
    *  serving it; 0 when off. Null or absent for a source that takes none, which is offered
    *  no age. */
   recheck_after_s?: number | null;
+  /** A collection-wide source a person acknowledged: when, and the readers it counted.
+   *  Null or absent for any other source and from an older server. */
+  acknowledged_at?: string | null;
+  reader_count?: number | null;
 }
 
 /** One team of a tracker source of team or workspace items, as its sync turns left it. */
@@ -1934,6 +1938,34 @@ export interface KnowledgeSourceAddResult {
   /** What the add stored the source despite, a dry run's included; absent from an older
    *  server. */
   warnings?: KnowledgeSourceWarning[];
+  /** A dry run's Who reads offers; null or absent where the credential mode or the
+   *  source's options set who reads it, and from an older server. */
+  paths?: PathOffer[] | null;
+  /** With an offer, or a source, that needs the acknowledgement: what it exposes, the
+   *  readers and the hash an add sends as `collection_wide_ack`. */
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
+}
+
+/** A permission path a dry run offers: the `access` the add takes, whether picking it needs
+ *  the acknowledgement, and the capability word the kind proved for it. */
+export interface PathOffer {
+  access: string;
+  needs_ack: boolean;
+  word?: string;
+}
+
+/** What a source exposes to every reader of its collection: its roots, the largest first,
+ *  and the counts. */
+export interface SourceExposure {
+  roots: { id: string; title: string; kind: string; items?: number | null }[];
+  more_roots: number;
+  other: number;
+  counted: number;
+  complete: boolean;
+  narrower?: string;
+  flagged?: string[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2122,18 +2154,52 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
 
 // The same rules in a list's few words: who reads the copies.
 const POLICY_SHORT = new Map<string, string>([
-  ["collection_wide", "Everyone here"],
-  ["source_permission_checked", "Per provider permissions"],
-  ["owner_only", "Its owner"],
-  ["current_team_access", "Its owner and linked members"],
-  ["presenters_listed", "Presenters who can open it"],
+  ["collection_wide", "Collection-wide"],
+  ["source_permission_checked", "Per item"],
+  ["owner_only", "Own account"],
+  ["current_team_access", "Own account"],
+  ["presenters_listed", "Observed"],
   ["unavailable", "Nobody for now"],
 ]);
 
 /** Who reads a source's copies, in a list column's few words; "—" where the server states
- *  no rule, or one this dashboard does not know. */
+ *  no rule, or one this dashboard does not know. A collection-wide source a person
+ *  acknowledged names the readers it counted and when. */
 export function readerPolicyShort(rule: AccessRule | null | undefined): string {
-  return POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+  const short = POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+  const n = rule?.reader_count;
+  if (rule?.reader_policy !== "collection_wide" || typeof n !== "number" || !rule.acknowledged_at) return short;
+  return `${short} · ${fmtInt(n)} ${n === 1 ? "reader" : "readers"} · acknowledged ${listTimeTitle(rule.acknowledged_at)}`;
+}
+
+/** The source card's Renew confirm: what the source exposes and who reads it now. */
+export function renewMessage(readers: number, exposure: SourceExposure | null): string {
+  const roots = (exposure?.roots.length ?? 0) + (exposure?.more_roots ?? 0);
+  const named = exposure?.roots
+    .slice(0, 5)
+    .map((r) => r.title || r.id)
+    .join("; ");
+  return [
+    `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,
+    roots ? `It exposes ${fmtInt(roots)} ${roots === 1 ? "root" : "roots"}${named ? `: ${named}` : ""}.` : "",
+    "Renewing records you as acknowledging it at this count.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The reader policy each Who reads offer's `access` stores. */
+export const PATH_POLICY: Readonly<Record<string, string>> = {
+  mirrored: "source_permission_checked",
+  namespace: "collection_wide",
+  observed: "presenters_listed",
+};
+
+/** A Who reads offer in the Library column's word for its policy, so a radio and the column
+ *  never name one path two ways; its `access` code for one this dashboard does not know. */
+export function pathWord(offer: Pick<PathOffer, "access">): string {
+  const policy = PATH_POLICY[offer.access];
+  return (policy && POLICY_SHORT.get(policy)) || offer.access;
 }
 
 const UNAVAILABLE_WORDS = new Map([
@@ -3919,6 +3985,8 @@ export const MAX_TEAMS = 100;
 export interface SourceForm {
   name: string;
   kind: SourceKind;
+  /** The Who reads pick, an offer's `access` from the check; "" until picked. */
+  access: string;
   credentialMode: "shared" | "connected" | "worker";
   inputMode: "ids" | "links";
   links: string;
@@ -4155,6 +4223,7 @@ export function emptySourceForm(): SourceForm {
   return {
     name: "",
     kind: "gdrive",
+    access: "",
     credentialMode: "shared",
     inputMode: "ids",
     links: "",
@@ -5367,6 +5436,9 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
           ...duplicateReason(f),
+          // Namespace is the add's default, so it is never sent: an older server would name
+          // the key in `ignored_args` of an add it stored as asked.
+          ...(f.access && f.access !== "namespace" ? { access: f.access } : {}),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),
@@ -5410,6 +5482,8 @@ export function sourceFormFingerprint(f: SourceForm): string {
     recording_links: __,
     kind_options: ___,
     duplicate_reason: _____,
+    // The Who reads pick is made from the check's own offers: a pick keeps the check.
+    access: ______,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
@@ -5946,6 +6020,8 @@ export function nonBlankLines(text: string): string[] {
 export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
   ...SOURCE_FIELD_LABELS,
   mine_decisions: "decision mining off",
+  access: "the Who reads choice",
+  collection_wide_ack: "the acknowledgement",
 };
 
 /** The next step after an add stored without the field: the source exists, so adding it
@@ -5956,6 +6032,9 @@ export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
   kind_options: "Set the source's options in Edit items after the upgrade.",
+  access:
+    "It is read by the whole collection: remove it with its documents, then add it again once every replica runs this build.",
+  collection_wide_ack: "Renew its acknowledgement on the source card once every replica runs this build.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and

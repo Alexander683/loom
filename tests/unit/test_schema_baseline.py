@@ -579,6 +579,7 @@ def test_the_journal_files() -> None:
         "466_person_listing_gate.sql",
         "467_observed_presenters.sql",
         "500_observed_listing.sql",
+        "501_collection_wide_ack_gate.sql",
     ]
 
 

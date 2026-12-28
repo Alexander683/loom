@@ -730,6 +730,9 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
     written, busy = 0, None
     rewrite = functools.partial(_rewrite_wanted, read_at=read_at, config=config)
     stages = ((revokes, _copy_unchanged), (rewrites, rewrite), (inserts, _mirror_wanted))
+    # Outside every claim the writes take, before them and once more after them: a source
+    # read by every reader of a branch that an admin copied there widens is stamped due.
+    await _stamp_widened(org, [*rewrites, *inserts])
     for planned_rows, still_wanted in stages:
         if not planned_rows:
             continue
@@ -739,6 +742,7 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
             )
         except GrantBusyError as e:  # the later stages are still written; a later sync retries
             busy = busy or e
+    await _stamp_widened(org, [*rewrites, *inserts])
     if busy is not None:
         raise busy
     if written:
@@ -750,6 +754,15 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
             len(branches),
         )
     return written
+
+
+async def _stamp_widened(org: str, rows: list[dict[str, Any]]) -> None:
+    """`collection_wide_ack.stamp_widened` over the admin copies `rows` names."""
+    if not rows:
+        return
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
+
+    await collection_wide_ack.stamp_by_namespace(org, rows)
 
 
 def _stray(row: dict[str, Any], config: list[str], by_key: _Seen) -> bool:

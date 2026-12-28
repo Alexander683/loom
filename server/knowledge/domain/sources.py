@@ -547,6 +547,18 @@ class KnowledgeSource:
     # most DUPLICATE_REASON_CHARS; '' none. Stored under DUPLICATE_REASON in a native
     # row's options only when set.
     duplicate_reason: str = ""
+    # A person's acknowledgement of what the source exposes to every reader of its
+    # collection (`COLLECTION_WIDE_ACK`): who, when, the reader count it was given for, the
+    # hash it confirmed and the exposure summary the panel showed; {} for none. Stored in
+    # the row's options, a worker row's in its history bytes, only when set.
+    collection_wide_ack: dict[str, Any] = field(default_factory=dict)
+    # A worker, push or table source's declaration of whether its upstream restricts items
+    # per reader (`UPSTREAM_RIGHTS`): {value, by, at}; {} none. Stored as the
+    # acknowledgement is.
+    upstream_rights: dict[str, Any] = field(default_factory=dict)
+    # When the source fell due an acknowledgement or a declaration it lacks, ISO time; ''
+    # for none. Stored as the acknowledgement is.
+    ack_due_at: str = ""
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1743,6 +1755,22 @@ class AccessRule:
     # does not claim the copy state (`worker_access_rule`).
     stores_copy: bool | None = None
     limits: tuple[str, ...] = ()
+    # Of a `collection_wide` source a person acknowledged: when, and the readers counted
+    # then; '' and None otherwise.
+    acknowledged_at: str = ""
+    reader_count: int | None = None
+
+
+def collection_wide(src: KnowledgeSource) -> AccessRule:
+    """The `collection_wide` rule of `src`, with its acknowledgement's time and reader
+    count when a person acknowledged what it exposes."""
+    ack = src.collection_wide_ack
+    count = ack.get("reader_count")
+    if not ack.get("at") or type(count) is not int:
+        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+    return AccessRule(
+        POLICY_COLLECTION_WIDE, stores_copy=True, acknowledged_at=str(ack["at"]), reader_count=count
+    )
 
 
 def owner_only(src: KnowledgeSource) -> bool:
@@ -1772,7 +1800,7 @@ def access_rule(
     answers `unavailable`."""
     if is_assigned(src):
         if src.access == NAMESPACE_ACCESS:
-            return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+            return collection_wide(src)
         if not auth_on:
             return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
         # Only a source's identity stream stores group memberships, and a stored row
@@ -1804,7 +1832,7 @@ def access_rule(
             copies_on=copies_on,
         )
     if served(src):
-        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+        return collection_wide(src)
     if not mirror_synced(src):
         return AccessRule(POLICY_NOT_STATED)
     if not auth_on:
@@ -2080,6 +2108,22 @@ def recheck_after(options: Mapping[str, Any]) -> int:
 TENANT_KEY = "tenant_key"
 DUPLICATE_REASON = "duplicate_reason"
 DUPLICATE_REASON_CHARS = 200  # not a setting: a stored reason is a sentence, not a document
+
+# The keys of a source's stored options that hold its collection-wide acknowledgement
+# (`KnowledgeSource.collection_wide_ack`), its upstream rights declaration
+# (`KnowledgeSource.upstream_rights`) and when it fell due either
+# (`KnowledgeSource.ack_due_at`), each written only when set, and only once every live
+# process keeps them (`exposure.COLLECTION_WIDE_ACK_MIGRATION`).
+COLLECTION_WIDE_ACK = "collection_wide_ack"
+UPSTREAM_RIGHTS = "upstream_rights"
+ACK_DUE_AT = "ack_due_at"
+
+
+def object_option(options: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """A row's stored object option `key`, from its parsed options: {} when absent or not
+    an object."""
+    value = options.get(key)
+    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def text_option(options: Mapping[str, Any], key: str) -> str:
@@ -2678,6 +2722,7 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
 
 __all__ = [
     "ACCESS_LISTS_MIGRATION",
+    "ACK_DUE_AT",
     "ACCESS_SWITCH_MIGRATION",
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
@@ -2692,6 +2737,7 @@ __all__ = [
     "CUT_RATE_LIMITED",
     "CUT_READER_BOUND",
     "CUT_REASONS",
+    "COLLECTION_WIDE_ACK",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
     "DEFAULT_IDENTITY_KIND",
@@ -2800,6 +2846,7 @@ __all__ = [
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
     "TENANT_KEY",
+    "UPSTREAM_RIGHTS",
     "TIER_MIGRATION",
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
@@ -2816,6 +2863,7 @@ __all__ = [
     "backfill_state_at",
     "changed_alone",
     "changed_fields",
+    "collection_wide",
     "channel_ids",
     "check_filters",
     "check_item_counts",
@@ -2864,6 +2912,7 @@ __all__ = [
     "named_count",
     "names_teams",
     "normalize_name",
+    "object_option",
     "notion_item_rules",
     "options_in",
     "org_identity_option",

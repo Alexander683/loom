@@ -4681,6 +4681,52 @@ every set row that names the user (`knowledge_presenter_sets.delete`), so a copy
 naming that set admits nobody until the next pass writes its set without them. A
 namespace erasure deletes the namespace's listing rows and its mirror's sets.
 
+### A collection-wide copy of per-item content
+
+A source whose upstream restricts items per person, read as `namespace`, gives every
+reader of its collection every item: a choice no permission check later narrows. Loom
+lets a person make it only knowingly, and keeps the count of readers they accepted.
+
+`server/knowledge/app/collection_wide_ack.py` decides it. `exposure.needs_ack` holds for
+a source stored collection-wide that holds its own credential and whose kind's
+`document_permissions` capability says the upstream can restrict items (a chat or
+tracker source with no private container excepted), and for a source assigned to a
+worker (its reader a worker, a push or a table) that declared `per_item` upstream rights
+or carries mail. A dry run answers what it exposes (`notion_paths.exposure` for a page store, else the roots its items name and the
+copies it stores, `exposure.stored_exposure`), its readers
+(`server/identity/app/collection_readers.py`: the live grants of the collection and the
+collections above it, each group expanded through its members, a grant to `everyone`
+read as every person granted in the org, `public` flagged apart) and `ack_hash`, a hash
+of the exposure's digest (`Exposure.hash_parts`) and the count (`exposure.ack_hash`),
+never of the access path. The add's own write verifies the hash sent with `widening.require_preview`
+(409 `preview_changed`) and stores `collection_wide_ack`: the person, the time, the
+count, the hash and an exposure summary of at most 20 roots, never an item's title. The
+three keys live in the source's options (`options_json`, and for a worker row its history
+options), written through the governed source write, and the governance journal records
+them (`collection_wide_ack` as a limit on its count, `upstream_rights` by value,
+`ack_due_at` by presence).
+
+Only a person's act over HTTP acknowledges (`document_review.is_person` of the acting
+actor, `invocation.call_transport`). Any other caller's add or assignment is stored with
+`ack_due_at`, and so is a person's without a valid hash before the fleet runs
+`exposure.COLLECTION_WIDE_ACK_MIGRATION`, so an agent can register a source without
+standing in for the person who accepts its readers.
+
+The count stays true as grants change. Every grant write calls `renew_for_grant` or
+`stamp_widened` outside the grant's claim: `stale_for_grant` reads each acknowledged
+source at or under the namespace (`store.active_sources_in`, sequentially) and the
+readers the grant would leave. `grants.create`, `grants.invite` and `grants.approve`
+refuse 409 `acknowledgement_stale` until a person's call carries the hash of their dry
+run (`grant_hash`, over the op, the place, the subject, the role and each source's
+counts), then store each source's acknowledgement at its new count under the namespace's
+sources lease, reading it again there. A join that would widen one becomes a request. The
+other writes that insert grant rows (adopting a namespace, a snapshot restore, the
+repository maintainers' sync, an instance import, an accepted invitation, an agent
+share) stamp the widened sources due before their write and again after it, so a grant
+landing between the two reads is still seen. `tests/unit/test_grant_writes_ack.py` walks
+the server's code for every grant insert and fails on one that is not listed with the
+class it takes.
+
 ### Threat model
 
 | Threat                                                                            | Boundary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Enforced by                                                                            |

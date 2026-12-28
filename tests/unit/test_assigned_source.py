@@ -414,6 +414,11 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "mailboxes",
     "mailbox_attestations",
     "mailbox_credential_ack",
+    # The acknowledgement of who reads a per-item upstream's copies: at most 64 hex
+    # characters compared with the hash the server computes, and a closed choice of two
+    # words, both stored on the card.
+    "collection_wide_ack",
+    "upstream_rights",
 }
 # A bool may name the credential it acknowledges: it cannot carry one.
 _NAMED_BOOLS = {"mailbox_credential_ack"}

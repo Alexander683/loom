@@ -1259,6 +1259,26 @@ async def ranked_live_grants(
     return list(rows or [])
 
 
+async def org_people(org: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The subjects, lower-cased and distinct, of every live grant in `org` that names a
+    person: no group, agent, service account, `everyone` or `public`. Read past every
+    write a replica acknowledged."""
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT DISTINCT lower(subject) AS subject FROM loom.namespace_grants"
+            f" WHERE org = $1 AND {LIVE_GRANT} AND NOT ({_PG_NOT_A_PERSON})",
+            org,
+        )
+    else:
+        with ch_sequential_reads():
+            rows = await (ch or _default_client()).query_all(
+                "SELECT DISTINCT lowerUTF8(subject) AS subject FROM loom.namespace_grants FINAL"
+                f" WHERE org = {{org:String}} AND {LIVE_GRANT} AND NOT ({_NOT_A_PERSON})",
+                params={"org": org},
+            )
+    return [str(r["subject"]) for r in rows]
+
+
 async def lineage_grants(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[tuple[str, str, int]]:

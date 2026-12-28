@@ -1,0 +1,685 @@
+"""Who reads a source's copies, and the acknowledgement a person gives before a source
+whose upstream could restrict its items per reader is read by every reader of its
+collection.
+
+A dry run of an add or an assignment answers the Who reads offers (`paths`), each an
+`access` value the write takes, offered once every live process stores it
+(`ready_paths`), and, when an offer needs the acknowledgement, what the source exposes,
+the people its collection's grants admit and the `ack_hash` binding both
+(`exposure.ack_hash`). A person's write over HTTP sends that hash back as
+`collection_wide_ack`; a bot's, a service token's or an MCP call's stores the source due
+(`ack_due_at`). A source card's Renew is an update's dry run and its confirm.
+
+A grant that adds readers to an acknowledged source renews it in its own confirm
+(`renew_for_grant`), since the new count exists only with the grant. Every other write of
+a grant that can add a reader stamps the source due (`stamp_widened`), before its write
+and again after it, so a crash or a concurrent grant leaves no widened source unstamped.
+Before every live process keeps acknowledgements (`COLLECTION_WIDE_ACK_MIGRATION`), adds
+and assignments are stored due and grants are neither checked nor stamped.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from types import MappingProxyType
+from typing import Any, Final
+
+from server.auth import machines
+from server.auth.bot_flags import is_person_subject
+from server.auth.single_user import acting_subject
+from server.core import instances
+from server.core.ch import get_client, sequential_reads
+from server.core.datetimes import utc_now
+from server.core.errors import (
+    AuthInsufficientError,
+    BadConfigError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.core.hashing import sha256_text
+from server.core.principals import EVERYONE, GROUP
+from server.core.read_envelope import Applied
+from server.identity.api.models_grants import RENEWALS_MAX, AckRenewal, GrantRenewalPreview
+from server.identity.app import collection_readers
+from server.identity.domain import widening
+from server.knowledge.api.models_exposure import (
+    KnowledgeSourceExposure,
+    KnowledgeSourceExposureRoot,
+    KnowledgeSourcePathOffer,
+)
+from server.knowledge.app import mirror_readiness, source_gates
+from server.knowledge.domain import document_review, exposure, kinds
+from server.knowledge.domain import sources as domain
+from server.knowledge.domain.exposure import COLLECTION_WIDE_ACK_MIGRATION
+from server.knowledge.domain.kinds import Exposure, PathOffer
+from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import sources as store
+from server.memory.app import provenance
+from server.observability import invocation
+
+log = logging.getLogger(__name__)
+
+# The migration each Who reads offer's write waits for: an offer is left out of a dry run
+# until every live process runs it, so a Check answered by this build never offers a path
+# an older replica would store as `namespace`.
+ADD_PATH_GATES: Final[Mapping[str, int]] = MappingProxyType(
+    {
+        domain.MIRRORED_ACCESS: source_gates.access_gate(domain.MIRRORED_ACCESS),
+        domain.OBSERVED_ACCESS: source_gates.access_gate(domain.OBSERVED_ACCESS),
+    }
+)
+ASSIGN_PATH_GATES: Final[Mapping[str, int]] = MappingProxyType(
+    {domain.MIRRORED_ACCESS: domain.ACCESS_LISTS_MIGRATION}
+)
+
+# The subjects whose grant counts every person of the org.
+_ORG_WIDE: Final = frozenset({EVERYONE, "*"})
+
+_RENEW_PATH = (
+    "Renew it on the source card in the dashboard (Library, Sources, the source's Access "
+    "section), or with `loom call knowledge.source.update org=<org> namespace=<namespace> "
+    "name=<name> dry_run=true`, then the same call with collection_wide_ack=<ack_hash>."
+)
+_GRANT_PATH = (
+    "A person renews them in the dashboard's Share dialog, or with `loom call {op} ... "
+    "dry_run=true`, then the same call with preview_sha256=<renewal.preview_sha256>."
+)
+
+
+@dataclass(frozen=True)
+class Preview:
+    """What a dry run answers of the acknowledgement: the exposure, the readers and the
+    hash that confirms both."""
+
+    exposure: Exposure
+    readers: collection_readers.Readers
+    ack_hash: str
+
+    def answer(self) -> dict[str, Any]:
+        """The dry run's `exposure`, `reader_count` and `ack_hash` fields."""
+        return {
+            "exposure": wire_exposure(self.exposure),
+            "reader_count": self.readers.count,
+            "ack_hash": self.ack_hash,
+        }
+
+
+@dataclass(frozen=True)
+class Stale:
+    """An acknowledged source a grant would widen: its stored count and the count with the
+    grant."""
+
+    src: KnowledgeSource
+    reader_count: int
+    reader_count_after: int
+
+
+@dataclass(frozen=True)
+class AckDue:
+    """A source a grant write stamped due: its stored count and the count it read."""
+
+    namespace: str
+    name: str
+    reader_count: int
+    readers_now: int
+
+
+@dataclass(frozen=True)
+class GrantRenewal:
+    """What `renew_for_grant` answers: a dry run's preview, or the sources a confirm
+    renewed."""
+
+    renewal: GrantRenewalPreview | None = None
+    renewed: list[AckRenewal] = dataclasses.field(default_factory=list)
+    renewed_truncated: bool = False
+
+    def answer(self) -> dict[str, Any]:
+        """The grant answer's `renewal`, `renewed` and `renewed_truncated` fields."""
+        return {
+            "renewal": self.renewal,
+            "renewed": self.renewed,
+            "renewed_truncated": self.renewed_truncated,
+        }
+
+
+def person_act() -> bool:
+    """Whether the call is a person's act over HTTP: an agent, a bot, a service token, a
+    delegated call and an MCP call are not."""
+    return (
+        document_review.is_person(provenance.acting_actor())
+        and invocation.call_transport() == "http"
+    )
+
+
+async def keeping() -> bool:
+    """Whether every live process keeps acknowledgements, as this process last read it."""
+    return await instances.fleet_at_cached(COLLECTION_WIDE_ACK_MIGRATION)
+
+
+def _now() -> str:
+    return utc_now().isoformat(timespec="microseconds")
+
+
+# -- offers
+
+
+async def ready_paths(
+    offers: Iterable[PathOffer], gates: Mapping[str, int], *, ch: Any = None
+) -> list[PathOffer]:
+    """The `offers` whose write every live process takes: each whose `access` `gates`
+    names a migration only once `machines.fleet_at` holds it, read once per gated
+    migration offered. `ch` is the client the fleet is read through, the default one when
+    None."""
+    client = ch if ch is not None else get_client()
+    held: dict[int, bool] = {}
+    ready = []
+    for offer in offers:
+        gate = gates.get(offer.access, 0)
+        if gate and gate not in held:
+            held[gate] = await machines.fleet_at(client, gate)
+        if not gate or held[gate]:
+            ready.append(offer)
+    return ready
+
+
+def caps_of(kind: str) -> Mapping[str, str]:
+    """The capability cells of `kind`; none for a kind the registry does not declare."""
+    spec = kinds.spec(kind)
+    return {word: cell for word, cell in spec.capabilities.items()} if spec is not None else {}
+
+
+async def add_paths(src: KnowledgeSource) -> list[PathOffer]:
+    """The Who reads offers of the shared source `src` an add would store: its kind's own
+    (`KindSpec.permission_paths`), else `namespace`, needing the acknowledgement when
+    `exposure.needs_ack` says so; with per-item paths on, `mirrored` too for a kind that
+    keeps each item's permission list. Each offered once its write's fleet mark holds."""
+    mirrors_on = await mirror_readiness.serving()
+    collection = replace(src, access=domain.NAMESPACE_ACCESS)
+    spec = kinds.spec(src.kind)
+    if spec is not None and spec.permission_paths is not None:
+        offers = list(spec.permission_paths(collection, mirrors_on=mirrors_on))
+    else:
+        needs = exposure.needs_ack(collection, caps_of(src.kind))
+        offers = [PathOffer("namespace", needs_ack=needs)]
+    if (
+        mirrors_on
+        and domain.mirror_capable(src.kind)
+        and all(o.access != domain.MIRRORED_ACCESS for o in offers)
+    ):
+        offers.append(PathOffer("mirrored", needs_ack=False, word="document_permissions"))
+    return await ready_paths(offers, ADD_PATH_GATES)
+
+
+async def assign_paths(row: KnowledgeSource, *, mail: bool, mirrors_on: bool) -> list[PathOffer]:
+    """The Who reads offers of the assignment `row`: `namespace`, needing the
+    acknowledgement when its declaration or its mail says so, and `mirrored` while
+    mirrored sources are on (`mirrors_on`), once every live process stores access lists."""
+    collection = replace(row, access=domain.NAMESPACE_ACCESS)
+    offers = [PathOffer("namespace", exposure.needs_ack(collection, {}, mail=mail))]
+    if mirrors_on:
+        offers.append(PathOffer("mirrored", needs_ack=False))
+    return await ready_paths(offers, ASSIGN_PATH_GATES)
+
+
+def wire_paths(offers: Sequence[PathOffer]) -> list[KnowledgeSourcePathOffer]:
+    return [
+        KnowledgeSourcePathOffer(access=o.access, needs_ack=o.needs_ack, word=o.word)
+        for o in offers
+    ]
+
+
+# -- exposure and readers
+
+
+def wire_exposure(found: Exposure) -> KnowledgeSourceExposure:
+    """`found` as a dry run answers it."""
+    return KnowledgeSourceExposure(
+        roots=[
+            KnowledgeSourceExposureRoot(id=r.id, title=r.title, kind=r.kind, items=r.items)
+            for r in found.roots
+        ],
+        more_roots=found.more_roots,
+        other=found.other,
+        counted=found.counted,
+        complete=found.complete,
+        narrower=found.narrower,
+        flagged=list(found.flagged),
+    )
+
+
+def stored_summary(ack: Mapping[str, Any]) -> KnowledgeSourceExposure:
+    """The exposure an acknowledgement `ack` keeps (`exposure.summary`), as a grant's
+    renewal lists it."""
+    held = ack.get("exposure")
+    kept: Mapping[str, Any] = held if isinstance(held, Mapping) else {}
+    roots = [r for r in kept.get("roots") or [] if isinstance(r, Mapping)]
+    return KnowledgeSourceExposure(
+        roots=[
+            KnowledgeSourceExposureRoot(
+                id=str(r.get("id") or ""),
+                title=str(r.get("title") or ""),
+                kind=str(r.get("kind") or "container"),
+                items=r.get("items") if isinstance(r.get("items"), int) else None,
+            )
+            for r in roots
+        ],
+        more_roots=_count(kept.get("more_roots")),
+        other=_count(kept.get("other")),
+        counted=_count(kept.get("counted")),
+        narrower=str(kept.get("narrower") or "not_reported"),
+    )
+
+
+def _count(value: Any) -> int:
+    return value if isinstance(value, int) and value >= 0 else 0
+
+
+async def exposure_of(src: KnowledgeSource, *, credential: str = "", adding: bool) -> Exposure:
+    """What `src` exposes. A page store source reads it through its credential: a
+    preview of the search for a source being added, its sync state for a stored one
+    (`notion_paths`). Any other is its items as roots, with the copies a stored
+    assignment holds counted (`exposure.stored_exposure`)."""
+    if src.kind == "notion" and src.credential_mode == "shared" and credential:
+        from server.knowledge.app import notion_paths  # it reads the source registry
+
+        if adding:
+            return await notion_paths.preview(src.items, credential)
+        return await notion_paths.exposure(src, credential)
+    counted = 0
+    if not adding and domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS:
+        with sequential_reads():
+            counted = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+    return exposure.stored_exposure(exposure.item_roots(src.items), counted=counted)
+
+
+async def preview(src: KnowledgeSource, *, credential: str = "", adding: bool) -> Preview:
+    """The acknowledgement `src` would take now: what it exposes, its collection's readers
+    and the hash over both."""
+    found = await exposure_of(src, credential=credential, adding=adding)
+    readers = await collection_readers.readers(src.org, src.namespace)
+    return Preview(found, readers, exposure.ack_hash(found, readers.count))
+
+
+# -- a registration: an add, an assignment
+
+
+@dataclass(frozen=True)
+class Registered:
+    """A registration as `register` leaves it: the row to store and what `applied` says."""
+
+    src: KnowledgeSource
+    applied: list[Applied]
+    acknowledged: bool = False
+
+
+async def register(
+    src: KnowledgeSource,
+    *,
+    sent: str | None,
+    needs: bool,
+    declaration_missing: bool = False,
+    credential: str = "",
+) -> Registered:
+    """`src` as a registration that `needs` the acknowledgement stores it. A person's call
+    over HTTP once every live process keeps acknowledgements is refused without a needed
+    declaration (422 upstream_rights_missing) or acknowledgement (422
+    acknowledgement_required), and with a hash that is not the one the source takes now
+    (409 preview_changed); with it the source stores the acknowledgement. Any other call,
+    and any before that, stores the source due (`ack_due_at`), which `applied` names."""
+    if not needs and not declaration_missing:
+        return Registered(src, [])
+    person = person_act()
+    if declaration_missing:
+        if person and await keeping():
+            raise ValidationError(
+                "upstream_rights: declare whether this source's upstream restricts items per "
+                "reader (`per_item`) or not (`none`) before every reader of the namespace "
+                "reads its copies",
+                reason="upstream_rights_missing",
+                field="upstream_rights",
+            )
+        applied = Applied(
+            field="upstream_rights", requested=None, served=None, reason="declaration_due"
+        )
+        return Registered(exposure.with_ack(src, due=_now()), [applied])
+    if sent is None or not person:
+        if person and await keeping():
+            raise ValidationError(
+                "collection_wide_ack: every reader of the collection would read this "
+                "source's copies, which its upstream could restrict per item; run the call "
+                "with dry_run=true, check its exposure and reader_count, and send its "
+                "ack_hash as collection_wide_ack",
+                reason="acknowledgement_required",
+                field="collection_wide_ack",
+            )
+        applied = Applied(
+            field="collection_wide_ack", requested=sent, served=None, reason="acknowledgement_due"
+        )
+        return Registered(exposure.with_ack(src, due=_now()), [applied])
+    now = await preview(src, credential=credential, adding=True)
+    widening.require_preview(sent, now.ack_hash, needs="")
+    record = exposure.ack_record(acting_subject(), _now(), now.readers.count, sent, now.exposure)
+    return Registered(exposure.with_ack(src, ack=record, due=""), [], acknowledged=True)
+
+
+async def recheck(src: KnowledgeSource) -> None:
+    """After an acknowledgement's write: read the readers again past every acknowledged
+    write and stamp `src` due when a grant landed since widened it past the count stored."""
+    ack = src.collection_wide_ack
+    if not ack:
+        return
+    readers = await collection_readers.readers(src.org, src.namespace)
+    if readers.public or readers.count <= _count(ack.get("reader_count")):
+        return
+    await _stamp([Stale(src, _count(ack.get("reader_count")), readers.count)])
+
+
+# -- an update: the source card's Renew
+
+
+async def update_answer(src: KnowledgeSource, *, rights: str | None) -> dict[str, Any] | None:
+    """An update's dry run sent alone: the acknowledgement `src` would take now, with the
+    declaration `rights` when sent; None when it needs none and holds none."""
+    row = _declared(src, rights) if rights is not None else src
+    if not (needs(row) or row.collection_wide_ack):
+        return None
+    return (await preview(row, credential=_credential(row), adding=False)).answer()
+
+
+async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | None) -> None:
+    """Store the declaration `rights` and the acknowledgement `sent` of `src`, as it stands,
+    at the reader count its collection has now: a namespace administrator's act over HTTP,
+    under the namespace's sources lease, then read again (`recheck`)."""
+    from server.knowledge.app import sources as source_ops  # it imports this module
+
+    if not person_act():
+        raise AuthInsufficientError(
+            "collection_wide_ack and upstream_rights are a person's act over HTTP: " + _RENEW_PATH,
+            reason="person_only",
+            refused_action="collection_wide_ack",
+        )
+    if rights is not None and not domain.is_assigned(src):
+        raise BadConfigError(
+            "upstream_rights applies to a source assigned to a worker", reason="upstream_rights"
+        )
+    async with source_ops.sources_lease(src.org, src.namespace):
+        fresh = await source_ops.fresh_under_lease(src, "knowledge.source.update")
+        row = _declared(fresh, rights) if rights is not None else fresh
+        if sent is not None:
+            if not (needs(row) or row.collection_wide_ack):
+                raise BadConfigError(
+                    f"source {src.name!r} is not read collection-wide with content its "
+                    "upstream could restrict, so it takes no acknowledgement",
+                    reason="nothing_to_acknowledge",
+                )
+            now = await preview(row, credential=_credential(row), adding=False)
+            widening.require_preview(sent, now.ack_hash, needs="")
+            record = exposure.ack_record(
+                acting_subject(), _now(), now.readers.count, sent, now.exposure
+            )
+            row = exposure.with_ack(row, ack=record, due="")
+        elif not needs(row):
+            row = exposure.with_ack(row, due="")
+        if _ack_fields(row) != _ack_fields(fresh):
+            await _write(row)
+    await recheck(row)
+
+
+def _declared(src: KnowledgeSource, rights: str) -> KnowledgeSource:
+    held = src.upstream_rights
+    if held.get("value") == rights:
+        return src
+    declared = {"value": rights, "by": acting_subject(), "at": _now()}
+    return exposure.with_ack(src, rights=declared)
+
+
+def needs(src: KnowledgeSource) -> bool:
+    """Whether `src` as it stands needs the acknowledgement (`exposure.needs_ack`)."""
+    return exposure.needs_ack(src, caps_of(src.kind))
+
+
+def _credential(src: KnowledgeSource) -> str:
+    from server.knowledge.app import sources as source_ops  # it imports this module
+
+    return source_ops.credential_of(src) if src.kind == "notion" else ""
+
+
+def _ack_fields(src: KnowledgeSource) -> tuple[Any, ...]:
+    return (src.collection_wide_ack, src.upstream_rights, src.ack_due_at)
+
+
+async def _write(row: KnowledgeSource) -> None:
+    """The source-options write of `row`, under the sources lease its caller holds."""
+    if domain.is_assigned(row):
+        await store.insert_assigned_source(row)
+    else:
+        await store.insert_source(row)
+
+
+# -- grants
+
+
+def _countable(subject: str) -> bool:
+    """Whether a grant to `subject` can add a person who reads: a person, a group or the
+    whole org; never an agent, a service account, a token's claims or `public`."""
+    s = subject.strip().lower()
+    return is_person_subject(s) or s.startswith(GROUP) or s in _ORG_WIDE
+
+
+async def stale_for_grant(
+    org: str, namespace: str, subjects: Sequence[str], role: str = "viewer"
+) -> list[Stale]:
+    """Each acknowledged source at or under `namespace` whose readers with `subjects`
+    granted there exceed the count it stores, by namespace and name. None for subjects
+    that add no person, and none on a collection a `public` grant opens: its confirm was
+    the org admin's acknowledgement of public reach. Every role reads, so `role` decides
+    nothing."""
+    del role
+    adding = [s for s in subjects if _countable(s)]
+    if not adding:
+        return []
+    places = await collection_readers.below(org, namespace)
+    with sequential_reads():
+        held = await store.active_sources_in(org, places)
+    acked = [
+        s for s in held if s.collection_wide_ack.get("at") and s.access == domain.NAMESPACE_ACCESS
+    ]
+    stale = []
+    for ns in sorted({s.namespace for s in acked}):
+        after = await collection_readers.readers(org, ns, adding=adding)
+        if after.public:
+            continue
+        for src in (s for s in acked if s.namespace == ns):
+            stored = _count(src.collection_wide_ack.get("reader_count"))
+            if after.count > stored:
+                stale.append(Stale(src, stored, after.count))
+    return stale
+
+
+def renewal_hash(stale: Stale) -> str:
+    """What a renewed acknowledgement stores as its hash: the acknowledged hash and the
+    count it is renewed at."""
+    kept = str(stale.src.collection_wide_ack.get("preview_sha256") or "")
+    return sha256_text(f"{kept}\nreaders:{stale.reader_count_after}")
+
+
+def _renewals(stale: Sequence[Stale]) -> list[AckRenewal]:
+    return [
+        AckRenewal(
+            namespace=s.src.namespace,
+            name=s.src.name,
+            exposure=stored_summary(s.src.collection_wide_ack),
+            reader_count=s.reader_count,
+            reader_count_after=s.reader_count_after,
+        )
+        for s in stale[:RENEWALS_MAX]
+    ]
+
+
+def grant_hash(
+    op: str, org: str, namespace: str, subject: str, role: str, stale: Sequence[Stale]
+) -> str:
+    """The `preview_sha256` that renews `stale` with a grant: over the grant and each
+    source with its stored and new counts."""
+    renewals = sorted(
+        (s.src.namespace, s.src.name, s.src.source_id, s.reader_count, s.reader_count_after)
+        for s in stale
+    )
+    change = {
+        "op": op,
+        "org": org,
+        "namespace": namespace,
+        "subject": subject.strip().lower(),
+        "role": role,
+        "renewals": [list(r) for r in renewals],
+    }
+    return widening.decision_hash(change, grants=())
+
+
+async def renew_for_grant(
+    org: str,
+    namespace: str,
+    subject: str,
+    role: str,
+    *,
+    op: str,
+    dry_run: bool,
+    preview_sha256: str,
+) -> GrantRenewal:
+    """The renewal a grant of `role` to `subject` on `namespace` takes before its write,
+    outside every grant claim. A dry run answers the sources it would widen
+    (`stale_for_grant`) and the hash that renews them. With none, the grant goes on as it
+    is. Otherwise only a person's call over HTTP renews, with that hash (409
+    acknowledgement_stale without one or from anyone else, 409 preview_changed with
+    another): each source stores the acknowledgement at its new count. Before every live
+    process keeps acknowledgements, nothing is read and nothing refused."""
+    if not await keeping():
+        return GrantRenewal(renewal=GrantRenewalPreview() if dry_run else None)
+    stale = await stale_for_grant(org, namespace, [subject], role)
+    expected = grant_hash(op, org, namespace, subject, role, stale) if stale else ""
+    if dry_run:
+        return GrantRenewal(
+            renewal=GrantRenewalPreview(
+                renewals=_renewals(stale),
+                renewals_truncated=len(stale) > RENEWALS_MAX,
+                preview_sha256=expected,
+            )
+        )
+    if not stale:
+        return GrantRenewal()
+    if not preview_sha256 or not person_act():
+        named = ", ".join(f"{s.src.namespace}/{s.src.name}" for s in stale[:10])
+        more = f" and {len(stale) - 10} more" if len(stale) > 10 else ""
+        raise PreconditionFailedError(
+            f"this grant adds readers to sources read by every reader of their collection "
+            f"({named}{more}), whose acknowledgement names fewer; a person renews them with "
+            "the grant. " + _GRANT_PATH.format(op=op),
+            reason="acknowledgement_stale",
+            sources=[f"{s.src.namespace}/{s.src.name}" for s in stale[:RENEWALS_MAX]],
+        )
+    widening.require_preview(preview_sha256, expected, needs="")
+    await _renew(stale)
+    return GrantRenewal(renewed=_renewals(stale), renewed_truncated=len(stale) > RENEWALS_MAX)
+
+
+async def _renew(stale: Sequence[Stale]) -> None:
+    """Store each of `stale`'s acknowledgement at its new count, as the person who
+    confirmed the grant, under each namespace's sources lease."""
+    from server.knowledge.app import sources as source_ops  # it imports this module
+
+    person, at = acting_subject(), _now()
+    written = []
+    for ns in sorted({s.src.namespace for s in stale}):
+        org = next(s.src.org for s in stale if s.src.namespace == ns)
+        async with source_ops.sources_lease(org, ns):
+            for s in (s for s in stale if s.src.namespace == ns):
+                fresh = await source_ops.fresh_under_lease(s.src, "the grant")
+                record = {
+                    **fresh.collection_wide_ack,
+                    "person": person,
+                    "at": at,
+                    "reader_count": s.reader_count_after,
+                    "preview_sha256": renewal_hash(s),
+                }
+                row = exposure.with_ack(fresh, ack=record, due="")
+                await _write(row)
+                written.append(row)
+    for row in written:
+        await recheck(row)
+
+
+async def stamp_widened(org: str, namespace: str, subjects: Sequence[str]) -> list[AckDue]:
+    """Stamp due each acknowledged source at or under `namespace` that a grant to
+    `subjects` there widens past its stored count (`stale_for_grant`), through the
+    source-options write, and answer them. A grant write runs it before its write and
+    again after it, outside every claim it holds. Nothing before every live process keeps
+    acknowledgements."""
+    if not await keeping():
+        return []
+    stale = await stale_for_grant(org, namespace, subjects)
+    return await _stamp(stale)
+
+
+async def stamp_by_namespace(org: str, rows: Iterable[Mapping[str, Any]]) -> list[AckDue]:
+    """`stamp_widened` over the live grant rows `rows` of `org`, by namespace."""
+    by_ns: dict[str, list[str]] = {}
+    for row in rows:
+        if row.get("revoked_at") is None and str(row.get("status") or "active") == "active":
+            by_ns.setdefault(str(row["namespace"]), []).append(str(row["subject"]))
+    due = []
+    for ns, subjects in sorted(by_ns.items()):
+        due += await stamp_widened(org, ns, subjects)
+    return due
+
+
+async def _stamp(stale: Sequence[Stale]) -> list[AckDue]:
+    from server.knowledge.app import sources as source_ops  # it imports this module
+
+    due = []
+    for ns in sorted({s.src.namespace for s in stale}):
+        org = next(s.src.org for s in stale if s.src.namespace == ns)
+        async with source_ops.sources_lease(org, ns):
+            for s in (s for s in stale if s.src.namespace == ns):
+                fresh = await source_ops.fresh_under_lease(s.src, "the grant")
+                if not fresh.ack_due_at:
+                    await _write(exposure.with_ack(fresh, due=_now()))
+                due.append(AckDue(ns, s.src.name, s.reader_count, s.reader_count_after))
+    if due:
+        log.info("collection-wide sources stamped due: %d", len(due))
+    return due
+
+
+__all__ = [
+    "ADD_PATH_GATES",
+    "ASSIGN_PATH_GATES",
+    "AckDue",
+    "GrantRenewal",
+    "Preview",
+    "Registered",
+    "Stale",
+    "acknowledge",
+    "add_paths",
+    "assign_paths",
+    "caps_of",
+    "exposure_of",
+    "grant_hash",
+    "keeping",
+    "needs",
+    "person_act",
+    "preview",
+    "ready_paths",
+    "recheck",
+    "register",
+    "renew_for_grant",
+    "renewal_hash",
+    "stale_for_grant",
+    "stamp_by_namespace",
+    "stamp_widened",
+    "stored_summary",
+    "update_answer",
+    "wire_exposure",
+    "wire_paths",
+]

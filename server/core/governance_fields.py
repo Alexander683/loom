@@ -174,6 +174,9 @@ _LABELS = "loom.namespace_label_settings"
 _GRANT_EXPIRY_SINCE: Final = 416
 # schemas/migrations/424_knowledge_source_tier.sql, which adds a source's tier columns.
 _SOURCE_TIER_SINCE: Final = 424
+# schemas/migrations/501_collection_wide_ack_gate.sql, from which a source's acknowledgement,
+# upstream rights declaration and due stamp are stored.
+_SOURCE_ACK_SINCE: Final = 501
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -457,6 +460,39 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "knowledge.source.update",
         json_path=("options_json", "group_evidence", "authoritative_directory"),
         default=False,
+    ),
+    # The readers a person acknowledged a collection-wide source for, in its options
+    # (`sources.COLLECTION_WIDE_ACK`): an acknowledgement, or a renewal at a higher count,
+    # lets the copies be read by that many; a lower count, or none, restricts.
+    ("loom.knowledge_sources", "collection_wide_ack"): FieldRule(
+        "limit",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "collection_wide_ack", "reader_count"),
+        unlimited=(),
+        default=0,
+        since=_SOURCE_ACK_SINCE,
+    ),
+    # A worker source's declaration of its upstream's rights (`sources.UPSTREAM_RIGHTS`):
+    # `per_item` holds its copies until a person acknowledges them, `none` does not.
+    ("loom.knowledge_sources", "upstream_rights"): FieldRule(
+        "per_value",
+        "namespace",
+        "knowledge.source.worker_assign",
+        json_path=("options_json", "upstream_rights", "value"),
+        values={"per_item": "restrictive", "none": "widening"},
+        default="",
+        since=_SOURCE_ACK_SINCE,
+    ),
+    # When the source fell due an acknowledgement it lacks (`sources.ACK_DUE_AT`): a
+    # stamp holds its copies once its grace ends, and clearing it lets them be read.
+    ("loom.knowledge_sources", "ack_due_at"): FieldRule(
+        "presence",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "ack_due_at"),
+        default="",
+        since=_SOURCE_ACK_SINCE,
     ),
     # -- directory groups and source groups
     ("loom.principal_groups", "members"): FieldRule("set_diff", "org", "/scim/v2/Groups"),
@@ -911,8 +947,9 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary(
         "loom.knowledge_sources",
         "source options; the discovery switch, the reads_as mapping, a native source's "
-        "pause, the org identity designation and the group evidence inside it are governed "
-        "on their own",
+        "pause, the org identity designation, the group evidence, the collection-wide "
+        "acknowledgement, the upstream rights and the due stamp inside it are governed on "
+        "their own",
         "options_json",
     ),
     **_ordinary(
