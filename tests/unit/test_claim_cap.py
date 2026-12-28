@@ -32,14 +32,17 @@ _UNENDED = {"expires_at": None, "reason": ""}
 
 
 class _CH:
-    """The subject's grant rows (namespace -> (role, status, revoked)) under
-    any spelling, and `loom.revoked_tokens`. The spellings read holds the subject, then
-    `capping`: the spellings that tie to it at rank 0."""
+    """The subject's grant rows (namespace -> (role, status, revoked)) under any spelling,
+    and `loom.revoked_tokens`. The spellings read holds the subject and `held`, then
+    `capping`: the spellings that tie to it at rank 0. With `answers_spellings` off it
+    answers no row to the spellings read, as a failed read does."""
 
     def __init__(self) -> None:
         self.grants: dict[str, tuple[str, str, bool]] = {}
         self.revoked: dict[str, dict[str, Any]] = {}
+        self.held: list[str] = []
         self.capping: list[str] = []
+        self.answers_spellings = True
         self.grant_reads = 0
         self.exact_reads = 0
         self.acl_versions: list[tuple[str, int]] = []  # loom.acl_versions (org, changes)
@@ -67,7 +70,9 @@ class _CH:
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict | None:
         if sql == grant_cache._SPELLINGS:  # the spellings the cap's grant read takes
-            return {"held": [(params or {})["sub"]], "capping": self.capping}
+            if not self.answers_spellings:
+                return None
+            return {"held": [(params or {})["sub"], *self.held], "capping": self.capping}
         if "groupArray((namespace, rank, classes))" in sql:  # the cap's grant read
             self.grant_reads += 1
             grants = [(ns, grant_rank(self._live(ns)), []) for ns in self.grants]
@@ -226,31 +231,27 @@ def test_spellings_past_one_form_field_are_bound_in_parts(
     ch: _CH, sent: list[tuple[str, dict[str, Any]]]
 ) -> None:
     """A person's spellings can pass what one form field carries (hundreds of aliases of up
-    to 320 bytes): the fold binds them in as many parameters as they need."""
-    ch.capping = [f"{'a' * 300}{i}@x.io" for i in range(400)]
+    to 320 bytes): the fold binds each list in as many parameters as it needs."""
+    ch.held = [f"{'h' * 300}{i}@x.io" for i in range(400)]
+    ch.capping = [f"{'c' * 300}{i}@x.io" for i in range(400)]
     found = asyncio.run(grant_cache.grant_map(ORG, "alice"))
     _, (ranks_sql, ranks_params) = sent
+    assert "{held_1:Array(String)}" in ranks_sql
     assert "{capping_1:Array(String)}" in ranks_sql
+    assert [*ranks_params["held"], *ranks_params["held_1"]] == ["alice", *ch.held]
     assert [*ranks_params["capping"], *ranks_params["capping_1"]] == ch.capping
-    assert found.spellings == {"alice", *ch.capping}
+    assert found.spellings == {"alice", *ch.held, *ch.capping}
 
 
 def test_an_empty_spellings_answer_refuses_the_grant_read(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch
+    ch: _CH, sent: list[tuple[str, dict[str, Any]]]
 ) -> None:
     """The spellings statement always answers one row; none is a read that failed, so the
     subject's own rows are never read without the spellings that cap them."""
-    sent: list[str] = []
-    read = ch.query_one
-
-    async def _no_ties(sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        sent.append(sql)
-        return None if sql == grant_cache._SPELLINGS else await read(sql, params)
-
-    monkeypatch.setattr(ch, "query_one", _no_ties)
+    ch.answers_spellings = False
     with pytest.raises(BackendUnavailableError):
         asyncio.run(grant_cache.grant_map(ORG, "alice"))
-    assert sent == [grant_cache._SPELLINGS], "no grant rows are read"
+    assert [sql for sql, _ in sent] == [grant_cache._SPELLINGS], "no grant rows are read"
 
 
 @pytest.mark.parametrize("subject", ["sa:ci", "agent:a", "user:u", "group:g", "everyone", "public"])

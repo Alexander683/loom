@@ -354,9 +354,9 @@ _MEMBERSHIPS = "deleted, arrayExists(m -> lowerUTF8(trimBoth(m))"
 
 
 class _SettingsRecorder:
-    """A client that answers every read with no rows (a count row of zeros, and no ties to
-    a grant read's spellings) and records the settings `CHClient` would send with each
-    statement."""
+    """A client that answers every read with no rows (a count row of zeros, and the subject
+    alone to a grant read's spellings statement) and records the settings `CHClient` would
+    send with each statement."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, dict[str, Any]]] = []

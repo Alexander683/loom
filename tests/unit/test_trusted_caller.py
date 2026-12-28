@@ -823,11 +823,11 @@ def test_a_stored_address_that_spells_a_subject_key_is_not_held(
     asyncio.run(authz.check_acted_for(_acting("person", "team"), "team"))  # admitted
     with pytest.raises(authz.ActedForRefused):
         asyncio.run(authz.check_acted_for(_acting("lee", "team"), "team"))
-    if key.startswith("sa:"):
-        return  # a service account's subject has one spelling: none is read for it
-    # The subject itself stays first, whatever it spells.
+    # The subject itself stays first, whatever it spells. A service account's subject has
+    # one spelling, so no spellings are read for it.
     pairs[key] = ["person", key]
-    assert asyncio.run(grant_cache._read("team", key)).held == (key, "person")
+    held = asyncio.run(grant_cache._read("team", key)).held
+    assert held == ((key,) if key.startswith("sa:") else (key, "person"))
 
 
 @pytest.mark.parametrize(

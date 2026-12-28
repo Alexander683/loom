@@ -869,9 +869,9 @@ async def _read(org: str, subject: str) -> GrantMap:
             assert tied is not None  # a SELECT with no FROM answers one row
             held = [str(s) for s in tied["held"]]
             capping = [str(s) for s in tied["capping"]]
-        sql, spelled = _ranks(held, capping)
+        sql, params = _ranks_statement(held, capping)
         row = await client.query_one(
-            sql, params={"org": org, "sub": subject, "public": PUBLIC, **spelled}
+            sql, params={"org": org, "sub": subject, "public": PUBLIC, **params}
         )
     row = row or {}
     grants = row.get("grants") or []
@@ -1094,7 +1094,7 @@ _RANKS = """
 """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL)
 
 
-def _ranks(held: list[str], capping: list[str]) -> tuple[str, dict[str, list[str]]]:
+def _ranks_statement(held: list[str], capping: list[str]) -> tuple[str, dict[str, list[str]]]:
     """`_RANKS` over the spellings, and its parameters. Each list is bound in as many
     parameters as it needs (`ch_params.one_of`): a person's aliases can pass one form
     field."""

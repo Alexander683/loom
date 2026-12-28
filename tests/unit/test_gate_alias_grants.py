@@ -26,7 +26,7 @@ import pytest
 
 from server.auth import alias_rows, aliases, authz
 from server.auth.alias_rows import AliasRow
-from server.core import grant_cache, leases, pg
+from server.core import ch_params, grant_cache, leases, pg
 from server.core.errors import BackendUnavailableError
 from server.operations.base import Role, rank_role
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
@@ -191,6 +191,36 @@ async def test_the_grant_map_holds_the_aliases_admitted_and_their_rows(
     assert held & proved == aliased
     # An entry is dropped by a grant written under any spelling it holds.
     assert aliased <= got.spellings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "second", "ranks"),
+    [
+        # ann's revoked row under her alias still caps team-c from the second part.
+        ("ann", "a.smith@old.example", {"team-a": 2, "team-c": 0, "team-h": 2}),
+        ("cy", "cy3@old.example", {"team-cy3": 2}),
+    ],
+)
+async def test_spellings_bound_in_parts_read_the_same_map(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, subject: str, second: str, ranks: dict[str, int]
+) -> None:
+    """Spellings past one form field are bound in parts (`ch_params.one_of`), and the parts
+    read the map one parameter reads."""
+    whole = await grant_cache._read(ORG, subject)
+    monkeypatch.setattr(ch_params, "FIELD_BYTES", 40)
+    sent: list[dict[str, Any]] = []
+    read = ch.query_all
+
+    async def _recording(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        sent.append(dict(params or {}))
+        return await read(sql, params, **kw)
+
+    monkeypatch.setattr(ch, "query_all", _recording)
+    split = await grant_cache._read(ORG, subject)
+    assert sent[-1]["held_1"] == [second]
+    assert split.ranks == ranks
+    assert split == whole
 
 
 @pytest.mark.asyncio
