@@ -17,6 +17,7 @@ from loom.file_intent import (
     _COMMAND,
     Sentence,
     inline_names,
+    paired_locations,
     sentences,
 )
 from loom.file_intervals import names_boundary
@@ -27,7 +28,6 @@ from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _QUESTION_START,
-    _WHERE,
     _complete,
     _is_package_reference,
     _locations,
@@ -307,10 +307,10 @@ class FileCatalog:
             if (
                 contextual_names(query, anchors)
                 or diagnostic_names(query)
-                # Check the same intent as source selection, even for a
-                # conflicting field. Two location clauses can independently
-                # mention a formatter and an order.
-                or (string_request(self, query) is not None and len(_WHERE.findall(original)) < 2)
+                or (
+                    string_request(self, query) is not None
+                    and not _separate_targets(query, anchors)
+                )
             ):
                 return ()
             named = self._linked(anchors)
@@ -339,6 +339,15 @@ class FileCatalog:
         return (
             () if names_annotation(query, answer) or split_matcher(query, answer, self) else answer
         )
+
+
+def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
+    """Each location must name its own target, apart from a shared report."""
+    if len(anchors) != 2 or not (pair := paired_locations(query)):
+        return False
+    return (
+        _ordered_anchors(pair.first) == anchors[:1] and _ordered_anchors(pair.second) == anchors[1:]
+    )
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:

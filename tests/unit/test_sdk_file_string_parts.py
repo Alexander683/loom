@@ -463,6 +463,23 @@ def test_a_sort_field_and_owner_are_not_two_requested_declarations() -> None:
     _check(source, question.replace("have moved around", "have not moved around"), rival=rival)
 
 
+def test_two_questions_with_no_independent_targets_cannot_use_report_names() -> None:
+    _check(
+        "class ParcelItem: pass\n",
+        "After I round-trip a ParcelItem through str(), its label_names have moved around. "
+        "Where does the formatter set the order and where does the parser restore it?",
+        rival="class Release:\n    def label_names(self): pass\n",
+        reads=0,
+    )
+    _check(
+        "class Package:\n    def package_name(self): pass\n",
+        "Our archive filename has a hyphenated package_name. "
+        "Where does the dot separate package_name from release_tag and where does the parser validate it?",
+        rival="class Release:\n    def release_tag(self): pass\n",
+        reads=0,
+    )
+
+
 def test_a_conflicting_archive_report_cannot_be_answered_by_its_field_names() -> None:
     _check(
         "class PackageName: pass\n",
@@ -490,6 +507,21 @@ def test_archive_fields_can_share_method_names() -> None:
             "select_formatter",
             "submit_order",
             "Where does InvoiceBuilder select a formatter and where does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter and which method in OrderService submits the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Which method in InvoiceBuilder selects a formatter and which method in OrderService submits the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter? Which method in OrderService submits the order?",
         ),
         (
             "parse_shipment",
