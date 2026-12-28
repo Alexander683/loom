@@ -245,7 +245,8 @@ class LabelView(BaseModel):
     can_request_publication: bool = Field(
         default=False,
         description="This row is kept for you and you cannot publish it yourself: you may ask "
-        "the people who could to publish it to a target (`memory.publish_request`).",
+        "the people who could to publish it to a target, from Request publication in the "
+        "dashboard's memory drawer.",
     )
 
 

@@ -997,8 +997,9 @@ minus a declared set: the identity and caller fields the server or the client fi
 (`org`, `agent`, `user_id`, `session_id`, `consumer`, `audience`), the options marked
 hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
 schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
-ceilings (more `loom_search` options, and on `coding` the `labels` of `memory.set` and
-`working_memory.set` and three options of `decision.record`), the fixed sets of
+ceilings (more `loom_search` options, on `coding` the `labels` of `memory.set` and
+`working_memory.set` and three options of `decision.record`, and on `atomic` the overflow
+options of `working_memory.append`), the fixed sets of
 `context` and `recall`, the `include_superseded` of the other roster's `loom_search` on a union
 with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
 drops itself. Each omitted field keeps its own rules. On authenticated calls, the
@@ -1321,7 +1322,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 118,341 | 118.3 | 29,585 |
+| `core`, `full` | 9 | 118,373 | 118.4 | 29,593 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1330,7 +1331,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
 | `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
-| `atomic`, `standard` | 11 | 25,853 | 25.9 | 6,463 |
+| `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 53 | 70,196 | 70.2 | 17,549 |
@@ -1344,7 +1345,7 @@ Other combinations of the selectors:
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| `atomic`, `compact` | 11 | 20,582 | 20.6 | 5,145 |
+| `atomic`, `compact` | 11 | 20,360 | 20.4 | 5,090 |
 | `tasks`, `compact` | 16 | 15,095 | 15.1 | 3,773 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 53 | 54,894 | 54.9 | 13,723 |
@@ -1353,7 +1354,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,961 | 11.0 | 2,740 |
 | `core+context`, `compact` | 11 | 22,051 | 22.1 | 5,512 |
 | `coding+context`, `compact` | 26 | 39,562 | 39.6 | 9,890 |
-| `all`, `full` | 88 | 720,134 | 720.1 | 180,033 |
+| `all`, `full` | 88 | 720,262 | 720.3 | 180,065 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 105 | 169,209 | 169.2 | 42,302 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 93,051 | 93.1 | 23,262 |
