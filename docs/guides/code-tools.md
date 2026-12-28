@@ -483,6 +483,20 @@ name and line range.
 A suggestion identifies a file to inspect. It does not establish that
 the branch ran.
 
+A report can name two classes even when the question asks about one.
+For example, “The TicketLog shows a stale balance. Where does
+AccountData load the balance?” asks about AccountData. The SDK can
+check the requested Python class and method against the catalog.
+This check needs two distinct identifiers that stand out in prose,
+such as `TicketLog` and `AccountData`. A single capital at the start of
+`Ticket` or `Account` does not qualify. The report must be a simple
+statement about a named class without a location constraint.
+Use a direct observation such as “shows a stale balance” or a comparison
+such as “TicketLog and AccountData disagree”. The check skips a lead with “I”
+or “we” because it may ask for another location. An exact action
+and a complete implementation in the live preview can identify a single
+file without a source read.
+
 “Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
 This check handles plain prose. It skips calls and quoted expressions.
