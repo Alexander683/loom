@@ -210,8 +210,8 @@ class Method(NamedTuple):
     conditions: tuple[_Words, ...]
     inputs: frozenset[bytes] = frozenset()
     returned: Result = Result()
-    choices: tuple[tuple[_Words, _Words, _Words], ...] = ()
-    invocations: tuple[tuple[_Words, _Words], ...] = ()
+    choices: tuple[tuple[_Words, _Words, tuple[_Words, ...]], ...] = ()
+    invocations: tuple[tuple[_Words, tuple[_Words, ...]], ...] = ()
     reinserted_keys: _Words = frozenset()
 
     @property

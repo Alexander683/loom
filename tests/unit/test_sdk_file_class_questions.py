@@ -411,3 +411,45 @@ def test_a_qualifier_or_class_cannot_identify_an_unrelated_action(
     local = c.with_sources(files, expected_commit=_COMMIT)
     assert local
     assert not local.shortlist(f"Where does {name} {task}? {_REPORT}", expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "step,action",
+    [
+        (
+            "if charge.retail: return self.round(charge)",
+            "decide to round the charge in retail mode when I leave currency at its default",
+        ),
+        (
+            "return self.record_completed_charge(charge, include_pending_refunds=False)",
+            "record the pending charge",
+        ),
+        ("return self.record_charge_amount(charge.amount, refund.id)", "record the refund amount"),
+        (
+            "if charge.retail: return self.round_charge_amount(charge.amount, refund.id)",
+            "decide to round the refund amount in retail mode",
+        ),
+    ],
+)
+def test_separate_operands_cannot_supply_one_qualified_object(step: str, action: str) -> None:
+    source = f"class TaxService:\n    def process(self, charge, refund):\n        {step}\n"
+    files = {**_FILES, _PAIR[1]: source}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(
+        f"Where does TaxService {action}? {_REPORT}", expected_commit=_COMMIT
+    )
+
+
+def test_an_observation_in_a_test_needs_evidence_beyond_the_test_itself() -> None:
+    service = """class TaxService:
+    def test_delivery(self, test):
+        if test:
+            return self.send_email()
+"""
+    files = {**_FILES, _PAIR[1]: service}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(f"{_TEST} {_AGAIN}", expected_commit=_COMMIT)

@@ -64,29 +64,45 @@ def mapping_write(node: Node) -> tuple[bytes, str, bool] | None:
     return mapping, key.decode(), bool(reinsert and reinsert.groups() == (mapping, key))
 
 
-def call_objects(node: Node, words: Callable[[str], frozenset[bytes]]) -> frozenset[bytes]:
-    """Keep the named operation, receiver and direct arguments of this call together."""
+_Words = frozenset[bytes]
+_Invocation = tuple[_Words, tuple[_Words, ...]]
+
+
+def _operand(node: Node, words: Callable[[str], _Words]) -> _Words:
+    """Read a name or a dotted expression without combining separate arguments."""
     parts: set[bytes] = set()
-    pending = [node]
-    while pending:
-        current = pending.pop()
-        if current.type == "identifier":
-            parts.update(words((current.text or b"").decode()))
-        elif current is node or current.type in {
-            "argument_list",
-            "attribute",
-            "keyword_argument",
-            "subscript",
-        }:
-            pending.extend(current.named_children)
+    while node.type == "attribute":
+        attr = node.child_by_field_name("attribute")
+        obj = node.child_by_field_name("object")
+        if not attr or not obj:
+            return frozenset()
+        parts.update(words((attr.text or b"").decode()))
+        node = obj
+    if node.type == "identifier":
+        parts.update(words((node.text or b"").decode()))
     return frozenset(parts)
+
+
+def call_objects(node: Node, words: Callable[[str], _Words]) -> tuple[_Words, ...]:
+    fn = node.child_by_field_name("function")
+    args = node.child_by_field_name("arguments")
+    if not fn or not args:
+        return ()
+    results = []
+    if name := _operand(fn, words):
+        results.append(name)
+    for arg in args.named_children:
+        value = arg.child_by_field_name("value") if arg.type == "keyword_argument" else arg
+        if value and (operand := _operand(value, words)):
+            results.append(operand)
+    return tuple(results)
 
 
 def guarded_action(
     node: Node,
     words: Callable[[str], frozenset[bytes]],
-    calls: dict[Node, tuple[frozenset[bytes], frozenset[bytes]]],
-) -> tuple[frozenset[bytes], frozenset[bytes]] | None:
+    calls: dict[Node, _Invocation],
+) -> _Invocation | None:
     """A decision can select a call or a literal option on the first line of its branch."""
     block = node.child_by_field_name("consequence")
     if (
@@ -142,19 +158,25 @@ class Question(NamedTuple):
         if first in {"decide", "decides", "choose", "chooses"}:
             decision = re.fullmatch(
                 r"to ([a-z]+) (?:the |an? )?(?:final )?((?:[A-Za-z]+ )?[A-Za-z]+) in ([a-z]+) "
-                r"(?:mode|state)(?: when (?:I|we) leave [a-z]+ at (?:the|its) default)?",
+                r"(?:mode|state)(?: when (?:I|we) leave ([a-z]+) at (?:the|its) default)?",
                 rest,
             )
             if not decision or not all(tuple(terms(w)) for w in decision[2].split()):
                 return False
-            choice, subject, mode = (set(terms(part)) for part in decision.groups())
+            choice, subject, mode = (set(terms(part)) for part in decision.groups()[:3])
+            if (
+                (option := decision[4])
+                and option != "formatting"
+                and choice.isdisjoint(terms(option))
+            ):
+                return False
             return any(
                 (
-                    subject <= objects
+                    any(subject <= arg for arg in objects)
                     or (
                         decision[2].isupper()
                         and subject <= set(terms(self.owner.name))
-                        and bool(objects.intersection(terms("setdefault")))
+                        and bool(objects[0].intersection(terms("setdefault")))
                     )
                 )
                 and mode.intersection(guard)
@@ -208,7 +230,10 @@ def _supports_object(
     method: Method, verb: bytes, phrase: str, terms: Callable[[str], Iterator[bytes]]
 ) -> bool:
     requested = set(terms(phrase))
-    if any(verb in action and requested <= args for action, args in method.invocations):
+    if any(
+        verb in action and any(requested <= arg for arg in args)
+        for action, args in method.invocations
+    ):
         return True
     name = method.declaration.qualified.rpartition("::")[2]
     if verb not in terms(leading(name)):
@@ -325,4 +350,5 @@ def request(catalog: FileCatalog, query: str) -> Question | None:
         or not directories_agree(catalog, query, owner.path, other.path)
     ):
         return None
-    return Question(owner, role.action, lead.text.replace(context, ""))
+    report = re.sub(rf"\b{re.escape(context)}\b(?: test\b)?", "", lead.text)
+    return Question(owner, role.action, report)

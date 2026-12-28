@@ -209,7 +209,7 @@ class _MethodActions:
         self.verbs = set(words(file_scoped_pairs.leading(name)))
         self.splits: list[file_scoped_pairs.Split] = []
         self.rejections: list[file_scoped_pairs.Rejection] = []
-        self.invocations: dict[Node, tuple[_Words, _Words]] = {}
+        self.invocations: dict[Node, tuple[_Words, tuple[_Words, ...]]] = {}
         self.keys: dict[bytes, set[bytes]] = {}
         self.reordered: set[bytes] = set()
 
