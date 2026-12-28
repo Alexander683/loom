@@ -1,0 +1,209 @@
+"""Two locations can name the classes that perform the requested actions."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+from loom.file_catalog import FileCatalog, from_files
+
+_COMMIT = "a" * 40
+_REQUEST = (
+    "Show me where Courier collects the transfer payload "
+    "and where Ledger stores the invoice balance."
+)
+_FIRST = """from .accounts import Ledger
+
+class Courier:
+    def dispatch(self, transfer):
+        return Ledger(transfer.payload)
+"""
+_SECOND = """class Ledger:
+    def store(self, invoice):
+        return self.write(invoice.balance)
+"""
+
+
+def _files(first: str, second: str) -> dict[str, str]:
+    return {"src/jobs.py": first, "src/accounts.py": second}
+
+
+def _listing(first: str = _FIRST, second: str = _SECOND) -> list[dict[str, Any]]:
+    files: list[dict[str, Any]] = []
+    for path, text in _files(first, second).items():
+        declarations = []
+        module = path[:-3].replace("/", ".")
+        if path.endswith("jobs.py"):
+            names = ("Courier", "dispatch")
+        else:
+            names = ("Ledger", "store")
+        for kind, name in zip(("class", "method"), names, strict=True):
+            opening = "class " if kind == "class" else "def "
+            declarations.append(
+                {
+                    "name": name,
+                    "qualified_name": module
+                    + "::"
+                    + (names[0] + "::" if kind == "method" else "")
+                    + name,
+                    "kind": kind,
+                    "start_line": next(
+                        i for i, line in enumerate(text.splitlines(), 1) if opening + name in line
+                    ),
+                    "end_line": len(text.splitlines()),
+                    "tier": "treesitter",
+                }
+            )
+        files.append(
+            {
+                "path": path,
+                "loc": text.count("\n") + 1,
+                "size_bytes": len(text.encode()),
+                "indexed_commit": _COMMIT,
+                "declarations": declarations,
+                "links": [[1, 1, 0, "calls"]] if path.endswith("jobs.py") else [],
+            }
+        )
+    return files
+
+
+def _catalog(files: list[dict[str, Any]]) -> FileCatalog:
+    result = from_files(
+        "org",
+        "code-a",
+        {
+            "files": files,
+            "total": len(files),
+            "truncated": False,
+            "as_of": {"status": "fresh", "stale": False, "commit": _COMMIT},
+        },
+        include_links=True,
+    )
+    assert result is not None
+    return result
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REQUEST,
+        "Where does Courier collect the transfer payload and where does Ledger store the invoice balance?",
+    ],
+)
+def test_actions_in_both_named_classes(deferred: bool, query: str) -> None:
+    files = _files(_FIRST, _SECOND)
+    catalog = _catalog(_listing())
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == catalog.source_paths
+    read = Mock(return_value=files)
+    local = (
+        catalog.defer_sources(read, expected_commit=_COMMIT)
+        if deferred
+        else catalog.with_sources(files, expected_commit=_COMMIT)
+    )
+    assert local is not None
+    assert not local.shortlist(query, expected_commit="b" * 40)
+    read.assert_not_called()
+    for _ in range(2):
+        assert local.shortlist(query, expected_commit=_COMMIT) == tuple(files)
+    if deferred:
+        read.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+def test_declared_base_can_qualify_the_first_class() -> None:
+    first = _FIRST.replace("Courier:", "Courier(Worker):")
+    local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    for description, expect in [("the Courier worker", True), ("the Courier manager", False)]:
+        result = local.shortlist(_REQUEST.replace("Courier", description), expected_commit=_COMMIT)
+        assert bool(result) == expect
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _REQUEST.replace("collects", "cannot collect"),
+        _REQUEST.replace("stores", "doesn't store"),
+        _REQUEST.replace("stores", "doesn’t store"),
+        _REQUEST.replace("stores", "never stores"),
+        _REQUEST.replace("stores", "stores or drops"),
+        _REQUEST.replace("the invoice", "tests for the invoice"),
+        _REQUEST.replace("Courier collects", "a handler uses Courier to collect"),
+        _REQUEST.replace("Courier collects", "Courier is stored with"),
+        _REQUEST.replace("Courier", "courier"),
+        _REQUEST.replace("Ledger", "Courier"),
+        _REQUEST.replace("the transfer", "'missing' transfer"),
+        _REQUEST.replace("collects", "calls collectPayload to process"),
+        _REQUEST.replace("invoice", "invoice and the shipment"),
+        _REQUEST.replace("invoice", "invoice as well as refund"),
+        _REQUEST.replace("invoice", "invoice together with the refund"),
+        _REQUEST.replace("invoice balance", "invoice invoice"),
+        _REQUEST + " Show the archive too.",
+    ],
+)
+def test_unclear_subjects_leave_sources_unread(question: str) -> None:
+    read = Mock(side_effect=AssertionError("no checkout needed"))
+    local = _catalog(_listing()).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_FIRST.replace("Ledger(transfer.payload)", "record(transfer.payload)"), _SECOND),
+        (_FIRST.replace(".accounts", ".elsewhere"), _SECOND),
+        (_FIRST.replace("self, transfer", "self, transfer, Ledger"), _SECOND),
+        (_FIRST.replace("transfer.payload", "transfer.value  # payload\n    "), _SECOND),
+        (_FIRST.replace("transfer.payload", "'transfer payload'"), _SECOND),
+        (_FIRST.replace("transfer.payload", "record"), _SECOND),
+        (_FIRST, _SECOND.replace("invoice.balance", "invoice.date")),
+        (_FIRST, _SECOND.replace("invoice.balance", "'invoice balance'")),
+        (
+            _FIRST,
+            _SECOND.replace(
+                "return self.write(invoice.balance)",
+                "def hidden():\n            return self.write(invoice.balance)\n        return 0",
+            ),
+        ),
+        (
+            _FIRST,
+            _SECOND.replace(
+                "return self.write(invoice.balance)", "return invoice\n        return balance"
+            ),
+        ),
+    ],
+)
+def test_both_operations_need_independent_source_evidence(first: str, second: str) -> None:
+    catalog = _catalog(_listing(first, second))
+    local = catalog.with_sources(_files(first, second), expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["no link", "wrong caller", "wrong target", "shifted method", "other owner", "duplicate class"],
+)
+def test_the_index_must_record_a_call_between_the_named_classes(change: str) -> None:
+    files = _listing()
+    if change == "no link":
+        files[0]["links"] = []
+    elif change == "wrong caller":
+        files[0]["declarations"][1]["qualified_name"] = "src.jobs::Other::dispatch"
+    elif change == "wrong target":
+        files[0]["links"] = [[1, 1, 1, "calls"]]
+    elif change == "shifted method":
+        files[0]["declarations"][1]["start_line"] += 1
+    elif change == "other owner":
+        files[1]["declarations"][1]["qualified_name"] = "src.accounts::Other::store"
+    else:
+        files[0]["declarations"].append(
+            {**files[0]["declarations"][0], "name": "Ledger", "qualified_name": "src.jobs::Ledger"}
+        )
+    local = _catalog(files).with_sources(_files(_FIRST, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
