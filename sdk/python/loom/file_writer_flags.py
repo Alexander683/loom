@@ -170,15 +170,18 @@ def _unit(root: Node, owner: _Declaration, peer: str) -> _Unit | None:
     return _Unit(owner, root, cls, _body(cls), set(imports.values()))
 
 
-def _field(unit: _Unit, name: str) -> str:
-    matches = [
-        _text(member)
-        for member in unit.members
-        if member.type == "field_declaration"
-        for var in _statements(member)
-        if var.type == "variable_declarator" and _name(var) == name
-    ]
-    return matches[0] if len(matches) == 1 else ""
+def _fields(unit: _Unit) -> dict[str, str]:
+    """Index each declaration once, even for a long sequence of setters."""
+    fields: dict[str, str] = {}
+    for member in unit.members:
+        if member.type != "field_declaration":
+            continue
+        declaration = _text(member)
+        for var in _statements(member):
+            if var.type == "variable_declarator":
+                name = _name(var)
+                fields[name] = "" if name in fields else declaration
+    return fields
 
 
 def _simple_type(node: Node) -> str:
@@ -204,11 +207,12 @@ def _bounded(unit: _Unit, *types: str) -> bool:
     )
 
 
-def _one_creation(unit: _Unit, target: str) -> bool:
+def _one_creation(builder: _Unit, product: _Unit, target: str) -> bool:
     # A method returning a wider type can construct the same object.
     return (
         sum(
             1
+            for unit in (builder, product)
             for node in _walk(unit.root)
             if node.type == "object_creation_expression" and _simple_type(node) == target
         )
@@ -216,7 +220,9 @@ def _one_creation(unit: _Unit, target: str) -> bool:
     )
 
 
-def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) -> str:
+def _setter(
+    catalog: FileCatalog, builder: _Unit, product: _Unit, field: str, fields: Mapping[str, str]
+) -> str:
     # Without an explicit no-argument constructor a vararg constructor
     # can enable the option even on a default builder.
     constructors = builder.declarations(catalog, builder.owner.name)
@@ -231,11 +237,11 @@ def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) ->
         or any(m.type in ("block", "static_initializer") for m in builder.members)
     ):
         return ""
-    initial = re.fullmatch(rf"boolean {field}(?: = (\w+))?;", _field(builder, field))
+    initial = re.fullmatch(rf"boolean {field}(?: = (\w+))?;", fields.get(field, ""))
     if not initial or (
         initial[1] not in (None, "false")
         and not re.fullmatch(
-            rf"(?:private )?static final boolean {initial[1]} = false;", _field(builder, initial[1])
+            rf"(?:private )?static final boolean {initial[1]} = false;", fields.get(initial[1], "")
         )
     ):
         return ""
@@ -256,7 +262,7 @@ def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) ->
     if (
         len(factories) != 1
         or len(setters) != 1
-        or not _one_creation(builder, product.owner.name)
+        or not _one_creation(builder, product, product.owner.name)
         or _created(factories[0], product.owner.name) != ["this"]
     ):
         return ""
@@ -271,7 +277,9 @@ def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) ->
     return name if len(catalog._owners.get(name, ())) == 1 else ""
 
 
-def _map_copy(builder: _Unit, product: _Unit, arg: str, step: str) -> bool:
+def _map_copy(
+    builder: _Unit, product: _Unit, arg: str, step: str, fields: Mapping[str, str]
+) -> bool:
     # An arbitrary constructor can change the flag through an alias of the
     # builder. Only recognize a copy of a final map initialized in place.
     match = re.fullmatch(rf"this\.\w+ = new HashMap<>\({arg}\.(\w+)\);", step)
@@ -281,16 +289,23 @@ def _map_copy(builder: _Unit, product: _Unit, arg: str, step: str) -> bool:
         and "java.util.HashMap" in builder.imports
         and re.fullmatch(
             r"final (?:HashMap|Map)<[\w ?,<>.]+> \w+ = new HashMap<>\(\);",
-            _field(builder, match[1]),
+            fields.get(match[1], ""),
         )
     )
 
 
-def _copied(catalog: FileCatalog, product: _Unit, builder: _Unit, field: str) -> str:
+def _copied(
+    catalog: FileCatalog,
+    product: _Unit,
+    builder: _Unit,
+    field: str,
+    builder_fields: Mapping[str, str],
+    product_fields: Mapping[str, str],
+) -> str:
     # Initializer blocks can run before the first constructor statement.
     if any(node.type in ("block", "static_initializer") for node in product.members):
         return ""
-    if not re.fullmatch(rf"(?:private )?final boolean {field};", _field(product, field)):
+    if not re.fullmatch(rf"(?:private )?final boolean {field};", product_fields.get(field, "")):
         return ""
     ctors = product.declarations(catalog, product.owner.name)
     choices = [c for c in ctors if _statements(c.child_by_field_name("parameters"))]
@@ -324,13 +339,15 @@ def _copied(catalog: FileCatalog, product: _Unit, builder: _Unit, field: str) ->
         if value := re.fullmatch(rf"this\.{field} = {arg[1]}\.(\w+);", _text(step)):
             return value[1]
         if not re.fullmatch(rf"this\.\w+ = {arg[1]}\.\w+;", _text(step)) and not _map_copy(
-            builder, product, arg[1], _text(step)
+            builder, product, arg[1], _text(step), builder_fields
         ):
             break
     return ""
 
 
-def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
+def _writer(
+    catalog: FileCatalog, builder: _Unit, product: _Unit, fields: Mapping[str, str]
+) -> tuple[str, str] | None:
     if "java.io.Writer" not in product.imports:
         return None
     writers = [
@@ -355,7 +372,7 @@ def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
             for n in product.members
         )
         or _bounded(product, "Writer", result)
-        or not _one_creation(product, result)
+        or not _one_creation(builder, product, result)
         or not _instance(method, result)
         or product.method(catalog, _name(method)) != method
         or len(steps) < 3
@@ -375,8 +392,8 @@ def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
         or not wrap
         or len({guard[1], stream, write[1], wrap[1]}) != 4
         or not re.fullmatch(
-            rf'(?:private )?static final String {write[1]} = "(?:[^"\\\n]|\\.)+";',
-            _field(product, write[1]),
+            rf'private static final String {write[1]} = "(?:[^"\\\n]|\\.)+";',
+            fields.get(write[1], ""),
         )
         or _text(steps[-1]) != f"return {wrap[1]};"
     ):
@@ -390,7 +407,7 @@ def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
             rf"{wrap[1]}\.set[A-Z]\w*\((\w+)(?: == null \? \w+\.\w+ : \1)?\);",
             _text(step),
         )
-        if not setting or setting[1] in (wrap[1], stream) or not _field(product, setting[1]):
+        if not setting or setting[1] in (wrap[1], stream) or not fields.get(setting[1]):
             return None
     return guard[1], result.removesuffix("Writer").lower()
 
@@ -436,9 +453,15 @@ def sites(
             (product := _unit(roots[target.path], target, owner.name))
             and (builder := _unit(roots[owner.path], owner, target.name))
             and _text(_statements(product.root)[0]) == _text(_statements(builder.root)[0])
-            and (writer := _writer(catalog, product))
-            and (field := _copied(catalog, product, builder, writer[0]))
-            and (option := _setter(catalog, builder, product, field))
+            and (builder_fields := _fields(builder))
+            and (product_fields := _fields(product))
+            and (writer := _writer(catalog, builder, product, product_fields))
+            and (
+                field := _copied(
+                    catalog, product, builder, writer[0], builder_fields, product_fields
+                )
+            )
+            and (option := _setter(catalog, builder, product, field, builder_fields))
         ):
             key = digest(option + ":" + writer[1])
             found[key] = (owner.path, target.path)

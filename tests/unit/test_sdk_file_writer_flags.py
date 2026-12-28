@@ -485,3 +485,31 @@ def test_a_product_initializer_alone_blocks_the_path() -> None:
     texts = {**_TEXT, _PRODUCT: emitter}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "builder_method,emitter_method",
+    [
+        (
+            "public void alternate(java.io.Writer out) throws java.io.IOException { out.write(Emitter.MARK); }",
+            "",
+        ),
+        (
+            "public stream.CsvWriter alternate(java.io.Writer out) { return new stream.CsvWriter(out); }",
+            "",
+        ),
+        ("", "public static Emitter alternate(Plan p) { p.mark = false; return new Emitter(p); }"),
+    ],
+)
+def test_the_two_classes_must_agree_on_the_only_creation_and_write(
+    builder_method: str, emitter_method: str
+) -> None:
+    plan = _PLAN.replace("public Plan() {}", "public Plan() {}\n  " + builder_method)
+    emitter = _EMITTER.replace(
+        "static class Stats {}", "static class Stats {}\n  " + emitter_method
+    )
+    if "Emitter.MARK" in builder_method:
+        emitter = emitter.replace("private static final String MARK", "static final String MARK")
+    texts = {_BUILDER: plan, _PRODUCT: emitter}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)
