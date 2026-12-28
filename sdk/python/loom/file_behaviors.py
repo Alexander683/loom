@@ -277,6 +277,7 @@ def _branch(
             conditions.append(set())
         for child in node.named_children:
             pending.append((child, conditions[-1] if child == condition else guard))
+    predicates = tuple(frozenset(c) for c in conditions)
     if method and (conditions or identifiers):
         scoped.append(
             file_scoped_pairs.Method(
@@ -286,10 +287,10 @@ def _branch(
                 frozenset(identifiers),
                 tuple(splits),
                 tuple(rejections),
-                conditional=bool(conditions),
+                conditions=predicates,
             )
         )
-    checks = tuple(frozenset(c) for c in conditions if len(c) >= 2)
+    checks = tuple(c for c in predicates if len(c) >= 2)
     if not checks or not compounds:
         return None
     identifiers.update(operation)
@@ -404,7 +405,7 @@ def branches(
         frozenset(callbacks),
         frozenset(overloads),
         frozenset(filters),
-        tuple(m for m in scoped if m.conditional),
+        tuple(m for m in scoped if m.conditions),
         tuple(scoped),
     )
 

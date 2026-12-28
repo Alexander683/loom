@@ -198,7 +198,7 @@ class Method(NamedTuple):
     body: _Words
     splits: tuple[Split, ...]
     rejections: tuple[Rejection, ...]
-    conditional: bool
+    conditions: tuple[_Words, ...]
 
     @property
     def identifiers(self) -> _Words:
@@ -588,10 +588,16 @@ def reported_classes(
     return SharedFile(a.path, a.qualified, b.qualified, x, y, report, modifiers)
 
 
+class _Details(NamedTuple):
+    words: _Words
+    bounds: _Words = frozenset()
+    guard: _Words = frozenset()
+
+
 class RelatedActions(NamedTuple):
     owners: tuple[str, str]
     paths: tuple[str, str]
-    details: tuple[_Words, _Words]
+    details: tuple[_Details, _Details]
     names: tuple[_Words, _Words]
     report: _Words
 
@@ -605,7 +611,12 @@ class RelatedActions(NamedTuple):
                 continue
             i = self.owners.index(owner)
             other = self.names[1 - i]
-            details = method.body & self.details[i]
+            request = self.details[i]
+            if not request.bounds <= method.body:
+                continue
+            if request.guard and not any(request.guard <= c for c in method.conditions):
+                continue
+            details = method.body & request.words
             # A mention of the second class alone explains neither operation.
             if not (specific := details - other):
                 continue
@@ -620,9 +631,7 @@ def _nouns(text: str) -> str:
     return re.sub(r"\b(an?|the) list\b", r"\1 collection", text, flags=re.I)
 
 
-def _details(action: str, terms: _Terms) -> _Words:
-    # Accept short noun groups related by prepositions. Longer clauses
-    # and conditions could lend an unrelated detail to the request.
+def _details(action: str, terms: _Terms) -> _Details | None:
     verb, _, tail = action.partition(" ")
     if (
         _ADVERB.fullmatch(verb)
@@ -633,26 +642,36 @@ def _details(action: str, terms: _Terms) -> _Words:
             r"\b(?:you|they|we|i|it|he|she|must|should|that|which|is|are|was|were)\b", tail, re.I
         )
     ):
-        return frozenset()
-    groups = re.split(r" (before|after|to|by|on) ", tail)
-    for i in range(0, len(groups), 2):
-        group = groups[i]
-        # "After the receipt" can name an operand. "After payment
-        # fails" and "before the price changes" introduce conditions.
-        if (
-            i
-            and groups[i - 1] in {"before", "after"}
-            and not re.fullmatch(r"(?:an?|the) [a-zA-Z]+", group)
-        ):
-            return frozenset()
+        return None
+    # A condition such as "on payment failure" cannot supply the object.
+    # Check an explicit decision input against a predicate and check
+    # both endpoints of a placement against the same method.
+    guard = bounds = frozenset[bytes]()
+    if decision := re.search(r" based on (?:the )?([a-zA-Z]+)(?: mode| state)?$", tail):
+        tail = tail[: decision.start()]
+        guard = frozenset(terms(decision[1]))
+        if len(guard) != 1:
+            return None
+    elif span := re.search(r" after (?:an?|the) ([a-zA-Z]+) before (?:an?|the) ([a-zA-Z]+)$", tail):
+        tail = tail[: span.start()]
+        bounds = frozenset(terms(span[1] + " " + span[2]))
+        if len(bounds) != 2:
+            return None
+    # A source of the value is not an operand of the handoff.
+    tail = re.sub(r" returned by (?:the|an?) [a-z]+(?= to )", "", tail, count=1)
+    groups = tail.split(" to ")
+    if len(groups) > 2 or re.search(r"\b(?:before|after|by|on)\b", tail):
+        return None
+    for group in groups:
         item = re.sub(r"^(?:an?|the) ", "", group)
         if (
             not re.fullmatch(r"[a-zA-Z]+(?: [a-zA-Z]+)?", item)
             or re.search(r"\w+(?:ing|ly)\b", item)
             or _TRAILING.fullmatch(item.split()[-1])
         ):
-            return frozenset()
-    return frozenset(terms(" ".join(groups[::2]))).difference(terms("self cls"))
+            return None
+    words = (frozenset(terms(" ".join(groups))) | guard | bounds).difference(terms("self cls"))
+    return _Details(words, bounds, guard)
 
 
 def _related_actions(
@@ -664,17 +683,19 @@ def _related_actions(
         return None
     first, second = (frozenset(terms(r.name)) for r in roles)
     left, right = (_details(r.action, terms) for r in roles)
-    details = left - right - first, right - left - second
+    if not left or not right:
+        return None
+    words = left.words - right.words - first, right.words - left.words - second
     seen = frozenset(terms(report)) - first - second
     if (
-        not details[0] - second
-        or not details[1] - first
+        not words[0] - second
+        or not words[1] - first
         or not any(
-            item & other and item & seen
-            for item, other in zip(details, (second, first), strict=True)
+            item & other and item & seen for item, other in zip(words, (second, first), strict=True)
         )
     ):
         return None
+    details = left._replace(words=words[0]), right._replace(words=words[1])
     return RelatedActions(
         (a.qualified, b.qualified), (a.path, b.path), details, (first, second), seen
     )

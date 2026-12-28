@@ -233,6 +233,9 @@ def test_only_a_direct_object_can_support_the_other_role(tail: str) -> None:
     ("action", "operand"),
     [
         ("display the bill twice", "twice"),
+        ("display the bill on payment failure", "failure"),
+        ("display the bill by tomorrow", "tomorrow"),
+        ("display the bill after the failure", "failure"),
         ("display the bill today", "today"),
         ("display the bill after payment fails", "payment"),
         ("display the bill before the address expires", "address"),
@@ -260,3 +263,42 @@ def test_a_class_receiver_cannot_supply_the_object() -> None:
     assert local.shortlist(_QUERY, expected_commit=_COMMIT) == _PAIR
     query = _QUERY.replace("the formatted address", "the cls address")
     assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("return self.verbose", ()),
+        ("if self.ready:\n            return self.verbose", ()),
+        ("if self.verbose:\n            return self.label", _PAIR),
+    ],
+)
+def test_a_decision_input_must_reach_a_condition(body: str, expected: tuple[str, ...]) -> None:
+    files = _files(right=_SECOND.replace("return self.formatted", body))
+    query = _QUERY.replace("the formatted address", "the bill based on verbose mode")
+    catalog = _catalog(_listing(files))
+    local = catalog.with_sources(files, expected_commit=_COMMIT)
+    assert local and local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_both_bounds_must_appear_in_the_method(complete: bool) -> None:
+    files = _files(left=_FIRST if complete else _FIRST.replace("self.parcel.label", "self.parcel"))
+    query = _QUERY.replace(
+        "add the receipt to the parcel label", "add the parcel after the receipt before the label"
+    )
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_PAIR if complete else ())
+
+
+def test_a_returned_value_can_be_an_operand_but_its_source_cannot() -> None:
+    query = _QUERY.replace("receipt to the", "receipt returned by a clerk to the")
+    files = _files()
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    assert local and local.shortlist(query, expected_commit=_COMMIT) == _PAIR
+    files = _files(left=_FIRST.replace("self.receipt", "self.clerk"))
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    assert local and not local.shortlist(
+        query.replace("The receipt", "The clerk"), expected_commit=_COMMIT
+    )

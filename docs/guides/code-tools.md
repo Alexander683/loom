@@ -560,7 +560,9 @@ its own question. One method must use a reported value alongside a word
 from the other class name. Both details must occur in that method’s
 question. Keep the objects short. The check accepts one or two words
 per noun group, skips some ambiguous endings and excludes requests for
-a specific branch. Comments, strings and nested functions cannot supply
+a specific branch. An explicit decision input must occur in a condition.
+For a placement between two values, both must appear in the same
+method. Comments, strings and nested functions cannot supply
 these identifiers. A direct method can do the work without an `if` statement.
 The SDK suggests the two files in question order. Check the methods
 before inferring a call between them.
