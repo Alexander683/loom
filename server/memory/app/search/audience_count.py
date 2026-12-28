@@ -168,13 +168,15 @@ async def _reads(
 ) -> _Reads | None:
     """Whether any of `namespaces` holds a row of one user the search would serve, the
     main vector search of each of `cut` under `nested`'s plan, and that of the rows of
-    each of `namespaces` the audience withheld for their label (`_withheld_scopes`), at
-    once, once their label scopes are loaded: None, which marks the tally, when the pool
+    each of `namespaces` the audience withheld for their label (`_withheld_scopes`), all
+    sent together after the label scopes load: None, which marks the tally, when the pool
     then has no free slot for each statement they send. Their notes are their own: one
     means part of them failed open, so what they hold cannot be counted, and they fail as
-    a whole. The statements of the scope loads and of the reads stop when the task is
-    cancelled (`stops_when_cut`), and run under the request's query tag with a step of
-    their own, so the request's work counts them (`query_step_tag`)."""
+    a whole. The reads and the scope loads' own statements (an incarnation read, for one)
+    stop when the task is cancelled (`stops_when_cut`) and run under the request's query
+    tag with a step of their own, so the request's work counts them (`query_step_tag`).
+    The gate checks and cache fills a load starts are shared work, which a cancel does not
+    stop (`ch.shared_context()`)."""
     input = nested.input
     statuses = served_statuses(
         include_duplicates=input.include_duplicates,
