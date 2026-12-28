@@ -302,3 +302,25 @@ def test_the_observation_must_identify_the_matching_fallback() -> None:
     query = report + _pair(_CASE_ASK, _FALLBACK_ASK)
     assert _select(query, _CASE, _FALLBACK) == _PAIR
     assert not _select(query.replace("several mirrors", "several caches"), _CASE, _FALLBACK)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "if True:\n            return",
+        "if 1 == 1:\n            raise ValueError",
+        "if ready:\n            return\n        else:\n            raise LookupError",
+    ],
+)
+def test_the_operation_cannot_follow_an_unconditional_exit(guard: str) -> None:
+    prefix = guard + "\n        "
+    assert not _select(
+        _pair(_PREFIX_ASK, _MATCH_ASK),
+        _PREFIX.replace("if not path:", prefix + "if not path:"),
+        _MATCH,
+    )
+    query = _pair(_CASE_ASK, _FALLBACK_ASK)
+    assert not _select(query, _CASE.replace("self._city =", prefix + "self._city ="), _FALLBACK)
+    assert not _select(
+        query, _CASE, _FALLBACK.replace("best_mirror = next", prefix + "best_mirror = next")
+    )

@@ -191,6 +191,18 @@ def _prefix(branch: ast.If, inputs: set[str], writes: Counter[tuple[str, str]]) 
     return ""
 
 
+def _stops_here(step: ast.stmt) -> bool:
+    """Do not look beyond a guaranteed exit or use a constant guard as evidence."""
+    if isinstance(step, ast.If):
+        if not any(isinstance(n, ast.Name) for n in ast.walk(step.test)):
+            return True
+        return bool(step.orelse) and all(
+            any(isinstance(s, (ast.Return, ast.Raise, ast.Break, ast.Continue)) for s in arm)
+            for arm in (step.body, step.orelse)
+        )
+    return isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue))
+
+
 def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
     bound = _bindings(fn, namespace_only=True)
     if bound["self"] != 1:
@@ -204,6 +216,8 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
     )
     fields: dict[str, set[str]] = {}
     for step in _body(fn):
+        if _stops_here(step):
+            return
         match step:
             case ast.Assign([target], ast.Call(ast.Attribute(ast.Name(arg), op), [], [])) if (
                 op in ("lower", "upper", "strip", "casefold")
@@ -218,15 +232,13 @@ def _initialization(fn: ast.FunctionDef) -> Iterator[bytes]:
                 receivers.add(name)
             case ast.If():
                 while isinstance(step, ast.If):
-                    if isinstance(step.test, ast.Constant):
+                    if _stops_here(step):
                         break
                     if chars := _prefix(step, receivers, writes):
                         yield _key("prefix", chars)
                     if len(step.orelse) != 1:
                         break
                     step = step.orelse[0]
-            case ast.Return() | ast.Raise():
-                return
     for method, arguments in fields.items():
         if len(arguments) >= 2:
             yield _key("fields", method)
@@ -372,11 +384,9 @@ def _selections(fn: ast.FunctionDef, *, builtin_next: bool) -> Iterator[bytes]:
     while pending:
         suite = pending.pop()
         for index, step in enumerate(suite):
-            if isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+            if _stops_here(step):
                 break
             if isinstance(step, ast.If):
-                if isinstance(step.test, ast.Constant):
-                    continue
                 if index and isinstance(suite[index - 1], ast.Assign):
                     yield from _fallback(suite[index - 1], step)
             if isinstance(step, (ast.For, ast.If)):
