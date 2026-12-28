@@ -178,6 +178,24 @@ def test_a_grants_row_as_newer_servers_write_it() -> None:
     ]
 
 
+def test_a_grant_of_every_source_lets_attach_read_its_cluster() -> None:
+    """`system.grants` lists `GRANT SOURCES ON *.*` as READ and WRITE with no object; a
+    revoke of the one source attach reads through still narrows it."""
+    rows: list[dict[str, Any]] = [
+        {"user_name": "u", "access_type": access, "access_object": "", "database": None}
+        for access in ("READ", "WRITE")
+    ]
+    grants = cell_catalog.resolve_grants("u", rows, [])
+    assert "READ ON REMOTE" not in cell_catalog.own_problems(grants, TWO, DBS)
+    write_only = cell_catalog.resolve_grants("u", rows[1:], [])
+    assert "READ ON REMOTE" in cell_catalog.own_problems(write_only, TWO, DBS)
+    rows.append({**rows[0], "access_object": "REMOTE", "is_partial_revoke": 1})
+    narrowed = cell_catalog.resolve_grants("u", rows, [])
+    assert "READ ON REMOTE (narrowed by REVOKE REMOTE ON *.*)" in cell_catalog.own_problems(
+        narrowed, TWO, DBS
+    )
+
+
 def test_attachs_own_sessions_have_only_its_default_roles() -> None:
     grant_rows = [
         {"user_name": None, "role_name": "kept", "access_type": "SHOW"},
