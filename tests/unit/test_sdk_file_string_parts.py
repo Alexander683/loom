@@ -516,6 +516,10 @@ def test_embedded_questions_and_missing_targets_cannot_establish_two_locations()
         "The formatter in ParcelItem changes label_names. Which line sorts them?",
         "Which formatter for the ParcelItem orders label_names?",
         "Which formatter in the ParcelItem class orders label_names?",
+        "Which formatter for the ParcelItem does not order label_names?",
+        "Which formatter for the ParcelItem can order label_names?",
+        "Which formatter for the ParcelItem might still order label_names?",
+        "Which formatter for the ParcelItem doesn't order label_names?",
     ],
 )
 def test_a_report_and_its_question_share_the_formatting_claim(question: str) -> None:
@@ -775,6 +779,10 @@ def test_two_separate_locations_can_mention_string_parts(
         " and which helper in OrderService submits the",
         " and what helper in OrderService submits the",
         " and what module in OrderService submits the",
+        " and what part of OrderService submits the",
+        " and which part of OrderService submits the",
+        ", which part of OrderService submits the",
+        "; which part of OrderService submits the",
         " and in OrderService, which method submits the",
         " and tell me where OrderService submits the",
         " and where does OrderService submit the",
@@ -852,7 +860,18 @@ def test_a_relative_clause_can_qualify_the_formatter(verb: str) -> None:
     )
 
 
-@pytest.mark.parametrize("object_name", ["orders", "customer orders", "recent customer orders"])
+@pytest.mark.parametrize(
+    "object_name",
+    [
+        "orders",
+        "customer orders",
+        "recent customer orders",
+        "customer order numbers",
+        "purchase order references",
+        "recent customer order identifiers",
+        "new customer order details",
+    ],
+)
 def test_a_formatter_can_target_business_orders(object_name: str) -> None:
     _check_locations(
         {

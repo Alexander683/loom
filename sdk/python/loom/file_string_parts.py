@@ -32,8 +32,13 @@ _ORDER_HINT = re.compile(
     rf"(?:{_DECIDE}|changes?|preserves?|reverses?|alters?) (?:the |their |its )?order|"
     r"order (?:of|by|set|chosen|controlled|determined))\b"
 )
-# "Formatter for order numbers" does not say that a formatter orders anything.
-_ORDER_NOUN = re.compile(r"\b(?:for|of|an?|the) +(?:orders?\b|(?:\w+ +){1,3}orders?[?.;, ]*$)")
+# A compound noun can contain "order" ("for customer order numbers").
+# A modal, auxiliary or negation can instead introduce the verb.
+_ORDER_NOUN = re.compile(
+    r"\b(?:for|of|an?|the) +(?:orders?\b|"
+    r"(?:(?!(?:can|could|do|does|did|may|might|must|shall|should|will|would|not|never|to|and)\b)"
+    r"\w+ +)+(?:order\b|orders[?.;, ]*$))"
+)
 _ORDER = re.compile(
     rf"(?:{_FORMAT_STEP}|where does (?-i:str)\(\) )"
     rf"(?:{_DECIDE} (?:the )?order (?:of|for)|sorts?|orders?) "
@@ -154,12 +159,16 @@ def _location_head(text: str) -> bool:
     # current request. A second location ("which method ...") starts a new one.
     if text.startswith("what "):
         text = "which " + text[5:]
-    return bool(_LOCATION.match(text) or _FILE_ROLE.match(text) or text.startswith("how "))
+    return bool(
+        _LOCATION.match(text)
+        or _FILE_ROLE.match(text)
+        or text.startswith(("how ", "which part of "))
+    )
 
 
 def _requests(prose: str) -> Iterator[str]:
     """A report can qualify both requests. A modifier in one cannot qualify the other."""
-    if (pair := paired_locations(prose)) and _location_head(pair.second):
+    if pair := paired_locations(prose):
         for step in (pair.first, pair.second):
             yield f"{pair.report} {step}"
         return
@@ -173,12 +182,10 @@ def _requests(prose: str) -> Iterator[str]:
     for text in scopes:
         start = 0
         for first, second in pairwise(_QUESTION.finditer(text)):
-            if not _location_head(text[second.start() :]):
-                continue
             # Keep a lead-in like "and in the other class, which ..." together.
             gap = text[first.end() : second.start()]
             join = max(gap.rfind(" and "), gap.rfind("; "))
-            if join < 0:
+            if join < 0 and _location_head(text[second.start() :]):
                 join = gap.rfind(", ")
             if join >= 0:
                 end = first.end() + join
