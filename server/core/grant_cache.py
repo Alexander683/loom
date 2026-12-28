@@ -873,7 +873,7 @@ async def _read(org: str, subject: str) -> GrantMap:
         row = await client.query_one(
             sql, params={"org": org, "sub": subject, "public": PUBLIC, **bound}
         )
-    row = row or {}
+    assert row is not None  # an aggregate with no GROUP BY answers one row
     grants = row.get("grants") or []
     return GrantMap(
         ranks={str(ns): int(rank) for ns, rank, _ in grants},

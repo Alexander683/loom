@@ -824,7 +824,7 @@ def test_a_stored_address_that_spells_a_subject_key_is_not_held(
     grant_cache.clear()
     read = asyncio.run(grant_cache._read("team", "person"))
     assert read.held == ("person", "person")
-    # The ranks and the spellings an invalidation reads are as the statement answers.
+    # The ranks and the spellings an invalidation reads are as the statements answer.
     assert read.ranks == {"team-x": 2} and read.spellings == frozenset({"person", key})
     asyncio.run(authz.check_acted_for(_acting("person", "team"), "team"))  # admitted
     with pytest.raises(authz.ActedForRefused):

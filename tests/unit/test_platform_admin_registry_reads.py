@@ -63,8 +63,8 @@ def outage() -> _Outage:
 
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
-    """A client answering the point read and the org read from `REGISTRY`, a person's
-    spellings with no ties, and any other statement with no rows."""
+    """A client answering the point read and the org read from `REGISTRY`, a grant read
+    with no ties and no grant rows, and any other statement with no rows."""
     entry = repo_config(org=ORG, namespace=CONFIGURED, repo="acme/configured")
     monkeypatch.setattr(
         repos, "config_entry", lambda org, ns: entry if (org, ns) == (ORG, CONFIGURED) else None
@@ -94,6 +94,7 @@ def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
     ch.on("SELECT active, row_kind FROM loom.code_repos", point_read)
     ch.on("SELECT namespace FROM loom.code_repos", org_read)
     ch.on(grant_cache._SPELLINGS, lambda sql, params: [{"held": [params["sub"]], "capping": []}])
+    ch.on(grant_cache._ranks_statement(["-"], [])[0], lambda sql, params: [{"grants": []}])
     return ch.install(monkeypatch)
 
 

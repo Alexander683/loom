@@ -34,15 +34,15 @@ _UNENDED = {"expires_at": None, "reason": ""}
 class _CH:
     """The subject's grant rows (namespace -> (role, status, revoked)) under any spelling,
     and `loom.revoked_tokens`. The spellings read holds the subject and `held`, then
-    `capping`: the spellings that tie to it at rank 0. With `answers_spellings` off it
-    answers no row to the spellings read, which the statement itself never does."""
+    `capping`: the spellings that tie to it at rank 0. It answers no row to the grant
+    read's statement `silent` names ("spellings" or "ranks"), which neither ever does."""
 
     def __init__(self) -> None:
         self.grants: dict[str, tuple[str, str, bool]] = {}
         self.revoked: dict[str, dict[str, Any]] = {}
         self.held: list[str] = []
         self.capping: list[str] = []
-        self.answers_spellings = True
+        self.silent = ""
         self.grant_reads = 0
         self.exact_reads = 0
         self.acl_versions: list[tuple[str, int]] = []  # loom.acl_versions (org, changes)
@@ -70,11 +70,13 @@ class _CH:
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict | None:
         if sql == grant_cache._SPELLINGS:  # the spellings the cap's grant read takes
-            if not self.answers_spellings:
+            if self.silent == "spellings":
                 return None
             return {"held": [(params or {})["sub"], *self.held], "capping": self.capping}
         if "groupArray((namespace, rank, classes))" in sql:  # the cap's grant read
             self.grant_reads += 1
+            if self.silent == "ranks":
+                return None
             grants = [(ns, grant_rank(self._live(ns)), []) for ns in self.grants]
             return {"grants": grants}
         # The exact-subject grant read, which misses a grant held under another case.
@@ -243,15 +245,18 @@ def test_spellings_past_one_form_field_are_bound_in_parts(
     assert found.spellings == {"alice", *ch.held, *ch.capping}
 
 
-def test_an_empty_spellings_answer_refuses_the_grant_read(
-    ch: _CH, sent: list[tuple[str, dict[str, Any]]]
+@pytest.mark.parametrize(("silent", "statements"), [("spellings", 1), ("ranks", 2)])
+def test_an_empty_answer_refuses_the_grant_read(
+    ch: _CH, sent: list[tuple[str, dict[str, Any]]], silent: str, statements: int
 ) -> None:
-    """The spellings statement always answers one row. Should it answer none, the read
-    refuses rather than fold the subject's rows without the spellings that cap them."""
-    ch.answers_spellings = False
+    """Each statement of the grant read always answers one row. Should one answer none,
+    the read refuses rather than fold the subject's rows without the spellings that cap
+    them, or answer an empty map, under which `claim_cap` caps no claim."""
+    ch.silent = silent
     with pytest.raises(BackendUnavailableError):
         asyncio.run(grant_cache.grant_map(ORG, "alice"))
-    assert [sql for sql, _ in sent] == [grant_cache._SPELLINGS], "no grant rows are read"
+    assert sent[0][0] == grant_cache._SPELLINGS
+    assert len(sent) == statements  # no grant rows are read without the spellings
 
 
 @pytest.mark.parametrize("subject", ["sa:ci", "agent:a", "user:u", "group:g", "everyone", "public"])
