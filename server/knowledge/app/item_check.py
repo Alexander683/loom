@@ -279,8 +279,10 @@ async def lists_admitting(
     source's, `source_access.membership_bound_s`; 0 trusts none) and that the source's
     over-cap row does not hold back. Every person and owner is resolved in one batch, and
     `identities` holds those a caller resolved and takes those this resolves; the groups
-    are read once for every person. It decides a count only: nothing is served or
-    recorded. None when the evidence could not be read."""
+    are read once for every person. It decides a dry run's counts and which copies a
+    bot's read under a group audience serves (`audience_admission.people_admitted`), and
+    records nothing. None when the evidence could not be read, which admits no one: a
+    dry run counts nothing and a read refuses."""
     wanted = list(dict.fromkeys(people))
     if not lists or not wanted:
         return [frozenset() for _ in lists]
@@ -297,7 +299,7 @@ async def lists_admitting(
                 if triples and emails and bound_s > 0
                 else ([], [])
             )
-    except Exception as e:  # noqa: BLE001 — unreadable evidence counts nothing: a preview
+    except Exception as e:  # noqa: BLE001 — unreadable evidence admits no one: None
         log.warning("list check of org %s unread: %s", log_value(org), error_summary(e))
         return None
     owners = {o: r.subject for o in named if (r := identities.get(o)) is not None}

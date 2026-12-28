@@ -6,8 +6,9 @@ presenter held; and `loom.knowledge_presenter_sets`, the distinct presenter sets
 observed copies name.
 
 `presenter_row` builds every column of a row, the one builder a write goes through. A
-read takes a person's own rows (`own_rows`), every row of one source (`source_rows`), or
-counts the people who present to one source (`joined_count`); each decides what a person
+read takes a person's own rows (`own_rows`), every row of one source (`source_rows`) or
+the rows of some people on it (`people_rows`), or counts the people who present to one
+source (`joined_count`); each decides what a person
 may do or read, so they run as decision reads with sequential consistency, which finds a
 row a write committed a moment ago on another replica. A listing is written a page at a
 time under its pass id (`listing_row`, `write_listing`); the source's current listings,
@@ -184,6 +185,22 @@ async def source_rows(
             f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}} "
             "AND source_id = {id:String} ORDER BY person",
             params={"org": org, "id": source_id},
+        )
+    return [_row(org, r) for r in found]
+
+
+async def people_rows(
+    org: str, source_id: str, persons: Collection[str], *, ch: _CHClient | None = None
+) -> list[PresenterRow]:
+    """The latest row on the source of each of `persons` who ever presented to it, stopped
+    ones included, by person, read on the sort key. None of `persons` reads nothing."""
+    if not persons:
+        return []
+    with query_tag("knowledge.presenters.people"), decision_reads(), own_write_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND source_id = {id:String} AND person IN {persons:Array(String)} ORDER BY person",
+            params={"org": org, "id": source_id, "persons": sorted(persons)},
         )
     return [_row(org, r) for r in found]
 
@@ -476,7 +493,9 @@ __all__ = [
     "dropped_addresses",
     "joined_count",
     "known_sets",
+    "listing_holders",
     "own_rows",
+    "people_rows",
     "presenter_row",
     "sets_naming",
     "source_rows",
