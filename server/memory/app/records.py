@@ -63,6 +63,7 @@ from server.memory.domain.record_kinds import (
     KINDS,
     NON_DECISION_KINDS,
     STATED_FIELDS,
+    ends_at_valid_to,
     writer_assessment,
 )
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
@@ -203,10 +204,10 @@ async def target_records(
     """The newest active record of each (namespace, schema_name, memory_key) of `refs`
     that the namespace itself holds and the request's label scope admits, with its writer,
     from whichever store holds record heads (`record_store.scoped_record_rows`). A key
-    with none is absent, and so is one whose record the scope hides, whose record's
-    `valid_to` has passed, or that only the namespace's derived shadow holds. With
-    `for_write`, the namespaces' own records whatever the request's label scope hides or
-    their `valid_to`."""
+    with none is absent, and so is one whose record the scope hides, whose record is past
+    its end (`record_kinds.current_record_sql`), or that only the namespace's derived
+    shadow holds. With `for_write`, the namespaces' own records whatever the request's
+    label scope hides or their `valid_to`."""
     return {
         (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
             r["namespace"],
@@ -755,7 +756,7 @@ async def handle_memory_record_write_op(
     removal entries, and the answer says the label was computed. A stored write is counted
     by what its label rests on (`labels.count_stored`), and the record's removals are noted
     for the request's audit rows that name its key (`audit_label.note`)."""
-    _refuse_server_fields(input)
+    _refuse_kind_fields(input)
     input._label = label = await _write_label(input)
     out = await write_record(input, label_removals=label.reach_removed)
     labels.count_stored(MEMORY_RECORD_WRITE, label)
@@ -769,18 +770,19 @@ async def handle_memory_record_write(
 ) -> MemoryRecordWriteOutput:
     """`memory.record.write` for a write the server makes with no label of its own (the
     record a memory.set_from_messages extraction projects): `write_record`, after the
-    refusals of a field the server sets (`_refuse_server_fields`)."""
-    _refuse_server_fields(input)
+    refusals of what a kind's record does not take (`_refuse_kind_fields`)."""
+    _refuse_kind_fields(input)
     return await write_record(input)
 
 
-def _refuse_server_fields(input: MemoryRecordWriteInput) -> None:
-    """Refuse a field a record op sets: a hypothesis record's stated status, which is
-    `hypothesis.record`'s alone, stamped with the server's time and the caller's actor from
-    its token, and which outranks every earlier experiment (the record keeps the one its
-    writer stated); and an experiment record's assessment id. A record of a kind takes no
-    `ttl_seconds` either: the kind's reads serve it whatever its end (`_current`)."""
-    if input.ttl_seconds is not None and input.schema_name in KINDS:
+def _refuse_kind_fields(input: MemoryRecordWriteInput) -> None:
+    """Refuse what memory.record.write does not take for a record of a kind: `ttl_seconds`,
+    since every read serves such a record whatever its end (`record_kinds.ends_at_valid_to`);
+    a hypothesis record's stated status, which is `hypothesis.record`'s alone, stamped with
+    the server's time and the caller's actor from its token, and which outranks every
+    earlier experiment (the record keeps the one its writer stated); and an experiment
+    record's assessment id, which the server sets."""
+    if input.ttl_seconds is not None and not ends_at_valid_to(input.schema_name):
         raise ValidationError(
             f"a {input.schema_name} record takes no ttl_seconds: its reads serve it "
             "whatever its end",
@@ -1326,11 +1328,11 @@ def _served_head(
 
 def _current(input: MemoryRecordWriteInput, record: ActiveRecord | None) -> ActiveRecord | None:
     """The key's active record the write `input` is served, `record`, while its `valid_to`
-    has not passed; None once it has, as a read with no time field serves it no more
-    (`record_query._holds_at`). The write folds nothing of it and `if_record_version`
-    reads the key as holding none, but still supersedes it. A record of a kind stays
-    current whatever its `valid_to`, as the kind's reads and ops serve it."""
-    if record is None or input.schema_name in KINDS:
+    has not passed; None once it has, as a read with no time field serves it no more. The
+    write folds nothing of it and `if_record_version` reads the key as holding none, but
+    still supersedes it. A record of a kind stays current whatever its `valid_to`, as every
+    read serves it (`record_kinds.ends_at_valid_to`)."""
+    if record is None or not ends_at_valid_to(input.schema_name):
         return record
     return None if past_end(None, record.valid_to) else record
 

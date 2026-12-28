@@ -259,7 +259,7 @@ class FindingLink(BaseModel):
 class MemoryRecordWriteOutput(LabelReply, AudienceEcho):
     # The new record's id; every write mints a fresh one.
     record_id: str
-    # Typed field rows written, including fields kept from the superseded record.
+    # Typed field rows written, including fields kept from the record this write folded onto.
     field_count: int
     # The logical key the record landed on: the caller's, or one derived from
     # the schema's identity fields, or "" (anonymous — no supersession).
@@ -284,9 +284,9 @@ class MemoryRecordWriteOutput(LabelReply, AudienceEcho):
     # and when a later write of the key stored its record first, which links the key.
     finding: FindingLink | None = Field(default=None, exclude_if=lambda value: value is None)
     # `imported` or `external` when `fold` can hold text copied from outside Loom: the
-    # record written or the one it superseded was copied, or names no class; '' otherwise.
+    # record written or the one it folded onto was copied, or names no class; '' otherwise.
     source_class: str = ""
-    # The fields of the record written, and of the record this write superseded (None for
+    # The fields of the record written, and of the record this write folded onto (None for
     # none): not on the wire.
     _fields: dict[str, Any] = PrivateAttr(default_factory=dict)
     _prior_fields: dict[str, Any] | None = PrivateAttr(default=None)

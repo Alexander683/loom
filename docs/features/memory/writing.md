@@ -2153,13 +2153,13 @@ They answer predicate questions without parsing text.
 - A record holds until its `valid_to`. For state a workflow keeps only for a while, such
   as a hand-off key or a dedup marker, `ttl_seconds` (60 seconds to ten years, not with
   `valid_to`) stores `valid_to` as the write time plus that many seconds.
-  `memory.record.query` with no time field serves no record whose `valid_to` has passed,
-  a links read shows no finding of it, and the next write of its key folds nothing of it
-  and takes `if_record_version: "absent"` for it. Nothing deletes the record:
-  `memory.record.history` lists its versions, and a query with `as_of` inside its interval
-  returns it. A requirement, hypothesis, experiment or decision record takes no
-  `ttl_seconds` (422 `field_not_allowed`): the kind's reads serve it whatever its
-  `valid_to`, and so does the next write of its key.
+  `memory.record.query` with no time field and `memory.search` serve no record whose
+  `valid_to` has passed, a links read shows no finding of it, and the next write of its
+  key folds nothing of it and takes `if_record_version: "absent"` for it. Nothing deletes
+  the record: `memory.record.history` lists its versions, and a query with `as_of` inside
+  its interval returns it. A requirement, hypothesis, experiment or decision record takes
+  no `ttl_seconds` (422 `field_not_allowed`): every read and the next write of its key
+  serve it whatever its `valid_to`, as the kind's reads do.
 - A record stores where its text came from (`source_class`): `asserted`, or the `derived`,
   `external` or `imported` the write declares. A read names the class of a copied record,
   whose text the fence passes to a model as data

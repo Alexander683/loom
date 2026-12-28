@@ -1,9 +1,10 @@
 """A typed record ends at its `valid_to`: `ttl_seconds` on `memory.record.write` stores it
 as the write time plus that many seconds, and memory.record.query serves no record past it,
 with no time field and at a record time, while a read about a world time inside its
-interval still does. The check of the records whose writer's row the request may not read
-keeps judging a record past its end. A record of a kind takes no `ttl_seconds`, and its
-writes keep serving it past its `valid_to`, as the kind's reads do."""
+interval still does; nor does memory.search's records leg. The check of the records whose
+writer's row the request may not read keeps judging a record past its end. A record of a
+kind takes no `ttl_seconds`, and the query, the search and the kind's writes keep serving
+it past its `valid_to`, as the kind's reads do."""
 
 from __future__ import annotations
 
@@ -22,9 +23,11 @@ from server.memory.api.models_records import (
     RecordPredicate,
 )
 from server.memory.app import records
+from server.memory.app.retrieval.side_legs import _search_memory_records
 from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.search_types import SearchQuery
 from server.memory.store import ActiveRecord, pg_records, record_query
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 _LABEL = label_scope.LabelScope(("notes",))
 _TEN_YEARS = 3650 * 86_400
@@ -93,36 +96,7 @@ def test_the_record_written_ends_ttl_seconds_after_the_write() -> None:
     assert _stored_end(_write(), now) is None
 
 
-_HOLDS_NOW = "(r.valid_to IS NULL OR r.valid_to > now())"
 _K = record_bound_ns(datetime(2026, 2, 1, tzinfo=UTC))
-
-
-@pytest.mark.parametrize(
-    "predicates", [[], [RecordPredicate(field="age", op="gt", number=3)]], ids=["scan", "join"]
-)
-def test_the_query_with_no_time_field_serves_no_record_past_its_valid_to(
-    predicates: list[RecordPredicate],
-) -> None:
-    """Fails when the present-time read serves an active record whose `valid_to` has
-    passed, with or without predicates."""
-    sql, _params = record_query._build_record_query(_query(predicates=predicates), _LABEL)
-    where = sql.split(" WHERE ", 1)[1].split(" GROUP BY ", 1)[0].split(" ORDER BY ", 1)[0]
-    assert _HOLDS_NOW in where
-
-
-def test_a_query_at_a_record_time_serves_no_record_ended_by_then() -> None:
-    """Fails when a read at a record time judges a record's end by the present time
-    instead of by that record time, or when a read about a world time judges it by
-    anything but that world time."""
-    sql, params = record_query._build_record_query_at(_query(), _K, None, _LABEL)
-    assert "(r.valid_to IS NULL OR r.valid_to > fromUnixTimestamp64Nano(toInt64({k:UInt64})))" in (
-        sql
-    )
-    assert _HOLDS_NOW not in sql and params["k"] == _K
-    world = datetime(2026, 1, 1, tzinfo=UTC)
-    sql, params = record_query._build_record_query_at(_query(), _K, world, _LABEL)
-    assert "(r.valid_to IS NULL OR r.valid_to > {as_of:DateTime})" in sql
-    assert "fromUnixTimestamp64Nano" not in sql and params["as_of"] == world
 
 
 def _sent_to_postgres(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -138,15 +112,19 @@ def _sent_to_postgres(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return sent
 
 
-_HEAD_HOLDS_NOW = "AND (r.valid_to IS NULL OR r.valid_to > now())"
+# A head that holds now, or one of a kind's schema, whatever its end.
+_HEAD_HOLDS_NOW = (
+    "AND ((r.valid_to IS NULL OR r.valid_to > now()) "
+    "OR r.schema_name IN ('decision', 'experiment', 'hypothesis', 'requirement'))"
+)
 
 
 async def test_under_postgres_the_head_read_serves_no_head_past_its_valid_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the Postgres hydration of memory.record.query serves a head whose
-    `valid_to` has passed: the scan tested the end before this read, on ClickHouse's
-    clock."""
+    `valid_to` has passed, or leaves out a kind's: the scan tested the end before this
+    read, on ClickHouse's clock."""
     sent = _sent_to_postgres(monkeypatch)
     await pg_records.heads_by_ids("acme", "notes", ["22222222-2222-2222-2222-222222222222"])
     assert _HEAD_HOLDS_NOW in sent[0]
@@ -160,7 +138,7 @@ async def test_under_postgres_a_finding_read_serves_no_head_past_its_valid_to(
     sent = _sent_to_postgres(monkeypatch)
     refs = [("notes", "finding", "k")]
     await pg_records.scoped_heads("acme", refs, _LABEL)
-    await pg_records.scoped_heads("acme", refs, _LABEL, ended=True)
+    await pg_records.scoped_heads("acme", refs, _LABEL, include_ended=True)
     assert _HEAD_HOLDS_NOW in sent[0] and _HEAD_HOLDS_NOW not in sent[1]
 
 
@@ -169,12 +147,12 @@ def test_a_kind_record_takes_no_ttl_seconds(kind: str) -> None:
     """Fails when memory.record.write stores an end on a record of a kind, whose reads
     serve it whatever its end; one sent with `valid_to` is stored as before."""
     with pytest.raises(ValidationError) as refused:
-        records._refuse_server_fields(_write(schema_name=kind, ttl_seconds=60))
+        records._refuse_kind_fields(_write(schema_name=kind, ttl_seconds=60))
     assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
         "field_not_allowed",
         "ttl_seconds",
     )
-    records._refuse_server_fields(_write(schema_name=kind, valid_to=datetime(2020, 1, 1)))
+    records._refuse_kind_fields(_write(schema_name=kind, valid_to=datetime(2020, 1, 1)))
 
 
 @pytest.mark.parametrize(("schema", "current"), [("contact", False), ("hypothesis", True)])
@@ -196,7 +174,11 @@ def test_a_write_is_served_a_kind_record_past_its_valid_to(schema: str, current:
 
 # ---------------------------------------------------------------- on clickhouse-local
 
-_COLUMNS = "org, namespace, schema_name, memory_key, record_id, status, valid_at, valid_to, version"
+_COLUMNS = (
+    "org, namespace, schema_name, memory_key, record_id, status, valid_at, valid_to, version, "
+    "record_json"
+)
+_FIELD_COLUMNS = "org, namespace, schema_name, record_id, field_name, field_type, value_number"
 
 
 def _rid(n: int) -> str:
@@ -207,44 +189,94 @@ def _at(day: str) -> str:
     return f"toDateTime('{day} 00:00:00', 'UTC')"
 
 
-def _values(n: int, valid_to: str, version: int = 1, valid_at: str = "NULL") -> str:
+def _values(
+    n: int,
+    valid_to: str,
+    version: int = 1,
+    valid_at: str = "NULL",
+    schema: str = "contact",
+) -> str:
     return (
-        f"('acme', 'notes', 'contact', 'k{n}', '{_rid(n)}', 'active', {valid_at}, {valid_to}, "
-        f"{version})"
+        f"('acme', 'notes', '{schema}', 'k{n}', '{_rid(n)}', 'active', {valid_at}, {valid_to}, "
+        f'{version}, \'{{"note": "deploy window"}}\')'
     )
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_on_clickhouse_the_query_serves_the_records_that_have_not_ended() -> None:
-    """A record with no end and one that ends in an hour are served; one that ended an
-    hour ago is not."""
-    rows = [
-        _values(1, "NULL"),
-        _values(2, "now() - INTERVAL 1 HOUR"),
-        _values(3, "now() + INTERVAL 1 HOUR"),
+# No end, ended an hour ago, ends in an hour.
+_ENDS = ("NULL", "now() - INTERVAL 1 HOUR", "now() + INTERVAL 1 HOUR")
+
+
+def _records(schema: str) -> list[str]:
+    """The setup of records 1 to 3 of `schema`, which end as `_ENDS` gives, each with the
+    field `age` at 5."""
+    rows = [_values(n, end, schema=schema) for n, end in enumerate(_ENDS, 1)]
+    fields = ", ".join(
+        f"('acme', 'notes', '{schema}', '{_rid(n)}', 'age', 'number', 5)" for n in (1, 2, 3)
+    )
+    return [
+        ddl("memory_records"),
+        ddl("memory_record_fields"),
+        f"INSERT INTO loom.memory_records ({_COLUMNS}) VALUES {', '.join(rows)}",
+        f"INSERT INTO loom.memory_record_fields ({_FIELD_COLUMNS}) VALUES {fields}",
     ]
-    insert = f"INSERT INTO loom.memory_records ({_COLUMNS}) VALUES {', '.join(rows)}"
-    sql, params = record_query._build_record_query(_query(), _LABEL)
-    found = run([ddl("memory_records"), insert], sql, params)
-    assert sorted(r["record_id"] for r in found) == [_rid(1), _rid(3)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_on_clickhouse_a_query_at_a_record_time_serves_the_records_not_ended_then() -> None:
+@pytest.mark.parametrize(
+    "predicates", [[], [RecordPredicate(field="age", op="gt", number=3)]], ids=["scan", "join"]
+)
+@pytest.mark.parametrize(("schema", "served"), [("contact", [1, 3]), ("hypothesis", [1, 2, 3])])
+def test_on_clickhouse_the_query_serves_the_records_that_have_not_ended(
+    predicates: list[RecordPredicate], schema: str, served: list[int]
+) -> None:
+    """A record with no end and one that ends in an hour are served; one that ended an
+    hour ago is not, unless its schema is a kind's, whose reads serve it whatever its end.
+    The same with a predicate, which joins the field rows."""
+    sql, params = record_query._build_record_query(
+        _query(schema_name=schema, predicates=predicates), _LABEL
+    )
+    found = run(_records(schema), sql, params)
+    assert sorted(r["record_id"] for r in found) == [_rid(n) for n in served]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(("schema", "served"), [("contact", [1, 4]), ("hypothesis", [1, 2, 3, 4])])
+def test_on_clickhouse_a_query_at_a_record_time_serves_the_records_not_ended_then(
+    schema: str, served: list[int]
+) -> None:
     """At the record time `_K` (the start of 1 February 2026), a record that ended in
     January, or at the second the record time falls in, is not served; one with no end or
-    one that ended in March is."""
+    one that ended in March is. A kind's record is served whatever its end, as the query
+    with no time field served it then."""
     version = record_bound_ns(datetime(2026, 1, 1, tzinfo=UTC))
-    rows = [
-        _values(1, "NULL", version),
-        _values(2, _at("2026-01-15"), version),
-        _values(3, _at("2026-02-01"), version),
-        _values(4, _at("2026-03-01"), version),
-    ]
+    ends = ["NULL", _at("2026-01-15"), _at("2026-02-01"), _at("2026-03-01")]
+    rows = [_values(n, end, version, schema=schema) for n, end in enumerate(ends, 1)]
     insert = f"INSERT INTO loom.memory_record_versions ({_COLUMNS}) VALUES {', '.join(rows)}"
-    sql, params = record_query._build_record_query_at(_query(), _K, None, _LABEL)
+    sql, params = record_query._build_record_query_at(_query(schema_name=schema), _K, None, _LABEL)
     found = run([ddl("memory_record_versions"), insert], sql, params)
-    assert sorted(r["rid"] for r in found) == [_rid(1), _rid(4)]
+    assert sorted(r["rid"] for r in found) == [_rid(n) for n in served]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(("schema", "served"), [("contact", [1, 3]), ("hypothesis", [1, 2, 3])])
+async def test_on_clickhouse_a_search_serves_the_records_the_query_serves(
+    schema: str, served: list[int]
+) -> None:
+    """Fails when memory.search's records leg serves a hit of a record whose `valid_to`
+    has passed, which memory.record.query serves no more, or leaves out a kind's record
+    past its end, which every read serves."""
+    q = SearchQuery(
+        org="acme",
+        namespace="notes",
+        scope="private",
+        agent="bot",
+        embedding_model="m",
+        query_vec=[],
+        top_k=10,
+        query_text="deploy window",
+    )
+    hits = await _search_memory_records(LocalCH(*_records(schema)), q)
+    assert sorted(h.source_resource_id for h in hits) == [_rid(n) for n in served]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

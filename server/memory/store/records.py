@@ -24,7 +24,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
 from server.memory.domain.pr_block_select import KeyRowFacts
-from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT
+from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, current_record_sql
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_records
@@ -687,8 +687,8 @@ async def active_record(
 
 # The newest active record of each (namespace, schema_name, memory_key) of `keys` that the
 # label condition admits (`/*label*/`, after FINAL), on the sort key after `org`; for a
-# read, one whose `valid_to` has not passed (`/*held*/`). `AS rid`: the alias would shadow
-# the column.
+# read, one served now by its end (`/*held*/`, `record_kinds.current_record_sql`). `AS
+# rid`: the alias would shadow the column.
 _SCOPED_RECORD_ROWS = """
 SELECT namespace, schema_name, memory_key, toString(record_id) AS rid,
        identity_agent, user_id, session_id, record_json, source_class, reach_removed
@@ -700,7 +700,7 @@ WHERE org = {org:String}
   AND tombstoned_at IS NULL/*held*/
 ORDER BY namespace, schema_name, memory_key, version DESC
 LIMIT 1 BY namespace, schema_name, memory_key"""
-_HELD_NOW = "\n  AND (valid_to IS NULL OR valid_to > now())"
+_HELD_NOW = f"\n  AND {current_record_sql()}"
 
 
 async def scoped_record_rows(
@@ -714,13 +714,13 @@ async def scoped_record_rows(
     that the namespace itself holds and the request's label scope admits: its key, record
     id (`rid`), writer, JSON, the class it stores (`source_class`, '' for a record an older
     build wrote) and its removal entries (`reach_removed`). A key whose record carries an
-    entry the request does not hold, whose `valid_to` has passed, or that only the
-    namespace's derived shadow holds, is absent, as one with no active record. With
-    `for_write`, the namespaces' own records whatever the request's label scope hides or
-    their `valid_to`: a record write links the record it stored. Under Postgres the
-    namespaces' heads, judged as the record write judges the head it folds onto
-    (`pg_records.scoped_heads`). The keys go in parts of `ch_params.chunks`, each one keyed
-    read."""
+    entry the request does not hold, whose `valid_to` has passed (a kind's excepted,
+    `record_kinds.current_record_sql`), or that only the namespace's derived shadow holds,
+    is absent, as one with no active record. With `for_write`, the namespaces' own records
+    whatever the request's label scope hides or their `valid_to`: a record write links the
+    record it stored. Under Postgres the namespaces' heads, judged as the record write
+    judges the head it folds onto (`pg_records.scoped_heads`). The keys go in parts of
+    `ch_params.chunks`, each one keyed read."""
     wanted = sorted(set(refs))
     if not wanted:
         return []
@@ -730,7 +730,7 @@ async def scoped_record_rows(
     else:
         label = label_scope.without_shadows(await label_scope.scope(org, targets))
     if pg.enabled():
-        return await pg_records.scoped_heads(org, wanted, label, ended=for_write)
+        return await pg_records.scoped_heads(org, wanted, label, include_ended=for_write)
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = []
     scoped = _SCOPED_RECORD_ROWS.replace("/*held*/", "" if for_write else _HELD_NOW)

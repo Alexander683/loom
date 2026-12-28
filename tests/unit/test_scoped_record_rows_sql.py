@@ -2,11 +2,11 @@
 clickhouse-local, against `loom.memory_records` as schema.sql has it: the newest active,
 untombstoned record of each (namespace, schema, key) asked for, in the org asked for, that
 the namespace itself holds and the request's label scope admits, and whose `valid_to` has
-not passed, or whatever the request may see or its end for a finding's record write, and
-no other; and the primary key narrows the read by all four key columns. With it, the
-class that read and the record write's fold read (`_ACTIVE_RECORDS_OF_KEY`) return: the
-one the record stores, '' for a record an older build wrote, which the reads serve as
-copied."""
+not passed unless it is a kind's, or whatever the request may see or its end for a finding's
+record write, and no other; and the primary key narrows the read by all four key columns.
+With it, the class that read and the record write's fold read (`_ACTIVE_RECORDS_OF_KEY`)
+return: the one the record stores, '' for a record an older build wrote, which the reads
+serve as copied."""
 
 from __future__ import annotations
 
@@ -49,11 +49,12 @@ def _row(
     label_set_id: int = 0,
     removed: tuple[str, ...] = (),
     ends: str = "NULL",
+    schema: str = "finding",
 ) -> str:
     rid = f"00000000-0000-0000-0000-{n:012d}"
     tombstoned = "now()" if gone else "NULL"
     return (
-        f"('{org}', '{ns}', 'finding', '{key}', '{rid}', 'bot', 'bo@example.com', 's1', "
+        f"('{org}', '{ns}', '{schema}', '{key}', '{rid}', 'bot', 'bo@example.com', 's1', "
         f"'{{\"item\":\"issue://example/app/{n}\"}}', '{status}', {n}, now(), {tombstoned}, "
         f"'{cls}', {label_set_id}, {list(removed)!r}, {ends})"
     )
@@ -213,21 +214,24 @@ def test_a_read_leaves_out_a_record_past_its_valid_to_and_a_write_reads_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a links read or a confirmation is served a finding's record whose
-    `valid_to` has passed, or when the record write that stored such a record no longer
-    reads it: the write links the record it stored whatever its end."""
+    `valid_to` has passed, or a kind's record past its end is left out, which every read
+    serves, or when the record write that stored such a record no longer reads it: the
+    write links the record it stored whatever its end."""
     _scoped(monkeypatch)
+    ended = "now() - INTERVAL 1 HOUR"
     rows_in = [
-        _row("acme", "eng", "k1", 1, ends="now() - INTERVAL 1 HOUR"),
+        _row("acme", "eng", "k1", 1, ends=ended),
         _row("acme", "eng", "k2", 2, ends="now() + INTERVAL 1 HOUR"),
+        _row("acme", "eng", "k3", 3, ends=ended, schema="hypothesis"),
     ]
     ch = LocalCH(ddl("memory_records"), _insert(*rows_in))
-    refs = [("eng", "finding", "k1"), ("eng", "finding", "k2")]
+    refs = [("eng", "finding", "k1"), ("eng", "finding", "k2"), ("eng", "hypothesis", "k3")]
 
     read = asyncio.run(records_store.scoped_record_rows("acme", refs, ch=ch))  # type: ignore[arg-type]
     written = asyncio.run(records_store.scoped_record_rows("acme", refs, for_write=True, ch=ch))  # type: ignore[arg-type]
 
-    assert [r["memory_key"] for r in read] == ["k2"]
-    assert [r["memory_key"] for r in written] == ["k1", "k2"]
+    assert [r["memory_key"] for r in read] == ["k2", "k3"]
+    assert [r["memory_key"] for r in written] == ["k1", "k2", "k3"]
 
 
 def test_no_key_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
