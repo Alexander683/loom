@@ -241,40 +241,50 @@ def comparing_runs(query: str) -> bool:
     # Keep the activity separate from what the user saw. A tag or
     # checkout can also describe a product feature or an input.
     activity = re.split(rf" (?:and|but|then) (?:I |we )?{_SAW} ", rest)[0]
-    # Only count revision phrases. A checkout flow and a shipping
-    # tag can be unrelated inputs. Keep qualifiers next to their noun.
-    revisions = []
+    # A revision noun can modify product language like "checkout
+    # flow". Match a revision as the head of the noun phrase.
+    qualifier = (
+        r"\b(?:two|both|several|other|another|different|older|newer|earlier|"
+        r"previous|latest|alternate|separate|multiple|main|stable|old|new) "
+    )
+    checked = 0
     for marker in _REVISION.finditer(activity):
         before, after = activity[: marker.start()], activity[marker.end() :]
-        if re.match(r" (?:flow|page|screen|form|button|field|process)s?\b", after):
-            continue
-        if marker[0].lower() in {"tag", "tags"} and re.search(
-            r"\b(?:[a-z]+ing|html|xml|price|name) $", before, re.I
+        if (
+            after
+            and not re.match(
+                r" (?:with|and|on|of|from|in|using|at|for|to|or|by|but|before|after)\b", after
+            )
+            and not _COMPARISON.match(after.lstrip())
         ):
             continue
-        if verb in ("switched", "compared") or re.search(
-            r"\b(?:two|both|several|other|another|different|older|newer|earlier|"
-            r"previous|latest|alternate|separate|multiple|main|stable|old|new) "
-            r"(?:(?:and )?(?!(?:in|on|for|with|to|by|or|and|at) )[a-z-]+ )?$",
+        if verb in ("switched", "compared") or re.search(qualifier + "$", before, re.I):
+            return True
+        # "Two shipping tags" names two inputs. Bare "both tags"
+        # and explicit comparisons are covered by the check above.
+        if marker[0].lower() in {"tag", "tags"}:
+            continue
+        if re.search(
+            qualifier + r"(?:and )?(?!(?:in|on|for|with|to|by|or|and|at) )[a-z-]+ $",
             before,
             re.I,
         ):
             return True
-        revisions.append(marker)
-    if len(revisions) > 1:
+        checked += 1
+    if checked > 1 or (verb == "compared" and re.search(r"\b(?:with|to|and)\b", activity)):
         return True
-    if verb == "compared" and re.search(r"\b(?:with|to|and)\b", activity):
-        return True
-    link = _COMPARISON.search(activity)
-    if not link:
-        return False
-    # Arguments supplied together describe one run. Require an input
-    # on both sides so that "main alongside stable" remains a comparison.
-    if link[0] in {"alongside", "together with", "next to"}:
-        left, right = activity[: link.start()], activity[link.end() :]
-        if re.search(r"\b(?:an?|the|with) \w+", left) and re.match(r" (?:an?|the) \w+", right):
-            return bool(_COMPARISON.search(right))
-    return True
+    for link in _COMPARISON.finditer(activity):
+        if link[0] not in {"alongside", "together with", "next to"}:
+            return True
+        # Only identify two bare names as runs with a revision clue.
+        # Descriptions on either side can name inputs to one operation.
+        left, right = activity[: link.start()].strip(), activity[link.end() :].strip()
+        if checked or (
+            all(re.fullmatch(r"[\w-]+", name) for name in (left, right))
+            and re.search(r"\b(?:main|master|trunk|stable|head|develop)\b", activity, re.I)
+        ):
+            return True
+    return False
 
 
 def _observation(text: str) -> bool:
@@ -446,6 +456,7 @@ class _Observation(NamedTuple):
     verbs: frozenset[bytes]
     argument: bool = False
     destination: _Words = frozenset()
+    named: bool = False
 
     def supported(self, site: Method) -> bool:
         if site.declaration is not self.method:
@@ -481,7 +492,7 @@ class Observations(NamedTuple):
     checks: tuple[_Observation, ...]
 
     def agrees(self, paths: tuple[str, ...]) -> bool:
-        return not any(check.verbs for check in self.checks) and paths == tuple(
+        return not any(check.verbs and not check.named for check in self.checks) and paths == tuple(
             check.method.path for check in self.checks
         )
 
@@ -534,7 +545,10 @@ def _check_action(
     if verbs and objects and objects <= context:
         dest = direct[2]
         if not dest:
-            return _Observation(method, objects, context, verbs, argument=True)
+            # "Load that region" may name load_region itself. The
+            # earlier behavior check still needs this exact method.
+            named = tuple(terms(method.name)) == tuple(terms(f"{verb} {direct[1]}"))
+            return _Observation(method, objects, context, verbs, argument=True, named=named)
         destination = frozenset(terms("msg message" if dest == "message" else dest))
         if destination:
             return _Observation(
@@ -550,6 +564,8 @@ def reported_field(
     check = _check_action(method, action, context, terms)
     if check:
         # An explicit operation needs positive evidence from a guarded call.
+        if check.named:
+            return frozenset()
         return None if check.verbs else check.action
     if action.partition(" ")[0] in ("decide", "choose", "determine"):
         return None
@@ -565,11 +581,18 @@ def tested_fields(guard: Node, words: Callable[[str], _Words]) -> _Words:
     if not condition or not block:
         return frozenset()
     steps = [statement for statement in block.named_children if statement.type != "comment"]
-    if len(steps) != 1 or steps[0].type != "return_statement":
+    if not steps or steps[-1].type != "return_statement":
         return frozenset()
-    if steps[0].named_child_count != 1:
+    if any(s.type != "expression_statement" for s in steps[:-1]):
         return frozenset()
-    field = _leaf(steps[0].named_child(0), words)
+    # A bare return has no operand. A tuple has more than one.
+    value = steps[-1]
+    while value.type in {"return_statement", "parenthesized_expression"}:
+        operands = [n for n in value.named_children if n.type != "comment"]
+        if len(operands) != 1:
+            return frozenset()
+        value = operands[0]
+    field = _leaf(value, words)
     if not field:
         return frozenset()
     found: set[bytes] = set()

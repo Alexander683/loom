@@ -1165,6 +1165,10 @@ def test_a_joint_input_cannot_move_a_match_to_another_class(same_file: bool) -> 
         "I tried the checkout flow with a shipping tag.",
         "I tested two checkout flows.",
         "I tested the shipping tag alongside the tracking tag.",
+        "I tested shipping tags alongside tracking tags.",
+        "I tested two baggage tags.",
+        "I tried the new checkout experience.",
+        "I tried envelopes together with receipts.",
         "I tested checkout with a shipping tag.",
     ],
 )
@@ -1235,7 +1239,10 @@ def test_a_decision_needs_the_field_in_the_test(name: str, joint: bool, guard: s
 
 @pytest.mark.parametrize("defer", [True, False])
 @pytest.mark.parametrize("verb", ["load", "read"])
-async def test_an_ordinary_action_still_uses_the_named_method(verb: str, defer: bool) -> None:
+@pytest.mark.parametrize("demonstrative", [False, True])
+async def test_an_ordinary_action_still_uses_the_named_method(
+    verb: str, defer: bool, demonstrative: bool
+) -> None:
     sources = {
         **_OBSERVED,
         _ONE: f"""class Ticket:
@@ -1255,8 +1262,14 @@ async def test_an_ordinary_action_still_uses_the_named_method(verb: str, defer: 
     assert local
     agent = Mock(org="org")
     agent.transport.post = AsyncMock(return_value=preview)
+    query = (
+        "I sent Mailbox a broken envelope and saw the default region was empty. "
+        f"Where does Ticket {verb} that region?"
+        if demonstrative
+        else f"I sent Mailbox a broken envelope. Where does Ticket {verb} the default region?"
+    )
     result = await CodeClient(agent).file_selection(
-        f"I sent Mailbox a broken envelope. Where does Ticket {verb} the default region?",
+        query,
         namespace="code-a",
         sources=local,
     )
@@ -1308,13 +1321,20 @@ async def test_a_second_guard_cannot_supply_the_decision_field(guard: str, defer
 @pytest.mark.parametrize(
     "value", ["self.default_region", "self.default_currency", "self.region_count", "", "None"]
 )
-def test_a_field_test_must_control_the_requested_result(value: str) -> None:
+@pytest.mark.parametrize("log", [False, True])
+@pytest.mark.parametrize("parentheses", [False, True])
+def test_a_field_test_must_control_the_requested_result(
+    value: str, log: bool, parentheses: bool
+) -> None:
+    statement = "return " + ("(" + value + ")" if parentheses else value)
+    if log:
+        statement = 'self.logger.debug("fallback")\n            ' + statement
     sources = {
         **_OBSERVED,
         _ONE: f"""class Ticket:
     def choose_region(self, envelope):
         if envelope.broken and not envelope.region:
-            return {value}
+            {statement}
         return envelope.region
 """,
     }
