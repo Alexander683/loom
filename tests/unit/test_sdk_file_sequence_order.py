@@ -349,7 +349,15 @@ def test_named_inputs_cannot_include_terms_from_the_accessor(source: str, prefix
         assert local.shortlist(_NAMED, expected_commit=_COMMIT) == tuple(sources)
 
 
-@pytest.mark.parametrize("assignment", ["self.cache = None", "self.cache: object = None"])
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "self.cache = None",
+        "self.cache: object = None",
+        "self.cache, self.other = None, None",
+        "first, [self.cache] = 0, [None]",
+    ],
+)
 def test_a_cache_initialized_on_construction_suppresses_the_builder(assignment: str) -> None:
     sources = _files(
         _CACHED.replace(
@@ -359,3 +367,21 @@ def test_a_cache_initialized_on_construction_suppresses_the_builder(assignment: 
     rows = _listing(sources)
     rows[0]["links"] = [[2, 1, 0, "calls"]]
     _assert_abstains(sources, rows)
+
+
+@pytest.mark.parametrize("key", ["image-state", "image_stat", "image-stats"])
+def test_prose_stemming_does_not_identify_a_literal_key(key: str) -> None:
+    sources = _files(_BUILD.replace("image-effect", key))
+    catalog = _catalog(_listing(sources))
+    for local in (
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert not local.shortlist(
+            _NAMED.replace("Image-Effect", "Image-Stat"), expected_commit=_COMMIT
+        )
+        if key == "image-state":
+            assert local.shortlist(
+                _NAMED.replace("Image-Effect", "Image-State"), expected_commit=_COMMIT
+            ) == tuple(sources)

@@ -18,7 +18,7 @@ from loom.file_subjects import (
     _type_parameters,
     constructors,
 )
-from loom.file_validators import _attr, _bindings, _name
+from loom.file_validators import _attr, _bindings, _digest, _name
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 class _Input(NamedTuple):
     key: tuple[bytes, ...]
+    literal: bytes = b""
     listed: bool = False
 
 
@@ -212,13 +213,20 @@ def _initialized(cls: ast.ClassDef, field: str) -> bool:
         return True
     for member in cls.body:
         if isinstance(member, ast.FunctionDef) and member.name == "__init__":
-            for step in member.body:
-                if isinstance(step, ast.Assign) and any(
-                    _attr(item) == field for item in step.targets
-                ):
-                    return True
-                if isinstance(step, ast.AnnAssign) and step.value and _attr(step.target) == field:
-                    return True
+            # Unpacking and nested statements can also put a value on the instance.
+            annotations = {
+                n.target
+                for n in ast.walk(member)
+                if isinstance(n, ast.AnnAssign) and n.value is None
+            }
+            if any(
+                isinstance(n, ast.Attribute)
+                and isinstance(n.ctx, ast.Store)
+                and n not in annotations
+                and _attr(n) == field
+                for n in ast.walk(member)
+            ):
+                return True
     return False
 
 
@@ -279,7 +287,7 @@ def _inputs(check: Constructor, arg: str, terms: _Terms) -> _Input | None:
             _attr(receiver) or _name(receiver) == "self"
         ) and all(k.arg and isinstance(k.value, ast.Constant) for k in options):
             if label := _key(key, terms):
-                return _Input(label, method.split("_")[-1] == "list")
+                return _Input(label, _digest(key.casefold()), method.split("_")[-1] == "list")
         case ast.Attribute(ast.Name("self"), name):
             if label := _key(name, terms):
                 return _Input(label)
@@ -310,6 +318,7 @@ class _Request(NamedTuple):
     action: bytes
     inputs: tuple[bytes, ...]
     listed: bool
+    literal: bytes
 
     def matches(self, site: _Construction, terms: _Terms) -> bool:
         owner, link = site
@@ -375,7 +384,15 @@ def _request(query: str, terms: _Terms) -> _Request | None:
         inputs = inputs.removeprefix("listed ")
     if not (words := _key(inputs, terms)):
         return None
-    return _Request(owner, target, report, next(terms(action), b""), words, listed)
+    return _Request(
+        owner,
+        target,
+        report,
+        next(terms(action), b""),
+        words,
+        listed,
+        _digest(inputs.casefold()) if target else b"",
+    )
 
 
 def paths(
@@ -395,6 +412,9 @@ def paths(
         for site in evidence
         if request.matches(site.source, terms)
         and request.inputs == site.inputs.key
+        and (
+            not request.literal or not site.inputs.literal or request.literal == site.inputs.literal
+        )
         and (not request.listed or site.inputs.listed)
         and (request.target or request.action in site.operations)
     ]
