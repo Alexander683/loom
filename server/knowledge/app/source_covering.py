@@ -5,7 +5,8 @@ items and duplicate registrations").
 
 A source's tenant (`tenant_key`) is `<kind>:<tenant id>`: the tenant its upstream reports
 to the credential (a page store's workspace, a tracker's organization, a chat workspace's
-team), never the credential's subject, so two credentials of one tenant name one tenant.
+team, a meeting store's account), never the credential's subject, so two credentials of
+one tenant name one tenant.
 A source holding its own credential asks its upstream once and keeps the answer in its
 options (`shared_tenant`). A connected source keeps its tenant in its own sync state: a
 page store's is the workspace its owner's connection was granted in, read from the
@@ -42,7 +43,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.auth import aliases, authz, sharing
-from server.clients import linear, notion
+from server.clients import linear, notion, recording
 from server.clients._checked_access import Credential
 from server.core import ch_params
 from server.core.ch import decision_reads, sequential_reads
@@ -79,9 +80,10 @@ from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_covering")
 
-# The kinds whose upstream reports a tenant: a chat source's in its config, the others
-# asked of the upstream with the source's credential.
-TENANT_KINDS = frozenset({"notion", "linear", "slack"})
+# The kinds whose upstream reports a tenant: a chat source's in its config, a meeting
+# store's account in the credential itself, the others asked of the upstream with the
+# source's credential.
+TENANT_KINDS = frozenset({"notion", "linear", "slack", "recording"})
 # Addresses one covering decision asks about together.
 PAGE = 500  # not a setting: a bound on one decision's reads
 # The sync-state key of the items a connected turn left to a central copy: replaced each
@@ -94,10 +96,13 @@ _CURRENT: ContextVar[Cover | None] = ContextVar("source_cover", default=None)
 
 async def tenant_id(kind: str, credential: Credential, config: dict[str, Any]) -> str:
     """The tenant the upstream reports to `credential`: a chat source's team from its
-    `config`, a page store's workspace, a tracker's organization; '' for a kind that
-    reports none. An upstream refusal raises."""
+    `config`, a meeting store's account from the credential, a page store's workspace, a
+    tracker's organization; '' for a kind that reports none. An upstream refusal, and a
+    meeting store credential that does not read, raise."""
     if kind == "slack":
         return str(config.get("team_id") or "")
+    if kind == "recording":
+        return recording.tenant_key(credential) if isinstance(credential, str) else ""
     if kind == "notion":
         return await notion.workspace_id(credential)
     if kind == "linear":
