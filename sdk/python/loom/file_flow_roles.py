@@ -12,7 +12,7 @@ from loom.file_selection import _EXCLUSION, _parts
 from loom.file_validators import _bindings, _digest, _name
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
     from loom.file_links import Link
 
@@ -265,7 +265,7 @@ def _scale(
 
 def _literal(expr: ast.expr) -> str:
     if isinstance(expr, ast.Constant):
-        if isinstance(expr.value, str):
+        if isinstance(expr.value, str) and expr.value.isascii():
             return expr.value
         if isinstance(expr.value, bytes) and expr.value.isascii():
             return expr.value.decode("ascii")
@@ -289,46 +289,114 @@ def _media(steps: list[ast.stmt], param: str) -> frozenset[bytes]:
     return frozenset()
 
 
-def _strips(helper: ast.FunctionDef, param: str) -> frozenset[bytes] | None:
-    """Follow a parameter or one part of a split to a returned strip operation."""
-    found = False
-    pending = [(_body(helper), param)]
-    while pending:
-        steps, source = pending.pop()
-        for step in steps:
-            match step:
-                case ast.Return(ast.Call(ast.Attribute(receiver, "strip"), [chars], [])):
-                    if isinstance(receiver, ast.Subscript):
-                        receiver = receiver.value
-                    if (
-                        isinstance(receiver, ast.Call)
-                        and isinstance(receiver.func, ast.Attribute)
-                        and receiver.func.attr == "strip"
-                        and not receiver.args
-                        and not receiver.keywords
-                    ):
-                        receiver = receiver.func.value
-                    if _name(receiver) != source or _literal(chars) not in ('"', "'"):
-                        return None
-                    found = True
-                case ast.Return(ast.Constant(None)) | ast.Return(None):
-                    pass
-                case ast.For(
-                    ast.Name(item),
-                    ast.Call(ast.Attribute(ast.Name(name), "split"), [_], []),
-                    body,
-                    [],
-                ) if name == source and item != source:
-                    pending.append((body, item))
-                case ast.If(check, yes, no):
-                    if isinstance(check, ast.Constant):
-                        return None
-                    pending.extend(((yes, source), (no, source)))
-                case _:
-                    return None
-            if isinstance(step, ast.Return) and step != steps[-1]:
+def _trimmed(expr: ast.expr, name: str) -> bool:
+    match expr:
+        case ast.Call(ast.Attribute(ast.Name(obj), "strip"), [], []):
+            return obj == name
+    return False
+
+
+def _field(body: list[ast.stmt], item: str, key: str, *, builtin_len: bool) -> bool:
+    """A field guard and the slice must refer to the same prefix on the same item."""
+    match body:
+        case [
+            ast.If(
+                ast.Call(ast.Attribute(receiver, "startswith"), [prefix], []),
+                [
+                    ast.Return(
+                        ast.Call(
+                            ast.Attribute(
+                                ast.Subscript(base, ast.Slice(start, None, None)), "strip"
+                            ),
+                            [chars],
+                            [],
+                        )
+                    )
+                ],
+                [],
+            )
+        ]:
+            pass
+        case _:
+            return False
+    if _literal(prefix) != key + "=" or _literal(chars) not in ('"', "'"):
+        return False
+    match receiver:
+        case ast.Call(ast.Attribute(value, "lower"), [], []):
+            receiver = value
+    if not (
+        (_name(receiver) == item == _name(base))
+        or (_trimmed(receiver, item) and _trimmed(base, item))
+    ):
+        return False
+    match start:
+        case ast.Constant(width):
+            return type(width) is int and width == len(key) + 1
+        case ast.Call(ast.Name("len"), [arg], []):
+            return builtin_len and _literal(arg) == _literal(prefix)
+    return False
+
+
+def _strips(
+    helper: ast.FunctionDef, param: str, key: str, *, builtin_len: bool
+) -> frozenset[bytes] | None:
+    """Check a returned value on the input itself or a named part of the input."""
+    steps = _body(helper)
+    if not steps:
+        return None
+    media = _media(steps, param)
+    if media:
+        steps = steps[1:]
+    if (
+        steps
+        and isinstance(steps[-1], ast.Return)
+        and (
+            steps[-1].value is None
+            or (isinstance(steps[-1].value, ast.Constant) and steps[-1].value.value is None)
+        )
+    ):
+        steps = steps[:-1]
+    separator = ""
+    match steps:
+        case [ast.If(ast.Compare(token, [ast.In()], [ast.Name(name)]), body, [])] if name == param:
+            separator = _literal(token)
+            if not separator:
                 return None
-    return _media(_body(helper), param) if found else None
+            steps = body
+    match steps:
+        case [ast.Return(ast.Call(ast.Attribute(receiver, "strip"), [chars], []))]:
+            if (
+                not separator
+                and (_name(receiver) == param or _trimmed(receiver, param))
+                and _literal(chars) in ('"', "'")
+            ):
+                return media
+        case [
+            ast.For(
+                ast.Name(item),
+                ast.Call(ast.Attribute(ast.Name(name), "split"), [sep], []),
+                body,
+                [],
+            )
+        ] if name == param and item != param:
+            if (
+                _literal(sep)
+                and (not separator or separator == _literal(sep))
+                and _field(body, item, key, builtin_len=builtin_len)
+            ):
+                return media
+    return None
+
+
+def _ordinary(tree: ast.Module, name: str, count: int) -> bool:
+    """Do not infer an operation from a name replaced in the caller's module."""
+    if not count:
+        return True
+    return count == 1 and any(
+        isinstance(node, ast.ImportFrom)
+        and any(item.name == name and not item.asname for item in node.names)
+        for node in tree.body
+    )
 
 
 def _assigned_calls(body: list[ast.stmt], *, nested: bool = False) -> Iterator[ast.Call]:
@@ -346,7 +414,13 @@ def _assigned_calls(body: list[ast.stmt], *, nested: bool = False) -> Iterator[a
 
 
 def _forward(
-    fn: ast.FunctionDef, helper: ast.FunctionDef, call: ast.Call, owner: frozenset[bytes]
+    fn: ast.FunctionDef,
+    helper: ast.FunctionDef,
+    call: ast.Call,
+    owner: frozenset[bytes],
+    ordinary: Callable[[str], bool],
+    *,
+    builtin_len: bool,
 ) -> Use | None:
     if (
         fn.name != "__init__"
@@ -362,7 +436,11 @@ def _forward(
         return None
     writes = _bindings(fn)
     for node in _assigned_calls(_body(fn)):
-        if not isinstance(node.func, ast.Name) or writes[node.func.id]:
+        if (
+            not isinstance(node.func, ast.Name)
+            or writes[node.func.id]
+            or not ordinary(node.func.id)
+        ):
             continue
         for kw in node.keywords:
             if not kw.arg or kw.value != call or kw.arg not in helper.name.split("_"):
@@ -371,7 +449,9 @@ def _forward(
             verb = node.func.id.partition("_")[0]
             if len(verb) < 3:
                 return None
-            media = _strips(helper, param)
+            media = _strips(
+                helper, param, kw.arg, builtin_len=builtin_len and not _bindings(helper)["len"]
+            )
             if media is not None:
                 return Use(
                     "forward",
@@ -454,7 +534,9 @@ def _replacement(helper: ast.FunctionDef) -> bool:
     return False
 
 
-def _consumer(step: ast.stmt, value: str, writes: Mapping[str, int]) -> tuple[str, str] | None:
+def _consumer(
+    step: ast.stmt, value: str, writes: Mapping[str, int], ordinary: Callable[[str], bool]
+) -> tuple[str, str] | None:
     checked = ""
     if isinstance(step, ast.If):
         match step:
@@ -479,6 +561,7 @@ def _consumer(step: ast.stmt, value: str, writes: Mapping[str, int]) -> tuple[st
             op, *parts = function.split("_")
             if (
                 not writes.get(function)
+                and ordinary(function)
                 and op in {"read", "extract", "collect", "gather"}
                 and output in parts
                 and any(
@@ -498,6 +581,7 @@ def _replace(
     call: ast.Call,
     owner: frozenset[bytes],
     writes: Mapping[str, int],
+    ordinary: Callable[[str], bool],
 ) -> Use | None:
     if (
         len(call.args) != 3
@@ -526,7 +610,7 @@ def _replace(
             supplied
             and target == value
             and source == call
-            and (used := _consumer(steps[i + 1], value, writes))
+            and (used := _consumer(steps[i + 1], value, writes, ordinary))
         ):
             return Use(
                 "replace", frozenset({_digest(key)}), owner, _digest(used[1]), _digest(used[0])
@@ -551,7 +635,15 @@ def candidate(fn: ast.FunctionDef, helper: ast.FunctionDef, link: Link) -> bool:
 
 
 def inspect_call(
-    fn: ast.FunctionDef, cls: ast.ClassDef | None, helper: ast.FunctionDef, module: str
+    fn: ast.FunctionDef,
+    cls: ast.ClassDef | None,
+    helper: ast.FunctionDef,
+    module: str,
+    tree: ast.Module,
+    writes: Mapping[str, int],
+    redirected: frozenset[str],
+    *,
+    builtin_len: bool,
 ) -> Use | None:
     """Keep a compact use record only for a single verified import call."""
     if (
@@ -611,8 +703,12 @@ def inspect_call(
         names.update(_parts(_name(base.value if isinstance(base, ast.Subscript) else base)))
     owner = frozenset(map(_digest, names))
     call = calls[0]
+
+    def ordinary(name: str) -> bool:
+        return name not in redirected and _ordinary(tree, name, writes.get(name, 0))
+
     return (
-        _forward(fn, helper, call, owner)
+        _forward(fn, helper, call, owner, ordinary, builtin_len=builtin_len)
         or _scale(fn, helper, call, owner)
-        or _replace(fn, helper, call, owner, bindings)
+        or _replace(fn, helper, call, owner, bindings, ordinary)
     )

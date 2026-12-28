@@ -304,3 +304,50 @@ def test_explicit_package_replacements_prevent_module_assumption(init: str) -> N
         (),
         links=_LINK,
     )
+
+
+@pytest.mark.parametrize(
+    ("question", "files", "declaration", "same"),
+    [
+        (_QUOTES, _TEXT, "encode_row = decode_row", False),
+        (_REPLACE, _HOOK, "read_fares = delete_fares", False),
+        (_REPLACE, _HOOK, "from .billing import delete_fares as read_fares", False),
+        (_QUOTES, _TEXT, "from .shipping import encode_row", True),
+        (_REPLACE, _HOOK, "from .billing import read_fares", True),
+        (_REPLACE, _HOOK, "from .billing import read_fares\nread_fares = skip", False),
+    ],
+)
+def test_a_role_name_must_not_be_redirected_in_the_module(
+    question: str, files: dict[str, str], declaration: str, same: bool
+) -> None:
+    source = declaration + "\n" + files[_DEST]
+    _check({**files, _DEST: source}, question, _ORDER if same else (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ('"label="', '"depot="'),
+        ('"label="', "prefix"),
+        ("item.startswith", "other.startswith"),
+        ("item.startswith", "not item.startswith"),
+        ("item[6:]", "item[5:]"),
+        ("item[6:]", "item[6:7]"),
+        ("item[6:]", "item"),
+        ('"label="', r'"\udcff"'),
+    ],
+)
+def test_a_split_field_needs_its_own_prefix_and_value_slice(before: str, after: str) -> None:
+    helper = _TEXT[_SRC].replace(before, after)
+    _check({**_TEXT, _SRC: helper}, _QUOTES, (), links=_LINK)
+
+
+def test_unsupported_literals_do_not_interrupt_catalog_building() -> None:
+    source = _HOOK[_DEST].replace('"shipment"', r'"\udcff"')
+    _check({**_HOOK, _DEST: source}, _REPLACE, (), links=_LINK)
+    helper = _TEXT[_SRC].replace(
+        "    for item",
+        '    if not header.startswith("\\udcff"):\n        return None\n    for item',
+    )
+    question = _QUOTES.replace("shipping header", "text/plain header")
+    _check({**_TEXT, _SRC: helper}, question, (), links=_LINK)

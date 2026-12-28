@@ -634,7 +634,17 @@ class ResultIndex:
                         self._sources.get(package, "")
                     ):
                         return None
-                use = file_flow_roles.inspect_call(fn, cls, target[0], module)
+                use = file_flow_roles.inspect_call(
+                    fn,
+                    cls,
+                    target[0],
+                    module,
+                    tree,
+                    self._bindings(tree),
+                    self._scope(tree).redirected,
+                    builtin_len=not self._bindings(target[2])["len"]
+                    and "len" not in self._scope(target[2]).redirected,
+                )
                 if use and (
                     (cls.name, fn.name) in self._replacements(tree)
                     or (module and (module, link.target.name) in self._replacements(tree))
