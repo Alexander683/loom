@@ -517,7 +517,11 @@ def unscoped_report(text: str) -> bool:
     return class_report(text) and not (
         _SCOPE.search(text)
         or _SEPARATE.search(text)
-        or re.search(r"\b(?:from|checkout)\b", text, re.I)
+        or re.search(
+            r"\b(?:from|checkout|branch|tag|ref|commit|revision|repo|repository|version|fork)\b",
+            text,
+            re.I,
+        )
     )
 
 

@@ -619,7 +619,8 @@ def class_report(text: str) -> bool:
     """A first-person or passive request can name an additional location."""
     if re.search(
         r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
-        r"necessary|needed|needs|wanted|desired|expected|mandatory)\b",
+        r"necessary|needed|needs|wanted|desired|expected|mandatory|to be|"
+        r"source|definitions?|implementations?|locations?|included|shown|listed|provided)\b",
         text,
         re.I,
     ):
@@ -629,6 +630,13 @@ def class_report(text: str) -> bool:
     masked = re.sub(r"\b\w+\b", lambda m: "Identifier" if m[0] in anchors else m[0], text)
     # A bare class name or two names that share one predicate form
     # a subject. A separate following command still has to be rejected.
+    if re.fullmatch(
+        r"(?:(?:the|an?|our|my|this|that|these|those|and|class|classes|identifier) )+"
+        r"(?:identifier|class|classes)",
+        masked,
+        re.I,
+    ):
+        return False
     if masked.startswith("Identifier "):
         masked = "The " + masked
     masked = masked.replace("Identifier and Identifier ", "Identifier ")

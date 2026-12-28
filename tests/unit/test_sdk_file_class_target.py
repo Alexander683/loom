@@ -182,6 +182,8 @@ def test_a_complex_action_on_one_named_class_cannot_request_the_pair(question: s
     [
         "The AccountData class from the billing checkout disagrees with TicketLog.",
         "The billing AccountData class disagrees with TicketLog.",
+        "The AccountData class on the release branch disagrees with TicketLog.",
+        "The AccountData class on another revision disagrees with TicketLog.",
         "The AccountData class from the missing tree disagrees with TicketLog.",
     ],
 )
@@ -227,6 +229,13 @@ async def test_a_single_row_can_only_support_its_own_class(path: str) -> None:
         "The TicketLog source must be included.",
         "The TicketLog source should be shown first.",
         "The TicketLog source is required.",
+        "The TicketLog.",
+        "The TicketLog class.",
+        "The TicketLog and the AccountData.",
+        "The TicketLog source has to be included.",
+        "The TicketLog definition is to be shown first.",
+        "TicketLog is to be provided too.",
+        "TicketLog has to be listed.",
         "The TicketLog definition is needed too.",
     ],
 )
