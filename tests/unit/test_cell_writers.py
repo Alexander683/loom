@@ -179,8 +179,12 @@ def test_a_grants_row_as_newer_servers_write_it() -> None:
 
 
 def test_a_grant_of_every_source_lets_attach_read_its_cluster() -> None:
-    """`system.grants` lists `GRANT SOURCES ON *.*` as READ and WRITE with no object; a
-    revoke of the one source attach reads through still narrows it."""
+    """`system.grants` lists `GRANT SOURCES ON *.*` as READ and WRITE with no object, and
+    SHOW GRANTS prints it as written. WRITE alone does not read, and a revoke of READ, of
+    every source or of the one attach reads through, narrows the grant, also a revoke that
+    another default role holds."""
+    shown = parse_show_grants(["GRANT SOURCES ON *.* TO u"])
+    assert "READ ON REMOTE" not in cell_catalog.own_problems(shown, TWO, DBS)
     rows: list[dict[str, Any]] = [
         {"user_name": "u", "access_type": access, "access_object": "", "database": None}
         for access in ("READ", "WRITE")
@@ -193,6 +197,18 @@ def test_a_grant_of_every_source_lets_attach_read_its_cluster() -> None:
     revoked = cell_catalog.resolve_grants("u", all_but_sources, [])
     assert "READ ON REMOTE (narrowed by REVOKE READ ON *.*)" in cell_catalog.own_problems(
         revoked, TWO, DBS
+    )
+    roles = [
+        {"user_name": "u", "granted_role_name": r, "granted_role_is_default": 1}
+        for r in ("reads", "rest")
+    ]
+    held = [
+        {**rows[0], "user_name": None, "role_name": "reads", "access_object": "REMOTE"},
+        *({**r, "user_name": None, "role_name": "rest"} for r in all_but_sources),
+    ]
+    two_roles = cell_catalog.resolve_grants("u", held, roles, default_only=True)
+    assert "READ ON REMOTE (narrowed by REVOKE READ ON *.*)" in cell_catalog.own_problems(
+        two_roles, TWO, DBS
     )
     rows.append({**rows[0], "access_object": "REMOTE", "is_partial_revoke": 1})
     narrowed = cell_catalog.resolve_grants("u", rows, [])
