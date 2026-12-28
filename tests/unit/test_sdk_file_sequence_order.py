@@ -275,8 +275,9 @@ def test_declaration_ranges_must_agree(file: int, row: int) -> None:
     _assert_abstains(_files(), listing)
 
 
-def test_two_supported_calls_are_ambiguous_even_in_one_file() -> None:
-    second_method = _BUILD[_BUILD.index("    def") :].replace("make_filter", "other_filter")
+@pytest.mark.parametrize("other", ["other_filter", "build_pipeline"])
+def test_two_supported_calls_are_ambiguous_even_in_one_file(other: str) -> None:
+    second_method = _BUILD[_BUILD.index("    def") :].replace("make_filter", other)
     sources = _files(_BUILD + second_method)
     listing = _listing(sources)
     listing[0]["links"].append([2, 1, 0, "calls"])
@@ -356,12 +357,19 @@ def test_named_inputs_cannot_include_terms_from_the_accessor(source: str, prefix
         "self.cache: object = None",
         "self.cache, self.other = None, None",
         "first, [self.cache] = 0, [None]",
+        'setattr(self, "cache", None)',
     ],
 )
-def test_a_cache_initialized_on_construction_suppresses_the_builder(assignment: str) -> None:
+@pytest.mark.parametrize("receiver", ["self", "obj"])
+def test_a_cache_initialized_on_construction_suppresses_the_builder(
+    assignment: str, receiver: str
+) -> None:
     sources = _files(
         _CACHED.replace(
-            "class Canvas:", f"class Canvas:\n    def __init__(self):\n        {assignment}"
+            "class Canvas:",
+            f"class Canvas:\n    def __init__(self):\n        {assignment}".replace(
+                "self", receiver
+            ),
         )
     )
     rows = _listing(sources)
@@ -385,3 +393,16 @@ def test_prose_stemming_does_not_identify_a_literal_key(key: str) -> None:
             assert local.shortlist(
                 _NAMED.replace("Image-Effect", "Image-State"), expected_commit=_COMMIT
             ) == tuple(sources)
+
+
+def test_named_field_allows_a_plural_but_no_stem_collision() -> None:
+    first = _BUILD.replace('self.settings.read("image-effect")', "self.image_states")
+    sources = _files(first)
+    local = _catalog(_listing(sources)).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(
+        _NAMED.replace("Image-Effect", "Image-Stat"), expected_commit=_COMMIT
+    )
+    assert local.shortlist(
+        _NAMED.replace("Image-Effect", "Image-State"), expected_commit=_COMMIT
+    ) == tuple(sources)

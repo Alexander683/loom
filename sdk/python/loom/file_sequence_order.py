@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 class _Input(NamedTuple):
     key: tuple[bytes, ...]
-    literal: bytes = b""
+    literals: frozenset[bytes]
     listed: bool = False
 
 
@@ -213,7 +213,20 @@ def _initialized(cls: ast.ClassDef, field: str) -> bool:
         return True
     for member in cls.body:
         if isinstance(member, ast.FunctionDef) and member.name == "__init__":
-            # Unpacking and nested statements can also put a value on the instance.
+            # The receiver can have another name or alias. Check the assigned
+            # attribute even in an unpacking target or nested statement.
+            if any(
+                isinstance(n, ast.Call)
+                and (
+                    _name(n.func) == "setattr"
+                    or isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "__setattr__"
+                )
+                and len(n.args) > 1
+                and (not isinstance(n.args[1], ast.Constant) or n.args[1].value == field)
+                for n in ast.walk(member)
+            ):
+                return True
             annotations = {
                 n.target
                 for n in ast.walk(member)
@@ -223,7 +236,7 @@ def _initialized(cls: ast.ClassDef, field: str) -> bool:
                 isinstance(n, ast.Attribute)
                 and isinstance(n.ctx, ast.Store)
                 and n not in annotations
-                and _attr(n) == field
+                and n.attr == field
                 for n in ast.walk(member)
             ):
                 return True
@@ -287,10 +300,23 @@ def _inputs(check: Constructor, arg: str, terms: _Terms) -> _Input | None:
             _attr(receiver) or _name(receiver) == "self"
         ) and all(k.arg and isinstance(k.value, ast.Constant) for k in options):
             if label := _key(key, terms):
-                return _Input(label, _digest(key.casefold()), method.split("_")[-1] == "list")
+                return _Input(
+                    label, frozenset({_digest(key.casefold())}), method.split("_")[-1] == "list"
+                )
         case ast.Attribute(ast.Name("self"), name):
             if label := _key(name, terms):
-                return _Input(label)
+                # Treat a field as a sequence label. Only the final noun
+                # may lose a plural suffix in a named request.
+                attr = name.casefold()
+                forms = {attr}
+                if attr.endswith("s") and not attr.endswith("ss"):
+                    forms.add(attr[:-1])
+                return _Input(
+                    label,
+                    frozenset(
+                        _digest(word.replace("_", sep)) for word in forms for sep in ("-", " ")
+                    ),
+                )
     return None
 
 
@@ -326,7 +352,6 @@ class _Request(NamedTuple):
             return (
                 self.owner == owner.name
                 and self.target == link.target.name
-                and self.action in terms(link.caller.name)
                 and self.action in terms(link.target.name)
             )
         if self.report and owner.name.lower() not in self.report.lower().split():
@@ -412,13 +437,14 @@ def paths(
         for site in evidence
         if request.matches(site.source, terms)
         and request.inputs == site.inputs.key
-        and (
-            not request.literal or not site.inputs.literal or request.literal == site.inputs.literal
-        )
+        and (not request.literal or request.literal in site.inputs.literals)
         and (not request.listed or site.inputs.listed)
         and (request.target or request.action in site.operations)
     ]
     if len(matches) != 1:
         return ()
+    # A matching method name cannot disambiguate two builders of the same sequence.
     owner, link = matches[0]
+    if request.target and request.action not in terms(link.caller.name):
+        return ()
     return _locations(query, (owner.path, link.target.path))
