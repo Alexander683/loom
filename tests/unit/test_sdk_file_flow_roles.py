@@ -410,3 +410,90 @@ def test_an_earlier_exit_cannot_supply_a_result(
 ) -> None:
     dest = files[_DEST].replace(before, guard + "\n        " + before)
     _check({**files, _DEST: dest}, question, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        'header = "depot=west"',
+        'header = ""',
+        "if header is not None:\n            return",
+        "if self.ready:\n            return\n        elif self.done:\n            return\n        else:\n            return",
+    ],
+)
+def test_check_that_the_input_can_reach_the_decoder(statement: str) -> None:
+    dest = _TEXT[_DEST].replace("self.content =", statement + "\n        self.content =")
+    _check({**_TEXT, _DEST: dest}, _QUOTES, (), links=_LINK)
+
+
+@pytest.mark.parametrize("expression", ["'='", "'label='", "'el='"])
+def test_the_delimiter_cannot_consume_the_prefix(expression: str) -> None:
+    helper = _TEXT[_SRC].replace('split(";")', f"split({expression})")
+    _check({**_TEXT, _SRC: helper}, _QUOTES, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "A manifest has neither a quoted label nor a quoted city.",
+        "A manifest lacks a quoted label.",
+        "A manifest omits a quoted label.",
+        "A manifest contains a quoted label and a quoted city.",
+    ],
+)
+def test_a_missing_or_ambiguous_input_cannot_supply_one_field(report: str) -> None:
+    _check(_TEXT, report + " Where" + _QUOTES.split(" Where")[1], (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "owner = self\n        owner.callbacks.clear()",
+        "owner = self\n        owner.callbacks = {}",
+        "owner = self\n        other = owner\n        other.callbacks.clear()",
+    ],
+)
+def test_registry_aliases_before_the_call_can_replace_the_handlers(setup: str) -> None:
+    dest = (
+        _HOOK[_DEST]
+        .replace("self, callbacks, parcel", "self, parcel")
+        .replace(
+            "parcel = run_checks",
+            "callbacks = self.callbacks\n        " + setup + "\n        parcel = run_checks",
+        )
+    )
+    _check({**_HOOK, _DEST: dest}, _REPLACE, (), links=_LINK)
+
+
+def test_a_registry_captured_from_the_request_still_matches() -> None:
+    dest = (
+        _HOOK[_DEST]
+        .replace("self, callbacks, parcel", "self, order, parcel")
+        .replace("parcel = run_checks", "callbacks = order.callbacks\n        parcel = run_checks")
+    )
+    _check({**_HOOK, _DEST: dest}, _REPLACE, _ORDER, links=_LINK)
+
+
+def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
+    dest = (
+        _TEXT[_DEST]
+        .replace("self, header", "self, payload")
+        .replace("self.content =", 'header = self.fields.get("label")\n        self.content =')
+        .replace(
+            "read_shipping_label(header)",
+            "read_shipping_label(header.encode() if header else None)",
+        )
+    )
+    src = (
+        _TEXT[_SRC]
+        .replace('split(";"', 'split(b";"')
+        .replace('startswith("label="', 'startswith(b"label="')
+        .replace(".strip(", ".strip(b")
+    )
+    _check({_SRC: src, _DEST: dest}, _QUOTES, _ORDER, links=_LINK)
+    _check(
+        {_SRC: src, _DEST: dest.replace("if header else", "if payload else")},
+        _QUOTES,
+        (),
+        links=_LINK,
+    )

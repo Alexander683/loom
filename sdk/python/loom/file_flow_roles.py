@@ -37,7 +37,7 @@ _CONSUME = re.compile(
     r"(?:that|those|the|its) ([a-z]+) to (?:collect|extract|gather) ([a-z]+)"
 )
 _RESTRICTED = re.compile(
-    r"\b(?:no|not|never|only|without|unless|before|after|except|additional|"
+    r"\b(?:no|not|never|neither|nor|omit(?:s|ted)?|absent|only|without|unless|before|after|except|additional|"
     r"against|above|over|at|near|beneath|below|underneath|within|inside|outside|under|"
     r"other|first|last|different|separate|second|also|instead|alternate|elsewhere|"
     r"paths?|files?|repos?|repositor(?:y|ies)|modules?|branches|branch|tag|version|commit|"
@@ -100,6 +100,7 @@ def request(query: str, pair: LocationPair) -> Request | None:
         # such as "in legacy" along with a report about the data.
         if (
             quoted
+            and len(re.findall(r"\bquoted\b", report, re.I)) == 1
             and simple_report(report)
             and not re.search(
                 r"\bin\b(?! (?:the |a |an )?(?:[a-z]+ )?"
@@ -390,6 +391,7 @@ def _strips(
         ] if name == param and item != param:
             if (
                 _literal(sep)
+                and _literal(sep) not in key + "="
                 and (not separator or separator == _literal(sep))
                 and _field(body, item, key, builtin_len=builtin_len)
             ):
@@ -413,8 +415,12 @@ def _stops(step: ast.stmt) -> bool:
     if isinstance(step, ast.If):
         if isinstance(step.test, ast.Constant):
             return True
+        # Treat nested control flow, including an elif chain, as unverified.
         return all(
-            any(isinstance(stmt, (ast.Return, ast.Raise)) for stmt in arm)
+            any(
+                not isinstance(stmt, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
+                for stmt in arm
+            )
             for arm in (step.body, step.orelse)
         )
     return not isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
@@ -430,18 +436,25 @@ def _assigned_calls(body: list[ast.stmt], missing: str = "") -> Iterator[tuple[a
                 not missing
             ):
                 yield from _assigned_calls(yes, name)
-        if _stops(step):
+        if _stops(step) or (
+            isinstance(step, ast.If)
+            and any(isinstance(n, (ast.Return, ast.Raise)) for n in ast.walk(step))
+        ):
             return
 
 
 class Frame(NamedTuple):
     calls: dict[tuple[str, str], ast.Call | None]
     forwarded: dict[ast.Call, tuple[str, str, str]]
+    parameters: frozenset[str]
+    lookups: dict[str, int]
 
 
 def frame(fn: ast.FunctionDef) -> Frame | None:
     """Index direct calls and the receiver of a forwarded value once per caller."""
     calls: dict[tuple[str, str], ast.Call | None] = {}
+    parameters = frozenset(a.arg for a in (*fn.args.args, *fn.args.kwonlyargs))
+    lookups: dict[str, int] = {}
     for node in ast.walk(fn):
         if isinstance(
             node,
@@ -457,6 +470,15 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
             ),
         ) or (isinstance(node, ast.FunctionDef) and node != fn):
             return None
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            dest, value = _assigned(node)
+            match value:
+                case ast.Call(
+                    ast.Attribute(ast.Attribute(ast.Name("self"), _), "get"),
+                    [ast.Constant(str())],
+                    [],
+                ):
+                    lookups[dest] = node.lineno
         if not isinstance(node, ast.Call):
             continue
         match node.func:
@@ -474,7 +496,25 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
                 for kw in call.keywords:
                     if kw.arg and isinstance(kw.value, ast.Call):
                         forwarded[kw.value] = (receiver, kw.arg, missing)
-    return Frame(calls, forwarded)
+    return Frame(calls, forwarded, parameters, lookups)
+
+
+def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int]) -> bool:
+    """Follow an unchanged argument or a guarded encoding of an earlier lookup."""
+    match expr:
+        case ast.Name(name):
+            return name in caller.parameters and bindings.get(name) == 1
+        case ast.IfExp(
+            ast.Name(checked),
+            ast.Call(ast.Attribute(ast.Name(value), "encode"), _, []),
+            ast.Constant(None),
+        ):
+            return (
+                checked == value
+                and bindings.get(value) == 1
+                and caller.lookups.get(value, expr.lineno) < expr.lineno
+            )
+    return False
 
 
 def _forward(
@@ -497,7 +537,7 @@ def _forward(
     if call.keywords and call.keywords[0].arg != param:
         return None
     source = call.args[0] if call.args else call.keywords[0].value
-    if not isinstance(source, (ast.Name, ast.Attribute, ast.Call, ast.IfExp)):
+    if not _input(source, caller, bindings):
         return None
     receiver, field, missing = caller.forwarded[call]
     if (
@@ -660,7 +700,9 @@ def _replace(
     if not _replacement(helper) or not registry or not value or writes.get(registry) != 1:
         return None
     steps = _body(fn)
-    supplied = any(arg.arg == registry for arg in (*fn.args.args, *fn.args.kwonlyargs))
+    parameters = {arg.arg for arg in (*fn.args.args, *fn.args.kwonlyargs)}
+    supplied = registry in parameters
+    aliases: set[str] = set()
     seen: set[tuple[str, str]] = set()
     origin: tuple[str, str] | None = None
     for i, stmt in enumerate(steps[:-1]):
@@ -669,7 +711,12 @@ def _replace(
         target, source = _assigned(stmt)
         if target == registry and isinstance(source, ast.Attribute) and _name(source.value):
             origin = (_name(source.value), source.attr)
-            if origin in seen or writes.get(origin[0]) != 1:
+            if (
+                origin in seen
+                or origin[0] in aliases
+                or origin[0] not in parameters
+                or writes.get(origin[0]) != 1
+            ):
                 return None
             supplied = True
             continue
@@ -686,6 +733,10 @@ def _replace(
         for node in ast.walk(stmt):
             if _name(node) == registry:
                 return None
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and (alias := _name(node.value)):
+                if origin and alias == origin[0]:
+                    return None
+                aliases.add(alias)
             if isinstance(node, ast.Attribute):
                 attribute = (_name(node.value), node.attr)
                 if origin == attribute:
