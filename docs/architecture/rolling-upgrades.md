@@ -25178,7 +25178,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_person_directory.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1011. **`memory.record.query` and `memory.record.history` are served for an audience that
+1012. **`memory.record.query` and `memory.record.history` are served for an audience that
       narrows the read** (no migration; no wire field added or removed). N serves them for
       such an audience: the records, and versions, written for no one user that both the
       caller and the audience read, with those of the label sets the caller reads and the
