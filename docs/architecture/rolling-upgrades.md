@@ -25709,7 +25709,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pending_evidence.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1027. **A live call in a namespace the caller reads and the audience does not is skipped
+1033. **A live call in a namespace the caller reads and the audience does not is skipped
       for the audience** (no migration; no wire field added or removed; nothing stored).
       N's `live.query` answers such a call, an ad hoc one included, `skipped` with reason
       `audience`, naming no source and reading no registration, and its coverage leg is
