@@ -263,6 +263,26 @@ def test_the_setting_and_factory_must_act_on_the_same_instance(old: str, replace
         ("public CsvWriter open", "public <Writer> CsvWriter open"),
         (
             "public CsvWriter open",
+            "public void alternate(Writer[] out) throws IOException { if (compact) { out[0].write(MARK); } }\n  public CsvWriter open",
+        ),
+        (
+            "public CsvWriter open",
+            "public void alternate(java.io.StringWriter out) throws IOException { if (compact) { out.write(MARK); } }\n  public CsvWriter open",
+        ),
+        (
+            "public CsvWriter open",
+            "public <T extends Writer> Object alternate(T out) throws IOException { if (compact) { out.write(MARK); } return new CsvWriter(out); }\n  public CsvWriter open",
+        ),
+        (
+            "public CsvWriter open",
+            "public <T extends java.io.Writer> void alternate(T out) throws IOException { if (compact) { out.write(MARK); } }\n  public CsvWriter open",
+        ),
+        (
+            "public CsvWriter open",
+            "public Object alternate() { return new stream.CsvWriter(null); }\n  public CsvWriter open",
+        ),
+        (
+            "public CsvWriter open",
             "public stream.CsvWriter<String> other() { return null; }\n  public CsvWriter open",
         ),
         (

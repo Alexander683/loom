@@ -187,11 +187,25 @@ def _simple_type(node: Node) -> str:
     if node.type == "spread_parameter":
         # The vararg type has no field label. Modifiers precede it.
         type_node = next((item for item in _statements(node) if item.type != "modifiers"), None)
+    if type_node and type_node.type == "array_type":
+        type_node = type_node.child_by_field_name("element")
     if type_node and type_node.type == "generic_type":
         type_node = _statements(type_node)[0]
     if type_node and type_node.type == "scoped_type_identifier":
         return _text(_statements(type_node)[-1])
     return _text(type_node)
+
+
+def _one_creation(unit: _Unit, target: str) -> bool:
+    # A method returning a wider type can construct the same object.
+    return (
+        sum(
+            1
+            for node in _walk(unit.root)
+            if node.type == "object_creation_expression" and _simple_type(node) == target
+        )
+        == 1
+    )
 
 
 def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) -> str:
@@ -208,16 +222,7 @@ def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) ->
         if method.type != "method_declaration":
             continue
         result = _text(method.child_by_field_name("type"))
-        # A factory can declare a wider return type than the class it constructs.
-        if (
-            _simple_type(method) == product.owner.name
-            or _created(method, result) == ["this"]
-            or any(
-                node.type == "object_creation_expression"
-                and _simple_type(node) == product.owner.name
-                for node in _walk(method)
-            )
-        ):
+        if _simple_type(method) == product.owner.name or _created(method, result) == ["this"]:
             factories.append(method)
         if (
             result == builder.owner.name
@@ -229,6 +234,7 @@ def _setter(catalog: FileCatalog, builder: _Unit, product: _Unit, field: str) ->
     if (
         len(factories) != 1
         or len(setters) != 1
+        or not _one_creation(builder, product.owner.name)
         or _created(factories[0], product.owner.name) != ["this"]
     ):
         return ""
@@ -303,7 +309,10 @@ def _copied(catalog: FileCatalog, product: _Unit, builder: _Unit, field: str) ->
 
 
 def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
-    if "java.io.Writer" not in product.imports:
+    if "java.io.Writer" not in product.imports or any(
+        node.type == "type_bound" and re.search(r"\bWriter\b", _text(node))
+        for node in _walk(product.root)
+    ):
         return None
     writers = [
         m
@@ -326,6 +335,7 @@ def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
             n != method and (_name(n) == result or _simple_type(n) == result)
             for n in product.members
         )
+        or not _one_creation(product, result)
         or not _instance(method, result)
         or product.method(catalog, _name(method)) != method
         or len(steps) < 3
@@ -349,6 +359,16 @@ def _writer(catalog: FileCatalog, product: _Unit) -> tuple[str, str] | None:
             _field(product, write[1]),
         )
         or _text(steps[-1]) != f"return {wrap[1]};"
+    ):
+        return None
+    # A writer subtype need not mention Writer in its parameter type.
+    if any(
+        n.type == "method_invocation"
+        and _name(n) == "write"
+        and re.search(rf"\b{write[1]}\b", _text(n.child_by_field_name("arguments")))
+        for member in product.members
+        if member != method
+        for n in _walk(member)
     ):
         return None
     for step in steps[2:-1]:
