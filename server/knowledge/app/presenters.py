@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import time
 from typing import Any, Final, cast
 
 from server.auth import authz, reach, scim, sharing
@@ -143,11 +142,6 @@ async def _connection(org: str, person: str, kind: str) -> str:
     return account.connection_id
 
 
-def _version(prior: store.PresenterRow | None) -> int:
-    """A version above `prior`'s, on this process's clock."""
-    return max(time.time_ns(), prior.version + 1 if prior else 0)
-
-
 async def handle_knowledge_source_presenter_set(
     input: KnowledgeSourcePresenterSetInput,
 ) -> KnowledgeSourcePresenterSetOutput:
@@ -227,7 +221,7 @@ def _presented(
         connection_id=connection,
         consented_at=held.consented_at if held is not None else utc_now(),
         notice_version=observed.NOTICE_VERSION,
-        version=_version(prior),
+        version=store.next_version(prior),
         state=state,
         single_presenter_opt_in=input.single_presenter_opt_in,
         opt_in_spaces=input.opt_in_spaces,
@@ -272,7 +266,7 @@ async def _stop(org: str, source_id: str) -> KnowledgeSourcePresenterSetOutput:
         if prior.state == observed.PresenterState.STOPPED:
             return _answer(prior, changed=False)
         row = dataclasses.replace(
-            prior, state=observed.PresenterState.STOPPED.value, version=_version(prior)
+            prior, state=observed.PresenterState.STOPPED.value, version=store.next_version(prior)
         )
         await store.write([row])
     return _answer(row, changed=True)
