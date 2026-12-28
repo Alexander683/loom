@@ -76293,6 +76293,8 @@ pub struct KnowledgeSourceKindOptions {
     pub unshare_bound_s: Option<Integer>,
     #[serde(default = "default_knowledge_source_kind_options_listing_cadence_s")]
     pub listing_cadence_s: Option<Integer>,
+    #[serde(default = "default_knowledge_source_kind_options_single_presenter_offer")]
+    pub single_presenter_offer: Option<bool>,
     #[serde(default = "default_knowledge_source_kind_options_archived")]
     pub archived: Option<KnowledgeSourceKindOptionsArchived>,
     #[serde(default = "default_knowledge_source_kind_options_private_teams")]
@@ -76830,6 +76832,12 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub single_presenter_offer: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub archived: Option<Option<KnowledgeSourceAddInputKnowledgeSourceKindOptionsArchived>>,
     #[serde(
         default,
@@ -76869,6 +76877,7 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
             board_rules: None,
             unshare_bound_s: None,
             listing_cadence_s: None,
+            single_presenter_offer: None,
             archived: None,
             private_teams: None,
             private_teams_attested: None,
@@ -76967,6 +76976,14 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn listing_cadence_s_null(mut self) -> Self {
         self.listing_cadence_s = Some(None);
+        self
+    }
+    pub fn single_presenter_offer(mut self, single_presenter_offer: bool) -> Self {
+        self.single_presenter_offer = Some(Some(single_presenter_offer));
+        self
+    }
+    pub fn single_presenter_offer_null(mut self) -> Self {
+        self.single_presenter_offer = Some(None);
         self
     }
     pub fn archived(
@@ -83211,6 +83228,8 @@ pub struct KnowledgeSourcePresentable {
     pub held_back_count: Integer,
     #[serde(default = "default_knowledge_source_presentable_single_presenter_opt_in")]
     pub single_presenter_opt_in: bool,
+    #[serde(default = "default_knowledge_source_presentable_single_presenter_offered")]
+    pub single_presenter_offered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85841,6 +85860,12 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub single_presenter_offer: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub archived: Option<Option<KnowledgeSourceUpdateInputKnowledgeSourceKindOptionsArchived>>,
     #[serde(
         default,
@@ -85880,6 +85905,7 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
             board_rules: None,
             unshare_bound_s: None,
             listing_cadence_s: None,
+            single_presenter_offer: None,
             archived: None,
             private_teams: None,
             private_teams_attested: None,
@@ -85978,6 +86004,14 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn listing_cadence_s_null(mut self) -> Self {
         self.listing_cadence_s = Some(None);
+        self
+    }
+    pub fn single_presenter_offer(mut self, single_presenter_offer: bool) -> Self {
+        self.single_presenter_offer = Some(Some(single_presenter_offer));
+        self
+    }
+    pub fn single_presenter_offer_null(mut self) -> Self {
+        self.single_presenter_offer = Some(None);
         self
     }
     pub fn archived(

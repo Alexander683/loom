@@ -2639,7 +2639,6 @@
 50b2f782d0b4	SELECT count() AS n FROM loom.memory_records WHERE org = {org:String} AND user_id = {uid:String} AND tombstoned_at <= {cut:DateTime}
 50de141221c9	SELECT n, said, first_ts AS ts, writers, turn_text, total FROM (SELECT *, max(n) OVER () AS total FROM ( SELECT home AS namespace, thread_id, msg_id, h, said, first_ts, turn_text, writers, live, row_n
 50e22af377ad	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
-50e240e3af57	SELECT address, arraySort(groupUniqArray(presenter)) AS presenters, max(edited_at) AS edited_at, argMin(presenter, listed_at) AS first FROM loom.knowledge_presenter_listing WHERE org = {org:String} AN
 50e9846717fe	SELECT count() AS n FROM loom.memory_suggestions WHERE org = {org:String} AND (namespace, fingerprint) IN {pairs:Array(Tuple(String, FixedString(?)))}
 50ec6e9c584c	SELECT org, namespace, agent, user_id, session_id, memory_key, memory_type, embedding_model, embedding, version, content_sha256, status, toUnixTimestamp(conflict_checked_at) = ? AND (source_class = ?
 50f3814f0066	DELETE FROM loom.conversations WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND thread_id = {tid:String} AND msg_id = {mid:String} AND tombstoned_at IS NULL AND is_s
@@ -6874,6 +6873,7 @@ d2c12a4fb2e7	SELECT org, namespace, agent, user_id, session_id, run_id, actor, s
 d2c964f328e6	SELECT path FROM loom.code_files FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND arrayExists(s -> endsWith(path, s), {suffixes:Array(String)}) ORDER BY path LI
 d2d731f28105	SELECT _partition_id AS partition_id, count() AS n FROM loom.chunk_vectors_3 WHERE org = {org:String} AND namespace = {ns:String} GROUP BY _partition_id ORDER BY _partition_id
 d2df202d5809	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
+d2e6c506a46a	SELECT address, arraySort(groupUniqArray(presenter)) AS presenters, toUnixTimestamp64Milli(max(edited_at)) AS edited_ms, argMin(presenter, listed_at) AS first FROM loom.knowledge_presenter_listing WHE
 d2f3c15963fc	SELECT c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding, {q:Array(Float32)}) AS di
 d2f950855946	SELECT source_uri, count() AS n FROM loom.document_facets WHERE org = {org:String} AND (lowerUTF8(user_id) IN {spellings:Array(String)} OR (value_type = ? AND value IN {person_addresses:Array(String)}
 d2fa1e1ddfc5	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
