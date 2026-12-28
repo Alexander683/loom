@@ -844,6 +844,10 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
         ("used Mailbox with a broken envelope alongside a receipt", True),
         ("compared main with stable", False),
         ("compared main to stable", False),
+        ("used Mailbox with a broken envelope alongside a shipping tag", True),
+        ("tested main vs. stable", False),
+        ("tested main and stable side by side", False),
+        ("tried main and stable side-by-side", False),
         ("tested main against stable", False),
         ("tested main versus stable", False),
         ("tested main alongside stable", False),
@@ -1141,4 +1145,62 @@ def test_a_joint_input_cannot_move_a_match_to_another_class(same_file: bool) -> 
         "I tested Mailbox with a broken envelope together with the receipt. "
         "Where does Ticket choose the default region?"
     )
+    assert not local._check_preview(query, "org", "code-a", preview)
+
+
+@pytest.mark.parametrize(
+    "report", ["I tested the new checkout flow.", "I used an envelope with a shipping tag."]
+)
+async def test_an_input_can_mention_a_tag_or_checkout(report: str) -> None:
+    rows, preview = _evidence()
+    reader = Mock(side_effect=AssertionError)
+    local = _catalog(rows).defer_sources(reader, expected_commit=_PIN)
+    assert local
+    assert await local._check_preview(f"{report} {_ASK}", "org", "code-a", preview) == (_TWO, _ONE)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize("call", ["disable", "log"])
+@pytest.mark.parametrize("joint", [True, False])
+def test_a_branch_cannot_replace_the_explicit_operation(call: str, joint: bool) -> None:
+    sources = {
+        **_OBSERVED,
+        _ONE: f"""class Ticket:
+    def handle_envelope_error(self, envelope):
+        if self.debug and envelope.broken:
+            self.{call}_envelope_error()
+""",
+    }
+    rows, preview = _evidence(sources)
+    local = _catalog(rows).with_sources(sources, expected_commit=_PIN)
+    assert local
+    extra = " alongside a receipt" if joint else ""
+    query = (
+        f"I sent Mailbox a broken envelope{extra} in debug mode. "
+        "Where does Ticket decide to enable the special error?"
+    )
+    assert not local._check_preview(query, "org", "code-a", preview)
+
+
+@pytest.mark.parametrize("joint", [True, False])
+@pytest.mark.parametrize("name", ["currency", "region"])
+def test_a_decision_needs_the_field_in_the_test(name: str, joint: bool) -> None:
+    sources = {
+        **_OBSERVED,
+        _ONE: f"""class Ticket:
+    def choose_default_{name}(self, broken_envelope):
+        if broken_envelope:
+            return self.default_currency
+        return self.currency
+""",
+    }
+    rows, preview = _evidence(sources)
+    local = _catalog(rows).with_sources(sources, expected_commit=_PIN)
+    assert local
+    report = (
+        "I tested Mailbox with a broken envelope together with the receipt."
+        if joint
+        else "I sent Mailbox a broken envelope."
+    )
+    query = f"{report} Where does Ticket choose the default region?"
     assert not local._check_preview(query, "org", "code-a", preview)

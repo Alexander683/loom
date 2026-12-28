@@ -56,6 +56,7 @@ class Behavior(NamedTuple):
     snapshot: bool = False
     snapshot_only: bool = False
     method: _Declaration | None = None
+    field: _Words = frozenset()
 
 
 class _Branch(NamedTuple):
@@ -148,6 +149,7 @@ def behavior_request(
     # A named Python class restricts the match even if its method
     # is missing from the preview or the report mentions joint inputs.
     method = None
+    field: _Words = frozenset()
     role = class_subject(sentences(query)[-1].action)
     if role and any(
         d.kind == "class" and d.path.endswith(".py") for d in catalog._owners.get(role.name, ())
@@ -157,9 +159,12 @@ def behavior_request(
         if not checked:
             return None
         method = checked[0]
+        field = file_preview_owners.reported_field(method, role.action, request[0], terms)
+        if not field:
+            return None
     words = request[0] | request[1]
     if any(len(words.intersection(terms(name))) >= 2 for name in catalog._owners):
-        return Behavior(candidates, *request, method=method)
+        return Behavior(candidates, *request, method=method, field=field)
     # A nested reader and its collection need not have their own declarations.
     # In that case only a verified snapshot can resolve this lookup.
     if (
@@ -515,7 +520,10 @@ def _supports(site: Branch, request: Behavior) -> bool:
 def behavior_paths(query: str, request: Behavior, sites: tuple[Branch, ...]) -> tuple[str, ...]:
     matched = [site for site in sites if _supports(site, request)]
     if request.method and not any(
-        isinstance(site, _Branch) and site.method is request.method for site in matched
+        isinstance(site, _Branch)
+        and site.method is request.method
+        and any(request.field <= test for test in site.conditions)
+        for site in matched
     ):
         return ()
     choices = {site.path for site in matched}

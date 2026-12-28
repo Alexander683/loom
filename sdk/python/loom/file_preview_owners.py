@@ -225,6 +225,9 @@ _COMPARISON = re.compile(
 )
 
 
+_SAW = r"(?:got|saw|noticed|observed|received)"
+
+
 def comparing_runs(query: str) -> bool:
     """One checkout cannot establish which of two runs exposed an issue."""
     if not query.startswith(("I ", "We ")):
@@ -235,19 +238,31 @@ def comparing_runs(query: str) -> bool:
     verb, _, rest = report.partition(" ")
     if verb not in {"tried", "tested", "ran", "compared", "switched", "used"}:
         return False
-    # Keep the activity separate from what the user saw. Two
-    # arguments supplied to one operation can appear together.
-    activity = re.split(
-        r" (?:and|but|then) (?:I |we )?(?:got|saw|noticed|observed|received) ", rest
-    )[0]
-    if _REVISION.search(activity):
-        return True
-    if verb == "compared":
-        return bool(
-            re.search(r"\b(?:with|to|and|against)\b", activity) or _COMPARISON.search(activity)
+    # Keep the activity separate from what the user saw. A tag or
+    # checkout can also describe a product feature or an input.
+    activity = re.split(rf" (?:and|but|then) (?:I |we )?{_SAW} ", rest)[0]
+    if _REVISION.search(activity) and (
+        verb in ("switched", "compared")
+        or re.search(
+            r"\b(?:two|both|several|other|another|different|older|newer|earlier|"
+            r"previous|latest|alternate|separate|multiple)\b",
+            activity,
+            re.I,
         )
-    pair = _COMPARISON.split(activity, maxsplit=1)
-    return len(pair) == 2 and all(re.fullmatch(r"[a-zA-Z0-9_-]+", name.strip()) for name in pair)
+    ):
+        return True
+    if verb == "compared" and re.search(r"\b(?:with|to|and)\b", activity):
+        return True
+    link = _COMPARISON.search(activity)
+    if not link:
+        return False
+    # Arguments supplied together describe one run. Require an input
+    # on both sides so that "main alongside stable" remains a comparison.
+    if link[0] in {"alongside", "together with", "next to"}:
+        left, right = activity[: link.start()], activity[link.end() :]
+        if re.search(r"\b(?:an?|the|with) \w+", left) and re.match(r" (?:an?|the) \w+", right):
+            return bool(_COMPARISON.search(right))
+    return True
 
 
 def _observation(text: str) -> bool:
@@ -263,13 +278,11 @@ def _observation(text: str) -> bool:
         or len(clauses) > 2
     ):
         return False
-    if len(clauses) == 2 and not re.match(
-        r"(?:I |we )?(?:got|saw|noticed|observed|received) ", clauses[1].strip()
-    ):
+    if len(clauses) == 2 and not re.match(rf"(?:I |we )?{_SAW} ", clauses[1].strip()):
         return False
     # An article distinguishes the noun from an instruction to list names.
     report = re.sub(r"\ba list of (?:file (?=names?\b))?", "a collection of ", text)
-    report = re.sub(r" and (?=got |saw |noticed |observed |received )", " and I ", report)
+    report = re.sub(rf" and (?={_SAW} )", " and I ", report)
     # A mode describes the run. Leave any other location constraint intact.
     scope = re.sub(r"\bin [a-z]+ mode$", "mode", report)
     return (
@@ -456,7 +469,9 @@ class Observations(NamedTuple):
     checks: tuple[_Observation, ...]
 
     def agrees(self, paths: tuple[str, ...]) -> bool:
-        return paths == tuple(check.method.path for check in self.checks)
+        return not any(check.verbs for check in self.checks) and paths == tuple(
+            check.method.path for check in self.checks
+        )
 
     def paths(self, methods: tuple[Method, ...]) -> tuple[str, ...]:
         if not all(any(check.supported(site) for site in methods) for check in self.checks):
@@ -514,6 +529,12 @@ def _check_action(
                 method, objects, context, verbs, argument=True, destination=destination
             )
     return None
+
+
+def reported_field(method: _Declaration, action: str, context: _Words, terms: _Terms) -> _Words:
+    """Only a decision about a field can rely on a branch testing that field."""
+    check = _check_action(method, action, context, terms)
+    return check.action if check and not check.verbs else frozenset()
 
 
 def observed_methods(
