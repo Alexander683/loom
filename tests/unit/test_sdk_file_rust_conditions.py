@@ -62,6 +62,7 @@ _FILES = {
             _BIND,
         ),
         (_ROWS, _DRAW),
+        (_ROWS.replace("output prints", "summaries show"), _DRAW),
         ("Which method numbers tickets only when there are multiple tickets in the output?", _DRAW),
         ("Where does the formatter number tickets only if there is more than one ticket?", _DRAW),
     ],
@@ -102,7 +103,9 @@ def test_inline_callback_bound_and_reversed_arms() -> None:
 
 def test_formatter_can_emit_a_heading_before_the_conditional_number() -> None:
     source = _RENDER.replace("impl Board", "impl Debug for Board").replace("fn debug", "fn fmt")
-    source = source.replace("let several", 'write!(out, "Queue")?; let several')
+    source = source.replace("let several", 'write!(out, "Queue")?; let several').replace(
+        "sink: out,", "sink: out, active: false,"
+    )
     files = _FILES | {_DRAW: source}
     local = _catalog(files).with_sources(files, expected_commit=_HEAD)
     assert local and local.shortlist(_ROWS, expected_commit=_HEAD) == (_DRAW,)
@@ -117,10 +120,13 @@ def test_formatter_can_emit_a_heading_before_the_conditional_number() -> None:
         ("match self", "explain(); match self"),
         ("match self", "match unrelated"),
         ("Ok(pass)", "Ok(explain())"),
+        ("Some(pass) => Ok(pass)", "Some(mut pass) => Ok(mutpass)"),
         ("explain()", "other()"),
         ("explain()", "|| explain()"),
         ("explain()", "other() /* explain() */"),
         ("None =>", "None if allowed() =>"),
+        ("None =>", "#[cfg(any())] None =>"),
+        ("Some(pass)", "#[cfg(any())] Some(pass)"),
     ],
 )
 def test_the_callback_must_be_called_on_the_missing_arm_only(old: str, new: str) -> None:
@@ -129,11 +135,46 @@ def test_the_callback_must_be_called_on_the_missing_arm_only(old: str, new: str)
     assert local and not local.shortlist(_LAZY, expected_commit=_HEAD)
 
 
+def test_a_parameter_modifier_is_not_part_of_the_callback_name() -> None:
+    source = _OPTION.replace("explain: F", "mut explain: F")
+    for call, expected in (("explain()", (_BIND,)), ("mutexplain()", ())):
+        files = _FILES | {_BIND: source.replace("explain()", call)}
+        local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+        assert local and local.shortlist(_LAZY, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        "#[cfg(any())] index: if several { Some(slot) } else { None }, "
+        "#[cfg(not(any()))] index: Some(slot),",
+        "#[cfg(test)] index: if several { Some(slot) } else { None },",
+        "index: if several { Some(slot) } else { None }, index: Some(slot),",
+        "index: if several { Some(slot) } else { None }, number: Some(slot),",
+        "other: return Ok(()), index: if several { Some(slot) } else { None },",
+        "index: if several { Some(slot) } else { None }, done: exit(),",
+        "index: if several { Some(slot) } else { None }, ..defaults",
+    ],
+)
+def test_the_whole_writer_initializer_must_be_available(fields: str) -> None:
+    source = _RENDER.replace("index: if several { Some(slot) } else { None },", fields)
+    files = _FILES | {_DRAW: source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ROWS, expected_commit=_HEAD)
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
         ("ticket.next()", "ticket.owner()"),
         ("ticket.next()", "other.next()"),
+        ("if let Some(ticket)", "#[cfg(any())] if let Some(ticket)"),
+        ("if let Some(ticket)", "let out = other; if let Some(ticket)"),
+        ("sink: out,", "#[cfg(any())] sink: out,"),
+        ("sink: out,", "sink: out, #[cfg(any())] active: false,"),
+        ("sink: out,", "sink: out, sink: false,"),
+        ("sink: out,", "sink: out, r#sink: false,"),
+        ("sink: out,", "sink: out, other: out,"),
         ("is_some()", "is_none()"),
         ("from(ticket)", "from(another)"),
         ("if several", "if enabled"),
@@ -202,6 +243,18 @@ def test_require_one_available_indexed_branch(
         _LAZY.replace("it runs", "the logger runs"),
         _LAZY.replace("verify that", "check the account if"),
         _LAZY.replace("absent?", "absent and where is it logged?"),
+        "Explain the parser, I supply an error factory for an optional input. Where is it called only when the input is absent?",
+        "Locate the serializer, " + _ROWS.lower(),
+        "Can you check the signer, " + _ROWS.lower(),
+        "Show the schema, " + _LAZY.lower(),
+        "In the shipping package, " + _LAZY.lower(),
+        "Within billing, " + _ROWS.lower(),
+        _LAZY.replace("a failure.", "a failure in the checkout file."),
+        _ROWS.replace("unnumbered.", "unnumbered in the export package."),
+        _LAZY.replace("a failure.", "a failure, describe the gateway."),
+        _ROWS.replace("unnumbered.", "unnumbered, give me the caller."),
+        _ROWS.replace("unnumbered.", "unnumbered, show a number on the receipt."),
+        _LAZY.replace("a failure.", "a failure, is the cache full."),
         _ROWS.replace("unnumbered", "numbered"),
         _ROWS.replace("single ticket", "single invoice"),
         _ROWS.replace("show those numbers", "sort the numbers"),
