@@ -216,8 +216,8 @@ def _from_imports(nodes: list[ast.AST]) -> dict[str, tuple[str, str] | None]:
     return imports
 
 
-def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set[str]:
-    """Only expand a renamed direct call with a unique, unshadowed import."""
+def unshadowed_imports(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set[str]:
+    """Names with one import binding and no competing local binding in the file."""
     try:
         text = pf.source.decode("utf-8")
         module = symtable(text, pf.path, "exec")
@@ -245,7 +245,7 @@ def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set
         for row in scope.get_symbols():
             if row.is_local() or row.is_imported() or row.is_assigned():
                 rebound.add(row.get_name())
-    safe = {
+    return {
         local
         for row in module.get_symbols()
         if (local := row.get_name()) in aliases
@@ -255,6 +255,11 @@ def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set
         and bindings.get(local) == aliases[local]
         and not local.startswith("__")
     }
+
+
+def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set[str]:
+    """Only expand a renamed direct call with a unique, unshadowed import."""
+    safe = unshadowed_imports(pf, aliases)
     # Looking up one declared name supplies candidates to every alias of it.
     blocked = {member for local, (_, member) in aliases.items() if local not in safe}
     return {aliases[local][1] for local in safe} - blocked

@@ -187,15 +187,9 @@ def test_a_comprehension_target_cannot_bind_to_an_outer_import(expr: str) -> Non
     assert "helper" not in collect_call_names(pf)
 
 
-@pytest.mark.parametrize("restricted", [True, False])
-def test_a_renamed_package_export_cannot_bind_an_unrelated_function(restricted: bool) -> None:
-    files = {
-        "pkg/__init__.py": b"from .impl import canonical as helper\n",
-        "pkg/impl.py": b"def canonical(): return 1\n",
-        "pkg/other.py": b"def helper(): return 2\n",
-        "app/other.py": b"def fast(): return 3\n",
-        "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
-    }
+def _package_calls(
+    files: dict[str, bytes], *, restricted: bool = True
+) -> list[tuple[int, str, float]]:
     pf = parse_file("app/main.py", files["app/main.py"])
     assert pf
     pf.includes = list(resolve_imports(pf.path, list(pf.includes), set(files)))
@@ -217,8 +211,21 @@ def test_a_renamed_package_export_cannot_bind_an_unrelated_function(restricted: 
             "py_init_texts": {"pkg/__init__.py": files["pkg/__init__.py"].decode()},
         },
     )
-    calls = [e.to_qualified_name for e in edges if e.edge_kind == "calls"]
-    assert calls == ([] if restricted else ["pkg.impl::canonical"])
+    return [(e.line, e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "calls"]
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+def test_a_renamed_package_export_cannot_bind_an_unrelated_function(restricted: bool) -> None:
+    files = {
+        "pkg/__init__.py": b"from .impl import canonical as helper\n",
+        "pkg/impl.py": b"def canonical(): return 1\n",
+        "pkg/other.py": b"def helper(): return 2\n",
+        "app/other.py": b"def fast(): return 3\n",
+        "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
+    }
+    assert _package_calls(files, restricted=restricted) == (
+        [] if restricted else [(2, "pkg.impl::canonical", 1.0)]
+    )
 
 
 @pytest.mark.parametrize(
@@ -251,3 +258,45 @@ def test_an_imported_value_does_not_become_a_callable_through_renaming(definitio
         {"py_present": {pf.path, module.path, "pkg/__init__.py"}},
     )
     assert lookup.get("fast") == ("pkg.impl::helper" if definition.startswith("class") else None)
+
+
+@pytest.mark.parametrize(
+    "expose",
+    [
+        "from utility import helper",
+        "from . import helper",
+        "import utility as helper",
+    ],
+)
+def test_an_explicit_export_rules_out_a_package_namesake(expose: str) -> None:
+    files = {
+        "pkg/__init__.py": (expose + "\n").encode(),
+        "pkg/other.py": b"def helper(): return 1\n",
+        "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
+    }
+    if expose.startswith("from . "):
+        files["pkg/helper.py"] = b"def implement(): pass\n"
+    assert _package_calls(files) == []
+
+
+@pytest.mark.parametrize("other", ["canonical", "actual"])
+def test_another_call_does_not_authorize_a_shadowed_import(other: str) -> None:
+    files = {
+        "pkg/__init__.py": b"from .impl import canonical as helper\n",
+        "pkg/impl.py": b"def canonical(): return 1\n",
+        "app/main.py": (
+            f"from pkg import helper as fast\nfrom pkg.impl import canonical as {other}\n"
+            f"def run(fast):\n    fast()\n    return {other}()\n"
+        ).encode(),
+    }
+    assert _package_calls(files) == [(5, "pkg.impl::canonical", 1.0)]
+
+
+def test_an_unread_intermediate_reexport_can_still_use_the_unique_package_match() -> None:
+    files = {
+        "pkg/__init__.py": b"from .api import helper\n",
+        "pkg/api.py": b"from .impl import helper\n",
+        "pkg/impl.py": b"def helper(): return 1\n",
+        "app/main.py": b"from pkg import helper\ndef run(): return helper()\n",
+    }
+    assert _package_calls(files) == [(2, "pkg.impl::helper", 0.9)]
