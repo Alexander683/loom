@@ -267,6 +267,7 @@ def test_linked_participants_must_be_unique_and_unconditional(changes):
     [
         _GROUP.replace("XML", "YAML"),
         "Locate the parser. " + _GROUP,
+        "Debug the parser. " + _GROUP,
         "List all callers. " + _GROUP,
         "The helper runs twice. Please identify the parser. " + _GROUP,
         _GROUP.replace("XML", "XML or CSV"),
@@ -360,3 +361,14 @@ def test_type_switch_and_sibling_keys_preserve_the_requested_flow():
     assert not _pick(
         writer=writer.replace("default:", "default: continue;"), helper=helper, source=source
     )
+
+    for arg in ("w", "row", "out", "alias"):
+        changed = writer.replace("= row.City }", f"= row.City.Reset({arg}) }}")
+        if arg == "alias":
+            changed = changed.replace("if row.City", "alias := w; if row.City")
+        assert changed != writer
+        assert not _pick(writer=changed, helper=helper, source=source)
+    changed = writer.replace(
+        "if row.City", 'layout := w.Group; if layout == "" { layout = fallback }; if row.City'
+    ).replace("= row.City }", "= row.City.Format(layout) }")
+    assert _pick(writer=changed, helper=helper, source=source) == _PAIR

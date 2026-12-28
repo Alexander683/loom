@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import _COMMAND, _REPORT_REQUEST, paired_locations, sentences
+from loom.file_intent import paired_locations, sentences, simple_report
 from loom.file_options import (
     _body,
     _child,
@@ -58,11 +58,23 @@ class _Request(NamedTuple):
     move_first: bool
 
 
+_FORMAT = re.compile(r"(?:in|for) (?:the |our |my )?" + _OUTPUT.pattern + r",? ")
+
+
+def _observation(sentence: str) -> bool:
+    """Accept an observation about the fields before the two requests."""
+    subject = _FORMAT.sub("", sentence, count=1) if _FORMAT.match(sentence) else sentence
+    subject = re.sub(
+        r"^((?:grouping|nesting) (?:the )?" + _CUSTOM + r" fields)\b", r"the \1", subject
+    )
+    return simple_report(re.sub(r"\bthe name\b", "the key", subject))
+
+
 def _request(query: str) -> _Request | None:
     parts = sentences(query)
     if (
         not parts
-        or any(s.asked for s in parts[:-1])
+        or any(s.asked or not _observation(s.lower) for s in parts[:-1])
         or _OTHER_INTENT.search(query)
         or _ordered_anchors(query)
         or not re.fullmatch(r"[a-zA-Z ,.?-]+", query)
@@ -74,16 +86,8 @@ def _request(query: str) -> _Request | None:
     if len(formats) != 1 or not re.search(rf"\b{_CUSTOM} (?:[a-z]+ )?fields?\b", text):
         return None
     report = " ".join(s.lower for s in parts[:-1])
-    # A field name can be part of the report, but a separate command
-    # must not be swallowed when only the last sentence is parsed.
-    if (
-        re.search(r"\band\b", report)
-        or _COMMAND.search(report)
-        or _REPORT_REQUEST.search(re.sub(r"\bthe name\b", "the key", report))
-    ):
-        return None
     question = parts[-1].lower
-    if intro := re.match(r"(?:in|for) (?:the |our |my )?" + _OUTPUT.pattern + r",? ", question):
+    if intro := _FORMAT.match(question):
         question = question[intro.end() :]
     if not (pair := paired_locations(question)):
         return None
@@ -365,12 +369,21 @@ def _aliases(record: _Decl, field: str) -> Iterator[str]:
 
 
 def _writes(
-    steps: list[Node], data: str, names: str, row: str, moves: set[tuple[str, str]]
+    steps: list[Node],
+    data: str,
+    names: str,
+    row: str,
+    moves: set[tuple[str, str]],
+    string_fields: set[str],
 ) -> Iterator[str]:
     """Stop at the first statement that might replace the map or its keys."""
     seen = set()
+    formats: set[str] = set()
     for step in steps:
         if _local(step, data):
+            if _child(step, "right") not in string_fields:
+                break
+            formats.add(_child(step, "left"))
             continue
         optional = step.type == "if_statement"
         if optional:
@@ -385,20 +398,18 @@ def _writes(
         if _child(step, "operator") != "=":
             break
         left, right = _child(step, "left"), _child(step, "right")
-        if (
-            optional
-            and left.isidentifier()
-            and left != data
-            and right.isidentifier()
-            and right != data
-        ):
+        if optional and left in formats and right.isidentifier() and right != data:
             continue
         write = re.fullmatch(rf"{data}\[{re.escape(names)}\.(\w+)\((\w+)\)\]", left)
-        value = re.fullmatch(rf"{row}\.(\w+)(?:\.\w+\(\w*\))?", right)
+        value = re.fullmatch(rf"{row}\.(\w+)(?:\.\w+\((\w*)\))?", right)
         if not write or not value or write[2] in seen or (write[1], write[2]) not in moves:
             break
+        # Do not follow an intervening call that can receive the writer
+        # or the map through an argument. Permit a local string format.
+        if value[2] and value[2] not in formats:
+            break
         seen.add(write[2])
-        if not optional and write[2].endswith(value[1]) and not re.search(r"\(\w+\)", right):
+        if not optional and write[2].endswith(value[1]) and not value[2]:
             yield value[1]
 
 
@@ -453,7 +464,8 @@ def _fields_written(
     resolver = decls.get(params[4] + "::" + methods.pop())
     if not resolver or not _resolves(resolver.node):
         return
-    for field in _writes(steps[at + 1 :], data, _text(args[1]), param[1], moves):
+    string_fields = {f"{recv}.{n}" for n, t in _fields(writer).items() if t == "string"}
+    for field in _writes(steps[at + 1 :], data, _text(args[1]), param[1], moves, string_fields):
         for alias in _aliases(record, field):
             yield alias, grouped
 
