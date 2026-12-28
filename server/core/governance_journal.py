@@ -257,6 +257,8 @@ _SOURCES = _DOCUMENT_REMOVAL | {
     "loom.knowledge_sources",
     "loom.knowledge_source_listings",
     "loom.knowledge_source_presenters",
+    "loom.knowledge_presenter_listing",
+    "loom.knowledge_presenter_sets",
 }
 _EVERY = frozenset({ALL})
 # Each vector class's graph index table and its staging table, and its state table.

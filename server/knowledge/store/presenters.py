@@ -1,26 +1,41 @@
-"""The statements on `loom.knowledge_source_presenters`: one row per (org, source id,
-person), replaced by a higher version, of each person who presents their own connected
-account to an observed source (docs/architecture/document-sources.md, Observed access).
+"""The statements of observed access (docs/architecture/document-sources.md, Observed
+access): `loom.knowledge_source_presenters`, one row per (org, source id, person),
+replaced by a higher version, of each person who presents their own connected account to
+an observed source; `loom.knowledge_presenter_listing`, the items each listing of a
+presenter held; and `loom.knowledge_presenter_sets`, the distinct presenter sets a mirror's
+observed copies name.
 
 `presenter_row` builds every column of a row, the one builder a write goes through. A
-read takes a person's own rows (`own_rows`), or counts the people who present to one
-source (`joined_count`); both decide what a person may do, so they run as decision reads
-with sequential consistency, which finds a row a write committed a moment ago on another
-replica. A source's rows leave with it (`delete_of_source`)."""
+read takes a person's own rows (`own_rows`), every row of one source (`source_rows`), or
+counts the people who present to one source (`joined_count`); each decides what a person
+may do or read, so they run as decision reads with sequential consistency, which finds a
+row a write committed a moment ago on another replica. A listing is written a page at a
+time under its pass id (`listing_row`, `write_listing`); the source's current listings,
+one pass id per presenter, are read back grouped by address (`current_addresses`), and
+the addresses one listing held that a later one did not (`dropped_addresses`). A source's
+rows leave with it (`delete_of_source`)."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
 
 from server.core.ch import decision_reads, own_write_reads, query_tag
 from server.core.ch_writes import committed_insert_settings
+from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.observed import JOINED_STATES, FirstListingState, PresenterState
+from server.knowledge.domain.observed import (
+    JOINED_STATES,
+    FirstListingState,
+    ListedAddress,
+    PresenterState,
+)
 
 TABLE: Final = "loom.knowledge_source_presenters"
+LISTING_TABLE: Final = "loom.knowledge_presenter_listing"
+SETS_TABLE: Final = "loom.knowledge_presenter_sets"
 # What `last_complete_listing_at` holds before a presenter's first complete listing.
 NEVER: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -46,6 +61,10 @@ class PresenterRow:
     complete_pass: str = ""
     last_complete_listing_at: datetime = NEVER
     listing_failed_at: datetime | None = None
+    # Of the current listing, as the pass that last counted it: the items stored for the
+    # presenter, and those held back because only they list them and they did not opt in.
+    readable_count: int = 0
+    held_back_count: int = 0
 
 
 def presenter_row(
@@ -104,18 +123,19 @@ async def write(rows: Sequence[PresenterRow], *, ch: _CHClient | None = None) ->
 _SELECTED: Final = (
     "namespace, source_id, person, connection_id, consented_at, notice_version, state, "
     "version, single_presenter_opt_in, opt_in_spaces, first_listing_state, complete_pass, "
-    "last_complete_listing_at, listing_failed_at"
+    "last_complete_listing_at, listing_failed_at, readable_count, held_back_count"
 )
 
 
 def _row(org: str, r: dict[str, Any]) -> PresenterRow:
+    """A stored row; its times aware UTC, as ClickHouse reads them back naive."""
     return PresenterRow(
         org=org,
         namespace=str(r["namespace"]),
         source_id=str(r["source_id"]),
         person=str(r["person"]),
         connection_id=str(r["connection_id"]),
-        consented_at=r["consented_at"],
+        consented_at=as_aware_utc(r["consented_at"]),
         notice_version=int(r["notice_version"]),
         state=str(r["state"]),
         version=int(r["version"]),
@@ -123,8 +143,10 @@ def _row(org: str, r: dict[str, Any]) -> PresenterRow:
         opt_in_spaces=tuple(r["opt_in_spaces"] or ()),
         first_listing_state=str(r["first_listing_state"]),
         complete_pass=str(r["complete_pass"]),
-        last_complete_listing_at=r["last_complete_listing_at"],
-        listing_failed_at=r["listing_failed_at"],
+        last_complete_listing_at=as_aware_utc(r["last_complete_listing_at"]),
+        listing_failed_at=as_aware_utc(r["listing_failed_at"]),
+        readable_count=int(r["readable_count"]),
+        held_back_count=int(r["held_back_count"]),
     )
 
 
@@ -149,6 +171,20 @@ async def own_rows(
     return {str(r["source_id"]): _row(org, r) for r in found}
 
 
+async def source_rows(
+    org: str, source_id: str, *, ch: _CHClient | None = None
+) -> list[PresenterRow]:
+    """The latest row of every person who ever presented to the source, stopped ones
+    included, by person: what a listing pass reads, on the sort key's prefix."""
+    with query_tag("knowledge.presenters.source"), decision_reads(), own_write_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND source_id = {id:String} ORDER BY person",
+            params={"org": org, "id": source_id},
+        )
+    return [_row(org, r) for r in found]
+
+
 async def joined_count(
     org: str, source_id: str, *, besides: str, ch: _CHClient | None = None
 ) -> int:
@@ -169,24 +205,193 @@ async def joined_count(
     return int(row["n"]) if row else 0
 
 
-async def delete_of_source(org: str, source_id: str, *, ch: _CHClient | None = None) -> None:
-    """Delete every version of the source's presenter rows: who presented to it, their
-    connection ids and listing times leave with the source. A lightweight delete on the
-    sort key's prefix, applied on every replica before this returns."""
-    await (ch or _default_client()).execute(
-        f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND source_id = {{id:String}}",
-        params={"org": org, "id": source_id},
-        settings={"lightweight_deletes_sync": 2},
+@dataclass(frozen=True, slots=True)
+class ListingRow:
+    """One item one listing of a presenter held: its address as the kind's sync writes
+    it and its last edit (None when the upstream gave none)."""
+
+    org: str
+    namespace: str
+    source_id: str
+    presenter: str
+    pass_id: str
+    address: str
+    edited_at: datetime | None
+    listed_at: datetime
+
+
+def _listing_columns(row: ListingRow) -> dict[str, Any]:
+    """Every column of the listing table for `row`; `user_id` names the presenter."""
+    return {**asdict(row), "agent": "-", "user_id": row.presenter, "session_id": "-"}
+
+
+async def write_listing(rows: Sequence[ListingRow], *, ch: _CHClient | None = None) -> None:
+    """Store a page of a listing, committed before this returns: the pass moves the
+    presenter's pointer to it only once every page is in."""
+    if not rows:
+        return
+    await (ch or _default_client()).insert(
+        LISTING_TABLE, [_listing_columns(r) for r in rows], settings=committed_insert_settings()
     )
 
 
+def _passes(current: Mapping[str, str]) -> list[tuple[str, str]]:
+    """The (presenter, pass id) pairs of `current`, sorted: one bound parameter."""
+    return sorted(current.items())
+
+
+async def current_addresses(
+    org: str,
+    source_id: str,
+    current: Mapping[str, str],
+    *,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[ListedAddress]:
+    """The next `limit` addresses after `after`, in address order, that one of the
+    source's `current` listings (presenter -> the pass id of their current listing)
+    holds: each with the presenters whose listing holds it, sorted, its latest edit and
+    the presenter who listed it first. One statement groups the listings' rows by
+    address, so no presenter's rows are read apart. None of `current` reads nothing."""
+    if not current:
+        return []
+    with query_tag("knowledge.presenters.listed"), decision_reads():
+        found = await (ch or _default_client()).query_all(
+            "SELECT address, arraySort(groupUniqArray(presenter)) AS presenters, "
+            "max(edited_at) AS edited_at, argMin(presenter, listed_at) AS first "
+            f"FROM {LISTING_TABLE} WHERE org = {{org:String}} AND source_id = {{id:String}} "
+            "AND (presenter, pass_id) IN {passes:Array(Tuple(String, String))} "
+            "AND address > {after:String} "
+            "GROUP BY address ORDER BY address LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "id": source_id,
+                "passes": _passes(current),
+                "after": after,
+                "limit": limit,
+            },
+        )
+    return [
+        ListedAddress(
+            address=str(r["address"]),
+            presenters=tuple(str(p) for p in r["presenters"]),
+            edited_at=as_aware_utc(r["edited_at"]),
+            first=str(r["first"]),
+        )
+        for r in found
+    ]
+
+
+async def dropped_addresses(
+    org: str,
+    source_id: str,
+    presenter: str,
+    *,
+    before: str,
+    now: str,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The next `limit` addresses after `after`, in order, that the presenter's listing
+    `before` held and their listing `now` does not: what a lookup decides for a kind
+    whose listing is not a complete enumeration."""
+    with query_tag("knowledge.presenters.dropped"), decision_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT address FROM {LISTING_TABLE} WHERE org = {{org:String}} "
+            "AND source_id = {id:String} AND presenter = {presenter:String} "
+            "AND pass_id = {before:String} AND address > {after:String} "
+            f"AND address NOT IN (SELECT address FROM {LISTING_TABLE} "
+            "WHERE org = {org:String} AND source_id = {id:String} "
+            "AND presenter = {presenter:String} AND pass_id = {now:String}) "
+            "ORDER BY address LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "id": source_id,
+                "presenter": presenter,
+                "before": before,
+                "now": now,
+                "after": after,
+                "limit": limit,
+            },
+        )
+    return [str(r["address"]) for r in found]
+
+
+async def known_sets(
+    org: str, mirror: str, set_ids: Collection[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The ids among `set_ids` the mirror holds a presenter set of."""
+    if not set_ids:
+        return set()
+    with query_tag("knowledge.presenters.sets"), decision_reads(), own_write_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT set_id FROM {SETS_TABLE} WHERE org = {{org:String}} "
+            "AND mirror = {mirror:String} AND set_id IN {ids:Array(String)}",
+            params={"org": org, "mirror": mirror, "ids": sorted(set_ids)},
+        )
+    return {str(r["set_id"]) for r in found}
+
+
+async def write_sets(
+    org: str,
+    mirror: str,
+    sets: Mapping[str, Iterable[str]],
+    *,
+    at: datetime,
+    ch: _CHClient | None = None,
+) -> None:
+    """Store each presenter set of `sets` (set id -> its members) under the mirror,
+    committed before this returns, so a copy written to name one finds it."""
+    if not sets:
+        return
+    rows = [
+        {
+            "org": org,
+            "mirror": mirror,
+            "set_id": set_id,
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "presenters": sorted(set(members)),
+            "created_at": at,
+        }
+        for set_id, members in sorted(sets.items())
+    ]
+    await (ch or _default_client()).insert(SETS_TABLE, rows, settings=committed_insert_settings())
+
+
+async def delete_of_source(org: str, source_id: str, *, ch: _CHClient | None = None) -> None:
+    """Delete every version of the source's presenter rows and every listing of it: who
+    presented to it, their connection ids, listing times and what each listing held
+    leave with the source. A lightweight delete on each sort key's prefix, applied on
+    every replica before this returns."""
+    client = ch or _default_client()
+    for table in (TABLE, LISTING_TABLE):
+        await client.execute(
+            f"DELETE FROM {table} WHERE org = {{org:String}} AND source_id = {{id:String}}",
+            params={"org": org, "id": source_id},
+            settings={"lightweight_deletes_sync": 2},
+        )
+
+
 __all__ = [
+    "LISTING_TABLE",
     "NEVER",
+    "SETS_TABLE",
     "TABLE",
+    "ListingRow",
     "PresenterRow",
+    "current_addresses",
     "delete_of_source",
+    "dropped_addresses",
     "joined_count",
+    "known_sets",
     "own_rows",
     "presenter_row",
+    "source_rows",
     "write",
+    "write_listing",
+    "write_sets",
 ]

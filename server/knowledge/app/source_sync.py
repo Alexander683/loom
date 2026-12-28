@@ -1147,11 +1147,25 @@ def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
 
 
 def _publish_freshness(active: list[KnowledgeSource], details: dict[str, dict[str, Any]]) -> None:
-    """Publish the sources' freshness for the gauges; a failure stops nothing."""
+    """Publish the sources' freshness for the gauges, and the observed sources' presenter
+    gauges from what their turns in this process last recorded; a failure stops
+    nothing."""
     try:
         source_freshness.publish(active, details, datetime.now(UTC))
     except Exception as e:  # noqa: BLE001 — freshness telemetry must not stop the sync pass
         log.debug("knowledge_source_sync: freshness not published: %s", e)
+    _publish_observed(active)
+
+
+def _publish_observed(active: list[KnowledgeSource]) -> None:
+    """Publish the observed sources' presenter gauges from what their turns in this
+    process recorded; a failure stops nothing."""
+    from server.knowledge.app import observed_listing  # it imports this module
+
+    try:
+        observed_listing.publish(active)
+    except Exception as e:  # noqa: BLE001 — presenter telemetry must not stop the sync pass
+        log.debug("knowledge_source_sync: observed presenters not published: %s", e)
 
 
 def _detail_of(details: dict[str, dict[str, Any]], src: KnowledgeSource) -> dict[str, Any]:
@@ -1329,12 +1343,10 @@ async def _start_mirrored(
 
 
 def _syncable(src: KnowledgeSource) -> bool:
-    """Whether a pass syncs `src`: a source this build serves, or a mirrored one its
-    worker writes (worker copies among them) while auth is on. An observed source is
-    listed only through its presenters' own accounts, never by a turn under the source's
-    credential, so no pass of this build syncs it."""
-    if is_observed(src):
-        return False
+    """Whether a pass syncs `src`: a source this build serves, or a mirrored or observed
+    one its worker writes (worker copies among them) while auth is on. An observed
+    source's turn is its listing pass, through its presenters' own accounts, never a turn
+    under the source's credential (`observed_listing`)."""
     # With auth off there is no reader a mirror's lists could be checked against.
     return served(src) or (_mirrored(src) and settings.auth_actually_required())
 
@@ -2134,8 +2146,10 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
     mirrored folder source writes into its namespace's mirror."""
     # Imported here: a kind's module builds on this one's helpers.
     if is_observed(src):
-        # `_syncable` keeps it out: no kind's turn lists an observed source.
-        raise ValueError(f"this build does not sync an observed {src.kind!r} source")
+        # Its presenters' own accounts list it, never the source's credential.
+        from server.knowledge.app import observed_listing
+
+        return observed_listing.turn
     if worker_copied(src):
         from server.knowledge.app import source_sync_worker
 

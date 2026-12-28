@@ -86,6 +86,8 @@ class OptionSpec:
     answer: Callable[[Any], Any] = _same
     # Whether a source of these items takes it; None for a source of any items.
     for_items: Callable[[Sequence[Mapping[str, Any]]], bool] | None = None
+    # The `access` values of a source that takes it; None for a source of any access.
+    for_access: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)

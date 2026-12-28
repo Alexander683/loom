@@ -70,6 +70,9 @@ from server.knowledge.domain.facets import VALUE_CHARS_MAX as FACET_VALUE_CHARS_
 from server.knowledge.domain.kinds.gdrive import REFERENCE_MAX_CHARS
 from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
 from server.knowledge.domain.kinds.notion import (
+    LISTING_CADENCE,
+    LISTING_CADENCE_MAX_S,
+    LISTING_CADENCE_MIN_S,
     UNSHARE_BOUND,
     UNSHARE_BOUND_MAX_S,
     UNSHARE_BOUND_MIN_S,
@@ -2598,6 +2601,35 @@ class KnowledgeSourceSync(BaseModel):
         return omit_none(handler(self), ("unfurl",))
 
 
+class KnowledgeSourceObserved(BaseModel):
+    """An observed source's presenters and listing, as an administrator of its namespace
+    is shown them on inspect: counts only, never a person."""
+
+    presenters: int = Field(description="People presenting their own account to the source.")
+    stale: int = Field(
+        description="Presenters whose last complete listing is older than the bound "
+        "(knowledge_source_acl_stale_seconds), or who have none: they read nothing from it "
+        "until their next complete listing."
+    )
+    waiting: int = Field(
+        description="People who presented while the source's rate cannot list them at its "
+        "cadence; each is admitted, in the order they presented, once it can."
+    )
+    in_progress: int = Field(description="Presenters whose first listing has not completed.")
+    cadence_s: int = Field(
+        description="Seconds between two listings of each presenter: the source's "
+        "listing_cadence_s, within a sync pass's interval and half the bound."
+    )
+    smallest_cadence_s: int = Field(
+        description="The smallest cadence at which the source's rate lists every presenter "
+        "and every waiting person; a cadence below it is refused (cadence_unmeetable)."
+    )
+    listing_requests_per_day: int = Field(
+        description="Listing requests a day the presenters' own accounts send at the cadence, "
+        "an estimate from the largest listing."
+    )
+
+
 class KnowledgeSourceAccessRule(BaseModel):
     """Who reads the copies a source stores, as codes each surface words
     (docs/features/knowledge.md, Who reads a source's copies)."""
@@ -2939,6 +2971,17 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "cadence_unmeetable, naming it in smallest_s). "
         f"Default {UNSHARE_BOUND.default:,} ({UNSHARE_BOUND.default // 3600} hours); null "
         "keeps the stored value on update.",
+    )
+    listing_cadence_s: int | None = Field(
+        default=None,
+        ge=LISTING_CADENCE_MIN_S,
+        le=LISTING_CADENCE_MAX_S,
+        description="notion, observed sources only: how often, in seconds, each "
+        "presenter's own account is listed, "
+        f"{LISTING_CADENCE_MIN_S:,} to {LISTING_CADENCE_MAX_S:,}; one below the smallest the "
+        "source's rate budget holds for its presenters and items, or the sync interval, is "
+        "refused (reason cadence_unmeetable, naming it in smallest_s). "
+        f"Default {LISTING_CADENCE.default:,}; null keeps the stored value on update.",
     )
     archived: Literal["keep", "retire"] | None = Field(
         default=None,
@@ -5105,6 +5148,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # To a caller shown the source's details: why an administrator keeps it beside another
     # registration of its upstream; '' none.
     duplicate_reason: str = ""
+    observed: KnowledgeSourceObserved | None = Field(
+        default=None,
+        description="An observed source's presenters, cadence and listing requests, to an "
+        "administrator of its namespace; null for every other source and caller.",
+    )
     # Whether the read check holds a current listing of the provider's permissions
     # (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no
     # person owns, the namespace's administrators; '' to anyone else. `stale`: it holds

@@ -76291,6 +76291,8 @@ pub struct KnowledgeSourceKindOptions {
     pub board_rules: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_kind_options_unshare_bound_s")]
     pub unshare_bound_s: Option<Integer>,
+    #[serde(default = "default_knowledge_source_kind_options_listing_cadence_s")]
+    pub listing_cadence_s: Option<Integer>,
     #[serde(default = "default_knowledge_source_kind_options_archived")]
     pub archived: Option<KnowledgeSourceKindOptionsArchived>,
     #[serde(default = "default_knowledge_source_kind_options_private_teams")]
@@ -76822,6 +76824,12 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub listing_cadence_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub archived: Option<Option<KnowledgeSourceAddInputKnowledgeSourceKindOptionsArchived>>,
     #[serde(
         default,
@@ -76860,6 +76868,7 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
             private_repositories_attested: None,
             board_rules: None,
             unshare_bound_s: None,
+            listing_cadence_s: None,
             archived: None,
             private_teams: None,
             private_teams_attested: None,
@@ -76950,6 +76959,14 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn unshare_bound_s_null(mut self) -> Self {
         self.unshare_bound_s = Some(None);
+        self
+    }
+    pub fn listing_cadence_s(mut self, listing_cadence_s: impl Into<Integer>) -> Self {
+        self.listing_cadence_s = Some(Some(listing_cadence_s.into()));
+        self
+    }
+    pub fn listing_cadence_s_null(mut self) -> Self {
+        self.listing_cadence_s = Some(None);
         self
     }
     pub fn archived(
@@ -81103,6 +81120,18 @@ pub struct KnowledgeSourceMiningView {
     pub not_mined: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceObserved {
+    pub presenters: Integer,
+    pub stale: Integer,
+    pub waiting: Integer,
+    pub in_progress: Integer,
+    pub cadence_s: Integer,
+    pub smallest_cadence_s: Integer,
+    pub listing_requests_per_day: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceGroupEvidenceShownMode {
@@ -82580,6 +82609,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub overlaps: Option<Vec<KnowledgeSourceOverlap>>,
     #[serde(default = "default_knowledge_source_inspect_output_duplicate_reason")]
     pub duplicate_reason: String,
+    #[serde(default = "default_knowledge_source_inspect_output_observed")]
+    pub observed: Option<KnowledgeSourceObserved>,
     #[serde(default = "default_knowledge_source_inspect_output_permission_evidence")]
     pub permission_evidence: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker_subject")]
@@ -83148,6 +83179,19 @@ pub enum KnowledgeSourcePresentablePresenterState {
     Empty,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourcePresentableFirstListingState {
+    #[serde(rename = "in_progress")]
+    InProgress,
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "")]
+    Empty,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourcePresentable {
@@ -83157,6 +83201,16 @@ pub struct KnowledgeSourcePresentable {
     pub namespace: String,
     pub presenter_state: KnowledgeSourcePresentablePresenterState,
     pub notice_version: Integer,
+    #[serde(default = "default_knowledge_source_presentable_first_listing_state")]
+    pub first_listing_state: KnowledgeSourcePresentableFirstListingState,
+    #[serde(default = "default_knowledge_source_presentable_readable_from")]
+    pub readable_from: Option<String>,
+    #[serde(default = "default_knowledge_source_presentable_readable_count")]
+    pub readable_count: Integer,
+    #[serde(default = "default_knowledge_source_presentable_held_back_count")]
+    pub held_back_count: Integer,
+    #[serde(default = "default_knowledge_source_presentable_single_presenter_opt_in")]
+    pub single_presenter_opt_in: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85781,6 +85835,12 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub listing_cadence_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub archived: Option<Option<KnowledgeSourceUpdateInputKnowledgeSourceKindOptionsArchived>>,
     #[serde(
         default,
@@ -85819,6 +85879,7 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
             private_repositories_attested: None,
             board_rules: None,
             unshare_bound_s: None,
+            listing_cadence_s: None,
             archived: None,
             private_teams: None,
             private_teams_attested: None,
@@ -85909,6 +85970,14 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn unshare_bound_s_null(mut self) -> Self {
         self.unshare_bound_s = Some(None);
+        self
+    }
+    pub fn listing_cadence_s(mut self, listing_cadence_s: impl Into<Integer>) -> Self {
+        self.listing_cadence_s = Some(Some(listing_cadence_s.into()));
+        self
+    }
+    pub fn listing_cadence_s_null(mut self) -> Self {
+        self.listing_cadence_s = Some(None);
         self
     }
     pub fn archived(

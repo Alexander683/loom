@@ -81,6 +81,7 @@ from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.sources import (
     ITEM_FIELDS,
     NOTION_UNSHARE_MIGRATION,
+    OBSERVED_ACCESS,
     KnowledgeSource,
     item_ids,
     page_store_id,
@@ -120,6 +121,29 @@ UNSHARE_BOUND = OptionSpec(
 )
 
 
+# The bounds of an observed source's listing cadence, in seconds: 15 minutes to a day.
+LISTING_CADENCE_MIN_S: Final = 900  # not a setting: the option's wire bounds
+LISTING_CADENCE_MAX_S: Final = 86_400  # not a setting: the option's wire bounds
+
+
+def _cadence(value: Any) -> int:
+    if type(value) is not int or not LISTING_CADENCE_MIN_S <= value <= LISTING_CADENCE_MAX_S:
+        raise ValueError
+    return value
+
+
+# How often an observed source lists each presenter's own account, in seconds. Refused
+# below the smallest cadence its rate holds for its presenters and items
+# (`observed.smallest_cadence_s`), and taken, and answered, only by an observed source.
+LISTING_CADENCE = OptionSpec(
+    key="listing_cadence_s",
+    default=1_800,
+    parse=_cadence,
+    expects=f"a whole number of seconds, {LISTING_CADENCE_MIN_S:,} to {LISTING_CADENCE_MAX_S:,}",
+    for_access=frozenset({OBSERVED_ACCESS}),
+)
+
+
 def permission_paths(src: KnowledgeSource, *, mirrors_on: bool) -> tuple[PathOffer, ...]:
     """The permission paths a `notion` source is offered. A person's own (connected) source
     is read by its owner alone and takes none. A shared one is read collection-wide once a
@@ -143,7 +167,7 @@ SPEC = KindSpec(
     item_types=tuple(ITEM_FIELDS["notion"]),
     # '' for a copy written before pages carried a turn map.
     document_item_types=frozenset({"", "other_document", "meeting_transcript"}),
-    options=(AUTHOR_TAGS, UNSHARE_BOUND),
+    options=(AUTHOR_TAGS, UNSHARE_BOUND, LISTING_CADENCE),
     author_tags_default=frozenset(),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -1033,6 +1057,9 @@ __all__ = [
     "HANDLED",
     "KEPT",
     "LISTED",
+    "LISTING_CADENCE",
+    "LISTING_CADENCE_MAX_S",
+    "LISTING_CADENCE_MIN_S",
     "LOOKUP_ALLOWANCE",
     "MARKS",
     "MAX_LEAD_CHARS",

@@ -363,3 +363,41 @@ def test_the_origin_gate_names_its_migration() -> None:
 
     named = sorted(p.name for p in MIGRATIONS_DIR.glob("*_list_origin_gate.sql"))
     assert named == [f"{access_list.LIST_ORIGIN_MIGRATION:03d}_list_origin_gate.sql"]
+
+
+SET_ID = "0123456789abcdef0123456789abcdef"
+
+
+def test_a_presenter_set_round_trips_and_a_list_without_one_is_stored_as_before() -> None:
+    """Fails when a list that names no presenter set changes bytes because the field
+    exists, a named set reads back as another, or a set admits anyone by itself."""
+    assert "presenters" not in access_list.to_json(access_list.AccessList())
+    listed = access_list.AccessList(presenters=SET_ID)
+    assert access_list.from_json(access_list.to_json(listed)) == listed
+    assert not access_list.allows(
+        listed, subject="a@example.com", emails=frozenset({"a@example.com"})
+    )
+    other = access_list.AccessList(presenters="f" * 32)
+    assert not access_list.same_readers(listed, other)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"presenters": "not-a-set"},
+        {"presenters": SET_ID.upper()},
+        {"presenters": SET_ID, "emails": ["a@example.com"]},
+        {"presenters": SET_ID, "anyone": True},
+        {"presenters": SET_ID, "origin": "tracker://acme/team/t1"},
+        {"presenters": 7},
+    ],
+)
+def test_a_presenter_set_that_is_no_set_id_or_beside_an_entry_reads_unread(
+    fields: dict[str, Any],
+) -> None:
+    """Fails when a stored list's malformed presenter set, or one beside an entry that
+    would admit by itself, is read as a list."""
+    text = json.dumps({"unread": False, **fields})
+    assert access_list.from_json(text) == access_list.UNREAD
+    with pytest.raises(ValueError, match="presenter set"):
+        access_list.AccessList(unread=True, presenters=SET_ID)

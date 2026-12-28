@@ -2804,6 +2804,37 @@ Causes and remedies:
   `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or split a source that takes most of the
   pass.
 
+## LoomObservedListingStale
+
+For an hour, more than a fifth of one observed source's presenting people held no complete
+listing within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`
+([observed access](../architecture/document-sources.md#observed-access)). An item of an
+observed source is read only by its presenters whose own last complete listing is within
+that bound, so those presenters read none of its items until their next complete listing.
+The sync pass publishes `loom.knowledge.observed_stale`, by kind, the largest such share
+among the sources whose turns run in that process; the label names the kind alone, never a
+source, an org or a person.
+
+First step: `loom knowledge source inspect`, as an administrator of the source's namespace,
+answers `observed` with its `presenters`, `stale`, `waiting` and `in_progress` counts, its
+`cadence_s` and `smallest_cadence_s`. Each person sees their own listing's progress in
+Settings → Connected accounts.
+
+Causes and remedies:
+
+- The listings fail: a presenter's connected account was disconnected or revoked
+  upstream, or the upstream refuses or rate-limits their requests. Each listing runs on the
+  presenter's own credential's budget; the person reconnects, or presents again through a
+  new connection.
+- The cadence is too slow for the bound: a source lists each presenter at most every
+  `cadence_s`, at most half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` and at least
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`. Lower `kind_options.listing_cadence_s`.
+- The passes do not reach the source: observed sources run in the mirrored sources' share
+  of each pass, on the process that holds the deployment lease. See
+  [LoomSourceSyncBehind](#loomsourcesyncbehind).
+- Many first listings at once: presenters wait for their first complete listing
+  (`in_progress`) after a source was added; the share falls as those listings complete.
+
 ## LoomAccessListStale
 
 For 15 minutes, a mirrored source assigned to a worker subject held copies whose access

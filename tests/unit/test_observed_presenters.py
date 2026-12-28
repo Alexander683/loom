@@ -34,7 +34,7 @@ from server.core.ch import sequential_reads_active
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_presenters import KnowledgeSourcePresenterSetInput
 from server.knowledge.api.models_sources import KnowledgeSourceListInput
-from server.knowledge.app import connected_accounts
+from server.knowledge.app import connected_accounts, observed_listing
 from server.knowledge.app import presenters as app
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
@@ -83,6 +83,10 @@ class World:
     # Each source read: whether the lease was held, and whether it read sequentially.
     source_reads: list[tuple[bool, bool]] = dataclasses.field(default_factory=list)
     held: bool = False
+    # The state a new present starts in, as the source's rate decides it, and whether the
+    # lease was held at each decision.
+    join: observed.PresenterState = observed.PresenterState.PRESENTING
+    join_reads: list[bool] = dataclasses.field(default_factory=list)
 
 
 @pytest.fixture
@@ -151,6 +155,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def _handle(org: str, subject: str) -> str:
         return subject
 
+    async def _join_state(src: domain.KnowledgeSource, besides: str) -> observed.PresenterState:
+        w.join_reads.append(w.held)
+        return w.join
+
     monkeypatch.setattr(connected_accounts, "own_subject", _own_subject)
     monkeypatch.setattr(connected_accounts, "available", _available)
     monkeypatch.setattr(source_store, "latest_by_id", _latest)
@@ -164,6 +172,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(authz, "readable_among", _readable)
     monkeypatch.setattr(authz, "row_in_scope", _in_scope)
     monkeypatch.setattr(reach, "login_handle", _handle)
+    monkeypatch.setattr(observed_listing, "join_state", _join_state)
     return w
 
 
@@ -352,6 +361,44 @@ def test_a_present_through_a_new_account_starts_with_no_listing(world: World) ->
     row = world.written[-1]
     assert row.connection_id == "conn-2" and row.last_complete_listing_at == store.NEVER
     assert row.first_listing_state == observed.FirstListingState.IN_PROGRESS
+
+
+def test_a_present_the_source_s_rate_cannot_list_waits_and_a_presenter_keeps_their_place(
+    world: World,
+) -> None:
+    """Fails when a present starts presenting past what the source's rate can list, the
+    decision is read outside the lease, or one presenting already is sent to wait."""
+    world.join = observed.PresenterState.WAITING
+    out = asyncio.run(_set())
+    assert out.presenter_state == "waiting" and world.written[-1].state == "waiting"
+    assert world.join_reads == [True]
+    world.rows[SID] = _row(state="presenting")
+    out = asyncio.run(_set())
+    assert out.presenter_state == "presenting" and world.join_reads == [True]
+
+
+def test_the_list_shows_a_presenter_s_first_listing_and_what_became_readable(
+    world: World,
+) -> None:
+    """Fails when a listing's counts are shown before it completed, or the counts of a
+    presenter who waits."""
+    listed = datetime(2026, 12, 20, 8, tzinfo=UTC)
+    world.rows[SID] = _row(state="presenting")
+    [entry] = _list().presentable
+    assert (entry.first_listing_state, entry.readable_from) == ("in_progress", None)
+    world.rows[SID] = _row(
+        state="presenting",
+        first_listing_state="complete",
+        complete_pass="p1",
+        last_complete_listing_at=listed,
+        readable_count=120,
+        held_back_count=3,
+    )
+    [entry] = _list().presentable
+    assert (entry.readable_from, entry.readable_count, entry.held_back_count) == (listed, 120, 3)
+    world.rows[SID] = dataclasses.replace(world.rows[SID], state="waiting")
+    [entry] = _list().presentable
+    assert (entry.readable_from, entry.readable_count, entry.held_back_count) == (None, 0, 0)
 
 
 def test_a_stop_reads_no_notice_and_no_grant(world: World) -> None:

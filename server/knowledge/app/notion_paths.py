@@ -135,7 +135,7 @@ async def preview(items: Sequence[Mapping[str, Any]], credential: Credential) ->
     return tree.titled(titles)
 
 
-def _page_id(address: str) -> str | None:
+def page_id_of(address: str) -> str | None:
     """The page `address` names, in the dashed form the client takes: a page's link with
     or without its title, or a page opened beside its database; None for any other
     address (another host's, a database view's, no link)."""
@@ -145,13 +145,17 @@ def _page_id(address: str) -> str | None:
     return str(link.item["id"])
 
 
-async def list_for(presenter_conn: Credential) -> AsyncIterator[ListedItem]:
+async def list_for(
+    presenter_conn: Credential, *, keep: Callable[[Mapping[str, Any]], bool] | None = None
+) -> AsyncIterator[ListedItem]:
     """Every page a person's own account opens, as the search lists them to it, a hundred
-    a request: each page's address as the sync writes it, and its last edit. A page the
-    search answers without its link is read for it. A data source is never listed: its
-    rows are pages, and only pages are stored. A page in the trash or archived, or at an
-    address `lookup` cannot read, is left out. A failed request raises, and so does a
-    result page the store says left results out (`notion.VendorError`).
+    a request: each page's address as the sync writes it, and its last edit; with `keep`,
+    only the pages it keeps, judged on the page as the search answers it (a source's
+    scope and exclusions). A page the search answers without its link is read for it. A
+    data source is never listed: its rows are pages, and only pages are stored. A page in
+    the trash or archived, or at an address `lookup` cannot read, is left out. A failed
+    request raises, and so does a result page the store says left results out
+    (`notion.VendorError`).
 
     The search lists the latest edit first, so a page edited while the listing reads moves
     ahead of where it stands: once the search ends, it is read again from its head back to
@@ -169,11 +173,11 @@ async def list_for(presenter_conn: Credential) -> AsyncIterator[ListedItem]:
             page = (
                 listed if listed.get("url") else await _read(presenter_conn, notion.page, page_id)
             )
-            if page is None or kind.is_gone(page):
+            if page is None or kind.is_gone(page) or (keep is not None and not keep(page)):
                 continue
             item = pages.page_item(page)
             address = sync.source_uri_of(item)
-            if _page_id(address) is not None:
+            if page_id_of(address) is not None:
                 yielded.add(page_id)
                 yield ListedItem(address, parse_iso_aware(item["modifiedTime"]))
 
@@ -228,7 +232,7 @@ async def lookup(presenter_conn: Credential, address: str) -> bool:
     it, neither in the trash nor archived. A page it answers not found or refused is one
     they cannot open, gone or not (`_read`): it says nothing of the item itself. An
     address of no page answers False with no request."""
-    page_id = _page_id(address)
+    page_id = page_id_of(address)
     return page_id is not None and await _open_page(presenter_conn, page_id) is not None
 
 
@@ -245,7 +249,7 @@ async def fetch(presenter_conn: Credential, address: str) -> NativeDocument:
     `notion.NotFound`, and one the sync writes no copy of (`source_sync_notion.unwritten`)
     `notion.TooLarge` past the size bound, else `NoText`; the client's other errors raise
     as they are."""
-    page_id = _page_id(address)
+    page_id = page_id_of(address)
     if page_id is None:
         raise ValueError("not a page address")
     page = await _open_page(presenter_conn, page_id)
@@ -269,6 +273,7 @@ __all__ = [
     "fetch",
     "list_for",
     "lookup",
+    "page_id_of",
     "preview",
     "private_to_one",
 ]

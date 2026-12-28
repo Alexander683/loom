@@ -843,6 +843,30 @@ describe("Present to", () => {
     );
   });
 
+  it("shows a presenter's first listing, then when their items became readable and what was held back", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({
+      presentable: [
+        wiki({ presenter_state: "presenting", first_listing_state: "in_progress" }),
+        wiki({
+          id: "6e2c8d2f-9a1b-4e74-8b62-1e2f3a4b5c6d",
+          name: "eng-wiki",
+          presenter_state: "presenting",
+          first_listing_state: "complete",
+          readable_from: "2026-12-20T08:00:00Z",
+          readable_count: 120,
+          held_back_count: 3,
+        }),
+        wiki({ id: "7f3d9e30-ab2c-4f85-9c73-2f304b5c6d7e", name: "ops-wiki", presenter_state: "waiting" }),
+      ],
+      notice: NOTICE,
+    });
+    render(<ConnectedAccounts />);
+    const shown = await section();
+    expect(shown).toHaveTextContent("Listing your account for the first time");
+    expect(shown).toHaveTextContent("Readable from Dec 20, 08:00 UTC · 120 readable · 3 held back");
+    expect(shown).toHaveTextContent("Presented, waiting to be listed");
+  });
+
   it("shows no section when no observed source is listed, or the server ignores presentable", async () => {
     render(<ConnectedAccounts />);
     await waitFor(() => expect(presenterApi.listPresentable).toHaveBeenCalled());

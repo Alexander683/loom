@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 OPT_IN_SPACES_MAX: Final = 200  # not a setting: a person picks spaces one by one
 SPACE_ID_MAX: Final = 200  # not a setting: an upstream's space id
 
+# A caller's first listing on a source: '' when they hold no presenter row on it.
+FirstListingStateName = Literal["in_progress", "complete", "failed", ""]
 # A caller's presenter state on a source: '' when they hold no presenter row on it.
 PresenterStateName = Literal["presenting", "waiting", "stopped", ""]
 
@@ -60,7 +62,8 @@ class KnowledgeSourcePresenterSetOutput(BaseModel):
     namespace: str = Field(description="The collection the source is registered in.")
     presenter_state: PresenterStateName = Field(
         description="Your presenter state on the source now: `presenting` after a present, "
-        "`stopped` after a stop."
+        "`waiting` after one the source cannot yet list at its cadence, `stopped` after a "
+        "stop."
     )
     notice_version: int = Field(
         description="The notice version your row records: the one you presented under."
@@ -84,11 +87,37 @@ class KnowledgeSourcePresentable(BaseModel):
         "presented to it."
     )
     notice_version: int = Field(description="The current notice's version, which a present echoes.")
+    first_listing_state: FirstListingStateName = Field(
+        default="",
+        description="Your first listing since you presented: `in_progress` until it "
+        "completes, `complete`, `failed` (the next one runs at the source's cadence), or '' "
+        "when you hold no presenter row.",
+    )
+    readable_from: datetime | None = Field(
+        default=None,
+        description="When your last complete listing started (UTC): the items it held are "
+        "readable to you while it is within the source's bound. Null before your first "
+        "complete listing, and when you are not presenting.",
+    )
+    readable_count: int = Field(
+        default=0,
+        description="Items your last complete listing holds that the source stores for you.",
+    )
+    held_back_count: int = Field(
+        default=0,
+        description="Items only you list that the source holds back unstored, because you "
+        "did not opt in to storing them (single_presenter_opt_in).",
+    )
+    single_presenter_opt_in: bool = Field(
+        default=False,
+        description="Whether you opted in to storing the items only you can open.",
+    )
 
 
 __all__ = [
     "OPT_IN_SPACES_MAX",
     "SPACE_ID_MAX",
+    "FirstListingStateName",
     "KnowledgeSourcePresentable",
     "KnowledgeSourcePresenterSetInput",
     "KnowledgeSourcePresenterSetOutput",

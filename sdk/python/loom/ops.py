@@ -29683,6 +29683,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     private_repositories_attested: NotRequired[Optional[bool]]
     board_rules: NotRequired[Optional[list[str]]]
     unshare_bound_s: NotRequired[Optional[int]]
+    listing_cadence_s: NotRequired[Optional[int]]
     archived: NotRequired[Optional[Literal["keep", "retire"]]]
     private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     private_teams_attested: NotRequired[Optional[bool]]
@@ -30585,6 +30586,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     covered: NotRequired[Optional[int]]
     overlaps: NotRequired[Optional[list["KnowledgeSourceOverlap"]]]
     duplicate_reason: NotRequired[str]
+    observed: NotRequired[Optional["KnowledgeSourceObserved"]]
     permission_evidence: NotRequired[str]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
@@ -31024,6 +31026,18 @@ class KnowledgeSourceMiningNotice(TypedDict, total=False):
     count: NotRequired[int]
     channels: NotRequired[list[str]]
     notice_sha256: NotRequired[str]
+
+
+class KnowledgeSourceObserved(TypedDict, total=False):
+    "An observed source's presenters and listing, as an administrator of its namespace"
+
+    presenters: Required[int]
+    stale: Required[int]
+    waiting: Required[int]
+    in_progress: Required[int]
+    cadence_s: Required[int]
+    smallest_cadence_s: Required[int]
+    listing_requests_per_day: Required[int]
 
 
 class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
@@ -31543,6 +31557,11 @@ class KnowledgeSourcePresentable(TypedDict, total=False):
     namespace: Required[str]
     presenter_state: Required[Literal["presenting", "waiting", "stopped", ""]]
     notice_version: Required[int]
+    first_listing_state: NotRequired[Literal["in_progress", "complete", "failed", ""]]
+    readable_from: NotRequired[Optional[str]]
+    readable_count: NotRequired[int]
+    held_back_count: NotRequired[int]
+    single_presenter_opt_in: NotRequired[bool]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):

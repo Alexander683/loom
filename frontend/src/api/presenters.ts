@@ -7,7 +7,11 @@ import { requireApplied } from "../lib/notApplied";
 /** Your presenter state on a source: '' when you never presented to it. */
 export type PresenterState = "presenting" | "waiting" | "stopped" | "";
 
-/** An observed source on a collection you read. */
+/** Your first listing since you presented: '' when you never presented. */
+export type FirstListingState = "in_progress" | "complete" | "failed" | "";
+
+/** An observed source on a collection you read. A server a release behind answers no
+ *  listing fields. */
 export interface PresentableSource {
   id: string;
   name: string;
@@ -16,6 +20,14 @@ export interface PresentableSource {
   presenter_state: PresenterState;
   /** The current notice's version, which a present echoes. */
   notice_version: number;
+  first_listing_state?: FirstListingState;
+  /** When your last complete listing started: its items are readable to you from then. */
+  readable_from?: string | null;
+  /** Items your last complete listing holds that the source stores for you. */
+  readable_count?: number;
+  /** Items only you list, held back unstored because you did not opt in. */
+  held_back_count?: number;
+  single_presenter_opt_in?: boolean;
 }
 
 export interface PresentableList {

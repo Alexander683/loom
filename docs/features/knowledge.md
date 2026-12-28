@@ -4107,13 +4107,37 @@ run is answered. It needs sign-in and mirrored sources on: 409 `PRECONDITION_FAI
 with `mirrored_sources_off` otherwise, and `mirror_readiness_red`, naming each red
 prerequisite in `red` and the setting in `setting`, while
 [mirror readiness](../architecture/document-sources.md#mirror-readiness) is not green.
-As for a mirrored source, the choice holds for the source's life. This build runs no
-listing pass with a presenter's account, so an observed source takes no sync turn and
-stores no copy: presenting records who presents, and nobody reads anything through it.
-Only its presenters' own accounts list it, never its credential, so `check`, `rotate`,
-`sync_now` and an `update` of its items, file kinds, kind options or config answer 422
+As for a mirrored source, the choice holds for the source's life. Only its presenters'
+own accounts list it, never its credential, so `check`, `rotate`, `sync_now` and an
+`update` of its items, file kinds, kind options or config answer 422
 `SOURCE_NOT_SERVED`, whose message names the removal with its documents and the new add
 that change what it reads.
+
+Each sync pass lists the source's presenters through their own accounts: a presenter at
+once until their first listing completes, then every `listing_cadence_s` seconds, a kind
+option an observed source alone takes (default 1,800; 900 to 86,400 on the wire). The
+cadence used is at least the sync interval
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`) and at most half of
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. An add or update with a cadence above that
+half is refused 422 `reason: kind_options`, and one below the smallest cadence the
+source's rate can list every presenter at is refused 422 `cadence_unmeetable`, with that
+cadence in `smallest_s`. Each item is stored and embedded once, however many presenters
+list it, and read by the presenters whose own complete listing held it while that
+listing is within the bound. A presenter whose listing failed or went stale reads
+nothing from the source until their next complete listing. An item only one presenter
+lists, or one the kind reports private to one person, is held back unstored unless that
+presenter opted in. An item no presenter lists any more is retired, and a pass whose
+listings hold nothing retires nothing. Before each presenter's listing the pass checks
+that the person is still active and still reads the collection; one who is not is set
+`stopped`, and their account sends no request. The [architecture
+page](../architecture/document-sources.md#the-listing-pass) describes the pass.
+
+`knowledge.source.inspect` answers `observed` to an administrator of the source's
+namespace, counts only: `presenters`, `stale` (presenting with no complete listing within
+the bound), `waiting`, `in_progress` (first listing not complete), `cadence_s`,
+`smallest_cadence_s` and `listing_requests_per_day`. The dashboard shows them under the
+source's **Presenters** row. The `LoomObservedListingStale` alert fires when more than a
+fifth of one source's presenters stay stale for an hour.
 
 A person presents to an observed source by their own act, in Settings → Connected
 accounts → **Present to**, after reading the notice, which says what Loom reads with
@@ -4121,7 +4145,14 @@ their account and who reads what it stores. `knowledge.source.list` with
 `presentable: true` answers `presentable`, the active observed sources on every
 collection the caller reads, each with `id`, `name`, `kind`, `namespace`, the caller's
 `presenter_state` (`presenting`, `waiting`, `stopped`, or `''` when they never presented)
-and the current `notice_version`, and `presenter_notice`, the notice's text. A server
+and the current `notice_version`, and `presenter_notice`, the notice's text. Each entry
+also answers the caller's `first_listing_state` (`in_progress`, `complete`, `failed`,
+`''`) and `single_presenter_opt_in`. While they present with a complete listing it
+answers `readable_from`, when that listing started, `readable_count`, the items stored
+for them, and `held_back_count`, the items only they open that were not stored because
+they did not opt in. A present starts `waiting` while the source's rate cannot list one
+more presenter at its cadence, or while someone waits ahead of them, and the pass admits
+waiting presenters in the order they presented. A server
 that cannot answer it names `presentable` in `ignored_args`: the dashboard shows no
 **Present to** section, and `loom knowledge source list --presentable` reports the field
 as not applied and exits 1, never listing the namespace's sources. Against a server that

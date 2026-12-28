@@ -5,13 +5,26 @@ read only by the people whose own complete listing held it
 A presenter is a person who reads the source's collection, connected their own account
 for the kind and presented it to the source by their own act, from a primary sign-in
 session after the notice (`NOTICE`, `NOTICE_VERSION`). An item's reader list is the set of
-presenters whose last complete listing within the source's bound held it. Pure: no I/O.
+presenters whose last complete listing within the source's bound held it, stored once per
+distinct set (`presenter_set_id`). A kind lists through its `ListingAdapter`; what it
+lists is held back unstored when only one presenter may open it and they did not opt in
+(`held_back`), and how often a source can list its presenters follows from its rate
+(`smallest_cadence_s`). Pure: no I/O.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
-from typing import Final
+from math import ceil
+from typing import Final, Protocol
+
+from server.knowledge.domain import document_access
+from server.knowledge.domain.kinds import ListedItem, NativeDocument
 
 # The migration that adds `loom.knowledge_source_presenters`: `knowledge.source.add`
 # takes `access: observed` only once every live process runs it (`machines.fleet_at`),
@@ -61,12 +74,179 @@ def joined(state: str) -> bool:
     return state in JOINED_STATES
 
 
+# The migration that adds the listing rows and the interned presenter sets: a pass writes
+# them, and the presenter rows' counts, only on a build that runs it, and no observed
+# source exists before `OBSERVED_MIGRATION`'s fleet mark.
+LISTING_MIGRATION: Final = 500
+# Characters of the SHA-256 hex digest a presenter set is named by.
+SET_ID_CHARS: Final = 32
+
+
+def presenter_set_id(members: Iterable[str]) -> str:
+    """The id of the presenter set of `members`: the first SET_ID_CHARS hex characters of
+    the SHA-256 of their sorted, distinct subjects as a JSON array, so one set has one id
+    whatever order its members were listed in."""
+    canonical = json.dumps(sorted(set(members)), separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:SET_ID_CHARS]
+
+
+class Listed(Protocol):
+    """What a presenter row says of its listing, as `fresh` reads it."""
+
+    @property
+    def state(self) -> str: ...
+
+    @property
+    def complete_pass(self) -> str: ...
+
+    @property
+    def last_complete_listing_at(self) -> datetime: ...
+
+
+def fresh(presenter: Listed, bound_s: int, now: datetime) -> bool:
+    """Whether `presenter` admits: presenting, with a complete listing that ended within
+    `bound_s` of `now` and not on a future clock. A listing that failed since leaves the
+    last complete one standing until it ages past the bound."""
+    return (
+        presenter.state == PresenterState.PRESENTING
+        and bool(presenter.complete_pass)
+        and document_access.fresh(presenter.last_complete_listing_at, now, bound_s)
+    )
+
+
+class ListingAdapter[C](Protocol):
+    """How observed access lists a kind under one presenter's own account `C`: every item
+    it opens (`list_for`), whether it opens one now (`lookup`), whether the kind reports an
+    item private to one person (`private_to_one`; None: it cannot tell), the item as the
+    kind's sync composes it (`fetch`), and the upstream id an address names (`item_id`,
+    the id a stored copy keeps; None for an address of no item). `complete_enumeration`: a
+    complete listing names every item the account opens, so an item's absence from it is
+    evidence; otherwise only a lookup that answers False is. `page_size`: the items one
+    listing request returns."""
+
+    @property
+    def complete_enumeration(self) -> bool: ...
+
+    @property
+    def page_size(self) -> int: ...
+
+    def list_for(self, presenter_conn: C) -> AsyncIterator[ListedItem]: ...
+
+    async def lookup(self, presenter_conn: C, address: str) -> bool: ...
+
+    def private_to_one(self, item: ListedItem) -> bool | None: ...
+
+    async def fetch(self, presenter_conn: C, address: str) -> NativeDocument: ...
+
+    def item_id(self, address: str) -> str | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ListedAddress:
+    """One address the source's current listings hold: the presenters whose listing holds
+    it, sorted, its latest edit any of them listed (None when none gave one), and the
+    presenter who listed it first, through whom a new revision is fetched."""
+
+    address: str
+    presenters: tuple[str, ...]
+    edited_at: datetime | None
+    first: str
+
+
+def held_back(
+    presenters: Sequence[str], private: bool | None, opted_in: Callable[[str], bool]
+) -> bool:
+    """Whether an item `presenters` list is held back unstored: one the kind reports
+    private to one person (`private` True), or, where it cannot tell (None), one a single
+    presenter lists, unless every presenter listing it opted in to storing the items only
+    they can open."""
+    alone = len(presenters) == 1 if private is None else private
+    return alone and not all(opted_in(p) for p in presenters)
+
+
+# The share of a presenter's own credential budget one listing a cadence may spend: the
+# rest serves the fetches through it and the person's own sources on the same account.
+LISTING_RATE_SHARE: Final = 0.5  # not a setting: the split of a budget the admin declares
+# Presenters one pass lists at once.
+LISTINGS_AT_ONCE: Final = 4  # not a setting: bounds the requests one source has in flight
+_DAY_S: Final = 86_400
+
+
+def listing_requests(items: int, page_size: int) -> int:
+    """The requests one complete listing of `items` items takes at `page_size` a request:
+    one at least, an empty listing's."""
+    return max(1, ceil(max(items, 0) / max(page_size, 1)))
+
+
+def smallest_cadence_s(
+    *, presenters: int, items: int, page_size: int, rate_rps: float, floor_s: int
+) -> int:
+    """The smallest cadence, in whole minutes and `floor_s` at least, at which a source can
+    list `presenters` presenters each listing `items` items, at `rate_rps` requests a
+    second on each presenter's own credential: each listing within LISTING_RATE_SHARE of
+    its credential's rate, and every listing, LISTINGS_AT_ONCE at a time, within one
+    cadence."""
+    requests = listing_requests(items, page_size)
+    own = requests / (rate_rps * LISTING_RATE_SHARE)
+    every = max(presenters, 0) * requests / (rate_rps * LISTINGS_AT_ONCE)
+    return max(floor_s, ceil(max(own, every) / 60) * 60)
+
+
+def requests_per_day(*, presenters: int, items: int, page_size: int, cadence_s: int) -> int:
+    """The listing requests a day `presenters` presenters each listing `items` items take
+    at `cadence_s`."""
+    per_listing = listing_requests(items, page_size)
+    return ceil(max(presenters, 0) * per_listing * _DAY_S / max(cadence_s, 1))
+
+
+def admitted(
+    *,
+    presenting: int,
+    waiting: int,
+    cadence_s: int,
+    items: int,
+    page_size: int,
+    rate_rps: float,
+    floor_s: int,
+) -> int:
+    """How many of `waiting` presenters, in the order they presented, the source can list
+    at `cadence_s` beside the `presenting` ones: the most whose total still fits
+    (`smallest_cadence_s`)."""
+    fits = 0
+    for n in range(1, max(waiting, 0) + 1):
+        need = smallest_cadence_s(
+            presenters=presenting + n,
+            items=items,
+            page_size=page_size,
+            rate_rps=rate_rps,
+            floor_s=floor_s,
+        )
+        if need > cadence_s:
+            break
+        fits = n
+    return fits
+
+
 __all__ = [
     "JOINED_STATES",
+    "LISTINGS_AT_ONCE",
+    "LISTING_MIGRATION",
+    "LISTING_RATE_SHARE",
     "NOTICE",
     "NOTICE_VERSION",
     "OBSERVED_MIGRATION",
+    "SET_ID_CHARS",
     "FirstListingState",
+    "Listed",
+    "ListedAddress",
+    "ListingAdapter",
     "PresenterState",
+    "admitted",
+    "fresh",
+    "held_back",
     "joined",
+    "listing_requests",
+    "presenter_set_id",
+    "requests_per_day",
+    "smallest_cadence_s",
 ]
