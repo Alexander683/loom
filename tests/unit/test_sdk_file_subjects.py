@@ -1085,3 +1085,51 @@ def test_a_guarded_operation_can_pair_with_an_ordinary_action(collect: bool) -> 
     files = _files(first, second)
     local = _catalog(_listing(first, second)).with_sources(files, expected_commit=_COMMIT)
     assert local and local.shortlist(question, expected_commit=_COMMIT) == tuple(files)
+
+
+def test_a_discounted_collection_name_cannot_turn_its_modifier_into_an_operand() -> None:
+    second = """class Ledger(Exception):
+    def store(self, batch):
+        return keep(self.intact, list(batch.receipts))
+"""
+    read = Mock(return_value=_files(_COLLECT, second))
+    local = _catalog(_listing(_COLLECT, second)).defer_sources(read, expected_commit=_COMMIT)
+    assert local
+    first = _BOTH.split(" and where")[0]
+    for name in ("ledgers", "entries", "lists"):
+        question = f"{first} and where does Ledger keep a list of {name} intact?"
+        assert not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("verb", "phrase"),
+    [
+        ("keep", "a list of transfer receipts intact"),
+        ("preserve", "the list of transfer receipts together"),
+        ("retain", "a listing of receipts intact"),
+        ("keep", "a list of couriers intact"),
+        ("preserve", "a list of receipts intact after filtering by invoice"),
+    ],
+)
+def test_a_rejected_collection_cannot_match_an_ordinary_call(verb: str, phrase: str) -> None:
+    first = _FIRST.replace(
+        "return Ledger(transfer.payload)",
+        f"intact = together = False\n        return Ledger({verb}(list(transfer.receipts), intact, together))",
+    )
+    read = Mock(return_value=_files(first, _WRAP))
+    local = _catalog(_listing(first, _WRAP)).defer_sources(read, expected_commit=_COMMIT)
+    second = _BOTH.split(" and where ")[1]
+    question = f"Where does Courier {verb} {phrase} and where {second}"
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize("verb", ["keep", "retain", "preserve"])
+def test_the_same_verb_can_name_an_ordinary_call(verb: str) -> None:
+    first = _FIRST.replace("transfer.payload", f"{verb}(transfer.payload)")
+    files = _files(first, _WRAP)
+    local = _catalog(_listing(first, _WRAP)).with_sources(files, expected_commit=_COMMIT)
+    second = _BOTH.split(" and where ")[1]
+    question = f"Where does Courier {verb} the transfer payload and where {second}"
+    assert local and local.shortlist(question, expected_commit=_COMMIT) == tuple(files)

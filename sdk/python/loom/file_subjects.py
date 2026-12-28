@@ -56,27 +56,29 @@ class _Action(NamedTuple):
     base: bytes = b""
 
 
-def _guarded(name: str, base: str, op: str, terms: _Terms) -> _Action | None:
+def _guarded(name: str, base: str, verb: str, rest: str, terms: _Terms) -> _Action | None:
     # Bind each operand separately. Swapping a key and its value changes the request.
-    keep = re.fullmatch(
-        r"(?:keep|preserve|retain)s? (?:a|an|the) ([a-z]+) of ([a-z]+)( together| intact)?"
-        r"( (?:when|while) (?:collecting|combining) (?:exceptions|failures|errors))?",
-        op,
-    )
-    wrap = re.fullmatch(
-        r"decides? whether to wrap ([a-z]+(?: [a-z]+)?) under (?:an? |the )?([a-z]+(?: [a-z]+)?)",
-        op,
-    )
-    if keep and (keep[3] or keep[4]):
+    if verb == "decide":
+        wrap = re.fullmatch(
+            r"whether to wrap ([a-z]+(?: [a-z]+)?) under (?:an? |the )?([a-z]+(?: [a-z]+)?)",
+            rest,
+        )
+        if not wrap or base:
+            return None
+        action = "wrap"
+        value, operand = wrap.groups()
+    else:
+        keep = re.fullmatch(
+            r"(?:a|an|the) ([a-z]+) of ([a-z]+)( together| intact)?"
+            r"( (?:when|while) (?:collecting|combining) (?:exceptions|failures|errors))?",
+            rest,
+        )
+        if not keep or not (keep[3] or keep[4]):
+            return None
         action = "collect" if keep[4] else "keep"
         value, operand = _TYPES.get(keep[1], keep[1]), keep[2]
         if value not in _COLLECTIONS:
             return None
-    elif wrap and not base:
-        action = "wrap"
-        value, operand = wrap.groups()
-    else:
-        return None
     if _OTHER.search(f"{base} {value} {operand}"):
         return None
     guard = _Guard(action, _operand(value), _operand(operand))
@@ -95,8 +97,13 @@ def _action(step: str, terms: _Terms) -> _Action | None:
     first, _, rest = operation.partition(" ")
     if not rest or first in ("is", "was", "gets", "has") or not (auxiliary or first.endswith("s")):
         return None
-    if guarded := _guarded(name, base or "", operation, terms):
-        return guarded
+    # A rejected guard must not turn "intact" or "together" into an operand.
+    root = first.removesuffix("s")
+    if (root == "decide" and rest.startswith("whether ")) or (
+        root in ("keep", "retain", "preserve")
+        and re.search(r"\b(?:together|intact|(?:when|while) (?:collecting|combining))\b", rest)
+    ):
+        return _guarded(name, base or "", root, rest, terms)
     if base or _OTHER.search(operation):
         return None
     # An extra action needs a separate search. A filter can be checked
