@@ -298,13 +298,19 @@ class _Decl(NamedTuple):
     node: Node
 
 
-def _decls(catalog: FileCatalog, sources: Mapping[str, str], parser: Parser) -> dict[str, _Decl]:
+def _decls(
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    parser: Parser,
+    variants: frozenset[str] | None,
+    builtins: tuple[str, ...],
+) -> dict[str, _Decl]:
     """Verify the indexed scope and byte-derived line span of every participant."""
-    result = {}
+    result: dict[str, _Decl] = {}
     package = ""
     seen = set()
     for path, source in sources.items():
-        if (
+        if variants is None and (
             path.rpartition("/")[2].startswith(".")
             or "_" in path.rpartition("/")[2]
             or re.search(r"//[ \t]*(?:go:build|\+build)\b", source)
@@ -313,6 +319,10 @@ def _decls(catalog: FileCatalog, sources: Mapping[str, str], parser: Parser) -> 
             return {}
         root = parser.parse(source.encode()).root_node
         if root.has_error or root.descendant_count > 30000:
+            return {}
+        if builtins and (
+            _rebound(root, *builtins) or any(spec.startswith(".") for spec in _imports(root))
+        ):
             return {}
         items = _items(root)
         if not items or items[0].type != "package_clause":
@@ -331,13 +341,27 @@ def _decls(catalog: FileCatalog, sources: Mapping[str, str], parser: Parser) -> 
                 kind = "function"
             else:
                 continue
-            _, owner = _receiver(node)
-            if node.type == "method_declaration" and not owner:
-                continue
+            owner = ""
+            if node.type == "method_declaration":
+                if variants is not None:
+                    # Even a method with an unnamed receiver competes for this name.
+                    params = _items(node.child_by_field_name("receiver"))
+                    owner = _child(params[0], "type").removeprefix("*") if len(params) == 1 else ""
+                else:
+                    _, owner = _receiver(node)
+                if not owner:
+                    continue
             tail = owner + "::" + name if owner else name
             if tail in seen:
-                return {}
+                if variants is None:
+                    return {}
+                result.pop(tail, None)
+                continue
             seen.add(tail)
+            # A platform-specific declaration can make a name ambiguous, but
+            # cannot supply evidence about a build whose target is unknown.
+            if variants is not None and path in variants:
+                continue
             for row in catalog._owners.get(name, ()):
                 if (
                     row.tier == "treesitter"
@@ -357,12 +381,22 @@ def _decls(catalog: FileCatalog, sources: Mapping[str, str], parser: Parser) -> 
 GoLoader = Callable[[], dict[str, _Decl]]
 
 
-def go_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> GoLoader:
-    """Share verified declarations while building the index. Keep no trees in the catalog."""
+def go_loader(
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    *,
+    variants: frozenset[str] | None = None,
+    builtins: tuple[str, ...] = (),
+) -> GoLoader:
+    """Share verified declarations while building the index. Keep no trees in the catalog.
+
+    Supplying the package's variant paths selects only unique, unconditional declarations,
+    including methods on values. Otherwise require the entire package to be unambiguous.
+    """
 
     @cache
     def load() -> dict[str, _Decl]:
-        return _decls(catalog, sources, parser) if (parser := _parser()) else {}
+        return _decls(catalog, sources, parser, variants, builtins) if (parser := _parser()) else {}
 
     return load
 

@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom import (
+    file_field_writes,
     file_paired_inputs,
     file_rust_reports,
     file_scoped_pairs,
@@ -847,6 +848,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and _available(catalog) is not None
         )
         or can_pair_operations(catalog, query)
+        or file_field_writes.can_locate(catalog, query)
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
         or can_retry(catalog, query, paths)
@@ -1176,6 +1178,7 @@ def source_catalog(
         _writer_flags=MappingProxyType(file_writer_flags.sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
         _operations=operation_sites(catalog, go, _terms),
+        _field_writes=MappingProxyType(file_field_writes.sites(catalog, scripts, _digest)),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
         _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
@@ -1688,6 +1691,7 @@ class SourceCatalog:
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
     _operations: tuple[Operation, ...] = field(repr=False)
+    _field_writes: Mapping[bytes, file_field_writes.Site | None] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
     _headers: Mapping[bytes, HeaderSite] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
@@ -2129,6 +2133,10 @@ class SourceCatalog:
             ):
                 return (shared.path,)
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
+            return pair
+        if self._field_writes and (
+            pair := file_field_writes.paths(query, self._field_writes, _digest)
+        ):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):
             path = self._queries.get(_digest(lookup))
