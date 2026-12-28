@@ -536,3 +536,54 @@ async def test_ranking_the_two_methods_first_cannot_replace_either_check(problem
     agent.transport.post = AsyncMock(return_value=preview)
     choice = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
     assert not choice.shortlist
+
+
+@pytest.mark.parametrize("defer", [False, True])
+async def test_exact_names_in_an_incomplete_preview_still_require_local_confirmation(
+    defer: bool,
+) -> None:
+    data = {
+        k: code.replace("store(", "store_receipt(").replace("load(", "load_balance(")
+        for k, code in _PARTIAL.items()
+    }
+    rows, preview = _evidence(data)
+    preview["results"].pop(0)
+    catalog = _catalog(rows)
+    reader = Mock(return_value=data)
+    local = (
+        catalog.defer_sources(reader, expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(data, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(_ASK, namespace="code-a", sources=local)
+    assert result.shortlist == (_TWO, _ONE)
+    if defer:
+        reader.assert_called_once_with(_PIN, catalog.source_paths)
+
+
+@pytest.mark.parametrize("defer", [False, True])
+async def test_named_files_do_not_override_a_visible_stub(defer: bool) -> None:
+    data = {
+        k: v.replace("Ticket", "TicketLog")
+        .replace("Account", "AccountData")
+        .replace("return record.read()", "pass")
+        for k, v in _FILES.items()
+    }
+    query = _ASK.replace("Ticket", "TicketLog").replace("Account", "AccountData")
+    rows, preview = _evidence(data)
+    catalog = _catalog(rows)
+    reader = Mock(side_effect=AssertionError)
+    local = (
+        catalog.defer_sources(reader, expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(data, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
+    assert not result.shortlist
+    reader.assert_not_called()

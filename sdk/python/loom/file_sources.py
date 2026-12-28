@@ -46,7 +46,7 @@ from loom.file_filters import filter_request
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
-from loom.file_intent import _COMMAND, Sentence, class_roles, sentences
+from loom.file_intent import _COMMAND, Sentence, sentences
 from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -59,7 +59,7 @@ from loom.file_ordering import OrderSite, observed_tie, order_operands, order_re
 from loom.file_overloads import overload_request
 from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs_copy
 from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
-from loom.file_preview_owners import Members, requested_members
+from loom.file_preview_owners import Members, method_roles, requested_members
 from loom.file_query_values import query_request, query_sites
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
@@ -1267,13 +1267,10 @@ def _filename_context(
 
 
 def _pair_request(
-    catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
+    catalog: FileCatalog, query: str, files: Mapping[str, str], preview: Mapping[str, Any]
 ) -> _Pair | None:
     """Reject a pair using only the declarations and the existing live reply."""
-    if org != catalog.org or namespace != catalog.namespace or not (stages := _stage_terms(query)):
-        return None
-    files = _checked_files(namespace, preview)
-    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+    if not (stages := _stage_terms(query)):
         return None
     paths = _locations(query, tuple(files)[:2])
     if not paths:
@@ -1308,24 +1305,40 @@ def _preview_request(
 ) -> _Pair | Behavior | Members | None:
     if org != catalog.org or namespace != catalog.namespace:
         return None
-    if roles := class_roles(query):
-        files = _checked_files(namespace, preview)
-        if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
-            return None
-        # When the search names both methods, a file-level ranking cannot
-        # override a stub or a mismatch in one of their declarations.
-        owners = {
-            pieces[-2]
-            for path, symbol in files.items()
-            if path.endswith(".py") and len(pieces := symbol.rsplit(".", 2)) == 3
-        }
-        if all(role.name in owners for role in roles):
-            members = requested_members(catalog, query, roles, files, preview, _terms)
-            if members and (members.paths() or _available(catalog) is not None):
-                return members
-            return None
-    return _pair_request(catalog, query, org, namespace, preview) or behavior_request(
-        catalog, query, org, namespace, preview, _terms
+    files = _checked_files(namespace, preview)
+    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+        return None
+    if roles := method_roles(query, files):
+        members = requested_members(catalog, query, roles, files, preview, _terms)
+        if members and (members.paths() or _available(catalog) is not None):
+            return members
+        return None
+    return _pair_request(catalog, query, files, preview) or behavior_request(
+        catalog, query, files, preview, _terms
+    )
+
+
+def check_classes(
+    sources: SourceCatalog | DeferredSources,
+    query: str,
+    org: str,
+    namespace: str,
+    preview: Mapping[str, Any],
+    paths: tuple[str, ...],
+) -> bool:
+    """Check whether a successful live suggestion needs class evidence."""
+    catalog = sources._catalog if isinstance(sources, DeferredSources) else sources.catalog
+    if (
+        org != catalog.org
+        or namespace != catalog.namespace
+        or preview["as_of"]["commit"] != catalog.commit
+    ):
+        return False
+    if len(paths) == 1:
+        return catalog._missing_class(query, paths)
+    return (
+        method_roles(source_command(query, catalog._owners), _checked_files(namespace, preview))
+        is not None
     )
 
 

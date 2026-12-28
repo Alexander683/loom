@@ -18,7 +18,6 @@ from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
     _OTHER_OWNER,
-    _checked_files,
     _locations,
     _ordered_anchors,
 )
@@ -115,19 +114,11 @@ def _observation(query: str, terms: _Terms) -> tuple[_Words, _Words, bool] | Non
 def behavior_request(
     catalog: FileCatalog,
     query: str,
-    org: str,
-    namespace: str,
+    files: Mapping[str, str],
     preview: Mapping[str, Any],
     terms: _Terms,
 ) -> Behavior | None:
-    if (
-        org != catalog.org
-        or namespace != catalog.namespace
-        or not (request := _observation(query, terms))
-    ):
-        return None
-    files = _checked_files(namespace, preview)
-    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+    if not (request := _observation(query, terms)):
         return None
     # A search across the checkout can also return data alongside the code.
     # An unexamined source file could contain a competing implementation.

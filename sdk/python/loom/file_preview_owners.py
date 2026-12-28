@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom.file_intent import ClassRole
+from loom.file_intent import ClassRole, class_roles
 from loom.file_scoped_pairs import indexed_class, indexed_method
 from loom.file_selection import (
     _EXCLUSION,
@@ -112,12 +112,27 @@ def _match(
     exact = complete and ordered == label
     direct = ordered[0] == label[0]
     if not exact:
-        if not details or (not direct and (len(label) < 2 or ordered[0] in label)):
+        if (not details and ordered != label) or (
+            not direct and (len(label) < 2 or ordered[0] in label)
+        ):
             return None
         # Only methods with a branch enter the local syntax index.
         if complete and not any(re.search(r"\bif\b", line) for line in lines):
             return None
     return _Member(method, action, words, details, direct, exact)
+
+
+def method_roles(query: str, files: Mapping[str, str]) -> tuple[ClassRole, ClassRole] | None:
+    """A file-level match cannot override a conflict in a requested method."""
+    roles = class_roles(query)
+    if not roles:
+        return None
+    owners = {
+        parts[-2]
+        for path, symbol in files.items()
+        if path.endswith(".py") and len(parts := symbol.rsplit(".", 2)) == 3
+    }
+    return roles if all(role.name in owners for role in roles) else None
 
 
 def requested_members(
