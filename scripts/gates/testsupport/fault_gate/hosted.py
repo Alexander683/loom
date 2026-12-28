@@ -976,7 +976,7 @@ async def create_orgs(wl: Workload, url: str, admin: str) -> None:
     recording the conversations of every namespace its writers write into. The admin org
     has no registry row, so a cell whose org registry is required refuses it and the run
     stops here."""
-    # As a member: a platform admin's request places no org, its own included
+    # With the org's own token: a platform admin's request places no org, its own included
     # (server/auth/tenancy.py, `scoped_to`).
     first = functools.partial(wl.client.call, url, "namespace.list", {"org": admin}, org=admin)
     a = await _placed(first)
@@ -995,4 +995,4 @@ async def create_orgs(wl: Workload, url: str, admin: str) -> None:
             a = await wl.client.call(url, "conversation.set_logging", body, org=org)
             if a.status != 200:
                 raise GateError(f"conversation.set_logging {org}/{namespace} answered {a}")
-    print(f"fault gate: {len(wl.orgs) + 1} orgs created", file=sys.stderr)
+    print(f"fault gate: {admin} placed, {len(wl.orgs)} orgs created", file=sys.stderr)
