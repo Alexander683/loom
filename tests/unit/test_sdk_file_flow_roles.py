@@ -193,6 +193,7 @@ def test_unverified_scope_and_ambiguous_calls_do_not_select_files(
     ("question", "files", "path", "before", "after"),
     [
         (_QUOTES, _TEXT, _DEST, "self.content =", "if False:\n            self.content ="),
+        (_QUOTES, _TEXT, _DEST, "self.content =", "if header is None:\n            self.content ="),
         (_QUOTES, _TEXT, _DEST, "self.content =", "return\n        self.content ="),
         (_QUOTES, _TEXT, _DEST, "self.content =", "self.content = False and"),
         (
@@ -267,6 +268,12 @@ def test_the_media_type_must_reach_the_quote_removal(guard: str, supports: bool)
         ('"shipment", callbacks, parcel', '"shipment", {}, parcel'),
         ('"shipment", callbacks, parcel', '"shipment", None, parcel'),
         ("parcel = run_checks", "callbacks = {}\n        parcel = run_checks"),
+        ("parcel = run_checks", 'callbacks["shipment"] = []\n        parcel = run_checks'),
+        ("parcel = run_checks", "callbacks.clear()\n        parcel = run_checks"),
+        (
+            "parcel = run_checks",
+            "previous = callbacks\n        previous.clear()\n        parcel = run_checks",
+        ),
         ("parcel = run_checks", "read_fares = delete_fares\n        parcel = run_checks"),
         (
             "parcel = run_checks",
@@ -328,6 +335,9 @@ def test_a_role_name_must_not_be_redirected_in_the_module(
     ("before", "after"),
     [
         ('"label="', '"depot="'),
+        ('"label="', 'b"label="'),
+        ("item[6:].strip(", "item[6:].strip(b"),
+        ('split(";"', 'split(b";"'),
         ('"label="', "prefix"),
         ("item.startswith", "other.startswith"),
         ("item.startswith", "not item.startswith"),
@@ -351,3 +361,10 @@ def test_unsupported_literals_do_not_interrupt_catalog_building() -> None:
     )
     question = _QUOTES.replace("shipping header", "text/plain header")
     _check({**_TEXT, _SRC: helper}, question, (), links=_LINK)
+
+
+def test_an_owner_word_keeps_its_full_spelling() -> None:
+    _check(_UNITS, _TOTAL.replace("counter", "invoice"), _ORDER, links=_LINK)
+    _check(_UNITS, _TOTAL.replace("counter", "invoic"), (), links=_LINK)
+    sources = {**_UNITS, _DEST: _UNITS[_DEST].replace("Invoice", "Invoices")}
+    _check(sources, _TOTAL.replace("counter", "invoice"), (), links=_LINK)

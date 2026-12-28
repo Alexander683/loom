@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import LocationPair, simple_report
 from loom.file_lookups import _body
-from loom.file_selection import _EXCLUSION, _parts
+from loom.file_selection import _EXCLUSION
 from loom.file_validators import _bindings, _digest, _name
 
 if TYPE_CHECKING:
@@ -344,6 +344,15 @@ def _strips(
     steps = _body(helper)
     if not steps:
         return None
+    # The prefix, separator and quotes all operate on the same input.
+    literal_types = {
+        type(node.value)
+        for step in steps
+        for node in ast.walk(step)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str | bytes)
+    }
+    if len(literal_types) != 1:
+        return None
     media = _media(steps, param)
     if media:
         steps = steps[1:]
@@ -399,16 +408,18 @@ def _ordinary(tree: ast.Module, name: str, count: int) -> bool:
     )
 
 
-def _assigned_calls(body: list[ast.stmt], *, nested: bool = False) -> Iterator[ast.Call]:
+def _assigned_calls(
+    body: list[ast.stmt], inputs: set[str], *, nested: bool = False
+) -> Iterator[ast.Call]:
     """Visit direct assignment values inside at most one optional input check."""
     for step in body:
         match step:
             case ast.Assign(_, ast.Call() as call) | ast.AnnAssign(_, _, ast.Call() as call):
                 yield call
-            case ast.If(ast.Compare(ast.Name(), [ast.Is()], [ast.Constant(None)]), yes, _) if (
-                not nested
+            case ast.If(ast.Compare(ast.Name(name), [ast.Is()], [ast.Constant(None)]), yes, _) if (
+                not nested and name not in inputs
             ):
-                yield from _assigned_calls(yes, nested=True)
+                yield from _assigned_calls(yes, inputs, nested=True)
             case ast.Return() | ast.Raise():
                 return
 
@@ -435,7 +446,8 @@ def _forward(
     if not isinstance(source, (ast.Name, ast.Attribute, ast.Call, ast.IfExp)):
         return None
     writes = _bindings(fn)
-    for node in _assigned_calls(_body(fn)):
+    inputs = {n.id for n in ast.walk(source) if isinstance(n, ast.Name)}
+    for node in _assigned_calls(_body(fn), inputs):
         if (
             not isinstance(node.func, ast.Name)
             or writes[node.func.id]
@@ -604,8 +616,9 @@ def _replace(
         if isinstance(stmt, (ast.Return, ast.Raise)):
             return None
         target, source = _assigned(stmt)
-        if target == registry and isinstance(source, ast.Attribute):
+        if target == registry and isinstance(source, ast.Attribute) and _name(source.value):
             supplied = True
+            continue
         if (
             supplied
             and target == value
@@ -615,6 +628,9 @@ def _replace(
             return Use(
                 "replace", frozenset({_digest(key)}), owner, _digest(used[1]), _digest(used[0])
             )
+        # A prior use can change the registry through a subscript, a call or an alias.
+        if any(_name(node) == registry for node in ast.walk(stmt)):
+            return None
     return None
 
 
@@ -634,9 +650,18 @@ def candidate(fn: ast.FunctionDef, helper: ast.FunctionDef, link: Link) -> bool:
     )
 
 
+def _owner_words(name: str) -> set[str]:
+    # Keep the exact spelling a role in the question has to match.
+    return {
+        part.lower()
+        for part in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+", name)
+        if len(part) >= 3
+    }
+
+
 def inspect_call(
     fn: ast.FunctionDef,
-    cls: ast.ClassDef | None,
+    cls: ast.ClassDef,
     helper: ast.FunctionDef,
     module: str,
     tree: ast.Module,
@@ -647,10 +672,8 @@ def inspect_call(
 ) -> Use | None:
     """Keep a compact use record only for a single verified import call."""
     if (
-        not cls
-        or cls.decorator_list
+        cls.decorator_list
         or cls.keywords
-        or fn.decorator_list
         or helper.decorator_list
         or helper.args.posonlyargs
         or helper.args.vararg
@@ -698,9 +721,9 @@ def inspect_call(
             for part in ast.walk(scope)
         ):
             return None
-    names = _parts(cls.name)
+    names = _owner_words(cls.name)
     for base in cls.bases:
-        names.update(_parts(_name(base.value if isinstance(base, ast.Subscript) else base)))
+        names.update(_owner_words(_name(base.value if isinstance(base, ast.Subscript) else base)))
     owner = frozenset(map(_digest, names))
     call = calls[0]
 
