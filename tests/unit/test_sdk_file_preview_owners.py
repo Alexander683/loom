@@ -903,6 +903,10 @@ def test_a_formatted_argument_carries_a_reported_name() -> None:
     ("line", "valid"),
     [
         ("self.message.append(envelope.name_count)", False),
+        ("self.message.append(envelope.countOfNames)", False),
+        ("self.message.append_count_of_names(names)", False),
+        ("self.summary_of_message.append(names)", False),
+        ("self.summaryOfMessage.append(names)", False),
         ('self.message.append(f"{envelope.nameCount}")', False),
         ("self.message.append(envelope.customer_names)", True),
         ("self.message.append(envelope.customerNames)", True),
@@ -954,6 +958,9 @@ def test_a_reported_class_cannot_supply_its_own_condition() -> None:
         ("enable_envelope_error", "enable_envelope_error_logging", _MIXED + _TWO_ACTIONS),
         ("enable_envelope_error", "enable_envelope_error_suppression", _MIXED + _TWO_ACTIONS),
         ("self.region =", "self.region_count =", _REPORT + _DECISION),
+        ("self.region =", "self.limit_for_region =", _REPORT + _DECISION),
+        ("self.region =", "self.limitForRegion =", _REPORT + _DECISION),
+        ("enable_envelope_error", "enable_logging_for_envelope_error", _MIXED + _TWO_ACTIONS),
         ("self.region =", "other.region =", _REPORT + _DECISION),
         (
             "self.region = stamp[2] if len(stamp) > 2 else None",
@@ -971,12 +978,24 @@ def test_an_operation_cannot_name_a_different_outcome(old: str, new: str, query:
     assert not local._check_preview(query, "org", "code-a", preview)
 
 
-async def test_a_checkout_change_skips_the_read() -> None:
+@pytest.mark.parametrize(
+    "activity",
+    [
+        "checked out an older snapshot",
+        "switched branches",
+        "switched worktrees",
+        "tried two versions",
+        "compared revisions",
+        "tried a different release",
+        "compared two commits",
+    ],
+)
+async def test_a_checkout_change_skips_the_read(activity: str) -> None:
     rows, preview = _evidence(_OBSERVED)
     reader = Mock(side_effect=AssertionError)
     local = _catalog(rows).defer_sources(reader, expected_commit=_PIN)
     assert local
-    question = "I checked out an older snapshot and " + _REPORT + _DECISION
+    question = f"I {activity} and " + _REPORT + _DECISION
     assert not await local._check_preview(question, "org", "code-a", preview)
     reader.assert_not_called()
 

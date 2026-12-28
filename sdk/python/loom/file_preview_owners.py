@@ -203,7 +203,9 @@ def requested_members(
 
 
 _REQUEST = re.compile(
-    r"\b(?:checked out|check out|snapshot|release|sources?|targets?|implementations?|must|"
+    r"\b(?:checked out|check out|snapshots?|releases?|worktrees?|commits?|branch(?:es)?|"
+    r"revisions?|versions?|checkouts?|forks?|refs?|tags?|heads?|repositories|repos?|"
+    r"sources?|targets?|implementations?|must|"
     r"should|needs?|needed|wanted|"
     r"require[ds]?|requested|please|include[ds]?|shown|listed|both|instead|via|"
     r"tagged|besides|else|namespaces?|first|nor|rather|also|not|never|avoid|"
@@ -227,11 +229,17 @@ _Words = frozenset[bytes]
 _Call = tuple[_Words, tuple[_Words, ...]]
 
 
+_QUALIFIERS = frozenset(
+    "of for by from to into in at on with without as per about after before and or".split()
+)
+
+
 def _noun(name: bytes, words: Callable[[str], _Words]) -> _Words:
     # customer_names can carry names. name_count carries a count.
     text = name.decode()
     parts = IDENTIFIER_PART.findall(text)
-    if parts and text.endswith(parts[-1]):
+    # The last word of count_of_names describes the count's input.
+    if parts and text.endswith(parts[-1]) and _QUALIFIERS.isdisjoint(map(str.lower, parts)):
         return words(parts[-1])
     return frozenset()
 
