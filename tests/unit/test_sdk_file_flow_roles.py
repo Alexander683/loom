@@ -368,3 +368,45 @@ def test_an_owner_word_keeps_its_full_spelling() -> None:
     _check(_UNITS, _TOTAL.replace("counter", "invoic"), (), links=_LINK)
     sources = {**_UNITS, _DEST: _UNITS[_DEST].replace("Invoice", "Invoices")}
     _check(sources, _TOTAL.replace("counter", "invoice"), (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "self.callbacks = {}",
+        "self.callbacks.clear()",
+        'self.callbacks["shipment"] = []',
+        'self.callbacks["shipment"].clear()',
+    ],
+)
+@pytest.mark.parametrize("before", [True, False])
+def test_a_registry_attribute_must_not_have_been_replaced(statement: str, before: bool) -> None:
+    steps = ["registry = self.callbacks"]
+    steps.insert(0 if before else 1, statement)
+    source = (
+        _HOOK[_DEST]
+        .replace("self, callbacks, parcel", "self, parcel")
+        .replace('"shipment", callbacks', '"shipment", registry')
+        .replace("parcel = run_checks", "\n        ".join([*steps, "parcel = run_checks"]))
+    )
+    _check({**_HOOK, _DEST: source}, _REPLACE, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("files", "question", "before"),
+    [(_HOOK, _REPLACE, "parcel = run_checks"), (_TEXT, _QUOTES, "self.content =")],
+)
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "if True:\n            return",
+        "if False:\n            pass\n        else:\n            raise ValueError",
+        "if self.ready:\n            return\n        else:\n            raise ValueError",
+        "if self.ready:\n            pass\n        elif True:\n            return\n        return",
+    ],
+)
+def test_an_earlier_exit_cannot_supply_a_result(
+    files: dict[str, str], question: str, before: str, guard: str
+) -> None:
+    dest = files[_DEST].replace(before, guard + "\n        " + before)
+    _check({**files, _DEST: dest}, question, (), links=_LINK)

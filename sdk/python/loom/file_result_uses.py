@@ -558,6 +558,7 @@ class ResultIndex:
         self._zeros = cache(_zeros)
         self._scope = cache(_scope)
         self._package_names = cache(file_flow_roles.package_names)
+        self._frame = cache(file_flow_roles.frame)
         self._functions: dict[_Declaration, _Function] = {}
 
     def record(
@@ -626,7 +627,12 @@ class ResultIndex:
                     owner,
                     lambda: self._formats(target[0], target[2], self._zeros),
                 )
-            if not use and cls and file_flow_roles.candidate(fn, target[0], link):
+            if (
+                not use
+                and cls
+                and file_flow_roles.candidate(fn, target[0], link)
+                and self._frame(target[0])
+            ):
                 module = file_flow_roles.module_import(tree, link, self._sources)
                 if module:
                     package = link.target.path.rpartition("/")[0] + "/__init__.py"
@@ -642,6 +648,8 @@ class ResultIndex:
                     tree,
                     self._bindings(tree),
                     self._scope(tree).redirected,
+                    self._bindings(fn),
+                    self._frame(fn),
                     builtin_len=not self._bindings(target[2])["len"]
                     and "len" not in self._scope(target[2]).redirected,
                 )

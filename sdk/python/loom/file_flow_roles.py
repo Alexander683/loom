@@ -408,24 +408,78 @@ def _ordinary(tree: ast.Module, name: str, count: int) -> bool:
     )
 
 
-def _assigned_calls(
-    body: list[ast.stmt], inputs: set[str], *, nested: bool = False
-) -> Iterator[ast.Call]:
+def _stops(step: ast.stmt) -> bool:
+    """Only continue past a branch if a supported arm can reach the next statement."""
+    if isinstance(step, ast.If):
+        if isinstance(step.test, ast.Constant):
+            return True
+        return all(
+            any(isinstance(stmt, (ast.Return, ast.Raise)) for stmt in arm)
+            for arm in (step.body, step.orelse)
+        )
+    return not isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
+
+
+def _assigned_calls(body: list[ast.stmt], missing: str = "") -> Iterator[tuple[ast.Call, str]]:
     """Visit direct assignment values inside at most one optional input check."""
     for step in body:
         match step:
             case ast.Assign(_, ast.Call() as call) | ast.AnnAssign(_, _, ast.Call() as call):
-                yield call
+                yield call, missing
             case ast.If(ast.Compare(ast.Name(name), [ast.Is()], [ast.Constant(None)]), yes, _) if (
-                not nested and name not in inputs
+                not missing
             ):
-                yield from _assigned_calls(yes, inputs, nested=True)
-            case ast.Return() | ast.Raise():
-                return
+                yield from _assigned_calls(yes, name)
+        if _stops(step):
+            return
+
+
+class Frame(NamedTuple):
+    calls: dict[tuple[str, str], ast.Call | None]
+    forwarded: dict[ast.Call, tuple[str, str, str]]
+
+
+def frame(fn: ast.FunctionDef) -> Frame | None:
+    """Index direct calls and the receiver of a forwarded value once per caller."""
+    calls: dict[tuple[str, str], ast.Call | None] = {}
+    for node in ast.walk(fn):
+        if isinstance(
+            node,
+            (
+                ast.NamedExpr,
+                ast.Global,
+                ast.Nonlocal,
+                ast.Lambda,
+                ast.Yield,
+                ast.YieldFrom,
+                ast.AsyncFunctionDef,
+                ast.ClassDef,
+            ),
+        ) or (isinstance(node, ast.FunctionDef) and node != fn):
+            return None
+        if not isinstance(node, ast.Call):
+            continue
+        match node.func:
+            case ast.Name(name):
+                key = "", name
+            case ast.Attribute(ast.Name(obj), attr):
+                key = obj, attr
+            case _:
+                continue
+        calls[key] = None if key in calls else node
+    forwarded = {}
+    if fn.name == "__init__":
+        for call, missing in _assigned_calls(_body(fn)):
+            if receiver := _name(call.func):
+                for kw in call.keywords:
+                    if kw.arg and isinstance(kw.value, ast.Call):
+                        forwarded[kw.value] = (receiver, kw.arg, missing)
+    return Frame(calls, forwarded)
 
 
 def _forward(
-    fn: ast.FunctionDef,
+    caller: Frame,
+    bindings: Mapping[str, int],
     helper: ast.FunctionDef,
     call: ast.Call,
     owner: frozenset[bytes],
@@ -434,7 +488,7 @@ def _forward(
     builtin_len: bool,
 ) -> Use | None:
     if (
-        fn.name != "__init__"
+        call not in caller.forwarded
         or len(helper.args.args) != 1
         or len(call.args) + len(call.keywords) != 1
     ):
@@ -445,34 +499,29 @@ def _forward(
     source = call.args[0] if call.args else call.keywords[0].value
     if not isinstance(source, (ast.Name, ast.Attribute, ast.Call, ast.IfExp)):
         return None
-    writes = _bindings(fn)
-    inputs = {n.id for n in ast.walk(source) if isinstance(n, ast.Name)}
-    for node in _assigned_calls(_body(fn), inputs):
-        if (
-            not isinstance(node.func, ast.Name)
-            or writes[node.func.id]
-            or not ordinary(node.func.id)
-        ):
-            continue
-        for kw in node.keywords:
-            if not kw.arg or kw.value != call or kw.arg not in helper.name.split("_"):
-                continue
-            # A receiver such as encode_message implements the encoder role.
-            verb = node.func.id.partition("_")[0]
-            if len(verb) < 3:
-                return None
-            media = _strips(
-                helper, param, kw.arg, builtin_len=builtin_len and not _bindings(helper)["len"]
-            )
-            if media is not None:
-                return Use(
-                    "forward",
-                    frozenset({_digest(kw.arg)}),
-                    owner,
-                    _digest(verb.removesuffix("e") + "er"),
-                    media=media,
-                )
-    return None
+    receiver, field, missing = caller.forwarded[call]
+    if (
+        bindings.get(receiver)
+        or not ordinary(receiver)
+        or field not in helper.name.split("_")
+        or missing
+        and any(_name(n) == missing for n in ast.walk(source))
+    ):
+        return None
+    # A receiver such as encode_message implements the encoder role.
+    verb = receiver.partition("_")[0]
+    if len(verb) < 3:
+        return None
+    media = _strips(helper, param, field, builtin_len=builtin_len and not _bindings(helper)["len"])
+    if media is None:
+        return None
+    return Use(
+        "forward",
+        frozenset({_digest(field)}),
+        owner,
+        _digest(verb.removesuffix("e") + "er"),
+        media=media,
+    )
 
 
 def _replacement(helper: ast.FunctionDef) -> bool:
@@ -612,11 +661,16 @@ def _replace(
         return None
     steps = _body(fn)
     supplied = any(arg.arg == registry for arg in (*fn.args.args, *fn.args.kwonlyargs))
+    seen: set[tuple[str, str]] = set()
+    origin: tuple[str, str] | None = None
     for i, stmt in enumerate(steps[:-1]):
-        if isinstance(stmt, (ast.Return, ast.Raise)):
+        if _stops(stmt):
             return None
         target, source = _assigned(stmt)
         if target == registry and isinstance(source, ast.Attribute) and _name(source.value):
+            origin = (_name(source.value), source.attr)
+            if origin in seen or writes.get(origin[0]) != 1:
+                return None
             supplied = True
             continue
         if (
@@ -629,8 +683,14 @@ def _replace(
                 "replace", frozenset({_digest(key)}), owner, _digest(used[1]), _digest(used[0])
             )
         # A prior use can change the registry through a subscript, a call or an alias.
-        if any(_name(node) == registry for node in ast.walk(stmt)):
-            return None
+        for node in ast.walk(stmt):
+            if _name(node) == registry:
+                return None
+            if isinstance(node, ast.Attribute):
+                attribute = (_name(node.value), node.attr)
+                if origin == attribute:
+                    return None
+                seen.add(attribute)
     return None
 
 
@@ -667,6 +727,8 @@ def inspect_call(
     tree: ast.Module,
     writes: Mapping[str, int],
     redirected: frozenset[str],
+    bindings: Mapping[str, int],
+    caller: Frame | None,
     *,
     builtin_len: bool,
 ) -> Use | None:
@@ -683,55 +745,20 @@ def inspect_call(
         or fn.args.args[0].arg != "self"
     ):
         return None
-    calls = []
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call):
-            func = node.func
-            if (
-                module
-                and isinstance(func, ast.Attribute)
-                and _name(func.value) == module
-                and func.attr == helper.name
-            ):
-                calls.append(node)
-            elif not module and _name(func) == helper.name:
-                calls.append(node)
-    if len(calls) != 1:
+    if not caller or not (call := caller.calls.get((module, helper.name))):
         return None
-    bindings = _bindings(fn)
-    if bindings[module or helper.name] or bindings["self"] != 1:
+    if bindings.get(module or helper.name) or bindings.get("self") != 1:
         return None
-    for scope in (fn, helper):
-        if any(
-            isinstance(
-                part,
-                (
-                    ast.NamedExpr,
-                    ast.Global,
-                    ast.Nonlocal,
-                    ast.Lambda,
-                    ast.Yield,
-                    ast.YieldFrom,
-                    ast.AsyncFunctionDef,
-                    ast.ClassDef,
-                ),
-            )
-            or isinstance(part, ast.FunctionDef)
-            and part != scope
-            for part in ast.walk(scope)
-        ):
-            return None
     names = _owner_words(cls.name)
     for base in cls.bases:
         names.update(_owner_words(_name(base.value if isinstance(base, ast.Subscript) else base)))
     owner = frozenset(map(_digest, names))
-    call = calls[0]
 
     def ordinary(name: str) -> bool:
         return name not in redirected and _ordinary(tree, name, writes.get(name, 0))
 
     return (
-        _forward(fn, helper, call, owner, ordinary, builtin_len=builtin_len)
+        _forward(caller, bindings, helper, call, owner, ordinary, builtin_len=builtin_len)
         or _scale(fn, helper, call, owner)
         or _replace(fn, helper, call, owner, bindings, ordinary)
     )
