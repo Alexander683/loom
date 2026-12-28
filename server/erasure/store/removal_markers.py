@@ -22,14 +22,12 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import (
-    TOTAL_REPLICAS,
     class_timeout_s,
     decision_reads,
     removal_quorum,
     sequential_reads,
     statement_timeout,
 )
-from server.core.ch_names import split_table
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -144,9 +142,7 @@ def _unmarked_sql(table: str, where: str) -> str:
 async def _mark_slice(ch: _CHClient, table: str, where: str, piece: dict[str, Any]) -> int:
     """Writes one slice's markers, then those its check still finds missing, up to
     `MARK_ATTEMPTS` inserts in all: how many receipts the last check finds unmarked."""
-    db, name = split_table(MARKERS)
-    counted = await ch.query_one(TOTAL_REPLICAS, params={"db": db, "table": name})
-    quorum = removal_quorum(int(counted["n"] or 0) if counted else 0)
+    quorum = await removal_quorum(ch, MARKERS)
     for attempt in range(MARK_ATTEMPTS):
         if attempt:
             await asyncio.sleep(MARK_RETRY_S * attempt)
@@ -187,12 +183,12 @@ async def mark(
     of `where` (its whole predicate, `org` included, as the delete runs it) under `params`
     removes, written before it, a slice at a time: consecutive hours from the stream's
     start holding at most `MARK_SLICE_MAX` receipts, an hour past it alone, the last slice
-    running to the time its first insert begins. Each slice is one quorum insert and its
-    check, each under the delete's deadline class, so the marking of a large scope is
-    bounded by its largest hour. A receipt stamped after the last slice lies in a window
-    no seal holds yet, as a window is sealed `audit_checkpoint_grace_seconds` after it
-    closes, so the delete may take it unmarked, and a reader still active cannot keep the
-    step from finishing.
+    running to the time its first insert begins. Each slice is a replica count, one quorum
+    insert and its check, each under the delete's deadline class, so the marking of a large
+    scope is bounded by its largest hour.A receipt stamped after the
+    last slice lies in a window no seal holds yet, as a window is sealed
+    `audit_checkpoint_grace_seconds` after it closes, so the delete may take it unmarked, and
+    a reader still active cannot keep the step from finishing.
 
     Each statement decides which receipts are marked, so none reads the query condition
     cache. After each insert, a sequentially consistent read checks the slice's receipts:

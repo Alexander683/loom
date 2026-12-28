@@ -2291,8 +2291,8 @@ receipt removed, altered or moved across windows after its window closed is a br
   receipts by hour, and the markers are written a slice of consecutive hours at a time,
   each holding at most 2,000,000 receipts (`MARK_SLICE_MAX`), an hour holding more a
   slice of its own: the first slice starts at the receipt stream's start and the last
-  runs to the time its first insert begins. Each slice is one quorum insert and its
-  check, each under the delete's deadline class, so marking a large scope is bounded by
+  runs to the time its first insert begins. Each slice is a count of the markers'
+  replicas, one quorum insert and its check, each under the delete's deadline class, so marking a large scope is bounded by
   its largest hour, and each statement reads the scope's receipts of the months its slice
   touches; the marker's select takes the delete's own predicate, so it uses
   the same `_lc` indexes as the delete. Each insert goes without a deduplication

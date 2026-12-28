@@ -576,12 +576,19 @@ TOTAL_REPLICAS = (
 )
 
 
-def removal_quorum(total_replicas: int) -> dict[str, Any]:
-    """The quorum settings of a removal's insert into a table `system.replicas` counts
-    `total_replicas` of, a stopped one included and 0 for one that is not replicated. On one
-    replica, as after a lost one is dropped, `'auto'` can wait for a second acknowledgement
-    until its timeout, so the quorum is 1."""
-    return {**QUORUM_SETTINGS, "insert_quorum": 1} if total_replicas == 1 else QUORUM_SETTINGS
+class _Reads(Protocol):
+    async def query_one(self, sql: str, params: dict[str, Any] | None = ...) -> Any: ...
+
+
+async def removal_quorum(ch: _Reads, table: str) -> dict[str, Any]:
+    """The quorum settings of a removal's insert into `table`, by the replicas
+    `system.replicas` counts of it: a stopped one included, none for a table that is not
+    replicated. On one replica, as after a lost one is dropped, `'auto'` can wait for a second
+    acknowledgement until its timeout, so the quorum is 1."""
+    db, name = split_table(table)
+    row = await ch.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
+    alone = row is not None and row["n"] == 1
+    return {**QUORUM_SETTINGS, "insert_quorum": 1} if alone else QUORUM_SETTINGS
 
 
 _ACTIVE_REPLICAS = (
@@ -3006,9 +3013,7 @@ class CHClient:
                 self._replicated_layout = await deployment_uses_replicated_mergetree(self, None)
             replicated = self._replicated_layout
         if replicated:
-            db, name = split_table(table)
-            row = await self.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
-            return removal_quorum(int(row["n"] or 0) if row else 0)
+            return await removal_quorum(self, table)
         return QUORUM_SETTINGS
 
     async def _active_replicas(self, table: str) -> int:
