@@ -154,3 +154,55 @@ def test_both_requested_classes_are_retained() -> None:
         "Where does OrderPage submit a basket and where does TaxService record a pending charge?"
     )
     assert local.shortlist(question, expected_commit=_COMMIT) == _PAIR
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does TaxService delete that charge? My OrderPage shows a pending charge.",
+        "Where does TaxService record a pending refund? My OrderPage returns a receipt.",
+        "Where does TaxService store a pending refund? My OrderPage returns a receipt.",
+        "Where does TaxService record the pending charge? I registered an OrderPage and I request its code.",
+        "Where does TaxService record the pending charge? My OrderPage class in legacy returns a receipt.",
+        "Where does TaxService record the pending charge? I registered an OrderPage on staging.",
+    ],
+)
+def test_a_pronoun_modifier_or_second_request_does_not_prove_the_action(query: str) -> None:
+    c = _catalog(_listing(_FILES))
+    local = c.with_sources(_FILES, expected_commit=_COMMIT)
+    assert local and local.shortlist(query, expected_commit=_COMMIT) != (_PAIR[1],)
+
+
+def test_the_condition_and_operation_have_to_agree() -> None:
+    files = {**_FILES, _PAIR[1]: _SERVICE.replace("pending", "retail")}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    q = "Where does TaxService decide to round the final charge in retail mode? My OrderPage returns a receipt."
+    assert local and not local.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("key", ["round", "label"])
+def test_a_default_option_can_name_the_action(key: str) -> None:
+    service = _SERVICE.replace("pending", "retail").replace(
+        "return self.store(charge.amount)", f"charge.options.setdefault('{key}', 1)"
+    )
+    files = {**_FILES, _PAIR[1]: service}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    q = "Where does TaxService decide to round the charge in retail mode? My OrderPage returns a receipt."
+    assert local
+    assert local.shortlist(q, expected_commit=_COMMIT) == ((_PAIR[1],) if key == "round" else ())
+
+
+def test_a_bare_return_is_not_a_guarded_action() -> None:
+    files = {
+        **_FILES,
+        _PAIR[1]: _SERVICE.replace("return self.store(charge.amount)", "return").replace(
+            "pending", "retail"
+        ),
+    }
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    q = "Where does TaxService decide to store the charge in retail mode? My OrderPage returns a receipt."
+    assert not local.shortlist(q, expected_commit=_COMMIT)

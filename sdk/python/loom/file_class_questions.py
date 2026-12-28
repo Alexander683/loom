@@ -6,7 +6,12 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import class_subject, sentences, simple_report
-from loom.file_scoped_pairs import OTHER_CLASS_TARGET, directories_agree, indexed_class
+from loom.file_scoped_pairs import (
+    OTHER_CLASS_TARGET,
+    directories_agree,
+    indexed_class,
+    unscoped_report,
+)
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
@@ -14,10 +19,13 @@ from loom.file_selection import (
     _locations,
     _ordered_anchors,
     class_report,
+    class_request,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    from tree_sitter import Node
 
     from loom.file_catalog import FileCatalog, _Declaration
     from loom.file_scoped_pairs import Method
@@ -33,10 +41,46 @@ _SCOPE = re.compile(
     re.I,
 )
 _EXTRA = re.compile(
-    r"\b(?:and|or|if|whose|after|while|during|since|first|then|including|besides|"
-    r"only|additional|except|by|instead|using|show|explain|find|point|callers?)\b",
+    r"\b(?:and|if|whose|after|while|during|since|first|besides|"
+    r"only|additional|by|using|show|explain|find|point)\b",
     re.I,
 )
+
+
+def guarded_action(node: Node, words: Callable[[str], frozenset[bytes]]) -> frozenset[bytes]:
+    """A decision can select a call or a literal option on the first line of its branch."""
+    block = node.child_by_field_name("consequence")
+    if (
+        not block
+        or not block.named_child_count
+        or not (step := block.named_child(0))
+        or step.type not in {"return_statement", "expression_statement"}
+    ):
+        return frozenset()
+    if step.named_child_count != 1:
+        return frozenset()
+    call = step.named_child(0)
+    if not call or call.type != "call" or not (fn := call.child_by_field_name("function")):
+        return frozenset()
+    if fn.type == "attribute":
+        fn = fn.child_by_field_name("attribute")
+    if not fn or fn.type != "identifier":
+        return frozenset()
+    name = (fn.text or b"").decode()
+    if name != "setdefault":
+        return words(name)
+    args = call.child_by_field_name("arguments")
+    if (
+        args
+        and args.named_child_count == 2
+        and (field := args.named_child(0))
+        and field.type == "string"
+        and field.end_byte - field.start_byte <= 66
+    ):
+        match = re.fullmatch(rb"""['"]([a-z_]+)['"]""", field.text or b"")
+        if match:
+            return words(match[1].decode())
+    return frozenset()
 
 
 class Question(NamedTuple):
@@ -59,24 +103,33 @@ class Question(NamedTuple):
         if not asked:
             return False
         if first in {"decide", "decides", "choose", "chooses"}:
-            # A decision can name a mode controlled by a field in the condition.
-            marker = re.search(r" in ([a-z]+) (?:mode|state)\b", rest)
-            predicate = set(terms(marker[1])) if marker else asked - set(terms(self.owner.name))
-            return (
-                any(predicate.intersection(c) for m in members for c in m.conditions)
-                and len({w for m in members for w in asked.intersection(m.identifiers)}) >= 2
+            decision = re.match(
+                r"to ([a-z]+) (?:the |an? )?(?:[a-z]+ )?([A-Za-z]+) in ([a-z]+) (?:mode|state)\b",
+                rest,
             )
+            if not decision:
+                return False
+            choice, subject, mode = (set(terms(part)) for part in decision.groups())
+            return any(
+                subject.intersection(method.identifiers.union(terms(self.owner.name)))
+                and mode.intersection(guard)
+                and choice.intersection(operation)
+                for method in members
+                for guard, operation in method.choices
+            )
+        obj = re.split(r" (?:behind|before|after|to|into|with|through|against) ", rest, maxsplit=1)[
+            0
+        ]
+        noun = set(terms(obj.split()[-1]))
         observed = set(terms(self.report))
         refers = re.fullmatch(r"(?:this|that|these|those) ([a-z]+)", rest)
         for method in members:
             identifiers = method.identifiers
-            if verb in identifiers and asked & identifiers:
+            if verb in identifiers and noun & identifiers:
                 # Do not swap the verb with its object in a compound method name.
                 if verb not in method.operation or verb in method.verbs:
                     return True
             if refers and len(observed & identifiers) >= 2:
-                if asked & identifiers & observed:
-                    return True
                 if (
                     first in {"make", "makes", "draw", "draws"}
                     and refers[1] in {"choice", "distinction", "decision"}
@@ -89,17 +142,21 @@ class Question(NamedTuple):
 def _observation(report: str, name: str) -> bool:
     # A test can supply the input. A request to locate the test needs another file.
     if class_report(report):
-        return True
+        return unscoped_report(report)
     text = re.sub(rf"\b{re.escape(name)}\b", "Component", report)
     if re.match(r"^In (?:an?|the|my|our) Component test, (?=[a-z]+ing )", text):
         text = "The " + text.split(", ", 1)[1]
         text = re.sub(r",? but (?=[a-z]+ing )", " but the ", text)
     elif re.search(r" in (?:my|our|the|an?) Component test$", text):
         text = text.rsplit(" in ", 1)[0].replace(", but ", " but ")
-    elif not re.match(
-        r"^(?:I|We) (?:registered|created|configured|installed|used|added|selected|loaded) "
-        r"(?:an?|the|my|our) (?:[a-z]+ )?Component(?: |$)",
-        text,
+    elif (
+        not re.match(
+            r"^(?:I|We) (?:registered|created|configured|installed|used|added|selected|loaded) "
+            r"(?:an?|the|my|our) (?:[a-z]+ )?Component(?: |$)",
+            text,
+        )
+        or class_request(text.partition("Component")[2])
+        or re.search(r"\b(?:and|but|at|on|in|request|code)\b", text, re.I)
     ):
         return False
     return bool(
