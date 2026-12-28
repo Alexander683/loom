@@ -1,0 +1,221 @@
+"""Locate a TypeScript function that keeps callable properties of an object."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Callable
+from hashlib import sha256
+from typing import TYPE_CHECKING
+
+from loom.file_callbacks import _binding, _compact, _expr, _shadowed, _steps
+from loom.file_intent import sentences
+from loom.file_options import _child, _items, _text
+from loom.file_overloads import _guard
+from loom.file_selection import _OTHER_INTENT
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+    from loom.file_catalog import FileCatalog
+
+_VALUE = r"(?:a (?:number|string|boolean|(?:plain|configuration|settings|data) object)|an object)"
+_OBJECT = r"(?:the|an) object (?:I|we) (?:passed to|supplied to|gave)"
+_NAME = r"([a-z][a-zA-Z]+)"
+_GROUP = r"((?:[a-z]+ )?[a-z]+s)"
+_ENTRY = re.compile(rf"(?:One|An|The) (?:entry|value) in {_OBJECT} {_NAME} is {_VALUE}")
+_INCLUDED = re.compile(
+    rf"(?:I|We) (?:included|put) {_VALUE} (?:alongside|among) the {_GROUP} in {_OBJECT} {_NAME}"
+)
+_EXCLUDED = re.compile(
+    rf"(?:I|We) (?:included|put) {_VALUE} in (?:the|an) object (?:I|we) (?:gave|passed|supplied),? "
+    r"(?:and|but) it was (?:left out|dropped|skipped|excluded)"
+)
+_WHERE = r"(?:[Ww]here|[Aa]t what point)"
+_REMOVE = re.compile(
+    rf"{_WHERE} (?:is (?:it|that entry) (?:filtered out of|excluded from|removed from)|"
+    r"does it (?:drop|skip|exclude) (?:it|that (?:entry|value)) from) "
+    rf"(?:the |its )?(?:set of )?{_GROUP}(?: it uses)?"
+)
+_KEEP = re.compile(
+    rf"{_WHERE} does {_NAME} (?:decide|choose) which (?:entries|values) to keep as {_GROUP}"
+)
+_DIRECT = re.compile(
+    rf"{_WHERE} does {_NAME} (?:drop|skip|exclude|filter out) "
+    rf"non-?function (?:entries|values) from (?:the |its )?{_GROUP}"
+)
+
+
+def _key(name: str, collection: str) -> bytes:
+    return sha256(f"{name}\0{collection}".encode()).digest()
+
+
+def filter_request(catalog: FileCatalog, query: str) -> tuple[str, bytes] | None:
+    if (
+        len(query) > 256
+        or not query.isascii()
+        or not re.search(r"\b(?:entry|entries|values?)\b", query)
+        or re.search(r"\b(?:not|no|never|only|other|without|or|different|except)\b", query, re.I)
+        or _OTHER_INTENT.search(query)
+    ):
+        return None
+    parts = sentences(query)
+    if len(parts) == 1 and (direct := _DIRECT.fullmatch(parts[0].action)):
+        name, collection = direct.groups()
+    elif len(parts) == 2 and (keep := _KEEP.fullmatch(parts[0].action)):
+        if parts[1].asked or not _EXCLUDED.fullmatch(parts[1].text):
+            return None
+        name, collection = keep.groups()
+    elif len(parts) == 2 and not parts[0].asked and (drop := _REMOVE.fullmatch(parts[1].action)):
+        collection = drop[1]
+        if entry := _ENTRY.fullmatch(parts[0].text):
+            name = entry[1]
+        elif (included := _INCLUDED.fullmatch(parts[0].text)) and collection in (
+            included[1],
+            included[1].split()[-1],
+        ):
+            name = included[2]
+        else:
+            return None
+    else:
+        return None
+    collection = collection.split()[-1]
+    owners = catalog._owners.get(name, ())
+    if len(owners) != 1 or not name.endswith(collection.capitalize()):
+        return None
+    row = owners[0]
+    if (
+        row.kind != "function"
+        or row.tier != "treesitter"
+        or not row.path.endswith(".ts")
+        or row.qualified != row.path[:-3].replace("/", ".") + "::" + name
+    ):
+        return None
+    return row.path, _key(name, collection)
+
+
+def _warning(step: Node, access: str) -> bool:
+    """Allow a diagnostic for undefined values. It cannot run for an object."""
+    if (
+        step.type != "if_statement"
+        or step.child_by_field_name("alternative")
+        or not re.fullmatch(
+            r"""\(\w+(?:\.\w+)*\s*(?:!==|===)\s*('[a-z]+'|"[a-z]+")\)""", _child(step, "condition")
+        )
+        or len(nested := _steps(step, "consequence")) != 1
+        or _guard(nested[0]) != f"(typeof {access}==='undefined')"
+    ):
+        return False
+    messages = _steps(nested[0], "consequence")
+    if (
+        len(messages) != 1
+        or messages[0].type != "expression_statement"
+        or messages[0].named_child_count != 1
+    ):
+        return False
+    call = messages[0].named_children[0]
+    args = _items(call.child_by_field_name("arguments"))
+    if (
+        call.type != "call_expression"
+        or not _child(call, "function").isidentifier()
+        or len(args) != 1
+    ):
+        return False
+    arg = args[0]
+    key = access.partition("[")[2].removesuffix("]")
+    if _text(arg) == key or arg.type == "string":
+        return True
+    return arg.type == "template_string" and all(
+        child.type in ("string_fragment", "escape_sequence")
+        or (child.type == "template_substitution" and _text(child) == "$" + "{" + key + "}")
+        for child in _items(arg)
+    )
+
+
+def filter_owners(root: Node) -> frozenset[str]:
+    # A signature can describe a function but only one declaration can implement it.
+    owners: Counter[str] = Counter()
+    for item in _items(root):
+        if item.type == "export_statement":
+            item = item.child_by_field_name("declaration") or item
+        if item.type == "function_declaration":
+            owners[_child(item, "name")] += 1
+        if item.type == "expression_statement" and re.search(
+            r"\bObject(?:\s*\.\s*keys|\s*\[[^\]]+\])?\s*=", _text(item)
+        ):
+            return frozenset()
+    if _shadowed(root, {"Object"}):
+        return frozenset()
+    return frozenset(name for name, count in owners.items() if count == 1)
+
+
+def filter_key(fn: Node, name: str, owners: Callable[[Node], frozenset[str]]) -> bytes | None:
+    """Prove that a loop over input keys copies the same guarded entry into a fresh object."""
+    if fn.type != "function_declaration" or fn.descendant_count > 16384:
+        return None
+    params = _items(fn.child_by_field_name("parameters"))
+    if (
+        len(params) != 1
+        or params[0].type != "required_parameter"
+        or params[0].child_by_field_name("value")
+    ):
+        return None
+    source = _child(params[0], "pattern")
+    if not source.islower() or not source.endswith("s") or not name.endswith(source.capitalize()):
+        return None
+    steps = _steps(fn)
+    if len(steps) < 4 or steps[2].type != "for_statement":
+        return None
+    keys, listing = _binding(steps[0])
+    result, initial = _binding(steps[1])
+    if listing != f"Object.keys({source})" or initial != "{}":
+        return None
+    loop = steps[2]
+    start = loop.child_by_field_name("initializer")
+    body = _steps(loop)
+    if not start or len(body) not in (2, 3):
+        return None
+    i, zero = _binding(start)
+    key, access = _binding(body[0])
+    names = {name, source, keys, result, i, key, "Object"}
+    if len(names) != 7 or any(not x.isidentifier() or len(x) > 128 for x in names):
+        return None
+    if (
+        zero != "0"
+        or _child(start, "kind") != "let"
+        or _compact(loop.child_by_field_name("condition")) != f"{i}<{keys}.length"
+        or _compact(loop.child_by_field_name("increment")) != f"{i}++"
+        or access != f"{keys}[{i}]"
+    ):
+        return None
+    entry = f"{source}[{key}]"
+    if len(body) == 3 and not _warning(body[1], entry):
+        return None
+    guard = body[-1]
+    if _guard(guard) != f"(typeof {entry}==='function')" or [
+        _expr(s) for s in _steps(guard, "consequence")
+    ] != [f"{result}[{key}]={entry}"]:
+        return None
+    # The output must be returned or enumerated without an intervening change.
+    next_step = steps[3]
+    if not (
+        (next_step.type == "return_statement" and [_text(s) for s in _items(next_step)] == [result])
+        or _binding(next_step)[1] == f"Object.keys({result})"
+    ):
+        return None
+    parent = fn.parent
+    if parent and parent.type == "export_statement":
+        parent = parent.parent
+    block = fn.child_by_field_name("body")
+    if (
+        not parent
+        or parent.type != "program"
+        or parent.has_error
+        or parent.descendant_count > 65536
+        or not block
+        or name not in owners(parent)
+        or _shadowed(block, {"Object"})
+        or any(s.type == "function_declaration" and _child(s, "name") in names for s in steps)
+    ):
+        return None
+    return _key(name, source)

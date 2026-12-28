@@ -1,0 +1,203 @@
+"""Locate an object-entry filter from a report about a nonfunction value."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_sources import _catalog
+
+_PATH = "src/setup.ts"
+_SOURCE = """\
+export function collectHandlers(handlers: Record<string, unknown>) {
+  const names = Object.keys(handlers)
+  const active: Record<string, unknown> = {}
+  for (let i = 0; i < names.length; i++) {
+    const key = names[i]
+    if (typeof handlers[key] === 'function') {
+      active[key] = handlers[key]
+    }
+  }
+  return active
+}
+"""
+_REPORT = (
+    "One entry in the object I passed to collectHandlers is a plain object. "
+    "Where is it filtered out of the set of event handlers?"
+)
+_INCLUDED = (
+    "I included a settings object alongside the event handlers in the object I gave collectHandlers. "
+    "At what point does it drop that entry from the handlers it uses?"
+)
+_REVERSED = (
+    "Where does collectHandlers decide which entries to keep as event handlers? "
+    "I included a number in the object I supplied, and it was left out."
+)
+
+
+def _check(
+    query: str,
+    source: str = _SOURCE,
+    *,
+    name: str = "collectHandlers",
+    prefix: str = "",
+    stale: bool = False,
+    rival: bool = False,
+    reads: int = 1,
+) -> tuple[str, ...]:
+    files = {_PATH: prefix + source, "src/report.ts": "function report() { return 'handlers' }"}
+    row = dict(
+        name=name,
+        qualified_name="src.setup::" + name,
+        kind="function",
+        tier="treesitter",
+        start_line=1 + prefix.count("\n"),
+        end_line=len(files[_PATH].splitlines()) - int(stale),
+    )
+    catalog = _catalog(files, declarations=[row, row] if rival else [row])
+    sha = catalog.commit
+    assert not catalog.shortlist(query, expected_commit=sha)
+    reader = Mock(return_value=files)
+    a = catalog.with_sources(files, expected_commit=sha)
+    b = catalog.defer_sources(reader, expected_commit=sha)
+    assert a and b and not b.shortlist(query, expected_commit="d" * 40)
+    expected = a.shortlist(query, expected_commit=sha)
+    assert b.shortlist(query, expected_commit=sha) == expected
+    assert reader.call_count == reads
+    return expected
+
+
+@pytest.mark.parametrize("query", [_REPORT, _REVERSED, _INCLUDED])
+def test_only_function_values_reach_the_new_collection(query: str) -> None:
+    assert _check(query) == (_PATH,)
+    renamed = query.replace("handlers", "listeners").replace("collectHandlers", "pickListeners")
+    source = _SOURCE.replace("handlers", "listeners").replace("collectHandlers", "pickListeners")
+    assert _check(renamed, source, name="pickListeners") == (_PATH,)
+
+
+def test_loop_may_warn_about_an_undefined_entry_before_filtering() -> None:
+    source = _SOURCE.replace(
+        "    if (typeof",
+        """    if (env.mode !== 'release') {
+        if (typeof handlers[key] === "undefined") {
+            warn(key)
+        }
+    }
+    if (typeof""",
+    ).replace("return active", "const filtered = Object.keys(active)\n  return filtered")
+    assert _check(_REVERSED, source) == (_PATH,)
+    assert not _check(_REVERSED, source.replace('=== "undefined"', '=== "object"'))
+    assert not _check(_REVERSED, source.replace("warn(key)", "active[key] = handlers[key]"))
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("plain object", "function"),
+        ("plain object", "callable object"),
+        ("plain object", "promise"),
+        ("event handlers", "event listeners"),
+        ("collectHandlers", "CollectHandlers"),
+        ("filtered out", "retained"),
+        ("filtered out", "not filtered out"),
+        ("out of", "out of both"),
+        ("handlers?", "handlers and listeners?"),
+        ("handlers?", "handlers? Who calls it?"),
+    ],
+)
+def test_conflicting_or_incomplete_reports_skip_source(old: str, new: str) -> None:
+    assert not _check(_REPORT.replace(old, new), reads=0)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("Object.keys(handlers)", "Reflect.ownKeys(handlers)"),
+        ("Object.keys(handlers)", "Object.keys(backup)"),
+        ("handlers: Record", "extra: number, handlers: Record"),
+        ("let i = 0", "let i = 1"),
+        ("i < names.length", "i <= names.length"),
+        ("i++", "i--"),
+        ("names[i]", "names[0]"),
+        ("names[i]", "names[j]"),
+        ("typeof handlers", "typeof backup"),
+        ("=== 'function'", "!== 'function'"),
+        ("=== 'function'", "=== 'object'"),
+        ("active[key] =", "handlers[key] ="),
+        ("= handlers[key]", "= backup[key]"),
+        ("= handlers[key]", "= handlers[other]"),
+        ("active[key] =", "active[other] ="),
+        ("= {}", "= backup"),
+        ("return active", "return handlers"),
+        ("if (typeof", "continue; if (typeof"),
+        ("if (typeof", "if (debug) return; if (typeof"),
+        ("active[key] = handlers[key]", "// active[key] = handlers[key]"),
+        ("active[key] = handlers[key]", "log('active[key] = handlers[key]')"),
+        (
+            "active[key] = handlers[key]",
+            "active[key] = handlers[key]; active[other] = handlers[other]",
+        ),
+        ("return active", "return active\n  var Object"),
+    ],
+)
+def test_the_guard_and_copy_must_use_the_same_input_and_key(old: str, new: str) -> None:
+    assert old in _SOURCE
+    assert not _check(_REPORT, _SOURCE.replace(old, new))
+
+
+def test_match_requires_an_unshadowed_builtin_and_current_unique_declaration() -> None:
+    assert not _check(_REPORT, prefix="const Object = replacement\n")
+    assert not _check(_REPORT, prefix="import { Object } from './alternate'\n")
+    assert not _check(_REPORT, prefix="Object.keys = replacement\n")
+    assert not _check(_REPORT, prefix="function collectHandlers(x) {return x}\n")
+    assert not _check(_REPORT, stale=True)
+    assert not _check(_REPORT, rival=True, reads=0)
+
+
+def test_a_direct_request_can_name_the_rejected_type() -> None:
+    assert _check("Where does collectHandlers exclude non-function entries from its handlers?") == (
+        _PATH,
+    )
+    assert not _check(
+        _INCLUDED.replace("the handlers it uses", "the job handlers it uses"), reads=0
+    )
+
+
+def test_the_output_cannot_be_populated_by_another_path() -> None:
+    source = _SOURCE.replace(
+        "    if (typeof",
+        """    if (env.mode !== 'release') {
+        if (typeof handlers[key] === 'undefined') { warn(active[key] = handlers[key]) }
+    }
+    if (typeof""",
+    )
+    assert not _check(_REPORT, source)
+
+
+def test_two_filters_in_a_file_share_the_module_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    from loom import file_behaviors, file_filters
+
+    marker = Mock(wraps=file_filters.filter_owners)
+    monkeypatch.setattr(file_behaviors, "filter_owners", marker)
+    source = _SOURCE + _SOURCE.replace("collectHandlers", "groupHandlers")
+    rows = [
+        dict(
+            name=name,
+            qualified_name="src.setup::" + name,
+            kind="function",
+            tier="treesitter",
+            start_line=i * len(_SOURCE.splitlines()) + 1,
+            end_line=(i + 1) * len(_SOURCE.splitlines()),
+        )
+        for i, name in enumerate(("collectHandlers", "groupHandlers"))
+    ]
+    files = {_PATH: source, "src/tip.ts": "function tip() {}"}
+    catalog = _catalog(files, declarations=rows)
+    local = catalog.with_sources(files, expected_commit=catalog.commit)
+    assert local
+    for row in rows:
+        assert local.shortlist(
+            _REPORT.replace("collectHandlers", str(row["name"])), expected_commit=catalog.commit
+        ) == (_PATH,)
+    marker.assert_called_once()
