@@ -259,9 +259,10 @@ JSON-RPC error frame but show a tool result to the model:
   have carried `Retry-After`. Every refusal body, these included, carries `category` and
   `retryable` as over HTTP. The text starts with the code, and the reason in parentheses
   when the body names one, and ends with `Next:` and the body's next step when it has one
-  ([refusal reasons](#refusal-reasons)). Invalid arguments get a message that names each
-  field error, each unknown key with the field it most likely meant, the
-  required and optional arguments and one corrected example call.
+  ([refusal reasons](#refusal-reasons)), except from `assistant.ask`, whose next step
+  stands on a line of its own ([assistant errors](#the-error-envelope-over-http)). Invalid
+  arguments get a message that names each field error, each unknown key with the field it
+  most likely meant, the required and optional arguments and one corrected example call.
 - **Transport failures stay JSON-RPC errors**: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request,
   a request whose `id` is outside [its rule](./mcp.md#errors), or a batch outside
