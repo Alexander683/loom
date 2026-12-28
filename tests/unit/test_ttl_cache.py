@@ -556,6 +556,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/vectors/index/state.py::_write_slot_sql": (
         "none: a table and a slot the code names"
     ),
+    "server/core/vectors/index/state.py::slot_fill_wait_sql": (
+        "none: an index spec and a slot the code declares"
+    ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
     "server/core/vectors/index/warm.py::_alone": "none: the cluster name a setting holds",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
