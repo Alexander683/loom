@@ -316,6 +316,62 @@ async def test_a_binding_the_snapshot_no_longer_holds_reads_its_row(registry) ->
     assert registry.external == [] and registry.loom == []
 
 
+async def test_a_namespace_the_snapshot_lacks_is_looked_up_once_for_a_source(registry) -> None:
+    """A source looks a namespace this process's snapshot lacks up at its first bind alone:
+    a look-up that finds nothing refuses each later reader of the source, with no second
+    read of the registry and no read of a binding's row."""
+    registry_sources.reset_for_tests([])
+    registry.row = None
+    s = _source()
+    assert s.cfg is None
+    assert not await s.reads_loom()
+    with pytest.raises(TrackerUnavailable, match="is not a configured tracker namespace"):
+        await s.token_stats(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [False] and registry.point_reads == []
+
+
+async def test_a_look_up_that_finds_nothing_refuses_every_later_reader_of_its_source(
+    registry,
+) -> None:
+    """The refusal of a look-up that finds nothing is kept for the source: a binding the
+    registry holds by the time a later reader asks is not looked up, bound or read by that
+    source. The next request builds its own source, which looks the namespace up and binds."""
+    registry_sources.reset_for_tests([])
+    registry.row, registry.fail_list = _switched(), True
+    s = _source()
+    assert s.cfg is None
+    assert not await s.reads_loom()
+    registry.fail_list = False  # the registry answers from here on
+    with pytest.raises(TrackerUnavailable, match="is not a configured tracker namespace"):
+        await s.token_stats(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [False] and registry.point_reads == []
+    assert registry.loom == [] and registry.external == []
+    assert await _source().reads_loom()
+
+
+async def test_the_kill_switch_is_read_at_every_bind_and_its_refusal_is_not_kept(
+    registry, monkeypatch
+) -> None:
+    """The kill switch is read first at every bind of a source, before the look-up and on
+    a source that is bound, and its refusal is not kept: a source refused while the switch
+    is off binds once it is on, and a bound source refuses while it is off."""
+    registry_sources.reset_for_tests([])
+    registry.row = _switched()
+    s = _source()
+    assert s.cfg is None
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    assert not await s.reads_loom()
+    assert registry.refreshes == [] and registry.point_reads == []
+    monkeypatch.setattr(settings, "tracker_live_serve", True)
+    assert await s.reads_loom()
+    assert registry.refreshes == [False] and len(registry.point_reads) == 1
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    with pytest.raises(TrackerUnavailable, match="LOOM_TRACKER_LIVE_SERVE is off"):
+        await s.token_stats(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [False] and len(registry.point_reads) == 1
+    assert registry.loom == [] and registry.external == []
+
+
 async def test_an_operator_source_reads_no_row(registry, monkeypatch) -> None:
     monkeypatch.setattr(
         settings,
