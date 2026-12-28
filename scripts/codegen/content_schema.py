@@ -7,7 +7,8 @@ files of `schemas/content_migrations/` leave it, one `CREATE TABLE` each, by nam
 It reads the files' text, with no server: a `CREATE TABLE` as written, then an
 `ALTER TABLE … ADD COLUMN IF NOT EXISTS` of one column or an `ALTER TABLE … MODIFY SETTING`
 folded into it, and a `DROP TABLE IF EXISTS` removing it; a `SELECT throwIf(…)`, which
-refuses a shard and changes no table, it skips. It refuses any other statement, so a file
+refuses a shard and changes no table, it skips; an `ALTER TABLE … MODIFY COLUMN` of a
+column the table has replaces that column's line. It refuses any other statement, so a file
 that needs one extends this first. The runner's `{free_entries_to_lower_merges}` stays as
 written.
 """
@@ -33,6 +34,7 @@ TARGET = GeneratedFile(ROOT / "schemas" / "content_schema.sql", COMMAND)
 _CREATE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)\n\(\n(.*?)\n\)\n(.*)", re.DOTALL)
 _ADD = re.compile(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (`\w+` .+)", re.DOTALL)
 _MODIFY = re.compile(r"ALTER TABLE (\w+) MODIFY SETTING (.+)", re.DOTALL)
+_MODIFY_COLUMN = re.compile(r"ALTER TABLE (\w+) MODIFY COLUMN (`\w+` .+)", re.DOTALL)
 _DROP = re.compile(r"DROP TABLE IF EXISTS (\w+)")
 _REFUSAL = re.compile(r"SELECT throwIf\(.+", re.DOTALL)
 _COLUMN = re.compile(r"`(\w+)` (.+)")
@@ -108,6 +110,12 @@ def tables(files: list[Path] | None = None) -> dict[str, Table]:
                 out[found[1]].columns.setdefault(column[1], column[2])
             elif found := _MODIFY.fullmatch(statement):
                 out[found[1]].settings.update(_settings(found[2]))
+            elif found := _MODIFY_COLUMN.fullmatch(statement):
+                column = _COLUMN.fullmatch(found[2].strip())
+                assert column is not None
+                if column[1] not in out[found[1]].columns:
+                    raise ValueError(f"{f.name}: {found[1]} has no column {column[1]} to modify")
+                out[found[1]].columns[column[1]] = column[2]
             elif found := _DROP.fullmatch(statement):
                 out.pop(found[1], None)
             elif not _REFUSAL.fullmatch(statement):

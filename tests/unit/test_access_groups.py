@@ -213,6 +213,28 @@ def test_bitmap_entries_of_each_kind_of_group() -> None:
     ]
 
 
+def test_a_bitmap_row_counts_the_code_rows_its_batch_inserts_under_its_indexes() -> None:
+    ana = groups.principal_id("e:ana@example.com")
+    team = groups.list_group(NS_ID, SRC, _list(emails=("ana@example.com",)))
+    solo = groups.list_group(NS_ID, SRC, _list(emails=("ana@example.com", "bob@other.org")))
+    wide = groups.namespace_group(NS_ID, SRC)
+    interned = groups.intern([team, solo, wide], bucket=0, stored={}, largest=None)
+    t, s, w = (interned.indexes[g.id] for g in (team, solo, wide))
+    # Three code rows under `team`, none under `solo`, which the batch inserts again only to
+    # keep it, and two under the namespace-wide group.
+    rows = {
+        (r.principal, r.source): r for r in groups.bitmap_rows(interned.entries(), {t: 3, w: 2})
+    }
+    assert rows[(ana, NIL_SOURCE)] == groups.BitmapRow(ana, NIL_SOURCE, (t, s), 3)
+    bob = groups.principal_id("e:bob@other.org")
+    assert rows[(bob, NIL_SOURCE)] == groups.BitmapRow(bob, NIL_SOURCE, (s,), 0)
+    assert rows[(PRINCIPAL_NAMESPACE, SRC)] == groups.BitmapRow(PRINCIPAL_NAMESPACE, SRC, (w,), 2)
+    assert rows[(PRINCIPAL_ALL, SRC)] == groups.BitmapRow(PRINCIPAL_ALL, SRC, (t, s, w), 5)
+    assert len(rows) == 4
+    # Nothing coded: every row is still written, counting none.
+    assert {r.row_count for r in groups.bitmap_rows(interned.entries(), {})} == {0}
+
+
 # -- members and principals ------------------------------------------------------------
 
 

@@ -340,6 +340,24 @@ def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
         content_schema.tables([a, b])
 
 
+def test_the_generator_replaces_a_modified_column_in_place(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8\n)\nENGINE = MergeTree\n"
+        "ORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(
+        "ALTER TABLE t ADD COLUMN IF NOT EXISTS `z` UInt8 EPHEMERAL;\n"
+        "ALTER TABLE t MODIFY COLUMN `x` UInt8 DEFAULT z;\n"
+    )
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns == {"x": "UInt8 DEFAULT z", "y": "UInt8", "z": "UInt8 EPHEMERAL"}
+    # A column the table does not have is no modification.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `w` UInt8;\n")
+    with pytest.raises(ValueError, match="no column w"):
+        content_schema.tables([a, b])
+
+
 def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert TABLES["vector_codes"].clause("ENGINE =") == "ReplacingMergeTree(ins_time)"
     assert _key("vector_codes") == (
@@ -351,7 +369,11 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
     bitmaps = TABLES["access_principal_groups"]
     assert bitmaps.clause("ENGINE =") == "AggregatingMergeTree"
     assert _key("access_principal_groups") == ("org_id", "ns_id", "principal", "source")
-    assert bitmaps.columns["groups"] == "AggregateFunction(groupBitmap, UInt32)"
+    # A batch inserts a row's indexes as plain values, which `groups` folds into its state.
+    assert bitmaps.columns["groups"] == (
+        "AggregateFunction(groupBitmap, UInt32) DEFAULT arrayReduce('groupBitmapState', indexes)"
+    )
+    assert bitmaps.columns["indexes"] == "Array(UInt32) EPHEMERAL"
     assert bitmaps.columns["row_count"] == "SimpleAggregateFunction(sum, UInt64)"
     assert TABLES["term_df"].clause("ENGINE =") == "SummingMergeTree((chunks, postings))"
     # Counted by the postings' level.

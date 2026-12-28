@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 
 from server import boot
@@ -30,9 +31,18 @@ from server.knowledge.app import content_writer as cw
 from server.knowledge.app import writer_client, writer_listener
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_postings as cp
-from server.knowledge.domain.access_groups import Group, index_range, namespace_group
+from server.knowledge.domain import vector_lists
+from server.knowledge.domain.access_groups import (
+    PRINCIPAL_ALL,
+    PRINCIPAL_NAMESPACE,
+    Group,
+    Member,
+    index_range,
+    namespace_group,
+)
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, SourceKey, doc_address
+from server.knowledge.domain.content_vectors import sign_code
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HeldSet,
@@ -41,6 +51,7 @@ from server.knowledge.domain.legal_holds import (
 )
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import batch_logs, shard_writes, source_keys
+from server.knowledge.store import vector_codes as code_store
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.claims_fake import FakeLeaseRows
@@ -318,6 +329,11 @@ class _Fakes:
         # The table whose insert fails, once.
         self.fail: str | None = None
         self.newest: batch_logs.Log | None = None
+        # The shard's groups, its stored vectors and its centres' generations and rows.
+        self.groups: dict[bytes, Group] = {GROUP.id: GROUP}
+        self.stored: list[code_store.StoredChunk] = []
+        self.generations: list[vector_lists.Generation] = []
+        self.centres: dict[tuple[str, int], vector_lists.Centres] = {}
 
 
 @pytest.fixture
@@ -343,6 +359,26 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
 
     async def stored_indexes(*_a: Any) -> dict[bytes, int]:
         return {}
+
+    async def stored_groups(_c: Any, _o: int, _n: int, ids: Any) -> dict[bytes, Group]:
+        f.calls.append(("stored_groups", sorted(ids)))
+        return {g: f.groups[g] for g in ids if g in f.groups}
+
+    async def vectors_of(_c: Any, _o: int, _n: int, versions: Any, models: Any) -> list[Any]:
+        f.calls.append(("vectors_of", sorted(versions)))
+        return [
+            s
+            for s in f.stored
+            if (s.doc_key, s.content_version) in set(versions) and s.model in models
+        ]
+
+    async def generations(*_a: Any) -> list[vector_lists.Generation]:
+        f.calls.append(("generations", None))
+        return list(f.generations)
+
+    async def centres(_c: Any, _o: int, _n: int, model: str, generation: int) -> Any:
+        f.calls.append(("centres", (model, generation)))
+        return f.centres[(model, generation)]
 
     async def write_log(_c: Any, log: batch_logs.Log) -> None:
         f.calls.append(("log", log))
@@ -384,6 +420,10 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(source_keys, "batch_keys", batch_keys)
     monkeypatch.setattr(pg, "connection", connection)
     monkeypatch.setattr(cw.group_store, "stored_indexes", stored_indexes)
+    monkeypatch.setattr(cw.group_store, "stored_groups", stored_groups)
+    monkeypatch.setattr(code_store, "vectors_of", vectors_of)
+    monkeypatch.setattr(code_store, "generations", generations)
+    monkeypatch.setattr(code_store, "centres", centres)
     monkeypatch.setattr(batch_logs, "write", write_log)
     monkeypatch.setattr(batch_logs, "newest_below", newest_below)
     monkeypatch.setattr(shard_writes, "insert", insert)
@@ -1613,7 +1653,14 @@ async def test_a_batch_of_vectors_alone_writes_no_head_and_rechecks_its_lease(
     fakes.renewed = False
     with pytest.raises(cw.OutcomeUnknown):
         await cw._batch(b, [], [_vector(100)])
-    assert _tables(fakes) == ["log", "vectors"]
+    # Its code row, and its version's group interned again with its bitmap row.
+    assert _tables(fakes) == [
+        "log",
+        "vectors",
+        "vector_codes",
+        "access_groups",
+        "access_principal_groups",
+    ]
     assert [n for n, _ in fakes.calls][-1] == "recheck"
 
 
@@ -2145,3 +2192,192 @@ async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_rele
     with pytest.raises(ConnectionResetError):
         await cw.change_buckets("acme", "team", 2)
     assert steps == ["over:True", "release:0"]
+
+
+# -- code rows and bitmap rows ---------------------------------------------------------------
+
+NARROW = Group(b"\x01" * 16, DIRECT, '{"users":["ana@example.com"]}', members=(Member(b"a" * 16),))
+VALUES = np.array([1, -2, 127], dtype=np.int8)
+
+
+def _stored(version: int = 100, chunk: int = 0) -> code_store.StoredChunk:
+    return code_store.StoredChunk(KEY, version, chunk, MODEL, VALUES)
+
+
+def _bitmaps(f: _Fakes) -> dict[tuple[bytes, Any], tuple[list[int], int]]:
+    return {
+        (r["principal"], r["source"]): (r["indexes"], r["row_count"])
+        for r in _inserted(f).get("access_principal_groups", [])
+    }
+
+
+async def test_a_returned_vectors_code_row_and_bitmap_rows_land_before_the_heads(
+    fakes: _Fakes,
+) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    results, landed = await cw._batch(b, [_write("doc://b")], [_vector(100)])
+    assert results == [None] and landed == [True]
+    order = _tables(fakes)
+    assert order.index("vector_codes") < order.index("heads")
+    assert order.index("access_principal_groups") < order.index("heads")
+    [code] = _inserted(fakes)["vector_codes"]
+    # Its version's group is GROUP, which the write beside it interns at bucket 0's first
+    # index; a slice with no complete generation has one list.
+    assert code == {
+        "org_id": 7,
+        "ns_id": NS_ID,
+        "model": MODEL,
+        "list": vector_lists.UNTRAINED_LIST,
+        "doc_key": KEY,
+        "content_version": 100,
+        "chunk": 0,
+        "code": list(sign_code(VALUES)),
+        "group_index": 0,
+    }
+    assert ("stored_groups", [GROUP.id]) not in fakes.calls
+    # The new document's chunk is queued, so only the returned vector's code row counts.
+    assert _bitmaps(fakes) == {
+        (PRINCIPAL_NAMESPACE, DIRECT): ([0], 1),
+        (PRINCIPAL_ALL, DIRECT): ([0], 1),
+    }
+    # The log carries the bitmap rows and no code row, which a restore's replay codes again.
+    [log] = _logs(fakes)
+    logged = cb.rows_of(log.payload)
+    assert "vector_codes" not in logged
+    assert logged["access_principal_groups"] == _inserted(fakes)["access_principal_groups"]
+    # The generations are read after the log, just before the code rows are sent.
+    names = [n for n, _ in fakes.calls]
+    assert names.index("log") < names.index("generations") < names.index("vector_codes")
+
+
+async def test_a_returned_vector_whose_group_the_shard_does_not_hold_gets_no_code_row(
+    fakes: _Fakes,
+) -> None:
+    """Its version admits nobody: the vector of record lands, and no search reads it."""
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    fakes.groups = {}
+    b = _bucket(VECTORS)
+    assert await cw._batch(b, [], [_vector(100)]) == ([], [True])
+    assert ("stored_groups", [GROUP.id]) in fakes.calls
+    assert "vector_codes" not in _tables(fakes) and "vectors" in _tables(fakes)
+
+
+async def test_a_narrowing_codes_the_versions_stored_vectors_under_the_new_groups_index(
+    fakes: _Fakes,
+) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    fakes.stored = [_stored(chunk=0), _stored(chunk=1), _stored(version=90)]
+    b = _bucket(VECTORS)
+    narrowed = Entry(
+        URI, Op.METADATA, over=Read(100, cb.head_version(1, 1)), content_version=100, group=NARROW
+    )
+    assert await cw.run(b, [narrowed]) == [None]
+    assert ("vectors_of", [(KEY, 100)]) in fakes.calls
+    codes = _inserted(fakes)["vector_codes"]
+    assert sorted((c["content_version"], c["chunk"], c["group_index"]) for c in codes) == [
+        (100, 0, 0),
+        (100, 1, 0),
+    ]
+    assert _inserted(fakes)["access_groups"][0]["access_group"] == NARROW.id
+    assert _bitmaps(fakes) == {(b"a" * 16, DIRECT): ([0], 2), (PRINCIPAL_ALL, DIRECT): ([0], 2)}
+    # A widening back to the namespace-wide group codes them again under its index.
+    fakes.calls.clear()
+    fakes.heads = [_head(100, cb.head_version(2, 1), access_group=NARROW.id)]
+    widened = Entry(
+        URI, Op.METADATA, over=Read(100, cb.head_version(2, 1)), content_version=100, group=GROUP
+    )
+    assert await cw.run(b, [widened]) == [None]
+    codes = _inserted(fakes)["vector_codes"]
+    assert {c["group_index"] for c in codes} == {1} and len(codes) == 2
+
+
+async def test_a_restore_codes_its_kept_vectors_under_its_stored_group(fakes: _Fakes) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1), "deleted")]
+    fakes.stored = [_stored()]
+    b = _bucket(VECTORS)
+    restore = Entry(URI, Op.RESTORE, over=Read(100, cb.head_version(1, 1)), content_version=100)
+    assert await cw.run(b, [restore]) == [None]
+    [code] = _inserted(fakes)["vector_codes"]
+    assert (code["content_version"], code["group_index"]) == (100, 0)
+    assert ("stored_groups", [GROUP.id]) in fakes.calls
+    assert _bitmaps(fakes)[(PRINCIPAL_NAMESPACE, DIRECT)] == ([0], 1)
+
+
+async def test_a_head_that_keeps_its_state_and_group_codes_nothing(fakes: _Fakes) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    fakes.stored = [_stored()]
+    b = _bucket(VECTORS)
+    for head in ({"hidden_visible": [7]}, {"label_set_id": 3}, {"title": "t"}):
+        fakes.calls.clear()
+        change = Entry(
+            URI,
+            Op.METADATA,
+            over=Read(100, fakes.heads[0].head_version),
+            content_version=100,
+            head=head,
+        )
+        assert await cw.run(b, [change]) == [None]
+        names = [n for n, _ in fakes.calls]
+        assert "vectors_of" not in names and "generations" not in names, head
+        assert "vector_codes" not in names and "access_principal_groups" not in names, head
+        fakes.heads = [_head(100, b.batch | b.epoch << 32)]
+
+
+def _generation(generation: int, at: datetime, *, complete: bool = True) -> Any:
+    return vector_lists.Generation(MODEL, generation, complete, at)
+
+
+def _two_centres(generation: int) -> vector_lists.Centres:
+    rows = [
+        (vector_lists.list_id(generation, 0), [-100, 0, 0], 0.01),
+        (vector_lists.list_id(generation, 1), [0, 0, 100], 0.01),
+    ]
+    return vector_lists.centres_of(generation, rows)
+
+
+async def test_code_rows_join_the_nearest_list_of_the_newest_complete_generation(
+    fakes: _Fakes,
+) -> None:
+    at = datetime(2026, 1, 1)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    # Generation 2 trains: its centres are stored and its complete row is not.
+    fakes.generations = [_generation(1, at), _generation(2, at, complete=False)]
+    fakes.centres = {(MODEL, 1): _two_centres(1), (MODEL, 2): _two_centres(2)}
+    b = _bucket(VECTORS)
+    assert await cw._batch(b, [], [_vector(100)]) == ([], [True])
+    [code] = _inserted(fakes)["vector_codes"]
+    assert code["list"] == vector_lists.list_id(1, 1)
+    assert [v for n, v in fakes.calls if n == "centres"] == [(MODEL, 1)]
+
+
+async def test_a_bucket_loads_its_centres_again_only_when_they_change(fakes: _Fakes) -> None:
+    at = datetime(2026, 1, 1)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    fakes.centres = {(MODEL, 1): _two_centres(1), (MODEL, 2): _two_centres(2)}
+    b = _bucket(VECTORS)
+
+    async def listed() -> int:
+        fakes.calls.clear()
+        await cw._batch(b, [], [_vector(100)])
+        [code] = _inserted(fakes)["vector_codes"]
+        return int(code["list"])
+
+    fakes.generations = [_generation(1, at)]
+    assert await listed() == vector_lists.list_id(1, 1)
+    loads = [n for n, _ in fakes.calls].count
+    assert loads("generations") == 1 and loads("centres") == 1
+    # Unchanged: the bucket keeps the centres it holds.
+    assert await listed() == vector_lists.list_id(1, 1)
+    assert [n for n, _ in fakes.calls].count("centres") == 0
+    # A recompute moved the generation's newest `ins_time`: it loads them again.
+    fakes.generations = [_generation(1, datetime(2026, 1, 2))]
+    fakes.centres[(MODEL, 1)] = vector_lists.centres_of(
+        1, [(vector_lists.list_id(1, 3), [1, -1, 100], 0.01)]
+    )
+    assert await listed() == vector_lists.list_id(1, 3)
+    assert [v for n, v in fakes.calls if n == "centres"] == [(MODEL, 1)]
+    # A new complete generation replaces it.
+    fakes.generations = [_generation(1, at), _generation(2, at)]
+    assert await listed() == vector_lists.list_id(2, 1)
+    assert b.lists.loaded[MODEL][0].generation == 2

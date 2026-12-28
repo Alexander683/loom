@@ -146,16 +146,20 @@ erasure step acts on a withdrawn version.
    go on.
 4. **Rows.** In parallel, every one answered before the heads: the new versions' segments,
    their postings, `chunk_terms` rows and `term_df` deltas (each version's delta under its
-   own deduplication token), the `vectors` rows reused from the document's live version
-   by input digest and the `embed_queue` rows of the other chunks, under each model the
-   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row
-   as this process caches it at the batch; the live versions' vectors are read at once;
-   the `access_groups` and `access_members` rows of every group the batch names, and the
-   per-document rows an entry carries (`dataset_rows`, `held_keys`, `hold_waits`,
-   `document_blobs`). A new version's `content_version` is the writer's clock in
-   nanoseconds, past the version its entry read. A change that keeps the content (a
-   metadata change, a narrowing, `hidden_visible`) writes one head row and none of these;
-   a restore that carries its version's segments indexes them again.
+   own deduplication token), the `vectors` rows reused from the document's live version by
+   input digest and the `embed_queue` rows of the other chunks, under each model the
+   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row as
+   this process caches it at the batch; the live versions' vectors are read at once; the
+   `access_groups`, `access_members` and `access_principal_groups` rows of every group the
+   batch names ([bitmaps](content-shards.md#bitmaps)); a `vector_codes` row for each
+   `vectors` row and for each stored vector of a version the batch narrows, widens or
+   restores ([code rows](content-shards.md#code-rows)); and the per-document rows an entry
+   carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A new version's
+   `content_version` is the writer's clock in nanoseconds, past the version its entry read.
+   A change that keeps the content (a metadata change, a narrowing, `hidden_visible`) writes
+   one head row and, of these, only the rows of the groups it names and the code rows of a
+   version it narrows, widens or restores; a restore that carries its version's segments
+   indexes them again.
 5. **Heads.** The commit point. The insert carries a guard beside the start guard
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure
@@ -187,14 +191,14 @@ flag and passage. A vector whose values are not int8 or not as many as its model
 is made (`content_batch.Embedded`), so it never fails the batch it would join. The bucket's
 next batch, `content_writer_batch_seconds` after the first change queued, reads the heads of
 the vectors' documents in step 1's heads statement and inserts each vector as a `vectors`
-row with the rows of step 4, logged with them, only while its version's newest head is
-`live`, no entry of the same batch ends it and its model is one of the namespace's. A vector
-whose version was superseded, deleted, withdrawn or erased after it was queued, or whose
-model a switch retired (as the batch's cached directory row names the models), is dropped,
-and its caller is told which. A batch of vectors alone writes no head: its rows are of
-versions already committed, and it answers `outcome_unknown` when its lease re-check fails.
-The writer is the only process that inserts vectors, so its lease fences embedding as it
-fences every other write.
+row, with its code row, among the rows of step 4, logged with them but for its code row,
+only while its version's newest head is `live`, no entry of the same batch ends it and its
+model is one of the namespace's. A vector whose version was superseded, deleted, withdrawn
+or erased after it was queued, or whose model a switch retired (as the batch's cached
+directory row names the models), is dropped, and its caller is told which. A batch of
+vectors alone writes no head: its rows are of versions already committed, and it answers
+`outcome_unknown` when its lease re-check fails. The writer is the only process that inserts
+vectors, so its lease fences embedding as it fences every other write.
 
 ## A change of bucket count
 

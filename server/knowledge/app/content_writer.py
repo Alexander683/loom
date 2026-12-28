@@ -28,8 +28,11 @@ batch whose heads did not land is closed by the holder before its next batch or 
 
 The embedder returns each vector to its bucket's writer (`submit_vectors`), whose next
 batch inserts it as a `vectors` row while its version's head, read in step 1, is `live`,
-and drops it otherwise. A change of a namespace's bucket count (`change_buckets`) stops
-every writer of the namespace first.
+and drops it otherwise. Step 4 inserts a `vector_codes` row for each `vectors` row of the
+batch and for each stored vector of a version it narrows, widens or restores, whose list is
+assigned against the slice's centres read just before it is sent, and a bitmap row for
+each principal and source its groups name (`content_vectors`). A change of a namespace's
+bucket count (`change_buckets`) stops every writer of the namespace first.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ import contextlib
 import logging
 import time
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -51,8 +54,8 @@ from server.core.content_directory import WRITER_LEASE
 from server.knowledge.app import content_vectors, model_switch, writer_client
 from server.knowledge.app.writer_client import NamespaceMoved, OutcomeUnknown, WriterStarting
 from server.knowledge.domain import content_batch as cb
-from server.knowledge.domain import content_postings, content_seal, segments
-from server.knowledge.domain.access_groups import Group, intern
+from server.knowledge.domain import content_postings, content_seal, segments, vector_lists
+from server.knowledge.domain.access_groups import Group, Interned, bitmap_rows, intern
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_batch import Embedded, Entry, Op, Refusal, StoredHead
 from server.knowledge.domain.hidden_text import ChunkMark
@@ -66,6 +69,7 @@ from server.knowledge.domain.legal_holds import (
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import batch_logs, shard_writes, source_keys
 from server.knowledge.store import content_vectors as vector_store
+from server.knowledge.store import vector_codes as code_store
 from server.knowledge.store.content_postings import mark_recount
 from server.knowledge.store.legal_holds import hold_owners
 from server.observability import metrics
@@ -150,6 +154,8 @@ class Bucket:
     stopping: bool = False
     queue: list[tuple[Entry, asyncio.Future[Refusal | None]]] = field(default_factory=list)
     vectors: list[tuple[Embedded, asyncio.Future[bool]]] = field(default_factory=list)
+    # Its slice's centres, which its batches assign their code rows' lists against.
+    lists: content_vectors.SliceLists = field(default_factory=content_vectors.SliceLists)
     flusher: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -790,10 +796,12 @@ async def _batch(
     landed = cb.landing(vectors, heads, b.entry.models)
     if todo or any(landed):
         version = await _next_version(b, shard)
-        built = await _build(b, shard, todo, docs, keys, version)
+        landing = [v for v, k in zip(vectors, landed, strict=True) if k]
+        built = await _build(b, shard, todo, docs, keys, version, landing)
         landed = cb.landing(vectors, heads, b.entry.models, built.rows["heads"])
         kept = [v for v, k in zip(vectors, landed, strict=True) if k]
         built.rows["vectors"] += [_vector_row(b, v) for v in kept]
+        await _code(b, shard, built, heads)
         erasure = bool(todo) and all(e.op is Op.ERASE for e in todo)
         await _commit(b, shard, built, version, erasure=erasure)
         _observe_vectors(b, kept)
@@ -969,13 +977,17 @@ def _sealed_head(b: Bucket, e: Entry, key: content_seal.DocumentKey, content_ver
 
 @dataclass
 class _Built:
-    """A batch's rows by table, its `term_df` deltas by deduplication token, and whether
-    it ends a version or moves one between access groups, which marks the namespace for
-    the recount of its counts."""
+    """A batch's rows by table, its `term_df` deltas by deduplication token, whether it ends
+    a version or moves one between access groups, which marks the namespace for the
+    recount of its counts, and what it codes."""
 
     rows: dict[str, list[dict[str, Any]]] = field(default_factory=lambda: defaultdict(list))
     counts: dict[str, list[content_postings.TermCount]] = field(default_factory=dict)
     recount: bool = False
+    # The groups it interned, and the chunk versions it inserts code rows for, whose lists
+    # are assigned just before they are sent.
+    interned: Interned | None = None
+    coded: list[content_vectors.ToCode] = field(default_factory=list)
 
     def add(self, other: _Built) -> None:
         for table, found in other.rows.items():
@@ -1001,20 +1013,30 @@ async def _build(
     docs: Mapping[bytes, list[StoredHead]],
     keys: source_keys.BatchKeys,
     version: int,
+    vectors: Sequence[Embedded] = (),
 ) -> _Built:
-    """Every row the batch inserts, its heads at head version `version`. The writes'
-    reads of their live versions' vectors go out at once."""
+    """Every row the batch inserts but its code rows, its heads at head version `version`,
+    and the returned `vectors` it may insert. Besides its entries' groups, it interns the
+    stored group of each version it may code whose entry carries none, so each code row
+    takes its bucket's index for its group. The writes' reads of their live versions'
+    vectors go out at once."""
     built = _Built()
     groups = [e.group for e in entries if e.group is not None]
+    uncarried = _uncarried_groups(entries, vectors, docs) - {g.id for g in groups}
     indexes: Mapping[bytes, int] = {}
-    if groups:
+    if groups or uncarried:
         org_id, ns_id = b.entry.org_id, b.entry.ns_id
-        stored = await group_store.stored_indexes(
-            shard, org_id, ns_id, b.bucket, {g.id for g in groups}
+        stored, read = await asyncio.gather(
+            group_store.stored_indexes(
+                shard, org_id, ns_id, b.bucket, {g.id for g in groups} | uncarried
+            ),
+            group_store.stored_groups(shard, org_id, ns_id, uncarried),
         )
+        groups += read.values()
         interned = intern(groups, bucket=b.bucket, stored=stored, largest=b.largest)
         # Never issued twice, whether or not this batch lands.
         b.largest, indexes = interned.largest, interned.indexes
+        built.interned = interned
         built.rows["access_groups"] = group_store.group_rows(
             org_id, ns_id, b.bucket, interned, **b.names()
         )
@@ -1037,6 +1059,37 @@ async def _build(
             _head_change(b, built, e, docs.get(e.doc_key, []), keys, indexes, version)
         built.rows["sync_entries"] += [{**r, **b.ids(), **b.names()} for r in e.sync]
     return built
+
+
+def _uncarried_groups(
+    entries: Sequence[Entry], vectors: Sequence[Embedded], docs: Mapping[bytes, list[StoredHead]]
+) -> set[bytes]:
+    """The stored groups of the versions a batch may code whose entry carries no group: the
+    returned vectors' versions and those a restore that names no group acts on."""
+    wanted = {v.version for v in vectors}
+    wanted |= {
+        (e.doc_key, e.content_version) for e in entries if e.op is Op.RESTORE and e.group is None
+    }
+    groups = vector_lists.group_of((), [h for heads in docs.values() for h in heads])
+    return {groups[v] for v in wanted if v in groups}
+
+
+async def _code(
+    b: Bucket, shard: ch.ContentShardClient, built: _Built, heads: Sequence[StoredHead]
+) -> None:
+    """What `built` codes, and its bitmap rows: one for each (principal, source) its
+    groups name, whether or not stored, each with the code rows the batch inserts under
+    its indexes."""
+    org_id, ns_id = b.entry.org_id, b.entry.ns_id
+    built.coded = await content_vectors.to_code(
+        shard, org_id, ns_id, b.entry.models, built.rows, heads
+    )
+    if built.interned is not None:
+        coded = Counter(c.group_index for c in built.coded)
+        built.rows["access_principal_groups"] = [
+            code_store.bitmap_row(org_id, ns_id, r)
+            for r in bitmap_rows(built.interned.entries(), coded)
+        ]
 
 
 def _who(e: Entry) -> dict[str, Any]:
@@ -1248,6 +1301,11 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
     send goes under the lease, and one left unanswered blocks the bucket (`_sends_over`).
     A head insert that fails other than by the placement guard raises OutcomeUnknown."""
     rows = built.rows
+    # The generations read just before the code rows go out: a batch that codes into one
+    # generation alone was sent before the next one's centres were visible.
+    rows["vector_codes"] = await content_vectors.code_rows(
+        b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
+    )
     with _sending(b):
         sends = [
             shard_writes.insert(shard, table, group)

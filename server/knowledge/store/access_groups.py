@@ -10,7 +10,13 @@ from typing import Any, Final
 from uuid import UUID
 
 from server.core import ch, ch_params
-from server.knowledge.domain.access_groups import AccessScope, Interned, StoredList
+from server.knowledge.domain.access_groups import (
+    AccessScope,
+    Group,
+    Interned,
+    Member,
+    StoredList,
+)
 from server.knowledge.domain.assigned_source import COPY_ADDRESSES, copy_source_sql
 from server.knowledge.domain.sources import SOURCE_TAG_PREFIX
 
@@ -45,6 +51,15 @@ def _lists(groups: str) -> str:
         "any(access_json) AS access_json, max(namespace_wide) AS namespace_wide "
         "FROM access_groups WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
         f"AND {groups} GROUP BY access_group"
+    )
+
+
+def _members(groups: str) -> str:
+    return (
+        "/* content:access_group_members */ SELECT hex(access_group) AS group_hex, "
+        "hex(principal) AS principal_hex, max(fetch_only) AS fetch_only "
+        "FROM access_members WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        f"AND {groups} GROUP BY access_group, principal ORDER BY access_group, principal"
     )
 
 
@@ -139,6 +154,29 @@ async def lists(
             UUID(str(r["source_id"])), str(r["access_json"]), bool(r["namespace_wide"])
         )
         for r in rows
+    }
+
+
+async def stored_groups(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, groups: Collection[bytes]
+) -> dict[bytes, Group]:
+    """Each of `groups` the namespace holds, as its writer interned it: its source, list and
+    members, which never change once interned. A batch that codes a version whose group no
+    entry of it carries interns that group again from these. A group the namespace does not
+    hold is left out."""
+    found = await lists(client, org_id, ns_id, groups)
+    if not found:
+        return {}
+    params = _key(org_id, ns_id)
+    rows = await client.query_all(_members(_one_of(params, found)), params)
+    members: dict[bytes, list[Member]] = {}
+    for r in rows:
+        members.setdefault(_group(r), []).append(
+            Member(bytes.fromhex(str(r["principal_hex"])), bool(r["fetch_only"]))
+        )
+    return {
+        gid: Group(gid, s.source_id, s.access_json, s.namespace_wide, tuple(members.get(gid, ())))
+        for gid, s in found.items()
     }
 
 

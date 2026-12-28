@@ -308,6 +308,29 @@ finds unreferenced (`access_groups.unreferenced_now`) as `pass_sets` rows of kin
 (`access_groups.unreferenced`). A batch inserts the group and member rows of every group it
 references, stored or not, so a batch that lands after a deletion restores them.
 
+## Bitmaps
+
+`access_principal_groups` keeps, for each (principal, source), a `groupBitmap` of the
+access-group indexes that name it and a count of the code rows under them
+(`access_groups.bitmap_entries`): a member principal's own row under source 0, or under the
+group's source for a `fetch_only` member; principal 0's row of a source for its
+namespace-wide groups, group 0 in an ordinary namespace and each connector source's own; and
+the `ALL` row of a source for every group the source interned. A batch inserts the bitmap
+rows of every group it interns, stored or not, since a bitmap OR is idempotent, each with
+the number of code rows the same batch inserts under its indexes
+(`access_groups.bitmap_rows`), so a group inserted again only to keep it adds none. A row
+inserted twice counts its rows twice, so a count is an upper bound. A client sends no
+aggregate state: a row carries its indexes in `indexes`, an `EPHEMERAL` column that
+`groups`' default folds into the bitmap, and the batch log carries them so.
+
+An aggregate bitmap drops no index. After the compaction pass deletes a group, under the
+writer leases it holds and before it releases them, it calls `vector_codes.rebuild_bitmaps`:
+every row holding one of the deleted indexes is deleted and inserted again from the groups
+the namespace keeps and their members, with its count from one read of the namespace's code
+rows by group index, and a row no group names any more is not inserted. A take that issues
+one of those indexes again finds no bitmap holding it. The delete is the housekeeping path
+`knowledge.bitmap_rebuild` ([governance journal](../reference/governance-journal.md)).
+
 ## Statements
 
 Every statement sent to a shard joins `placement` or reads heads, holds, access groups or
@@ -318,6 +341,12 @@ each statement's own settings and its traffic class's (`LOOM_CH_SETTINGS_BY_TRAF
 which the driver would otherwise send in their place. So every statement and insert sent
 through it carries them, and none can be sent without them
 (`tests/unit/test_content_statement_settings.py`).
+
+A statement that reads a content table by key, any but `vector_codes` and `vector_centres`,
+which searches scan, also sends `vector_codes.KEYED_READ`: 64 KiB cache segments and reads,
+one read task a key and the I/O pool's streams, so a miss reads only its keys' blocks, a
+granule in each part whose range brackets a key. A background scan keeps the defaults, which
+read long ranges in fewer requests.
 
 ## Sealing
 
@@ -621,6 +650,47 @@ model, so the read selects granules only in the parts that hold that version and
 document's rows. It matches them in process against the digests of the new chunks' inputs
 under the live version's key. A match is written for the new version with its digest under
 the new version's key and the new chunk's hidden flag and passage; the rest are queued.
+
+## Code rows
+
+A chunk version's `vector_codes` row holds its sign code, its version's access-group index,
+which the batch's writer bucket gives the group, its key and its IVF list, with the
+namespace's ids and no identity strings (`server/knowledge/store/vector_codes.py`). A slice
+is a namespace's rows on one shard, with a space of its own under each model. A list id
+carries its centres' generation in its top 8 bits (`vector_lists.list_id`), so the rows of
+two generations never share a list. A generation's fine centres are `vector_centres` rows at
+level 0 under the list ids their code rows carry, and the generation is complete once a row
+with `complete = 1` is stored; only the newest complete generation is read. Generation
+numbers wrap at 256 and a slice keeps at most two, so of two the newer is the one fewer than
+128 steps ahead. A slice with no complete generation has one list, list 0.
+
+A batch inserts a code row for each `vectors` row it inserts, and for each stored vector of
+a version it narrows, widens or restores: a `live` head whose version's newest head before
+it was not `live` or named another group (`vector_lists.recoded`). Those vectors are read by
+key, content version first, as `vectors`' key leads, so the read selects only the parts
+holding them. A head that keeps the state and the group (`hidden_visible`, a label, other
+metadata) codes nothing. Each row takes the index the batch's bucket gives its version's
+group: the batch interns the stored group of a version it codes whose entry carries none,
+and a version whose group the shard does not hold admits nobody and gets no code row
+(`content_vectors.to_code`).
+
+After its log is written and just before its rows are sent, the batch reads the slice's
+generations, one small read of `vector_centres` by its key's prefix, so a batch that codes
+into one generation alone was sent before the next one's centres were visible. The bucket
+loads a generation's centres again only when that generation or its newest `ins_time`
+changed, so a recomputed centre replaces the one it holds (`content_vectors.SliceLists`).
+Each row joins its nearest centre's list by dot product of its int8 values, never a zero
+centre's, a list a recompute left empty (`vector_lists.assign`).
+
+`vector_codes` is a ReplacingMergeTree on `ins_time` whose key holds no group index, so a
+chunk's newer row replaces its older one in the same list, and the head check decides access
+whatever group a row carries. A batch whose heads did not land may leave the rows it coded
+again under a group its head did not take: a widening's rows pass the vector leg and the
+head check refuses them, and a narrowing's leave the version out of the vector leg for the
+namespace's other readers until the write, answered `outcome_unknown`, is sent again. The
+batch log leaves the code rows out: a restore's replay codes each logged batch again with
+`content_vectors.to_code` and `content_vectors.code_rows`, against the restored slice's
+newest complete generation.
 
 ## The content embedder
 
