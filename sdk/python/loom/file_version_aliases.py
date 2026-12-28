@@ -72,7 +72,12 @@ def request(query: str, pair: LocationPair) -> Request | None:
     if (
         not simple_report(cleaned)
         or restricted_location(cleaned)
-        or re.search(r"\b(?:excludes|omits?|lacks?|missing|failed to|fails to)\b", cleaned, re.I)
+        or re.search(
+            r"\b(?:exclud(?:e[sd]?|ing)|omit(?:s|ted|ting)?|"
+            r"lack(?:s|ed|ing)?|missing|fail(?:ed|s|ing)? to)\b",
+            cleaned,
+            re.I,
+        )
     ):
         return None
     for reverse in (False, True):
@@ -174,21 +179,21 @@ def _components(args: list[ast.expr]) -> tuple[int | None, int | None, bool] | N
     if len(args) != 2:
         return None
     parts: list[int | None] = []
+    names: list[list[str]] = []
     for arg in args:
-        if isinstance(arg, (ast.Name, ast.Attribute)):
-            parts.append(None)
-        elif isinstance(arg, ast.Constant) and type(arg.value) is int:
+        if isinstance(arg, ast.Constant) and type(arg.value) is int:
             parts.append(arg.value)
-        else:
+            continue
+        # Compare the entire path. A computed receiver need not be stable.
+        path = []
+        while isinstance(arg, ast.Attribute):
+            path.append(arg.attr)
+            arg = arg.value
+        if not isinstance(arg, ast.Name):
             return None
-    # Two reads of a single version slot cannot supply unequal numbers.
-    match args:
-        case [ast.Name(first), ast.Name(second)]:
-            same = first == second
-        case [ast.Attribute(ast.Name(obj), left), ast.Attribute(ast.Name(other), right)]:
-            same = (obj, left) == (other, right)
-        case _:
-            same = False
+        names.append([*path, arg.id])
+        parts.append(None)
+    same = len(names) == 2 and names[0] == names[1]
     return parts[0], parts[1], same
 
 

@@ -668,6 +668,12 @@ class ResultIndex:
             tree, fn, self._bindings(tree), self._bindings(fn), self._scope(tree).redirected
         )
 
+    def _shadowed(self, link: Link, module: str) -> bool:
+        package = link.target.path.rpartition("/")[0] + "/__init__.py"
+        return not {module, "*", "__getattr__"}.isdisjoint(
+            self._package_names(self._sources.get(package, ""))
+        )
+
     def _aliases(
         self, link: Link, caller: _Function, target: _Function
     ) -> file_version_aliases.Aliases | None:
@@ -678,8 +684,7 @@ class ResultIndex:
             return None
         # Several modules can export the same generator. Only a direct,
         # unshadowed import establishes which one supplies these values.
-        package = link.target.path.rpartition("/")[0] + "/__init__.py"
-        if {module, "*", "__getattr__"} & self._package_names(self._sources.get(package, "")):
+        if self._shadowed(link, module):
             return None
         if not file_version_aliases.forwarded(fn, module, helper.name):
             return None
@@ -810,12 +815,8 @@ class ResultIndex:
                 and self._frame(target[0])
             ):
                 module = file_flow_roles.module_import(tree, link, self._sources)
-                if module:
-                    package = link.target.path.rpartition("/")[0] + "/__init__.py"
-                    if {module, "*", "__getattr__"} & self._package_names(
-                        self._sources.get(package, "")
-                    ):
-                        return None
+                if module and self._shadowed(link, module):
+                    return None
                 use = file_flow_roles.inspect_call(
                     fn,
                     cls,

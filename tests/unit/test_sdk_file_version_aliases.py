@@ -150,6 +150,12 @@ def test_inconsistent_or_shadowed_evidence_stays_open(file: str, old: str, new: 
         ("includes", "can't emit"),
         ("includes", "fails to emit"),
         ("includes", "omits"),
+        ("includes", "excluded"),
+        ("includes", "omitted"),
+        ("includes", "lacked"),
+        ("includes", "is missing"),
+        ("includes", "is excluding"),
+        ("includes", "is omitting"),
         ("includes", "excludes"),
         ("includes", "in another module includes"),
         ("Our release", "Find the builder and our release"),
@@ -226,7 +232,10 @@ def test_two_callers_share_the_table_without_sharing_their_names() -> None:
     assert build.call_count == 2  # One table check per linked generator.
 
 
-@pytest.mark.parametrize("arguments", ["major, major", "info.level, info.level"])
+@pytest.mark.parametrize(
+    "arguments",
+    ["major, major", "info.level, info.level", "info.version.major, info.version.major"],
+)
 def test_repeated_components_can_only_emit_equal_numbers(arguments: str) -> None:
     source = _FILES[_DESKTOP].replace("Revision(major, minor)", f"Revision({arguments})")
     _check({**_FILES, _DESKTOP: source}, _QUERY, (), links=_LINKS)
@@ -235,4 +244,20 @@ def test_repeated_components_can_only_emit_equal_numbers(arguments: str) -> None
         _QUERY.replace("blue_4_7", "blue_4_4"),
         (_DESKTOP, _INDEX),
         links=_LINKS,
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments, matches",
+    [
+        ("info.version.major, info.version.minor", True),
+        ("left.rev.number, right.rev.number", True),
+        ("get_rev().number, get_rev().number", False),
+        ("info[0].level, info[1].level", False),
+    ],
+)
+def test_a_dotted_version_field_has_a_named_root(arguments: str, matches: bool) -> None:
+    source = _FILES[_DESKTOP].replace("Revision(major, minor)", f"Revision({arguments})")
+    _check(
+        {**_FILES, _DESKTOP: source}, _QUERY, (_DESKTOP, _INDEX) if matches else (), links=_LINKS
     )
