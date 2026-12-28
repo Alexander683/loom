@@ -1312,8 +1312,6 @@ def _preview_request(
     if not files or preview["as_of"]["commit"] != catalog.commit:
         return None
     if roles := method_roles(query, preview):
-        if len(files) < len(roles):
-            return None
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
         if members and (members.paths() or _available(catalog) is not None):
             return members

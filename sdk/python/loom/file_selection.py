@@ -650,9 +650,13 @@ def class_report(text: str) -> bool:
             r"(?:classes )?(?:disagree|agree|differ|conflict|match|diverge)", rest
         )
     else:
-        predicate = re.search(
-            r"\b(?:"
-            r"(?:disagrees|agrees|conflicts|diverges) with |differs from |"
+        # A relative clause such as "the method that returns the
+        # value" still describes a target. Keep the predicate at the
+        # start, after at most one property or an explicit class scope.
+        predicate = re.match(
+            r"(?:(?!(?:that|which|where|whose|who)\b)[a-z]+ |"
+            r"class (?:in|under) (?:the )?[a-z]+ (?:module |package )?)?"
+            r"(?:(?:disagrees|agrees|conflicts|diverges) with |differs from |"
             r"(?:is|was|has|had) |(?:shows|showed|returns|returned|reports|reported|"
             r"displays|displayed|contains|contained|produces|produced|"
             r"prints|printed|raises|raised|throws|threw) (?:a|an|the|its) )"
