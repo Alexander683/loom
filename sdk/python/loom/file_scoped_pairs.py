@@ -565,6 +565,42 @@ def unscoped_report(text: str) -> bool:
     return class_report(text) and not restricted_location(text)
 
 
+def confirmed_paths(
+    catalog: FileCatalog,
+    query: str,
+    paths: tuple[str, ...],
+    anchors: set[str],
+    methods: tuple[Method, ...],
+) -> tuple[str, ...]:
+    """Narrow an already confirmed pair when both classes live in one file."""
+    if len(anchors) != 2 or not methods or not (roles := class_roles(query)):
+        return paths
+    if (
+        anchors != {role.name for role in roles}
+        or _SEPARATE.search(query)
+        or _OTHER_OWNER.search(query)
+        or _OTHER_INTENT.search(query)
+    ):
+        return paths
+    first, second = (indexed_class(catalog, role.name) for role in roles)
+    if (
+        not first
+        or not second
+        or first.path != second.path
+        or first.path not in paths
+        or max(first.start, second.start) <= min(first.end, second.end)
+    ):
+        return paths
+    # Each direct method has already passed both source range checks.
+    # A matching word in a second preview file does not make it an owner.
+    owners = {
+        m.declaration.qualified.rpartition("::")[0]
+        for m in methods
+        if m.declaration.path == first.path
+    }
+    return (first.path,) if {first.qualified, second.qualified} <= owners else paths
+
+
 def reported_classes(
     catalog: FileCatalog, query: str, terms: _Terms
 ) -> SharedFile | RelatedActions | None:

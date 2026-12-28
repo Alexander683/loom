@@ -1465,3 +1465,90 @@ async def test_long_queries_skip_the_checkout_check(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr("loom.file_sources.comparing_runs", Mock(side_effect=AssertionError))
     query = "I tested " + "a revision with " * 20 + _ASK
     assert not await local._check_preview(query, "org", "code-a", preview)
+
+
+def _shared_preview() -> tuple[FileCatalog, dict[str, str], dict[str, Any]]:
+    files = {
+        _ONE: _FILES[_ONE],
+        _TWO: "class Ledger:\n    def load_balance(self, account):\n        return self.read(account)\n",
+    }
+    rows, preview = _evidence(files)
+    files[_ONE] += "class Account:\n    def fetch(self):\n        return self.balance\n"
+    rows[0].update(loc=7, size_bytes=len(files[_ONE].encode()))
+    rows[0]["declarations"].extend(
+        [
+            dict(
+                name="Account",
+                qualified_name="src.east::Account",
+                kind="class",
+                start_line=4,
+                end_line=6,
+                tier="treesitter",
+            ),
+            dict(
+                name="fetch",
+                qualified_name="src.east::Account::fetch",
+                kind="function",
+                start_line=5,
+                end_line=6,
+                tier="treesitter",
+            ),
+        ]
+    )
+    return _catalog(rows), files, preview
+
+
+@pytest.mark.parametrize("lead", ["", "The lookup hit a missing balance. "])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_competing_preview_cannot_add_a_third_owner(lead: str, reverse: bool) -> None:
+    cat, files, preview = _shared_preview()
+    if reverse:
+        preview["results"].reverse()
+    local = cat.with_sources(files, expected_commit=_PIN)
+    reader = Mock(return_value=files)
+    deferred = cat.defer_sources(reader, expected_commit=_PIN)
+    assert local and deferred
+    for mode in (local, deferred):
+        assert not mode.shortlist(lead + _ASK, expected_commit=_PIN)
+    assert local._check_preview(lead + _ASK, "org", "code-a", preview) == (_ONE,)
+    assert await deferred._check_preview(lead + _ASK, "org", "code-a", preview) == (_ONE,)
+    reader.assert_called_once()
+
+
+def test_two_preview_files_are_kept_when_a_class_has_no_checked_member() -> None:
+    cat, files, preview = _shared_preview()
+    files[_ONE] = files[_ONE].replace("def fetch(", "def check(")
+    local = cat.with_sources(files, expected_commit=_PIN)
+    assert local
+    assert local._check_preview(_ASK, "org", "code-a", preview) == (_TWO, _ONE)
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "I opened two files. ",
+        "A Ledger recorded the balance. ",
+        "I checked the separate modules. ",
+    ],
+)
+def test_a_competing_request_cannot_be_collapsed_to_the_shared_path(lead: str) -> None:
+    cat, files, preview = _shared_preview()
+    local = cat.with_sources(files, expected_commit=_PIN)
+    assert local
+    assert local._check_preview(lead + _ASK, "org", "code-a", preview) != (_ONE,)
+
+
+@pytest.mark.parametrize("change", ["commit", "via", "namespace"])
+async def test_a_shared_file_still_requires_the_live_pair(change: str) -> None:
+    cat, files, preview = _shared_preview()
+    if change == "commit":
+        preview["as_of"]["commit"] = "f" * 40
+    elif change == "via":
+        preview["results"][0]["via"] = "lexical"
+    else:
+        preview["results"][0]["namespace"] = "code-b"
+    reader = Mock(return_value=files)
+    deferred = cat.defer_sources(reader, expected_commit=_PIN)
+    assert deferred
+    assert not await deferred._check_preview(_ASK, "org", "code-a", preview)
+    reader.assert_not_called()

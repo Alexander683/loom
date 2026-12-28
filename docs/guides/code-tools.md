@@ -721,6 +721,10 @@ balance?” asks about two classes. The SDK can check two methods in the
 live preview against the class names, files and line ranges in the catalog.
 Each method must appear in both search rankings. A matching filename
 alone can miss the second class. Two classes can also share a file.
+If a live pair matches but both requested classes belong to one of
+those files, the client can drop the extra file. Each class must have
+a direct method whose declaration and line range the parser verified.
+A matching action on a different class can explain the extra search hit.
 
 If the names match the actions in order and the preview shows both
 implementations in full, the check needs no local read. For a partial
