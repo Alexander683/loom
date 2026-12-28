@@ -349,6 +349,9 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
 
 
 _CONNECTIVES = _COMMON_WORDS | frozenset("and the for per but via are has was its not nor".split())
+_REFERENCE_WORD = re.compile(
+    r"\b(?:it|its|they|their|them|this|that|those|these|there|such)\b", re.I
+)
 _ROLE_NOUN = r"(?:function|method|helper|check|guard|handler|code|file|module)"
 _OPERATION = re.compile(
     rf"(?:(?:which|what) {_ROLE_NOUN} |"
@@ -365,13 +368,7 @@ def _reported_operation(action: str, stem: str, names: set[str] | frozenset[str]
         r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
     )
     match = _OPERATION.fullmatch(action)
-    if (
-        not match
-        or _mentions_stem(action, stem)
-        or re.search(
-            r"\b(?:it|its|they|their|them|this|that|those|these|there|such)\b", match[2], re.I
-        )
-    ):
+    if not match or _mentions_stem(action, stem) or _REFERENCE_WORD.search(match[2]):
         return ""
     verb = match[1].lower()
     if len(verb) > 4 and verb.endswith("ies"):
@@ -407,6 +404,21 @@ def _competing_declaration(
     compound = len(details) >= 2 and details.isdisjoint(names)
     verb = ""
     if len(parts) == 2 and parts[1].action == requests[0] and _mentions_stem(parts[0].text, stem):
+        # A filename from the report cannot establish an order between
+        # actions. Require declaration evidence on both sides of the event.
+        steps = re.split(r"\b(?:before|after)\b", action, flags=re.I)
+        if (
+            len(steps) == 2
+            and not _mentions_stem(action, stem)
+            and not _REFERENCE_WORD.search(action)
+            and any(
+                names.isdisjoint(
+                    _root(w) for w in re.findall("[a-z]{3,}", step.lower()) if w not in _CONNECTIVES
+                )
+                for step in steps
+            )
+        ):
+            return True
         # A filename from the report can compete with the requested verb
         # itself. A single shared noun is insufficient.
         verb = _reported_operation(action, stem, names)
@@ -777,8 +789,6 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
 def _preview_conflict(
     query: str, rows: list[Any], files: dict[str, str], path: str, *, prose: bool = False
 ) -> bool:
-    if len(files) < 2:
-        return False
     stem = PurePosixPath(path).stem.strip("_").lower()
     # A prose match can come from the owner alone. Check it as a
     # filename only if the report actually names that file.

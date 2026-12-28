@@ -1,0 +1,169 @@
+"""Only the unfiltered collection belongs in the cache."""
+
+from dataclasses import replace
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_sources import _COMMIT, _catalog, _preview, _select
+
+_REPORT = "Our playlist groups tags of music entries during playback. "
+_ASK = "Where is the complete list saved for reuse before a tag filter limits the result?"
+_QUERY = _REPORT + _ASK
+_OWNER = "src/library.py"
+_SOURCE = """def read_music_entries(with_tags=False, tag_filter=()):
+    tracks = state.tracks
+    if tracks is None:
+        tracks = source.pop("music") if "music" in source else []
+        state.tracks = tracks
+    if tag_filter:
+        tracks = list(filter(lambda entry: entry[0] in tag_filter, tracks))
+    if not with_tags:
+        return [track[1] for track in tracks]
+    return tracks"""
+_FILES = {
+    "src/playlist.py": "def list_playlists():\n    return get_music_entries()",
+    _OWNER: _SOURCE,
+}
+
+
+def _check(files, query=_QUERY, expected=()):
+    catalog = _catalog(files)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    reader = Mock(return_value=files)
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert eager and deferred
+    for client in eager, deferred:
+        assert not client.shortlist(query, expected_commit="f" * 40)
+        assert client.shortlist(query, expected_commit=_COMMIT) == expected
+    if expected:
+        assert catalog.source_paths_for(query, expected_commit=_COMMIT) == catalog.source_paths
+        reader.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "list(filter(lambda entry: entry[0] in tag_filter, tracks))",
+        "[entry for entry in tracks if entry[0] in tag_filter]",
+    ],
+)
+def test_the_reused_value_is_filtered_only_for_the_returned_view(expression):
+    source = _SOURCE.replace(
+        "list(filter(lambda entry: entry[0] in tag_filter, tracks))", expression
+    )
+    _check({**_FILES, _OWNER: source}, expected=(_OWNER,))
+
+
+async def test_a_report_cannot_make_a_preview_choose_the_consuming_module():
+    page = _preview(tuple(_FILES), sources=_FILES)
+    assert not await _select(page, _QUERY, _FILES)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where are music entries cached before filtering by tag?",
+        "The playlist displays music entries by tag. Where is the list kept before the tag filter runs?",
+    ],
+)
+def test_the_request_can_name_the_collection_or_describe_its_use(query):
+    source = _SOURCE.replace(
+        'source.pop("music") if "music" in source else []', 'store.get("music", [])'
+    )
+    source = source[: source.index("    if not with_tags")] + "    return tracks"
+    _check({**_FILES, _OWNER: source}, query, (_OWNER,))
+
+
+def test_the_filter_can_name_a_plural_in_the_report():
+    records = (
+        _SOURCE.replace("read_music_entries", "get_tax_invoices")
+        .replace("tag_filter", "city_filter")
+        .replace("with_tags", "with_cities")
+        .replace("tracks", "rows")
+        .replace("music", "invoices")
+    )
+    files = {"src/dashboard.py": "def render_dashboard(): return display()", _OWNER: records}
+    query = "The dashboard lists delivery cities of tax invoices. Where is the data stored before filtering by city?"
+    _check(files, query, (_OWNER,))
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("tracks = state.tracks", "tracks = state.other"),
+        ("if tracks is None", "if other is None"),
+        ("if tracks is None", "if tracks is not None"),
+        ('"music" in source', '"music" in other'),
+        ('"music" in source', '"extras" in source'),
+        ("source.pop", "source.filter"),
+        ('source.pop("music")', 'source.pop("music")[:1]'),
+        ("source", "tracks"),
+        ("tracks = source", "subset = source"),
+        ("state.tracks = tracks", "other.tracks = tracks"),
+        ("state.tracks = tracks", "state.tracks = subset"),
+        ("state.tracks = tracks", "state.tracks = tracks\n        tracks = []"),
+        ("if tag_filter", "if with_tags"),
+        ("entry[0]", "another[0]"),
+        ("entry[0]", "entry[1]"),
+        ("in tag_filter", "not in tag_filter"),
+        ("in tag_filter", "in other"),
+        ("tag_filter, tracks", "tag_filter, other"),
+        ("tracks = list(", "result = list("),
+        ("return tracks", "return state.tracks"),
+        ("for track in tracks", "for track in state.tracks"),
+        ("with_tags=False", "filter=custom, with_tags=False"),
+        ("with_tags=False", "list=custom, with_tags=False"),
+        ("tag_filter", "mood_filter"),
+        ("tag_filter", "tag2_filter"),
+        ("read_music_entries", "read_invoice_entries"),
+        ("read_music_entries", "read_public_music_entries"),
+    ],
+)
+def test_the_miss_filter_and_returns_must_use_the_same_collection(old, new):
+    assert old in _SOURCE
+    _check({**_FILES, _OWNER: _SOURCE.replace(old, new)})
+
+
+def test_ambiguous_sites_abstain_even_when_the_report_names_one_module():
+    files = {**_FILES, "src/other.py": _SOURCE.replace("read_music_entries", "load_music_entries")}
+    _check(files)
+    _check(dict(reversed(files.items())))
+
+
+@pytest.mark.parametrize("mismatch", ["span", "duplicate", "module"])
+def test_the_index_must_identify_the_function_containing_the_filter(mismatch):
+    catalog = _catalog(_FILES)
+    name = "read_music_entries"
+    (row,) = catalog._owners[name]
+    rows = {
+        "span": (replace(row, end=row.end - 1),),
+        "duplicate": (row, row),
+        "module": (replace(row, qualified="src.other::" + name),),
+    }
+    catalog = replace(catalog, _owners={**catalog._owners, name: rows[mismatch]})
+    local = catalog.with_sources(_FILES, expected_commit=_COMMIT)
+    assert local and not local.shortlist(_QUERY, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("before", "after"),
+        _QUERY.replace("complete", "partial"),
+        _QUERY.replace("saved", "deleted"),
+        _QUERY.replace("tag filter", "owner filter"),
+        _QUERY.replace("music entries", "invoice entries"),
+        _QUERY.replace("Our playlist", "Find the playlist"),
+        _QUERY.replace("Our playlist", "Where is the playlist"),
+        _QUERY.replace("Our playlist", "The PlaylistView"),
+        _QUERY.replace("Our playlist", "The playlist tests"),
+        _QUERY.replace("groups tags", "groups moods"),
+        _QUERY.replace("limits", "restores"),
+        _QUERY.replace("result?", "result and writes a log?"),
+        _QUERY + " Where does playback start?",
+    ],
+)
+def test_reversing_the_order_or_changing_the_subject_is_unsupported(query):
+    _check(_FILES, query)

@@ -251,3 +251,26 @@ def test_a_preposition_does_not_establish_the_requested_object(language: str) ->
     question = _REPORT + "Where does the service reject duplicate orders for customers?"
     assert not _catalog(files).shortlist(question, expected_commit=_COMMIT)
     assert not shortlist(question, "code-a", _preview(tuple(files), sources=files))
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+@pytest.mark.parametrize(
+    ("ask", "direct"),
+    [
+        ("Where is the full list saved before a tag filter limits the output?", False),
+        ("Where does the server rotate keys after a session expires?", False),
+        ("Where is the invoice saved before a tag filter limits the output?", True),
+        ("Where are its keys rotated after a session expires?", True),
+    ],
+)
+@pytest.mark.parametrize("rival", [True, False])
+def test_a_report_filename_alone_cannot_locate_ordered_actions(language, ask, direct, rival):
+    files = _files(language)
+    if not rival:
+        files.pop("src/guards." + language)
+    query = _REPORT + ask
+    expected = (next(iter(files)),) if direct else ()
+    assert _catalog(files).shortlist(query, expected_commit=_COMMIT) == expected
+    page = _preview(tuple(files), sources=files)
+    assert shortlist(query, "code-a", page) == expected
+    assert tool_files(query, "code-a", page)[1] == expected
