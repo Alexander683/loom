@@ -177,7 +177,7 @@ def _check_attributes(
     ix: RelationIndex, pairs: Sequence[tuple[str, str]], attributes: Collection[str]
 ) -> None:
     """Refuses more `attributes` than a link carries, or a name none of the relations of
-    `pairs` declares, plain or as a member of a family (`relations.attribute_of`), as no
+    `pairs` declares, plain or as a member of a family (`relations.declared_attribute`), as no
     link of them holds it."""
     limit = settings.knowledge_relation_attributes_max
     if len(attributes) > limit:
@@ -191,7 +191,7 @@ def _check_attributes(
         )
     named = [rel for name in sorted({r for r, _ in pairs}) if (rel := ix.get(name)) is not None]
     for name in attributes:
-        if not any(relations.attribute_of(rel, name) is not None for rel in named):
+        if not any(relations.declared_attribute(rel, name) is not None for rel in named):
             raise ValidationError(
                 f"linked_to.attributes: no relation of linked_to.relations declares {name}; "
                 "name the attributes they declare, as namespace.list_ontology lists them",

@@ -1936,7 +1936,7 @@ keeps no document.
   only the logical links whose attributes, those a links read serves on the edge
   (`collapse`), hold each value named, a list any one of its values. Each name must be
   one a relation of `relations` declares, plain or as a member of a family
-  (`relations.attribute_of`); another is refused with `attribute_unknown` before any
+  (`relations.declared_attribute`); another is refused with `attribute_unknown` before any
   read. The attributes are matched as the reader is served them: masked by field class
   (`field_masking.masked_attributes`) under the items an edge of the link records
   (`item_links_read.masked_under`: the seed's item, the link's end when it is an item

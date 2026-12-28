@@ -734,7 +734,7 @@ def check_attributes(
         return Refusal("attributes_max", "attributes", str(len(attrs)))
     out: dict[str, str] = {}
     for name, value in attrs.items():
-        attribute = attribute_of(rel, name)
+        attribute = declared_attribute(rel, name)
         if attribute is None:
             return Refusal("attribute_unknown", f"attributes.{name}", name)
         text = _canonical(attribute, value)
@@ -747,11 +747,11 @@ def check_attributes(
     return out
 
 
-def attribute_of(rel: RelationDef, name: str) -> AttributeDef | None:
-    """The attribute a link of `rel` carries as `name`: one `rel` declares, else the
-    declared family `name` is a member of (`<family>.<member>`); None for neither."""
-    plain = next((a for a in rel.attributes if a.name == name and not a.family), None)
-    return plain or _family_of([a for a in rel.attributes if a.family], name)
+def declared_attribute(rel: RelationDef, name: str) -> AttributeDef | None:
+    """The attribute of `rel` that `name` names: one it declares by that name, or the
+    family `name` is a member of (`<family>.<member>`); None for neither."""
+    declared = next((a for a in rel.attributes if not a.family and a.name == name), None)
+    return declared or _family_of([a for a in rel.attributes if a.family], name)
 
 
 def _family_of(families: Sequence[AttributeDef], name: str) -> AttributeDef | None:
